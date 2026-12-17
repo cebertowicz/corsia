@@ -39,10 +39,10 @@ APP_SERVICE_LABEL=ai.corsia.service
 # over service.json, as it does for the launcher.
 app_mode_checkout() {
     local resolved line config_error=""
-    PYTHON="$CORSIA_DIR/python/bin/python3"
+    PYTHON="$CORSIA_DIR/python314t/bin/python3"
     ENV_FILE=""
     BOOTSTRAP_CONFIG=""
-    export PYTHONPATH="$CORSIA_DIR/python/backend-packages"
+    export PYTHONPATH="$CORSIA_DIR/python314t/backend-packages"
     export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
     if ! resolved="$("$PYTHON" -I -B -c '
 import sys

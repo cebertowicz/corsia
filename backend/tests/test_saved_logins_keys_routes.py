@@ -1,4 +1,4 @@
-"""No Settings › Keys route can see or touch a saved login's entry.
+"""No Settings › Credentials route can see or touch a saved login's entry.
 
 The keys list is exactly what it was before a login was saved. Adding an entry
 under the login prefix, or by a login entry's own name, is refused; setting,

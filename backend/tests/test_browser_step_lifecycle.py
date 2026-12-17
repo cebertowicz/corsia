@@ -16,7 +16,7 @@ from tests.plan_close_next_helpers import HUMAN, close_params, plan_update, row
 
 def _probe(visit="visit-one", visible=False, target=PAGE):
     return PasswordProbe(visit, "accounts.example.test", frozenset({42}) if visible else frozenset(), target,
-                         present_nodes=frozenset({42}) if visible else frozenset())
+                         present_nodes=frozenset({42}) if visible else frozenset(), shown_nodes=frozenset({42}) if visible else frozenset())
 
 
 def _person():
@@ -37,9 +37,9 @@ def _event(name="probe", visible=False, **kwargs):
 
 @pytest.mark.parametrize("state,event,expected", [
     (_state(_person()), lifecycle.Event("session_ended", session="session-one"),
-     {"rules": ("R1",), "end": "unsettled", "clear_answers": True}),
+     {"rules": ("R1",), "end": "interrupted", "clear_answers": True}),
     (_state(_person()), lifecycle.Event("probe", _probe("visit-two"), session="session-two"),
-     {"rules": ("R2",), "end": "unsettled", "clear_answers": True}),
+     {"rules": ("R2",), "end": "interrupted", "clear_answers": True}),
     (_state(_person(), row_state="accepted"), _event(),
      {"rules": ("R3",), "end": "done", "answer": lifecycle.Answer(1), "forget_done": "visit-one"}),
     (_state(_person(), row_state="closed"), _event(),
@@ -78,9 +78,15 @@ def _event(name="probe", visible=False, **kwargs):
     (_state(), _event("list_tabs", visible=True),
      {"rules": ("R9",), "open_kind": None, "refusal": "password_no_step", "forget_done": None}),
     (_state(_password()), _event("list_tabs", visible=True), {"rules": ("R7",), "refusal": "password"}),
+    # After a decline, only the agent's own open of a different address leaves; it opens and ends nothing.
+    (_state(answers={("password", "visit-one"): lifecycle.Answer(1, True, finished=True)}), _event("navigate", visible=True),
+     {"rules": ("R8",), "refusal": None, "end": None, "open_kind": None, "answer": None}),
+    (_state(answers={("password", "visit-one"): lifecycle.Answer(1, True, finished=True)}), _event("list_tabs", visible=True),
+     {"rules": ("R8",), "refusal": "password_declined"}),
 ], ids=[f"R{i}" for i in range(1, 15)] + ["R14-declare-opens-person", "R14-declare-declined", "no-result-keeps-done",
                                           "forget-on-done-path", "R4-password-finishes-visit", "R5-password-new-visit",
-                                          "R9-tab-list-opens-nothing", "R7-tab-list-keeps-open-step"])
+                                          "R9-tab-list-opens-nothing", "R7-tab-list-keeps-open-step",
+                                          "R8-own-open-leaves", "R8-tab-list-refused"])
 def test_decide_rule_table_is_pure(state, event, expected):
     before = repr(state)
     decision = lifecycle.decide(state, event)
@@ -143,12 +149,13 @@ async def test_session_end_never_settles_and_agent_close_is_refused(plan, monkey
         assert THREAD not in owner._sessions
         page.show("visit-two")
         await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",), session="session-two")
-    # Never done: the row closes unfinished, with why, so the agent waiting on it hears it.
-    assert row(db, original["id"])["state"] == "closed"
-    reason = db.execute(
-        "SELECT payload_json FROM plan_node_events WHERE node_id=? AND new_state='closed'", (original["id"],),
-    ).fetchone()["payload_json"]
-    assert lifecycle.SESSION_ENDED_REASON in reason
+    # The person still has the step, and the agent hears that its browser restarted.
+    assert row(db, original["id"])["state"] == "pending"
+    wake = db.execute(
+        "SELECT content FROM messages WHERE thread_id=? AND content LIKE ?",
+        (THREAD, "%browser.person_step_interrupted%"),
+    ).fetchone()
+    assert "The shared browser closed or restarted, without you closing it" in wake["content"]
     assert THREAD not in lifecycle._steps
     assert not any(event.endswith("_settled") for event in plan["events"])
     assert not browser_control.password_page(THREAD)

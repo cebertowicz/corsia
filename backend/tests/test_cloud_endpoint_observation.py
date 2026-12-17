@@ -52,10 +52,11 @@ async def _drain() -> None:
 
     while server_observation._PENDING:
         await asyncio.gather(*list(server_observation._PENDING))
+        await asyncio.sleep(0)  # allow task-removal callbacks to run
 
 
 def _statuses(sid: str) -> dict[str, str]:
-    from llm.external_provider import served_model_id
+    from llm.network_row_identity import served_model_id
     from llm.model_status import get_model_status_rows
 
     return {
@@ -67,7 +68,7 @@ def _statuses(sid: str) -> dict[str, str]:
 
 def _available(sid: str) -> dict[str, int]:
     from infra.database import get_db
-    from llm.external_provider import served_model_id
+    from llm.network_row_identity import served_model_id
 
     rows = get_db().execute(
         "SELECT litellm_model, available FROM models WHERE litellm_model LIKE ?",

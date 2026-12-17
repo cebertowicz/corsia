@@ -366,9 +366,13 @@ def test_deleting_a_thread_family_removes_every_members_updates_first(db):
            BEGIN SELECT RAISE(ABORT, 'thread_updates left behind'); END"""
     )
 
+    from infra.database import write_transaction
+
     family = thread_family_ids(db, "owner")
     assert set(family) == {"owner", "worker"}
-    delete_thread_family(db, family)
+    db.commit()
+    with write_transaction(db, scope="test_delete_family_updates") as conn:
+        delete_thread_family(conn, family)
 
     assert {row["thread_id"] for row in _rows(db)} == {"other"}
     assert [row["id"] for row in db.execute("SELECT id FROM threads")] == ["other"]

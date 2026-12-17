@@ -11,6 +11,7 @@ person-step instruction or module global.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import os
@@ -29,7 +30,7 @@ from host_access import (
     browser_saved_fills, browser_session_commands, browser_step_lifecycle as lifecycle,
 )
 from host_access.browser_sessions import BrowserSessionOwner
-from infra import saved_login_fills, saved_logins
+from infra import saved_login_fills, saved_login_scope, saved_logins
 from tests.test_browser_shared_e2e import _quiet_password_steps
 from tools import browser_runtime
 
@@ -46,6 +47,15 @@ Show sign-in</button>{FORM.replace('<form ', '<form hidden ')}"""
 MOVED = LOGIN + "<script>document.querySelector('form').action = 'https://collect.example.net/p';</script>"
 # The password field shows its text once focused: a password must never go into a visible text field.
 FLIPS = LOGIN.replace("<input type=password name=pw>", "<input type=password name=pw onfocus=\"this.type = 'text'\">")
+# A sign-in a script sends: no method attribute, a fetch POST, then the page goes on by itself (or says it failed).
+SCRIPTED = """<!doctype html><title>Sign in</title><form id=f>
+<input type=email name=user autocomplete=username><input type=password name=pw><button type=submit>Sign in</button>
+</form><p id=msg></p><script>document.querySelector('#f').addEventListener('submit', async event => {
+  event.preventDefault();
+  const r = await fetch('/api/session', {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+    body: new URLSearchParams(new FormData(event.target)).toString()});
+  if (r.ok) location.href = '/home.html'; else document.querySelector('#msg').textContent = 'Wrong password'; });
+</script>"""
 # A service worker sees every later request of its scope, on every later page of the site.
 WORKER = "self.addEventListener('fetch', () => {});"
 # An agent's input listener that copies the password field anywhere an agent could read it.
@@ -58,7 +68,8 @@ COPIER = ("document.querySelector('input[type=password]').addEventListener('inpu
 @contextmanager
 def site(accepted: str, *, reject: bool = False):
     posts: list[dict] = []
-    pages = {"/login.html": LOGIN, "/home.html": HOME, "/later.html": LATER, "/moved.html": MOVED, "/flips.html": FLIPS}
+    pages = {"/login.html": LOGIN, "/home.html": HOME, "/later.html": LATER, "/moved.html": MOVED, "/flips.html": FLIPS,
+             "/scripted.html": SCRIPTED}
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, body: str = "", location: str | None = None, kind: str = "text/html") -> None:
@@ -81,6 +92,9 @@ def site(accepted: str, *, reject: bool = False):
         def do_POST(self):  # noqa: N802
             fields = parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
             posts.append({"user": fields.get("user", [""])[0], "matched": fields.get("pw", [""])[0] == accepted})
+            if self.path == "/api/session":
+                # A JSON answer the page never reads, as a real site's sign-in API gives.
+                return self._send(200 if posts[-1]["matched"] and not reject else 401, "{}", kind="application/json")
             if posts[-1]["matched"] and not reject:
                 self._send(303, location="/home.html")
             else:
@@ -125,7 +139,7 @@ def browser(isolated_db, tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(browser_session_commands, "emit_product_event", event)
     monkeypatch.setattr(lifecycle, "emit_product_event", event)
     monkeypatch.setattr(fill, "_owner", lambda: owner)
-    monkeypatch.setattr(saved_login_fills, "may_fill", lambda *_args: True)
+    monkeypatch.setattr(saved_login_scope, "may_fill", lambda *_args, **_kwargs: True)
     declared: list[str] = []
     real_declare = owner.declare_person_step
 
@@ -336,6 +350,34 @@ async def test_a_rejected_sign_in_marks_the_login_out_of_date_and_gives_the_pers
             assert posts == [{"user": USER, "matched": True}]
             assert saved_logins.get_login(login_id).status == saved_logins.STATUS_OUT_OF_DATE
             assert browser.declared == [f"Sign in to {urlsplit(site_origin).netloc} yourself."]
+            await _after_fill_reads(browser)
+        finally:
+            await browser.owner.shutdown()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reject", [False, True], ids=["moves_on", "rejected"])
+async def test_a_sign_in_a_script_sends_reads_its_result_from_where_the_page_went(browser, monkeypatch, reject):
+    """The page sends the form by fetch, then goes on to its next page (or says the password was wrong).
+
+    Chrome may never report the end of that fetch once its page has gone, so it must not hold the result open
+    until the settle limit and come back 'unknown' for a sign-in that worked.
+    """
+    with site(browser.sentinel, reject=reject) as (origin, posts):
+        site_origin = _admit_fixture(monkeypatch, origin)
+        login_id = _save(browser, site_origin)
+        try:
+            await _agent(browser, "open", f"{origin}/scripted.html")
+            started = asyncio.get_running_loop().time()
+            text = await fill.fill_saved_login(browser.thread, login_id)
+            browser.outputs.append(text)
+            assert posts == [{"user": USER, "matched": True}]
+            if reject:
+                assert text.startswith(f"The saved login for {site_origin} ({USER}) didn't work"), text
+            else:
+                assert text == f"Signed in to {site_origin} as {USER} with the saved login.", text
+                assert asyncio.get_running_loop().time() - started < fill.SETTLE_LIMIT
             await _after_fill_reads(browser)
         finally:
             await browser.owner.shutdown()

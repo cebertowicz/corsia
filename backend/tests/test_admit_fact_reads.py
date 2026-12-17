@@ -168,7 +168,12 @@ def test_admission_memo_preserves_every_row_and_answer(vendors, monkeypatch, pro
             assert any(key[:2] == ("connections.account_home", "missing_home_reason") for key in checked)
             bound = candidate.execute("SELECT account_id FROM thread_vendor_accounts WHERE thread_id=? AND provider=?",
                                       (THREAD, provider)).fetchone()[0]
-            assert bound == (accounts_by_provider[provider]["id"] if shape in {"pending", "rollover"} else source["id"])
+            if shape == 'unbound':
+                expected_account = min((source, accounts_by_provider[provider]),
+                                       key=lambda row: (row['created_at'], row['id']))['id']
+            else:
+                expected_account = accounts_by_provider[provider]['id'] if shape in {'pending', 'rollover'} else source['id']
+            assert bound == expected_account
         else:
             assert actual.batch is None
     finally:

@@ -74,6 +74,7 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
         # What one account or thread says about every model is read once per scope, never per row.
         bindings: dict[str, Any] = {}
         usage_of: dict[str, dict | None] = {}
+        counts_by_provider: dict[str, dict[str, int]] = {}
         for original in rows:
             row = dict(original)
             provider = row.get("connection")
@@ -88,12 +89,20 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
                 if provider not in bindings:
                     bindings[provider] = thread_binding(thread_id, provider, db=connection)
                 owned["binding"] = bindings[provider]
-            selected, selection_reason = scoped_turn_account(
-                provider, thread_id=thread_id, project=project, account_id=explicit,
-                model=row["litellm_model"], db=connection, **owned)
+            if provider not in counts_by_provider:
+                from connections.account_spread import assignment_counts
+
+                # A scope with one permitted account has nothing to rank, so it reads no assignments.
+                counts_by_provider[provider] = assignment_counts(
+                    provider, user_id=scope['user_id'] if scope else None, db=connection
+                ) if len(permitted) > 1 else {}
             for item in permitted:
                 if item["id"] not in usage_of:
                     usage_of[item["id"]] = stored_usage(provider=provider, account_id=item["id"], db=connection)
+            selected, selection_reason = scoped_turn_account(
+                provider, thread_id=thread_id, project=project, account_id=explicit,
+                model=row["litellm_model"], db=connection, counts=counts_by_provider[provider],
+                known={"base": row, "usage": usage_of}, **owned)
             row["runs_on"] = [_runs_on(item, row, project, selected, connection, usage_of[item["id"]])
                               for item in permitted]
             pending = owned.get("binding") and owned["binding"]["pending_account_id"]
@@ -158,7 +167,7 @@ def _runnable_status(row: dict) -> dict:
     """
     from llm.model_status import USAGE_LIMITED
 
-    selected = next((entry for entry in row["runs_on"] if entry["selected"]), None)
+    selected = turn_entry(row)
     if selected is None:
         return {"status": row["status"], "status_reason": row.get("status_reason")}
     if selected["status"] == "ready" or (
@@ -184,13 +193,18 @@ def _read_discovered_evidence(row, account, db) -> None:
         row["capabilities"] = _canonical_capabilities(row, own, db=db)
 
 
+def turn_entry(row: dict) -> dict | None:
+    """The ``runs_on`` entry of the account a scoped row's next turn runs on, if it has one."""
+    return next((entry for entry in row.get("runs_on") or () if entry.get("selected")), None)
+
+
 def effective_status(row: dict) -> tuple[str | None, str | None]:
     """A scoped row's ``(status, status_reason)`` on the account its next turn runs on.
 
     A row with no selected ``runs_on`` entry (not a harness model, or a scope
     that denies it) is its own status.
     """
-    entry = next((item for item in row.get("runs_on") or () if item.get("selected")), None)
+    entry = turn_entry(row)
     if entry is None:
         return row.get("status"), row.get("status_reason")
     return entry["status"], entry["status_reason"]

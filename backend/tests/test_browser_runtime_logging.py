@@ -49,7 +49,7 @@ async def test_unexpected_command_failure_logs_its_type_only_never_its_text_or_t
 
 
 async def test_close_failure_is_logged_by_its_type_only(monkeypatch, caplog):
-    async def fail(_thread_id):
+    async def fail(_thread_id, **_kwargs):
         raise RuntimeError("close failed sentinel-close-7f3")
 
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "close_browser", fail)

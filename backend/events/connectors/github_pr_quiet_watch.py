@@ -8,9 +8,11 @@ through ``events.delivery.deliver_to_thread``, never the watch-resolving
 variant, so it cannot end a plan wait. Every GitHub read runs in a worker
 thread with a timeout, conditional on the last ETag. Not found is an answer, kept in the PR's row.
 
-State is ``settings`` rows only, kept by ``github_pr_quiet_rows``; ``pr_quiet_ingress_report``
-rate-limits the health report. It is off under ``CORSIA_TEST_MODE=1``, when
-``CORSIA_PR_QUIET_WATCH_DISABLE=1``, and while ``gh`` is missing or signed out (rechecked).
+Its own state is ``settings`` rows, kept by ``github_pr_quiet_rows``; ``pr_quiet_ingress_report``
+rate-limits the health report. A read showing the PR ended records that end through
+``registry.pr_lifecycle``, for a PR whose close webhook never arrived. It is off under
+``CORSIA_TEST_MODE=1``, when ``CORSIA_PR_QUIET_WATCH_DISABLE=1``, and while ``gh`` is
+missing or signed out (rechecked).
 ``GET /api/system`` reads its status.
 """
 
@@ -32,6 +34,7 @@ from events.connectors import github_pr_quiet_rows as rows
 from events.connectors import github_notifications_feed as feed
 from events.connectors.github_read_budget import budget_of
 from infra.db_async import run_in_db
+from registry import pr_lifecycle
 
 log = logging.getLogger(__name__)
 
@@ -161,15 +164,6 @@ def _log_answers_from() -> datetime | None:
     return max(configured, legacy) if legacy is not None else configured
 
 
-def _local_facts(
-    ci: reasons.CiState, webhook: bool, log_answers_from: datetime | None,
-) -> reasons.HeadFacts:
-    """The logged CI deliveries for this CI attempt."""
-    return reasons.HeadFacts(
-        webhook=webhook, ci_received_at=_ci_received_at(ci), log_answers_from=log_answers_from,
-    )
-
-
 async def _review_required_for(runner: feed.GhRunner, view: reasons.PrView) -> bool:
     """Whether the base branch's merge gate requires ``qa/llm-reviewer-present``: the
     repo runs the reviewer. Read once per (repo, base) per sweep. A 404 (no rules
@@ -257,6 +251,7 @@ async def sweep_candidate(
         return []
     head = ((pr or {}).get("head") or {}).get("sha") if isinstance(pr, dict) else None
     if not isinstance(pr, dict) or pr.get("state") != "open" or not head:
+        await run_in_db(pr_lifecycle.record_pull_request_end_from_read, candidate.external_id, pr)
         await run_in_db(rows.forget, candidate.external_id)
         return []
     view = reasons.PrView(
@@ -275,7 +270,10 @@ async def sweep_candidate(
     ci = reasons.ci_state(await _get(
         runner, f"repos/{candidate.repo}/actions/runs?head_sha={head}&per_page=100",
     ))
-    facts = await run_in_db(_local_facts, ci, webhook, log_answers_from)
+    facts = reasons.HeadFacts(  # the logged CI deliveries for this CI attempt
+        webhook=webhook, ci_received_at=await run_in_db(_ci_received_at, ci),
+        log_answers_from=log_answers_from,
+    )
     fired = list(state.get("fired") or [])
     first_seen = reasons.parse_time(state.get("first_seen_at")) or now
     faults: list[str] = []

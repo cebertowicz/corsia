@@ -317,7 +317,7 @@ async def test_connect_when_connected_and_without_a_client_file(google, conducto
     account_id = await _connect(google, conductor, client_file)
     out = json.loads(await GoogleConnectTool().execute(_thread_id=conductor, account_id=account_id))
     assert out == {
-        "reply": f"{EMAIL} is already connected for all your projects. To change where it works, use Where it works… on its row in Connected apps.",
+        "reply": f"{EMAIL} is already connected for all your projects. To change its access, use Access… on its row in Connected apps.",
         "link": f"#connected-apps/{account_id}",
     }
     [status] = json.loads(await GoogleStatusTool().execute(_thread_id=conductor))["accounts"]
@@ -368,7 +368,7 @@ async def test_existing_connected_account_returns_the_b_g1_reply_for_each_reach(
     reply, link = await _account_reply(account_id, caller)
 
     assert {"reply": reply, "link": link} == {
-        "reply": f"{EMAIL} is already connected{reach_phrase}. To change where it works, use Where it works… on its row in Connected apps.",
+        "reply": f"{EMAIL} is already connected{reach_phrase}. To change its access, use Access… on its row in Connected apps.",
         "link": f"#connected-apps/{account_id}",
     }
     assert [account["id"] for account in _accounts()] == [account_id]
@@ -390,7 +390,7 @@ async def test_existing_connected_account_reply_names_when_the_calling_scope_is_
         db.close()
     from connections.account_actions import change_account_reach
 
-    workspace_reply = f"{EMAIL} is already connected for all your projects. To change where it works, use Where it works… on its row in Connected apps."
+    workspace_reply = f"{EMAIL} is already connected for all your projects. To change its access, use Access… on its row in Connected apps."
     needs_sign_in_reply = f"{EMAIL} is already connected, but it needs you to sign in again. Use Sign in on its row in Connected apps."
     assert json.loads(await GoogleConnectTool().execute(_thread_id=conductor, account_id=account_id))["reply"] == workspace_reply
 
@@ -418,7 +418,7 @@ async def test_existing_connected_account_reply_names_when_the_calling_scope_is_
     async with _http() as http:
         duplicate = await http.get("/api/google/oauth/callback", params={"code": "auth-code", "state": state})
     assert duplicate.status_code == 400 and (
-        f"{EMAIL} is connected, but not for Q4 launch. To add Q4 launch, use Where it works… on its row in Connected apps."
+        f"{EMAIL} is connected, but not for Q4 launch. To add Q4 launch, use Access… on its row in Connected apps."
     ) in duplicate.text
 
     db = get_db()
@@ -428,7 +428,7 @@ async def test_existing_connected_account_reply_names_when_the_calling_scope_is_
     finally:
         db.close()
     all_projects_reply = (
-        f"{EMAIL} is connected, but not for all your projects. To make it work for all of them, use Where it works… on its row in Connected apps."
+        f"{EMAIL} is connected, but not for all your projects. To make it work for all of them, use Access… on its row in Connected apps."
     )
     with pytest.raises(oauth.GoogleSignInError) as refused:
         await _account_reply(account_id, outside_agent)

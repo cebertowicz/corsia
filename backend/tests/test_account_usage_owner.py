@@ -1316,6 +1316,7 @@ async def test_a_new_login_during_the_prior_logins_read_is_read_when_it_ends(mon
     release.set()
     while checks._CHECKS:
         await asyncio.gather(*list(checks._CHECKS.values()))
+        await asyncio.sleep(0)  # allow task-removal callbacks to run
     assert read_for == ["prior-login", "new-login"]
 
 

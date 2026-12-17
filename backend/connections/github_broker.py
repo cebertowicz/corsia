@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import threading
 from typing import TYPE_CHECKING, Callable
 
 from connections.github_agent_home import TOKEN_NAMES
@@ -114,29 +115,33 @@ class GithubReadBroker:
 _default: GithubReadBroker | None = None
 _person: GithubReadBroker | None = None
 _agents: GithubReadBroker | None = None
+_broker_lock = threading.Lock()
 
 
 def default_broker() -> GithubReadBroker:
     """The process-wide broker the pollers use unless a test injects a runner."""
     global _default
-    if _default is None:
-        _default = GithubReadBroker()
-    return _default
+    with _broker_lock:
+        if _default is None:
+            _default = GithubReadBroker()
+        return _default
 
 
 def agents_broker() -> GithubReadBroker:
     """The broker for a read of the agents' own account, such as its notifications feed."""
     global _agents
-    if _agents is None:
-        _agents = GithubReadBroker(agents_only=True)
-    return _agents
+    with _broker_lock:
+        if _agents is None:
+            _agents = GithubReadBroker(agents_only=True)
+        return _agents
 
 
 def person_broker() -> GithubReadBroker:
     """The broker for a read of the person's own account, such as their notifications feed."""
     global _person
-    if _person is None:
-        from events.connectors.github_read_budget import person_budget
+    with _broker_lock:
+        if _person is None:
+            from events.connectors.github_read_budget import person_budget
 
-        _person = GithubReadBroker(_run_host_gh, person_budget)
-    return _person
+            _person = GithubReadBroker(_run_host_gh, person_budget)
+        return _person

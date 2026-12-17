@@ -160,7 +160,7 @@ class BrowserCloseTool(Tool):
     async def execute(self, **kwargs: Any) -> str:
         thread_id, _project_id = _execution_context(kwargs)
         try:
-            return await PROCESS_OWNER.close_browser(thread_id)
+            return await PROCESS_OWNER.close_browser(thread_id, agent_close=True)
         except BrowserSessionCleanupError as exc:
             return exc.tool_message
         except BrowserSessionError as exc:

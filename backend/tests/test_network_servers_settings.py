@@ -49,7 +49,11 @@ def client(tmp_path, monkeypatch):
         ("get", "/ns-test/settings"),
         ("post", "/ns-test/lifecycle/stop"),
         ("get", "/ns-test/models/m/runtime-info"),
+        ("get", "/ns-test/models/m/settings"),
         ("put", "/ns-test/models/m/settings"),
+        ("put", "/ns-test/settings"),
+        ("post", "/ns-test/models/download"),
+        ("get", "/ns-test/models/download/t1"),
         ("get", "/ns-test/cache/status"),
         ("get", "/ns-test/jobs/active"),
         ("get", "/ns-test/jobs/j1"),
@@ -236,6 +240,27 @@ def test_loading_or_pinning_a_model_clears_a_failed_keep_attempt(client, monkeyp
     assert local_keep_loaded.failures("ns-test") == {}
 
 
+def test_a_person_request_loads_and_unloads_a_model(client, monkeypatch):
+    """The Settings screen's own request reaches the provider handler: the route
+    carries no caller rule, so a person is never sent the agents' refusal."""
+    from llm import network_discovery as nd
+    from llm.providers import omlx
+
+    load = AsyncMock(return_value={"ok": True})
+    unload = AsyncMock(return_value={"ok": True})
+    monkeypatch.setattr(omlx, "load_model", load)
+    monkeypatch.setattr(omlx, "unload_model", unload)
+    monkeypatch.setattr(nd, "discover_and_notify", AsyncMock())
+
+    r = client.post("/api/settings/network-servers/ns-test/models/load", params=_auth(), json={"model": "m"})
+    assert r.status_code == 200, r.text
+    load.assert_awaited_once()
+
+    r = client.post("/api/settings/network-servers/ns-test/models/unload", params=_auth(), json={"model": "m"})
+    assert r.status_code == 200, r.text
+    unload.assert_awaited_once()
+
+
 def test_download_progress_failure_hides_exception(client, monkeypatch, caplog):
     from llm import network_endpoints
     monkeypatch.setattr(network_endpoints, "build_mgmt_base", lambda _sid: "http://localhost:5100")
@@ -268,6 +293,97 @@ def test_model_settings_failure_hides_upstream_message(client, caplog):
     assert response.status_code == 502
     assert response.json()["detail"] == "Couldn’t save this model’s settings. Try again."
     assert "HTTP 503: upstream detail" in caplog.text
+
+
+def test_model_settings_read_returns_saved_settings(client):
+    saved = {"ok": True, "settings": {"max_tokens": 32768, "pinned": True}, "thinking_default": True}
+    with patch("llm.providers.omlx.get_model_settings", new=AsyncMock(return_value=saved)) as read:
+        response = client.get(
+            "/api/settings/network-servers/ns-test/models/org/model-4bit/settings", params=_auth(),
+        )
+    assert response.status_code == 200
+    assert response.json() == {"settings": {"max_tokens": 32768, "pinned": True}, "thinking_default": True}
+    assert read.await_args.args[1] == "org/model-4bit"
+
+
+def test_model_settings_read_unknown_model_404s(client):
+    missing = {"ok": False, "status": 404, "message": "Model not found: m"}
+    with patch("llm.providers.omlx.get_model_settings", new=AsyncMock(return_value=missing)):
+        response = client.get("/api/settings/network-servers/ns-test/models/m/settings", params=_auth())
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Model not found: m"
+
+
+def test_model_settings_read_unknown_server_404s(client):
+    response = client.get("/api/settings/network-servers/ns-missing/models/m/settings", params=_auth())
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Server not found"
+
+
+def test_model_settings_read_failure_hides_upstream_message(client, caplog):
+    failed = {"ok": False, "status": 502, "message": "HTTP 503: upstream detail"}
+    with patch("llm.providers.omlx.get_model_settings", new=AsyncMock(return_value=failed)):
+        response = client.get("/api/settings/network-servers/ns-test/models/m/settings", params=_auth())
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Couldn’t read this model’s settings. Try again."
+    assert "HTTP 503: upstream detail" in caplog.text
+
+
+def test_model_settings_read_names_a_known_cause(client):
+    from llm.providers.omlx_endpoints import ADMIN_KEY_NEEDED
+
+    failed = {"ok": False, "status": 503, "message": ADMIN_KEY_NEEDED}
+    with patch("llm.providers.omlx.get_model_settings", new=AsyncMock(return_value=failed)):
+        response = client.get("/api/settings/network-servers/ns-test/models/m/settings", params=_auth())
+    assert response.status_code == 503
+    assert response.json()["detail"] == ADMIN_KEY_NEEDED
+
+
+async def test_provider_model_settings_read_unknown_model_is_404():
+    from llm.providers import omlx_settings
+
+    class _Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"models": [{"id": "other", "settings": {}}]}
+
+    with patch.object(omlx_settings, "admin_request", new=AsyncMock(return_value=_Resp())):
+        result = await omlx_settings.get_model_settings({"server_id": "ns-test"}, "m")
+    assert result == {"ok": False, "status": 404, "message": "Model not found: m"}
+
+
+async def test_provider_model_settings_read_reports_admin_reason():
+    from llm.providers import omlx_settings
+    from llm.providers.omlx_endpoints import ADMIN_KEY_NEEDED, OmlxAdminError
+
+    refused = AsyncMock(side_effect=OmlxAdminError(ADMIN_KEY_NEEDED))
+    with patch.object(omlx_settings, "admin_request", new=refused):
+        result = await omlx_settings.get_model_settings({"server_id": "ns-test"}, "m")
+    assert result == {"ok": False, "status": 503, "message": ADMIN_KEY_NEEDED}
+
+
+async def test_provider_model_settings_read_keeps_counts_and_drops_key_values():
+    from llm.providers import omlx_settings
+
+    class _Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            secret_field = "_".join(("api", "key"))
+            return {"models": [{"id": "m", "thinking_default": False, "settings": {
+                "max_tokens": 32768, "is_pinned": True, "ttl_seconds": 600, secret_field: "value",
+            }}]}
+
+    with patch.object(omlx_settings, "admin_request", new=AsyncMock(return_value=_Resp())):
+        result = await omlx_settings.get_model_settings({"server_id": "ns-test"}, "m")
+    assert result == {
+        "ok": True,
+        "settings": {"max_tokens": 32768, "pinned": True, "idle_timeout_seconds": 600},
+        "thinking_default": False,
+    }
 
 
 def _auth() -> dict[str, str]:

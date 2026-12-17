@@ -107,7 +107,7 @@ async def process_owner(tmp_path):
         runtime_dir=tmp_path,
         term_grace_seconds=0.1,
         kill_grace_seconds=1.0,
-        max_records=8,
+        prune_settled_at=8,
         max_log_bytes=512,
     )
     _enable_background(owner)
@@ -141,6 +141,38 @@ async def test_foreground_spawn_owns_a_new_process_group_and_mode_0600_log(
     assert process_owner.live_count() == 0
 
 
+@pytest.mark.parametrize("slow_scan", ["group", "marker"])
+async def test_foreground_cleanup_keeps_loop_responsive_during_process_scan(
+    process_owner, monkeypatch, slow_scan,
+) -> None:
+    runtime = SimpleNamespace(
+        record=SimpleNamespace(terminal_state="running"), cleanup_lock=asyncio.Lock(),
+        owner_marker="marker", marker_bindings={},
+    )
+
+    def group_scan(_record):
+        if slow_scan == "group":
+            time.sleep(0.5)
+        return False
+
+    def marker_scan(_marker, **_kwargs):
+        if slow_scan == "marker":
+            time.sleep(0.5)
+        return ()
+
+    monkeypatch.setattr(process_owner, "_owned_group_exists", group_scan)
+    monkeypatch.setattr(process_owner, "_owned_marker_processes", marker_scan)
+    monkeypatch.setattr(process_owner, "_set_state", lambda *_args: None)
+    started = time.monotonic()
+    cleanup = asyncio.create_task(process_owner._finish_normal_foreground(runtime))
+    try:
+        await asyncio.sleep(0.1)
+        assert time.monotonic() - started < 0.3
+        assert not cleanup.done()
+    finally:
+        await cleanup
+
+
 async def test_an_empty_argument_is_passed_and_only_an_empty_program_is_refused(process_owner) -> None:
     from host_access.processes import ProcessOwnerError
 
@@ -163,8 +195,8 @@ async def test_foreground_spawn_uses_identity_bound_cwd_fd_after_path_replacemen
 ) -> None:
     monkeypatch.setattr(
         type(process_owner),
-        "_runtime_marker_processes",
-        lambda _self, _runtime: (),
+        "_owned_marker_processes",
+        lambda _self, _marker, **_kwargs: (),
     )
     monkeypatch.setattr(
         type(process_owner),
@@ -375,7 +407,7 @@ async def test_cleanup_failure_is_retained_and_retried(
         runtime_dir=tmp_path / "runtime",
         term_grace_seconds=0.1,
         kill_grace_seconds=1.0,
-        max_records=8,
+        prune_settled_at=8,
         max_log_bytes=512,
     )
     _enable_background(owner)
@@ -431,7 +463,6 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
     monkeypatch,
 ) -> None:
     from host_access.processes import (
-        ProcessCapacityError,
         ProcessCleanupError,
         ProcessOwner,
     )
@@ -440,7 +471,7 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
         runtime_dir=tmp_path / "runtime",
         term_grace_seconds=0.1,
         kill_grace_seconds=1.0,
-        max_records=1,
+        prune_settled_at=1,
         max_log_bytes=512,
     )
     _enable_background(owner)
@@ -469,16 +500,17 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
     assert _pid_absent(status.pid)
     assert owner.live_count() == 0
     assert cleanup_path.exists()
-    with pytest.raises(ProcessCapacityError, match="capacity is exhausted"):
-        await owner.spawn(
-            [sys.executable, "-c", "print('must not start')"],
-            thread_id="thread-a",
-            turn_id="turn-b",
-            cwd=Path.cwd(),
-            env=os.environ,
-            timeout_seconds=5.0,
-            background=True,
-        )
+    admitted = await owner.spawn(
+        [sys.executable, "-c", "print('admitted')"],
+        thread_id="thread-a",
+        turn_id="turn-b",
+        cwd=Path.cwd(),
+        env=os.environ,
+        timeout_seconds=5.0,
+        background=False,
+    )
+    assert admitted.stdout == b"admitted\n"
+    assert owner.record(started.handle).terminal_state == "terminated"
 
     cleanup_blocked = False
     retried = await owner.stop(
@@ -506,6 +538,46 @@ async def test_explicit_stop_cleanup_failure_preserves_terminal_process_state(
         match="retained an unverified lifecycle failure",
     ):
         await owner.shutdown()
+
+
+async def test_live_records_past_prune_threshold_do_not_refuse_spawns(tmp_path) -> None:
+    from host_access.processes import ProcessOwner
+
+    owner = ProcessOwner(
+        runtime_dir=tmp_path,
+        term_grace_seconds=0.1,
+        kill_grace_seconds=1.0,
+        prune_settled_at=1,
+    )
+    _enable_background(owner)
+    live = [
+        await owner.spawn(
+            [sys.executable, "-c", "import time;time.sleep(30)"],
+            thread_id="thread-a",
+            turn_id=f"turn-{index}",
+            cwd=Path.cwd(),
+            env=os.environ,
+            timeout_seconds=30.0,
+            background=True,
+        )
+        for index in range(2)
+    ]
+    foreground = await owner.spawn(
+        [sys.executable, "-c", "print('admitted')"],
+        thread_id="thread-b",
+        turn_id="turn-b",
+        cwd=Path.cwd(),
+        env=os.environ,
+        timeout_seconds=5.0,
+        background=False,
+    )
+
+    assert foreground.stdout == b"admitted\n"
+    assert owner.live_count() == 2
+    for started in live:
+        await owner.stop(started.handle, thread_id="thread-a", reason="managed_stop")
+    assert owner.live_count() == 0
+    await owner.shutdown()
 
 
 async def test_normal_foreground_exit_stops_undeclared_background_descendant(
@@ -1943,13 +2015,13 @@ async def test_process_owner_delegates_browser_commands_without_owning_daemon_gr
             )
             return "browser-result"
 
-        async def close_thread(self, thread_id):
-            calls.append(("close", thread_id))
+        async def close_thread(self, thread_id, *, agent_close=False):
+            calls.append(("close", (thread_id, agent_close)))
             self.live = 0
             return "Browser session closed."
 
-        async def terminate_lease(self, lease_id):
-            calls.append(("lease", lease_id))
+        async def terminate_lease(self, lease_id, *, shutdown=False):
+            calls.append(("lease", (lease_id, shutdown)))
 
         async def shutdown(self):
             calls.append(("shutdown", None))
@@ -1978,7 +2050,9 @@ async def test_process_owner_delegates_browser_commands_without_owning_daemon_gr
         await owner.close_browser("thread-a")
         == "Browser session closed."
     )
+    assert await owner.close_browser("thread-a", agent_close=True) == "Browser session closed."
     await owner.terminate_lease("lease-a")
+    await owner.terminate_lease("lease-b", reason="lease_blocked", shutdown=True)
     await owner.shutdown()
 
     assert calls == [
@@ -1992,8 +2066,10 @@ async def test_process_owner_delegates_browser_commands_without_owning_daemon_gr
                 True,
             ),
         ),
-        ("close", "thread-a"),
-        ("lease", "lease-a"),
+        ("close", ("thread-a", False)),
+        ("close", ("thread-a", True)),
+        ("lease", ("lease-a", False)),
+        ("lease", ("lease-b", True)),
         ("shutdown", None),
     ]
 

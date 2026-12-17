@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from infra import startup_progress
+from infra import db_row_count, startup_progress
 
 log = logging.getLogger(__name__)
 _WAL_FRAMES = 1000  # SQLite's existing default autocheckpoint budget
@@ -19,19 +19,26 @@ class WalCheckpoint:
 
     @classmethod
     def configure(cls, connection: sqlite3.Connection) -> WalCheckpoint:
-        """Defer the pooled connection's checkpoint until after admission releases."""
-        page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
+        """Defer the pooled connection's checkpoint until after admission releases.
+
+        Sizing the connection is the platform working for itself: the page size and
+        the main file's name come back as rows, and they belong to no read. The
+        counter is closed for the measuring so a job that happened to open this
+        connection reports the rows its own SQL handed back.
+        """
+        with db_row_count.uncounted():
+            page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
+            # The WAL sits beside the file SQLite actually opened, never a path
+            # string the caller passed, so a relative or aliased path cannot point
+            # the size gate at a missing file and silently stop checkpointing.
+            opened = next((filename for _, name, filename in connection.execute("PRAGMA database_list")
+                           if name == "main"), "")
         threshold = 32 + _WAL_FRAMES * (page_size + 24)
         connection.execute("PRAGMA wal_autocheckpoint=0")
         # PASSIVE retains the WAL allocation. On its next reset SQLite trims it
         # to this budget, so an old high-water file cannot defeat the size gate
         # and make every subsequent small commit checkpoint again.
         connection.execute(f"PRAGMA journal_size_limit={threshold}")
-        # The WAL sits beside the file SQLite actually opened, never a path
-        # string the caller passed, so a relative or aliased path cannot point
-        # the size gate at a missing file and silently stop checkpointing.
-        opened = next((filename for _, name, filename in connection.execute("PRAGMA database_list")
-                       if name == "main"), "")
         return cls(Path(opened + "-wal") if opened else None, threshold)
 
     def run(self, connection: sqlite3.Connection) -> None:

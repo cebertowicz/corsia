@@ -104,6 +104,26 @@ async def test_ref_click_is_refused_before_input_when_person_has_control(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reply, events", [
+    (browser_dom_write.PAGE_CHANGED_VALUE, [(("browser_pane", "agent_write_page_changed"), {"command": "fill"})]),
+    ("ok", []),
+], ids=["page_changed", "ok"])
+async def test_a_shared_write_the_page_then_changed_is_counted_as_its_own_outcome(monkeypatch, reply, events):
+    owner = _owner(monkeypatch, {"shown": False})
+    browser_control.pane_connected("thread-1", "pane-1")
+    emitted = []
+
+    async def shared_write(*_args):
+        return reply
+
+    monkeypatch.setattr(browser_dom_write, "shared_action", shared_write)
+    monkeypatch.setattr(browser_dom_write, "emit_product_event",
+                        lambda *args, **kwargs: emitted.append((args, kwargs["properties"])))
+    assert await owner.run("thread-1", ("fill", "@e2", "325"), session="existing") == reply
+    assert emitted == events
+
+
+@pytest.mark.asyncio
 async def test_a_pane_that_connects_later_shows_how_long_ago_the_agent_acted_until_the_browser_closes(monkeypatch):
     owner = _owner(monkeypatch, {"shown": False})
     await owner.run("thread-1", ("get", "url"), session="existing")
@@ -178,6 +198,17 @@ async def test_a_shared_fill_reports_its_fields_box_and_its_labels_in_page_pixel
                                            lambda field, label: marked.append((field, label))) == "ok"
     label = {"x": 20, "y": 36, "width": 60, "height": 18} if labelled else None
     assert marked == [({"x": 20, "y": 60, "width": 200, "height": 30}, label)]
+
+
+@pytest.mark.asyncio
+async def test_a_shared_fill_the_page_then_changed_is_not_reported_as_ok_and_still_marks_its_field(monkeypatch):
+    cdp = FakeCdp(labelled=False, write={"result": {"type": "string", "value": "page_changed"}})
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+    marked = []
+    reply = await browser_dom_write.shared_action(_run, "ws://page.test", ("fill", "@e2", "325"),
+                                                  lambda field, label: marked.append((field, label)))
+    assert reply == browser_dom_write.PAGE_CHANGED_VALUE and "Take a snapshot" in reply
+    assert marked == [({"x": 20, "y": 60, "width": 200, "height": 30}, None)]
 
 
 @pytest.mark.asyncio

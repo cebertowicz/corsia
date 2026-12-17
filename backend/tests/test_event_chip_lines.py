@@ -111,7 +111,8 @@ def test_every_plan_wake_has_a_chip_line_a_person_can_read():
     assert kinds <= set(plan_wakes.WAKE_CHIPS), kinds - set(plan_wakes.WAKE_CHIPS)
     assert "plan.decision_answered" in plan_wakes.WAKE_CHIPS
     for event_type, line in plan_wakes.WAKE_CHIPS.items():
-        assert line and len(line) <= 60, event_type
+        # The summary is one line with an ellipsis; the longest label is an approved one (side_run_progress).
+        assert line and len(line) <= 65, event_type
         assert not line.startswith("["), event_type
         assert not any(mark in line for mark in ("{", "}", "delegate_status", "plan_read")), event_type
 
@@ -334,4 +335,4 @@ def test_a_lone_non_roster_event_keeps_its_summary_line_as_the_digest_summary():
 
 def test_the_intent_chips_use_the_copy_glossary():
     assert plan_wakes.WAKE_CHIPS["plan.intent_revised"] == "A task’s goal changed"
-    assert plan_wakes.WAKE_CHIPS["plan.intent_input"] == "What you said may affect a running task"
+    assert plan_wakes.WAKE_CHIPS["plan.intent_input"] == "You commented on or changed a page being worked on"

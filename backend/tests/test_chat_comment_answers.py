@@ -374,7 +374,11 @@ def test_thread_teardown_removes_only_its_chat_comment_rows(isolated_db, operati
         if operation == "purge":
             _apply_purge(db, "thread", datetime.now(timezone.utc))
         else:
-            delete_thread_family(db, ["thread"])
+            from infra.database import write_transaction
+
+            db.commit()
+            with write_transaction(db, scope="test_delete_comment_thread") as conn:
+                delete_thread_family(conn, ["thread"])
         assert [row[0] for row in db.execute("SELECT thread_id FROM chat_comment_answers")] == ["other"]
         assert [row[0] for row in db.execute("SELECT thread_id FROM chat_comments")] == ["other"]
         assert [row[0] for row in db.execute("SELECT user_message_id FROM chat_comment_views")] == ["other-question"]

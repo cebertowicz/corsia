@@ -19,9 +19,11 @@ from urllib.parse import urlsplit
 
 from host_access import browser_login_frames
 from host_access.browser_cdp import CdpClient
+from host_access.browser_cdp_input import input_call
 from host_access.browser_domain import registrable_domain
 from host_access.browser_login_requests import Requests  # noqa: F401 - the fill's request watch, named here
 from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_shown import SHOWN
 
 PAGE_CHECK_FAILED = "This page couldn't be checked"
 _WORLD = "corsia-saved-login"
@@ -29,34 +31,64 @@ _WORLD = "corsia-saved-login"
 PAGE_ADDRESS = "page"
 
 
-# Shared by every script below: the prototypes' own getters, and the submit button, action and method of a form
-# (a submit button's own formaction or formmethod wins, as it does when the form is sent).
+# Shared by every script below: the prototypes' own getters, and the submit button, action and method of a form. The
+# action and the method each cover every way the browser can send the form: by the form's own action and method
+# (form.submit(), requestSubmit() with no button, Enter with no submit button, a button that declares neither) or by
+# any submit button that declares a formaction or a formmethod, wherever it stands among the buttons. The action is
+# every place the form can send, one per line: the URL parser drops line breaks, so only a value that doesn't parse
+# keeps one, and the browser sends nothing to such a value. The buttons are every one whose form owner is the form, not
+# form.elements, which leaves out image buttons (<input type=image>) though they send the form. The method is 'get'
+# when any send path is GET, so such a form is refused;
+# otherwise the declared methods joined, '' when nothing declares one. A form that declares nothing is usually sent
+# by the page's own script (a two-step sign-in in a single-page app), and the method getter's 'get' default would
+# refuse every one.
 _HELPERS = r"""
 const own = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
 const I = HTMLInputElement.prototype, B = HTMLButtonElement.prototype, F = HTMLFormElement.prototype;
 const type = own(I, 'type'), owner = own(I, 'form'), elements = own(F, 'elements'), formAction = own(F, 'action');
-const submitter = form => form && [...elements.call(form)].find(el =>
-  el instanceof HTMLButtonElement ? own(B, 'type').call(el) === 'submit'
-    : el instanceof HTMLInputElement && ['submit', 'image'].includes(type.call(el))) || null;
-const sent = (form, attribute, name) => {
+const declares = (el, name) => Element.prototype.hasAttribute.call(el, name);
+// A form's controls and a document's named elements can stand in for their methods (a control named getRootNode,
+// an <img name=querySelectorAll>), so the document and shadow-root methods are read through their prototypes too.
+const root = el => Node.prototype.getRootNode.call(el);
+const DOC = scope => scope instanceof Document ? Document.prototype : ShadowRoot.prototype;
+const all = (scope, selector) => DOC(scope).querySelectorAll.call(scope, selector);
+const focusedIn = scope => own(DOC(scope), 'activeElement').call(scope);
+const submits = el => el instanceof HTMLButtonElement ? own(B, 'type').call(el) === 'submit'
+  : el instanceof HTMLInputElement && ['submit', 'image'].includes(type.call(el));
+const controls = form => [...all(root(form), 'button, input')]
+  .filter(el => (el instanceof HTMLButtonElement || el instanceof HTMLInputElement)
+    && (el instanceof HTMLButtonElement ? own(B, 'form') : owner).call(el) === form);
+const submitter = form => form && controls(form).find(submits) || null;
+const action = form => {
   if (!form) return '';
-  const button = submitter(form);
-  if (button && button.hasAttribute(attribute))
-    return own(button instanceof HTMLButtonElement ? B : I, 'form' + name).call(button);
-  return own(F, name.toLowerCase()).call(form);
+  return [...new Set([formAction.call(form), ...controls(form)
+    .filter(el => submits(el) && declares(el, 'formaction'))
+    .map(el => own(el instanceof HTMLButtonElement ? B : I, 'formAction').call(el))])].join('\n');
 };
-const action = form => sent(form, 'formaction', 'Action'), method = form => sent(form, 'formmethod', 'Method');
+const method = form => {
+  if (!form) return '';
+  const all = [declares(form, 'method') ? own(F, 'method').call(form) : '', ...controls(form)
+    .filter(el => submits(el) && declares(el, 'formmethod'))
+    .map(el => own(el instanceof HTMLButtonElement ? B : I, 'formMethod').call(el))];
+  return all.includes('get') ? 'get' : all.join(',');
+};
 const same = kept => kept && kept.field.isConnected && type.call(kept.field) === 'password'
   && owner.call(kept.field) === kept.form && action(kept.form) === kept.action && method(kept.form) === kept.method;
+// A form that declares no method of its own is sent by GET by whatever uses the form's method (form.submit(),
+// requestSubmit() with no button, Enter with no submit button, a button that declares no formmethod), which would put
+// a filled value in the page address. Before a fill types into such a form, the form is made to declare POST, so each
+// of those sends leaves by POST; a button that declares GET already made method() refuse the form. False when the
+// form can't be made to declare it; the fill then types nothing.
+const post = form => { if (!form || declares(form, 'method')) return true;
+  Element.prototype.setAttribute.call(form, 'method', 'post'); return own(F, 'method').call(form) === 'post'; };
 """
 
-# Finds the one visible password field in this frame and keeps it, its form and its username field in this
-# isolated world. Returns counts and the resolved action URL and method only.
-_FIND = "(() => {" + _HELPERS + r"""
-const shown = el => { const box = el.getBoundingClientRect(), style = getComputedStyle(el);
-  return box.width > 0 && box.height > 0 && style.visibility === 'visible' && style.display !== 'none'; };
-const inputs = root => { const found = [...root.querySelectorAll('input')];
-  for (const host of root.querySelectorAll('*')) if (host.shadowRoot) found.push(...inputs(host.shadowRoot));
+# Finds the one shown password field in this frame (browser_shown: never one the person can't see) and keeps it, its
+# form and its username field in this isolated world. Returns counts and the form's resolved actions and method only.
+_FIND = "(() => {" + _HELPERS + "const shown = " + SHOWN + ";" + r"""
+const shadow = own(Element.prototype, 'shadowRoot');
+const inputs = scope => { const found = [...all(scope, 'input')].filter(el => el instanceof HTMLInputElement);
+  for (const host of all(scope, '*')) { const inner = shadow.call(host); if (inner) found.push(...inputs(inner)); }
   return found; };
 globalThis.__corsiaFill = null;
 const passwords = inputs(document).filter(el => type.call(el) === 'password' && shown(el));
@@ -64,52 +96,56 @@ const named = el => /(^|\s)username(\s|$)/i.test(el.getAttribute('autocomplete')
 if (passwords.length !== 1) return {passwords: passwords.length,
   users: inputs(document).filter(el => shown(el) && (type.call(el) === 'email' || named(el))).length};
 const field = passwords[0], form = owner.call(field);
-const scope = form ? [...elements.call(form)].filter(el => el instanceof HTMLInputElement) : inputs(field.getRootNode());
+const scope = form ? [...elements.call(form)].filter(el => el instanceof HTMLInputElement) : inputs(root(field));
 const usable = scope.filter(el => ['text', 'email'].includes(type.call(el)) && shown(el) && !el.disabled && !el.readOnly);
 const before = usable.filter(el => field.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING);
 const user = usable.find(named) || usable.find(el => type.call(el) === 'email') || before[before.length - 1] || null;
-globalThis.__corsiaFill = {field, form, user, action: action(form), method: method(form)};
-return {passwords: 1, form: !!form, user: !!user, action: globalThis.__corsiaFill.action,
-  method: globalThis.__corsiaFill.method};
+const kept = globalThis.__corsiaFill = {field, form, user, action: action(form), method: method(form)};
+return {passwords: 1, form: !!form, user: !!user, action: kept.action, method: kept.method};
 })()"""
 
 # Types the username, then the password, each only while its field is still what was checked.
 _TYPE = "function (user, text) {" + _HELPERS + r"""
 const kept = globalThis.__corsiaFill;
 const set = Object.getOwnPropertyDescriptor(I, 'value').set;
-const put = (el, value, check) => {
-  el.focus();
-  if (!check()) return false;
-  set.call(el, value);
-  for (const name of ['input', 'change']) el.dispatchEvent(new Event(name, {bubbles: true}));
-  return true;
-};
-if (!same(kept)) return 'changed';
+const put = (el, value, check) => { el.focus(); if (!check()) return false; set.call(el, value);
+  for (const name of ['input', 'change']) el.dispatchEvent(new Event(name, {bubbles: true})); return true; };
+if (!same(kept) || !post(kept.form)) return 'changed';
+kept.method = method(kept.form);
 if (kept.user && user !== null && kept.user.isConnected)
   put(kept.user, user, () => ['text', 'email'].includes(type.call(kept.user)));
-return put(kept.field, text, () => same(kept)) ? 'typed' : 'changed';
+if (!put(kept.field, text, () => same(kept))) return 'changed';
+return 'typed';
 }"""
 
-# Submits the way the form does: Enter in a focused top-frame field, else the form's own submit button.
+# Submits the way the form does: Enter in a focused top-frame field, else the form's own submit button, else (a frame
+# whose sign-in has no submit button, as some sign-in widgets have no <form>) Enter in the focused field, which
+# `submit` sends only once the top page's focus is checked to be on this frame too.
 _SUBMIT = "function () {" + _HELPERS + r"""
 const kept = globalThis.__corsiaFill;
 if (!same(kept)) return 'changed';
 kept.field.focus();
-if (window === window.top && kept.field.getRootNode().activeElement === kept.field) return 'enter';
+const focused = focusedIn(root(kept.field)) === kept.field;
+if (window === window.top && focused) return 'enter';
 const button = submitter(kept.form);
 if (button && !button.disabled) { HTMLElement.prototype.click.call(button); return 'clicked'; }
-return 'unsubmitted';
+return window !== window.top && focused && !button ? 'enter' : 'unsubmitted';
 }"""
+
+# The top document's focused element, read through the prototype's own getter in an isolated world.
+_TOP_FOCUS = "Object.getOwnPropertyDescriptor(Document.prototype, 'activeElement').get.call(document)"
 
 
 @dataclass(frozen=True)
 class SignInForm:
-    """Where the checked field is: its frame's isolated world, whether that frame is the top one, and the session
-    that reaches the frame (None: the page's own; a frame of another site is reached only through its own)."""
+    """Where the checked field is: its frame's isolated world, whether that frame is the top one, the session
+    that reaches the frame (None: the page's own; a frame of another site is reached only through its own), and the
+    frame's id."""
 
     context: int
     top: bool
     session: Any = field(default=None, repr=False, compare=False)
+    frame_id: str | None = field(default=None, compare=False)
 
 
 def frames(tree: dict) -> list[tuple[dict, bool]]:
@@ -125,7 +161,7 @@ def frames(tree: dict) -> list[tuple[dict, bool]]:
 
 
 async def find_form(cdp: CdpClient, site_origin: str, normalize) -> SignInForm | str:
-    """The one visible password field on the page, checked for C5 and C7; a refusal key when there isn't one.
+    """The one shown password field on the page, checked for C5 and C7; a refusal key when there isn't one.
 
     Every frame counts, in the page's process or another's; the field's own frame must show up its whole chain and
     be on exactly the saved origin. `normalize` is saved_logins.normalized_site; the field's frame origin is its
@@ -147,10 +183,10 @@ async def find_form(cdp: CdpClient, site_origin: str, normalize) -> SignInForm |
         return "frame_origin"
     if answer.get("form") and (refusal := _action_refusal(answer.get("action"), site_origin)) is not None:
         return refusal
-    # A GET form would put the password in the page address, and so in history and the server's logs.
+    # A form that declares GET would put the password in the page address, and so in history and the server's logs.
     if answer.get("form") and answer.get("method") == "get":
         return "get_form"
-    return SignInForm(context, frame.top, frame.session)
+    return SignInForm(context, frame.top, frame.session, frame.id)
 
 
 async def _frame_answers(cdp: CdpClient) -> list[tuple[browser_login_frames.Frame, int, dict]]:
@@ -175,8 +211,8 @@ async def _frame_answers(cdp: CdpClient) -> list[tuple[browser_login_frames.Fram
 
 
 async def listing_origin(cdp: CdpClient) -> str | None:
-    """Whose saved logins an agent is shown on this page: the https origin of the one frame holding its visible
-    password fields; with none, of the one frame holding its visible username fields.
+    """Whose saved logins an agent is shown on this page: the https origin of the one frame holding its shown
+    password fields; with none, of the one frame holding its shown username fields.
 
     PAGE_ADDRESS when the page's own address chooses (those fields are in the top document, or none were found);
     None when nothing may be listed (that frame isn't https, or they are in more than one frame). A frame's field
@@ -197,10 +233,18 @@ def https_url(url: object) -> str | None:
 
 
 def _action_refusal(action: object, site_origin: str) -> str | None:
-    """None when a form's resolved action is https on the saved site's registrable domain, else its refusal key:
-    'insecure_action' for the saved site without https, 'form_action' for any other site."""
+    """None when every place a form can send (its resolved actions, one per line) is https on the saved site's
+    registrable domain, else its refusal key: 'form_action' when any is another site, else 'insecure_action' for the
+    saved site without https."""
+    if not isinstance(action, str):
+        return "form_action"
+    found = {_one_action_refusal(place, site_origin) for place in action.split("\n")}
+    return "form_action" if "form_action" in found else "insecure_action" if "insecure_action" in found else None
+
+
+def _one_action_refusal(action: str, site_origin: str) -> str | None:
     try:
-        host = urlsplit(action).hostname if isinstance(action, str) else None
+        host = urlsplit(action).hostname
         site = urlsplit(site_origin).hostname
     except ValueError:
         return "form_action"
@@ -217,16 +261,45 @@ async def type_values(cdp: CdpClient, form: SignInForm, username: str | None, te
 
 
 async def submit(cdp: CdpClient, form: SignInForm) -> str:
-    """Submit the form the way it submits: 'enter', 'clicked', 'changed' or 'unsubmitted'."""
+    """Submit the form the way it submits: 'enter', 'clicked', 'changed' or 'unsubmitted'.
+
+    In a frame, Enter is pressed only when the frame has no submit button, the field holds the frame's focus, and the
+    frame is the top frame's child whose element holds the top document's focus (`_top_focus_on`), so the page's key
+    reaches that field; anywhere else it is 'unsubmitted'."""
     status = await _value(form.session or cdp, "Runtime.callFunctionOn", functionDeclaration=_SUBMIT,
                           executionContextId=form.context, returnByValue=True)
-    if status == "enter" and not form.top:
+    if status == "enter" and not form.top and not await _top_focus_on(cdp, form.frame_id):
         status = "unsubmitted"
     if status == "enter":
         for kind in ("keyDown", "keyUp"):
-            await cdp.call("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter",
+            await input_call(cdp, "Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter",
                            windowsVirtualKeyCode=13, **({"text": "\r"} if kind == "keyDown" else {}))
     return status if status in {"enter", "clicked", "changed", "unsubmitted"} else "unsubmitted"
+
+
+async def _top_focus_on(cdp: CdpClient, frame_id: str | None) -> bool:
+    """Whether the page's Enter would reach `frame_id`'s focused field: the top document's focused element is that
+    frame's own element, which also makes it a child of the top frame. (The top frame tree doesn't list a frame another
+    process renders, so the owner element is compared instead.) Anything unread is False."""
+    try:
+        root = (await cdp.call("Page.getFrameTree")).get("frameTree") or {}
+        top_id = (root.get("frame") or {}).get("id")
+        if not isinstance(frame_id, str) or not isinstance(top_id, str) or frame_id == top_id:
+            return False
+        owner = (await cdp.call("DOM.getFrameOwner", frameId=frame_id)).get("backendNodeId")
+        world = await cdp.call("Page.createIsolatedWorld", frameId=top_id, worldName=_WORLD,
+                               grantUniveralAccess=False)
+        found = await cdp.call("Runtime.evaluate", expression=_TOP_FOCUS, contextId=world.get("executionContextId"))
+        object_id = (found.get("result") or {}).get("objectId")
+        if found.get("exceptionDetails") is not None or not isinstance(object_id, str):
+            return False
+        try:
+            focused = ((await cdp.call("DOM.describeNode", objectId=object_id)).get("node") or {}).get("backendNodeId")
+        finally:
+            await cdp.call("Runtime.releaseObject", objectId=object_id)
+    except BrowserSessionError:
+        return False
+    return isinstance(owner, int) and owner == focused
 
 
 # Reads the field an agent named for a saved item: whether it is a password or text input, and its form's resolved
@@ -243,7 +316,7 @@ const still = () => this.isConnected && type.call(this) === kind && action(owner
   && method(owner.call(this)) === how;
 if (!still()) return 'changed';
 this.focus();
-if (!still()) return 'changed';
+if (!still() || !post(owner.call(this))) return 'changed';
 Object.getOwnPropertyDescriptor(I, 'value').set.call(this, text);
 for (const name of ['input', 'change']) this.dispatchEvent(new Event(name, {bubbles: true}));
 return 'typed';

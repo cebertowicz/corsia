@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import infra.saved_login_fills as fills
+import infra.saved_login_scope as fill_scope
 import infra.saved_logins as saved_logins
 from host_access.decision_capability import INTERACTIVE_UI_HEADER, USER_DECISION_HEADER
 from infra.database import get_db
@@ -65,7 +66,7 @@ def test_the_password_appears_in_no_fill_request_grant_response_event_log_or_err
         approved = client.post(url + "/approve", json={**body, "duration_seconds": 60}, headers=decision)
         assert approved.status_code == 200
         texts.append(approved.text)
-        assert fills.may_fill(THREAD, login_id) is True
+        assert fill_scope.may_fill(THREAD, login_id) is True
         assert saved_logins.password_for_fill(login_id) == password  # the executor's read, after the check
         texts.append(repr(fills.listed(PERSON)))
         active = next(row for row in client.get(f"/api/host-access/leases?root_thread_id={THREAD}",
@@ -87,7 +88,7 @@ def test_the_password_appears_in_no_fill_request_grant_response_event_log_or_err
             with pytest.raises(fills.FillApprovalError) as refused:
                 attempt()
             errors.append(refused.value)
-        texts.append(repr(fills.may_fill(password, login_id)))
+        texts.append(repr(fill_scope.may_fill(password, login_id)))
         snapshot = _files_except_values(tmp_path)
 
     forms = _forms(password, marker)

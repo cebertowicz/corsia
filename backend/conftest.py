@@ -121,10 +121,12 @@ def _browser_sweep_test_root(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def _isolate_browser_startup_sweep(monkeypatch, _browser_sweep_test_root):
     from functools import partial
-    from host_access import browser_orphan
+    from host_access import browser_copy_sweep, browser_orphan
 
     monkeypatch.setattr(browser_orphan, "close_dead_sessions",
                         partial(browser_orphan.close_dead_sessions, root=_browser_sweep_test_root))
+    monkeypatch.setattr(browser_copy_sweep, "sweep",
+                        partial(browser_copy_sweep.sweep, socket_root=_browser_sweep_test_root))
 
 
 @pytest.fixture
@@ -391,6 +393,8 @@ def integration_client(integration_workspace):
         (network_discovery, "health_sweep_loop"),
         (app_startup_runtime, "nightly_job_loop"),
         (app_startup_runtime, "idle_retirement_loop"),
+        # One faulthandler timer per process: the session app must not hold it for every test.
+        (app_startup_runtime, "loop_stall_stacks_loop"),
         (presence_control, "presence_sweep_loop"),
         (bulletin_live, "live_bulletin_loop"),
     )

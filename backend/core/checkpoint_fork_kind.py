@@ -11,7 +11,6 @@ from core.fork_types import ProviderForkRejected
 
 CHECKPOINT_TOOL_NAME = "continuity_edit"
 FORK_STEP_LIMITS = {"native": native_iteration_limit, "claude-code": None, "codex": None}
-REVIEW_FORK_STEP_LIMITS = {**FORK_STEP_LIMITS, "claude-code": 12}
 
 
 async def execute_checkpoint_tool(agent: Any, name: str, arguments: dict[str, Any],

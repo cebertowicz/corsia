@@ -100,10 +100,12 @@ def test_a_long_title_is_kept_whole_never_cut_with_an_ellipsis(world):
 
 
 def test_another_persons_request_is_never_listed(world):
-    fills.open_request(THEIR_THREAD, (OTHER_PERSON, THEIR_THREAD, "Theirs"), None, lambda item: False,
-                       login_id="x", site="https://example.net", username="them")
+    login = saved_logins.save_login(site="https://example.net", username="them",
+                                    password="test-password-only", saved_by=OTHER_PERSON)
+    request = fills.request_fill(THEIR_THREAD, login)
     assert _rows() == []
     assert len(_rows(OTHER_PERSON)) == 1
+    assert _rows(OTHER_PERSON)[0]["detail"]["id"] == request["id"]
 
 
 def test_a_request_leaves_when_its_login_is_deleted(world):

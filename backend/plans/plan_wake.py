@@ -45,6 +45,8 @@ REVIEW_FAILED = "review_failed"
 INTENT_REVISED = "intent_revised"
 #: The person's new words may bear on a running task this thread owns (``plans.person_input``).
 INTENT_INPUT = "intent_input"
+#: Only other agents' items landed on a page task this thread is working (``plans.person_input``).
+PAGE_INPUT = "page_input"
 #: A task one of this thread's tasks depends on settled: in another plan, or
 #: failed or closed by someone else in its own (``plans.cross_plan``).
 PREREQUISITE_SETTLED = "prerequisite_settled"
@@ -238,8 +240,14 @@ RETURNED_EVIDENCE_MAX_BYTES = 480
 
 def notify_returned(
     db, *, node_id: str, child_plan_id: str, worker_thread_id: str, reply: str = "",
+    note: str | None = None,
 ) -> str | None:
-    """Tell the parent its delegated work has returned, with the result to judge."""
+    """Tell the parent its delegated work has returned, with the result to judge.
+
+    ``note`` adds one sentence to the same line, for what the return alone does
+    not say: a step its settle script has not settled, for instance, names the
+    script nobody registered.
+    """
     from plans import plan_wake_returned
 
     return plan_wake_returned.notify(
@@ -248,6 +256,7 @@ def notify_returned(
         child_plan_id=child_plan_id,
         worker_thread_id=worker_thread_id,
         reply=reply,
+        note=note,
     )
 
 

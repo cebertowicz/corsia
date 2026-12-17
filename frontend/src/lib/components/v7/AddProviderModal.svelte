@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { Button, Field, IconButton, Modal } from '$lib/components/ui';
+	import { OMLX_KEY_HINT, OMLX_KEY_LABEL, OMLX_KEY_PLACEHOLDER } from './omlxKeyCopy';
 	import { providers, type ProviderEntry } from '$lib/stores/providers';
 	import { addNetworkServer, parseModelIds } from '$lib/stores/networkServers';
 	import { loadHostGroups } from '$lib/stores/providersV7';
@@ -26,6 +27,7 @@
 	let remoteHost = $state('');
 	let remotePort = $state('');
 	let remoteName = $state('');
+	let remoteKey = $state('');
 	let endpointUrl = $state('');
 	let endpointDialect = $state<'openai' | 'anthropic'>('openai');
 	let endpointKey = $state('');
@@ -42,7 +44,9 @@
 		const port = remotePort.trim() ? parseInt(remotePort.trim(), 10) : defaultPort;
 		const name = remoteName.trim() || host;
 		busy = true;
-		const r = await addNetworkServer(name, host, port);
+		// The key is optional: a keyless server is added exactly as before.
+		const entered = remoteKey.trim();
+		const r = await addNetworkServer(name, host, port, entered ? { api_key: entered } : undefined);
 		busy = false;
 		if (!r.ok) {
 			actionError = r.message ?? `Couldn’t reach ${host}. Check the address and that the server is running.`;
@@ -197,6 +201,9 @@
 		</Field>
 		<Field label="Port" hint="leave empty for default ({defaultPort})">
 			<input placeholder={`${defaultPort}`} bind:value={remotePort} />
+		</Field>
+		<Field label={OMLX_KEY_LABEL} labelFor="omlx-remote-key" hint={OMLX_KEY_HINT}>
+			<input id="omlx-remote-key" aria-describedby="omlx-remote-key-hint" type="password" placeholder={OMLX_KEY_PLACEHOLDER} bind:value={remoteKey} />
 		</Field>
 		<Field label="Name">
 			<input placeholder="(optional — uses the address)" bind:value={remoteName} />

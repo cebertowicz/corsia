@@ -15,6 +15,7 @@ from infra.internal_principal import internal_request
 from tools.base import Tool
 from tools.conductor_api_policy import (
     contains_forbidden_fields,
+    corsia_agent_only_refusal,
     off_limits_reason,
     refused_body_field,
     refused_repo_config,
@@ -207,6 +208,11 @@ class CorsiaApiTool(Tool):
             user_id = await run_in_db(conductor_user, actor)
             # Off the event loop: a repository registration runs Git to read its config.
             scope, payload = await asyncio.to_thread(_scope, method, path, query or {}, body, actor=actor)
+            from infra.corsia_agent import corsia_agent_name, is_corsia_agent
+
+            sentence = corsia_agent_only_refusal(path, method)
+            if sentence is not None and not await run_in_db(is_corsia_agent, actor):
+                return f"Error: {sentence.format(name=await run_in_db(corsia_agent_name))}"
             from main import app
 
             result = await call_application(app, scope, payload, user_id, actor)

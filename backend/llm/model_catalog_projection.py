@@ -3,6 +3,39 @@
 from __future__ import annotations
 
 
+def _local_server_load(rows: list[dict]) -> dict:
+    """Each distinct oMLX server these rows name: how busy its seat was, or ``unreadable``.
+
+    Agents read the catalog before starting a worker and hold no key of their own, so this is the
+    only surface where they can see a seat's active and waiting requests. Every server listed is
+    one the health sweep reads with CORSIA's own key (:mod:`llm.server_observation`), whether the
+    seat runs on this Mac or on the person's LAN: an agent cannot read either one itself, and a
+    row's own ``is_local`` still says where it may run.
+
+    The reading is the last sweep pass's, which is why every entry says when it was read. A seat
+    that is listed but whose status carries one count and not the other reports ``unreadable``,
+    never a count nobody read, and a seat no sweep has read yet carries no ``read_at``. A seat
+    that refuses CORSIA's key or answers nothing is not here at all: going offline withdraws its
+    models from the catalog, so no row names it and no reading is attached to one.
+    """
+    from llm.locality import row_server_id
+    from llm.server_observation import server_load
+
+    load: dict[str, dict] = {}
+    for row in rows:
+        if str(row.get("provider") or "").lower() != "omlx":
+            continue
+        server_id = row_server_id(row)
+        if server_id is None or server_id in load:
+            continue
+        reading = server_load(server_id)
+        load[server_id] = {
+            "server_name": str(row.get("server_name") or ""),
+            **(reading if reading else {"state": "unreadable"}),
+        }
+    return load
+
+
 def model_catalog_projection(active_threads: list[dict], *, thread_id: str | None = None,
                              project_id: str | None = None, account_id: str | None = None) -> dict:
     """Return the exact live model catalog payload exposed by ``GET /api/models``.
@@ -14,6 +47,8 @@ def model_catalog_projection(active_threads: list[dict], *, thread_id: str | Non
     The selected ``runs_on`` entry still says which account the next turn uses;
     with rollover off, that turn stays held on its selected limited account.
     Without a thread, project or account the scope is the workspace.
+    ``local_server_load`` says how busy each oMLX server behind these rows was, per server
+    rather than per row.
     """
     from llm.capabilities import get_active_local_threads
     from llm.model_status import get_model_status_rows, scoped_status_rows
@@ -24,4 +59,5 @@ def model_catalog_projection(active_threads: list[dict], *, thread_id: str | Non
     return {
         "models": rows,
         "active_local_threads": len(get_active_local_threads(active_threads)),
+        "local_server_load": _local_server_load(rows),
     }

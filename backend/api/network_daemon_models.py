@@ -108,8 +108,8 @@ async def list_daemon_models(server_id: str, server: dict) -> dict:
         if not m.get("loaded")
     ]
     provider = server.get("provider", "")
-    await run_in_db(add_catalog_ids, loaded, provider)
-    await run_in_db(add_catalog_ids, available, provider)
+    await run_in_db(add_catalog_ids, loaded, provider, server_id)
+    await run_in_db(add_catalog_ids, available, provider, server_id)
     return {"loaded": loaded, "available": available}
 
 

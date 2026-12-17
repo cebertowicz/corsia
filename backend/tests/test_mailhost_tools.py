@@ -1,4 +1,4 @@
-"""Mail hosts through the surfaces agents and people use: ``mail_host_connect``, Settings › Keys,
+"""Mail hosts through the surfaces agents and people use: ``mail_host_connect``, Settings › Credentials,
 ``email_search``, ``email_read`` and ``calendar_list``. Servers are local TLS fakes (``mailhost_fakes``)."""
 
 from __future__ import annotations
@@ -164,7 +164,7 @@ async def test_only_the_corsia_thread_may_connect(conductor, servers) -> None:
     assert count_rows() == 0
 
 
-# -- Settings › Keys --------------------------------------------------------------------------------
+# -- Settings › Credentials --------------------------------------------------------------------------------
 
 
 async def test_keys_cannot_create_an_entry_under_the_managed_prefix(client) -> None:
@@ -519,7 +519,7 @@ async def test_mail_account_parameters_describe_every_supported_mail_account() -
 
 async def test_mail_host_connect_description_uses_the_connected_apps_key_route() -> None:
     assert "Settings › Connected apps" in MailHostConnectTool().description
-    assert "Settings › Keys" not in MailHostConnectTool().description
+    assert "Settings › Credentials" not in MailHostConnectTool().description
 
 
 async def test_missing_mail_host_password_uses_the_connected_apps_key_route() -> None:

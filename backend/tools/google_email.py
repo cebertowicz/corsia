@@ -139,7 +139,8 @@ class EmailDraftTool(Tool):
             "that message. A replaced draft stays a reply to its earlier message unless you pass "
             "another one; for an email that is not a reply, start a new draft without draft_id. "
             "Pass workspace file paths in attachments to include them. "
-            f"{AFTER_DRAFT}"
+            f"{AFTER_DRAFT} "
+            "To take back a draft you no longer want sent, call draft_withdraw with its draft_id."
         )
 
     @property

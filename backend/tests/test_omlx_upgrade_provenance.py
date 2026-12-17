@@ -170,8 +170,19 @@ async def test_complete_empty_snapshot_overrides_hint_and_survives_exit(isolated
 async def test_lifecycle_timeout_has_specific_held_call_message(isolated_db, monkeypatch, stage):
     _seat(monkeypatch, recorded="old")
     life = omlx_supervisor._life["seat"]
-    monkeypatch.setattr(omlx_supervisor, "MANAGED_HEALTH_STARTUP_CAP_S", 0.01)
+    # Ten milliseconds expires the held operation quickly; the outer wait
+    # allows 200 times that budget for the test's event-loop scheduling.
+    timeout_seconds = 0.01
+    wait_seconds = 200 * timeout_seconds
+    monkeypatch.setattr(omlx_supervisor, "MANAGED_HEALTH_STARTUP_CAP_S", timeout_seconds)
     entered = asyncio.Event()
+
+    async def recorded_version(_server_id):
+        return "old"
+
+    # An executor queue delay can consume the short timeout before the start
+    # hook is reached; this case tests that hook's timeout, not version reads.
+    monkeypatch.setattr("llm.providers.omlx_upgrade.recorded_version", recorded_version)
 
     async def never(*args, **kwargs):
         entered.set()
@@ -184,13 +195,13 @@ async def test_lifecycle_timeout_has_specific_held_call_message(isolated_db, mon
     owner = omlx_supervisor.schedule_startup_upgrade("seat", "old")
     waiter = None
     try:
-        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(entered.wait(), wait_seconds)
         async def request():
             async with omlx_supervisor.request_slot("seat"):
                 pytest.fail("timed out upgrade admitted a call")
         waiter = asyncio.create_task(request())
         with pytest.raises(omlx_restart.UpgradeAdmissionError, match="wasn’t ready in time"):
-            await asyncio.wait_for(waiter, 2)
+            await asyncio.wait_for(waiter, wait_seconds)
         with pytest.raises(TimeoutError):
             await owner
     finally:

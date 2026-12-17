@@ -215,6 +215,189 @@ def test_success_commits_receipt_then_publishes_own_cache(accounts, tmp_path):
         _governed(context, tmp_path, target, old_receipt)
 
 
+def test_launch_between_commit_and_publication_reads_committed_cache(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    results = []
+
+    def launch_before_publish(account_id, stage, receipt, connection):
+        monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+        try:
+            results.append(_governed(context, tmp_path, target, receipt))
+        except RuntimeError as error:
+            results.append(str(error))
+        publish(account_id, stage, receipt, connection)
+
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', launch_before_publish)
+    _commit(db, context, staged)
+    staged.close()
+    assert results == ['New']
+    assert _governed(context, tmp_path, target, _cache_receipt(db, custom['id'])) == 'New'
+
+
+def test_launch_recovers_after_publication_was_interrupted(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, staged, root, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+
+    def interrupted(*_):
+        raise OSError('synthetic interrupted publication')
+
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', interrupted)
+    _commit(db, context, staged)
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    staged.close()  # Discovery home cleanup still happens after an interrupted publish.
+    assert not root.exists()
+    assert _governed(context, tmp_path, target, _cache_receipt(db, custom['id'])) == 'New'
+
+
+def test_superseded_interrupted_receipt_cannot_recover(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, first, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    _commit(db, context, first)
+    first_receipt = _cache_receipt(db, custom['id'])
+    first.close()
+    second, _ = _stage(target, 'Successor')
+    _commit(db, context, second)
+    second.close()
+    assert _cache_receipt(db, custom['id']) != first_receipt
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    with pytest.raises(RuntimeError, match='account_model_cache_changed'):
+        _governed(context, tmp_path, target, first_receipt)
+    assert _slug(target) == 'Old'
+    assert first.cache_stage.fresh.exists()
+
+
+def test_staged_cache_changed_after_validation_is_not_published(accounts, tmp_path, monkeypatch):
+    from connections import model_cache_stage
+
+    db, _, custom, _ = accounts
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    validate = model_cache_stage.validate_cache
+
+    def replace_after_validation(receipt, path):
+        valid = validate(receipt, path)
+        if valid and path == staged.cache_stage.fresh:
+            replacement = tmp_path / 'replacement-after-validation'
+            replacement.write_text('{"models": [{"slug": "Foreign"}]}')
+            replacement.replace(path)
+        return valid
+
+    monkeypatch.setattr(model_cache_stage, 'validate_cache', replace_after_validation)
+    _commit(db, context, staged)
+    assert _slug(target) == 'Old'
+    with pytest.raises(RuntimeError, match='account_model_cache_changed'):
+        _governed(context, tmp_path, target, _cache_receipt(db, custom['id']))
+    staged.close()
+
+
+def test_interrupted_publish_does_not_recover_a_changed_staged_cache(accounts, tmp_path, monkeypatch):
+    from connections import account_discovery_commit
+
+    db, _, custom, _ = accounts
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    _commit(db, context, staged)
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    staged.cache_stage.fresh.write_text('{"models": [{"slug": "Foreign"}]}')
+    staged.close()
+    with pytest.raises(RuntimeError, match='account_model_cache_changed'):
+        _governed(context, tmp_path, target, _cache_receipt(db, custom['id']))
+    assert _slug(target) == 'Old'
+
+
+def _interrupted_publish(db, custom, tmp_path, monkeypatch):
+    """A committed publish whose rename never ran, with the real publisher restored."""
+    from connections import account_discovery_commit
+
+    context, staged, _, target = _bundle(db, custom, tmp_path)
+    publish = account_discovery_commit._publish_cache
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', lambda *_: None)
+    _commit(db, context, staged)
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', publish)
+    return context, staged, target, _cache_receipt(db, custom['id'])
+
+
+def _recovery_warnings(caplog):
+    return [record.getMessage() for record in caplog.records
+            if record.name == 'connections.account_discovery_commit']
+
+
+def test_receipt_predating_staged_recovery_recovers_nothing_and_says_nothing(accounts, tmp_path, monkeypatch, caplog):
+    from connections.account_discovery_commit import recover_cache
+
+    db, _, custom, _ = accounts
+    _, staged, target, receipt = _interrupted_publish(db, custom, tmp_path, monkeypatch)
+    pre_change = {key: value for key, value in receipt.items()
+                  if key not in ('staged_path', 'expected_identity', 'account_id')}
+    with caplog.at_level(logging.WARNING, logger='connections.account_discovery_commit'):
+        assert recover_cache(pre_change, target) is False
+    assert _recovery_warnings(caplog) == []
+    assert _slug(target) == 'Old'
+    staged.close()
+
+
+def test_recovery_inside_another_writer_is_refused_as_a_programming_error(accounts, tmp_path, monkeypatch):
+    from connections.account_discovery_commit import recover_cache
+    from infra.database import TransactionOwnershipError, write_transaction
+
+    db, _, custom, _ = accounts
+    _, staged, target, receipt = _interrupted_publish(db, custom, tmp_path, monkeypatch)
+    with pytest.raises(TransactionOwnershipError, match='outermost'):
+        with write_transaction(db, scope='outer'):
+            recover_cache(receipt, target)
+    assert _slug(target) == 'Old'
+    staged.close()
+
+
+@pytest.mark.parametrize('error', ['lane', 'loop_thread'])
+def test_a_misplaced_write_in_recovery_is_raised_not_reported_as_a_changed_cache(
+        accounts, tmp_path, monkeypatch, caplog, error):
+    from connections import account_discovery_commit
+    from infra.db_connection import LaneWriteError
+    from infra.db_loop_guard import LoopThreadWriteError
+
+    db, _, custom, _ = accounts
+    _, staged, target, receipt = _interrupted_publish(db, custom, tmp_path, monkeypatch)
+    raised = {'lane': LaneWriteError, 'loop_thread': LoopThreadWriteError}[error]
+
+    def misplaced_write(*_):
+        raise raised('write outside the writer')
+
+    monkeypatch.setattr(account_discovery_commit, '_publish_cache', misplaced_write)
+    with caplog.at_level(logging.WARNING, logger='connections.account_discovery_commit'):
+        with pytest.raises(raised):
+            account_discovery_commit.recover_cache(receipt, target)
+    assert _recovery_warnings(caplog) == []
+    assert _slug(target) == 'Old'
+    staged.close()
+
+
+def test_a_changed_staged_cache_makes_recovery_report_its_cause(accounts, tmp_path, monkeypatch, caplog):
+    from connections.account_discovery_commit import recover_cache
+
+    db, _, custom, _ = accounts
+    _, staged, target, receipt = _interrupted_publish(db, custom, tmp_path, monkeypatch)
+    staged.cache_stage.fresh.write_text('{"models": [{"slug": "Foreign"}]}')
+    with caplog.at_level(logging.WARNING, logger='connections.account_discovery_commit'):
+        assert recover_cache(receipt, target) is False
+    assert _recovery_warnings(caplog) == [
+        f"model cache recovery failed for account {custom['id']}: RuntimeError: model_cache_path_changed"]
+    assert _slug(target) == 'Old'
+    assert staged.cache_stage.fresh.exists(), 'the retained stage was removed by a failed recovery'
+    staged.close()
+
+
 def test_bundle_nested_in_another_writer_is_refused_and_changes_nothing(accounts, tmp_path):
     from connections.vendor_accounts import get_account
     from infra.database import TransactionOwnershipError, write_transaction
@@ -560,7 +743,7 @@ def test_api_and_delegation_share_the_s8_label_after_an_earlier_removal(client_r
     assert api_label == _account_label(third["id"]) == "Third"
 
 
-def test_ordered_policy_api_and_thread_ownership(client_refuses_unsigned_api, accounts):
+def test_policy_api_and_thread_ownership(client_refuses_unsigned_api, accounts):
     db, legacy, second, third = accounts
     legacy_route = "/api/projects/destination-project/vendor-accounts/codex"
     route = "/api/provider-policy/codex?project_id=destination-project"
@@ -569,7 +752,6 @@ def test_ordered_policy_api_and_thread_ownership(client_refuses_unsigned_api, ac
     assert client_refuses_unsigned_api.put(legacy_route, json=body).status_code == 404
     response = client_refuses_unsigned_api.put(route, json=body)
     assert response.status_code == 200
-    assert response.json()["order"] == ordered
     assert response.json()["disabled"] == [legacy["id"]]
     payload = client_refuses_unsigned_api.get("/api/provider-policy?project_id=destination-project").json()
     saved = next(item for item in payload["providers"] if item["provider_key"] == "codex")
@@ -621,10 +803,10 @@ def test_policy_write_drops_its_own_removed_account_ids_but_refuses_foreign_ones
     echoed = client.put("/api/provider-policy/codex", json={
         "rollover": True, "order": [third["id"], second["id"]], "disabled": [second["id"]], "expected_revision": 1})
     assert echoed.status_code == 200
-    assert echoed.json()["order"] == [third["id"]] and echoed.json()["disabled"] == []
+    assert echoed.json()["disabled"] == []
 
     foreign = client.put("/api/provider-policy/codex", json={
-        "rollover": True, "order": [third["id"], "not-an-account"], "disabled": [], "expected_revision": 2})
+        "rollover": True, "disabled": ["not-an-account"], "expected_revision": 2})
     assert foreign.status_code == 422 and foreign.json()["code"] == "account_conflict"
     assert "belong to this provider" in foreign.json()["detail"]
 
@@ -691,14 +873,14 @@ def test_person_account_pin_ignores_the_runtime_epoch_holds_a_busy_choice_and_ke
                             "WHERE thread_id='destination' AND provider='codex'").fetchone()) == (second["id"], third["id"])
 
 
-def test_catalog_order_and_custom_unknown_evidence_keeps_display_capabilities(accounts):
+def test_catalog_stable_order_and_custom_unknown_evidence_keeps_display_capabilities(accounts):
     from connections.account_policy import select_account
     from connections.provider_policy import ordered_accounts, set_policy
     from llm.account_catalog import project_accounts
 
     db, legacy, second, third = accounts
-    ordered = [third["id"], second["id"]]
-    policy = set_policy("destination-project", "codex", rollover=False, order=ordered,
+    ordered = [row['id'] for row in sorted((second, third), key=lambda row: (row['created_at'], row['id']))]
+    policy = set_policy("destination-project", "codex", rollover=False,
                         disabled=[legacy["id"]], expected_revision=0, db=db)
     assert [account["id"] for account in ordered_accounts("codex", policy, db=db)] == ordered
     select_account("destination", "codex", db=db)
@@ -707,10 +889,10 @@ def test_catalog_order_and_custom_unknown_evidence_keeps_display_capabilities(ac
            "cache_marker": "Cached"}
     raw = project_accounts([row], thread_id="destination", db=db)[0]
     assert [item["account_id"] for item in raw["runs_on"]] == ordered
-    assert [item["account_id"] for item in raw["runs_on"] if item["selected"]] == [third["id"]]
+    assert [item["account_id"] for item in raw["runs_on"] if item["selected"]] == [ordered[0]]
     assert raw["status"] == "ready"
     selected = next(item for item in raw["runs_on"] if item["selected"])
-    assert selected["account_id"] == third["id"]
+    assert selected["account_id"] == ordered[0]
     assert selected["status"] == "unavailable"
     assert selected["status_reason"] == "account_model_not_discovered"
     assert raw["resolved_identity"] is None
@@ -1164,29 +1346,31 @@ def test_scope_account_resolves_without_a_thread_or_a_write(accounts):
     upsert_connection(type="cli", provider="claude-code", status="available", config={"binary": "/bin/test"})
     claude = add_account("claude-code", "Claude")
     set_account_state(claude["id"], "signed_in", expected_revision=claude["revision"])
-    assert scope_account("codex", project_id=None, db=db) == (legacy["id"], None)
-    assert scope_account("codex", project_id="destination-project", db=db) == (legacy["id"], None)
+    expected = min((legacy, accounts[2], third), key=lambda row: (row['created_at'], row['id']))['id']
+    assert scope_account("codex", project_id=None, db=db) == (expected, None)
+    assert scope_account("codex", project_id="destination-project", db=db) == (expected, None)
     assert scope_account("codex", project_id="missing", db=db) == (None, "project_policy_missing")
     # Without a provider Default, an unordered policy selects the first enabled account.
     db.execute("UPDATE vendor_accounts SET is_default=0 WHERE connection_id IN "
                "(SELECT id FROM connections WHERE provider='claude-code')")
     db.commit()
-    claude_ids = [account["id"] for account in list_accounts(provider="claude-code", db=db)]
+    claude_ids = [account['id'] for account in sorted(list_accounts(provider='claude-code', db=db),
+                                                      key=lambda row: (row['created_at'], row['id']))]
     assert scope_account("claude-code", project_id="destination-project", db=db) == (claude_ids[0], None)
-    set_policy("destination-project", "claude-code", rollover=False, order=None, disabled=claude_ids,
+    set_policy("destination-project", "claude-code", rollover=False, disabled=claude_ids,
                expected_revision=0, db=db)
     assert scope_account("claude-code", project_id="destination-project", db=db) == (None, "account_project_denied")
     assert scope_account("claude-code", project_id=None, db=db) == (claude_ids[0], None)
     # Ordered and unordered scope policies both select their first permitted account.
     disabled = [legacy["id"], third["id"]]
-    set_policy("destination-project", "codex", rollover=False, order=[second], disabled=disabled,
+    set_policy("destination-project", "codex", rollover=False, disabled=disabled,
                expected_revision=0, db=db)
     assert scope_account("codex", project_id="destination-project", db=db) == (second, None)
-    assert scope_account("codex", project_id="actor-project", db=db) == (legacy["id"], None)
-    set_policy("destination-project", "codex", rollover=False, order=None, disabled=disabled,
+    assert scope_account("codex", project_id="actor-project", db=db) == (expected, None)
+    set_policy("destination-project", "codex", rollover=False, disabled=disabled,
                expected_revision=1, db=db)
     assert scope_account("codex", project_id="destination-project", db=db) == (second, None)
-    set_policy("destination-project", "codex", rollover=False, order=[second], disabled=disabled,
+    set_policy("destination-project", "codex", rollover=False, disabled=disabled,
                expected_revision=2, db=db)
     set_account_state(second, "signed_out", expected_revision=1)
     assert scope_account("codex", project_id="destination-project", db=db) == (second, "account_signed_out")

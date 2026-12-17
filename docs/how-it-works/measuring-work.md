@@ -35,7 +35,7 @@ Series read from records the system already writes for other reasons (`backend/a
 - **Limits:** recorded usage-limit hits.
 - **Size:** the newest size rating for an outcome, or its author's declared size when no rating exists. Retracted, malformed, stale, conflicting and unknown latest ratings are counted but not used; outcomes can also be unsized. See [size rating import](../size-rating-import.md).
 
-The API is read-only. Under `/api/measurement` it serves series and their index, key figures, an agents table, a models table, cost, limits, a where-to-look list, a lessons report and agents' KPIs (`backend/api/measurement.py` and the other measurement modules in `backend/api/`).
+The API is read-only. Under `/api/measurement` it serves series and their index, key figures, an agents table, a models table, cost, limits, a where-to-look list, a workflows table (paged, one row per workflow, with `workflow=<ref>` for one workflow's runs, versions and verdict), a lessons report and agents' KPIs (`backend/api/measurement.py` and the other measurement modules in `backend/api/`).
 
 ### Rules the registry applies
 

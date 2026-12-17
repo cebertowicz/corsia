@@ -46,6 +46,13 @@ TWO_STEP = """<!doctype html><title>Sign in</title>
 </form>
 <script>user.addEventListener('input', () => { pw.hidden = false; });</script>"""
 WELCOME = """<!doctype html><title>Welcome</title><p>Signed in</p>"""
+# A sign-in that asks for a texted code on the page after the password.
+LOGIN_THEN_CODE = LOGIN.replace("action=/login", "action=/login-code")
+CODE_PAGE = """<!doctype html><title>Enter code</title>
+<form method=post action=/verify>
+<input id=code name=code inputmode=numeric autocomplete=one-time-code>
+<button type=submit>Verify</button>
+</form>"""
 # A sign-in that asks for the username on one page and the password on the next.
 FIRST_PAGE = """<!doctype html><title>Sign in</title>
 <form method=post action=/next>
@@ -64,7 +71,8 @@ SECOND_PAGE = """<!doctype html><title>Sign in</title>
 @contextmanager
 def sign_in_server():
     pages = {"/login.html": LOGIN, "/two.html": TWO_STEP, "/welcome.html": WELCOME,
-             "/first.html": FIRST_PAGE, "/second.html": SECOND_PAGE, "/links.html": LINKS}
+             "/first.html": FIRST_PAGE, "/second.html": SECOND_PAGE, "/links.html": LINKS,
+             "/login-code.html": LOGIN_THEN_CODE, "/code.html": CODE_PAGE}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler protocol name
@@ -78,6 +86,10 @@ def sign_in_server():
             form = parse_qs(self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode())
             if self.path == "/next":
                 self._see_other("/second.html")
+            elif self.path == "/verify":
+                self._see_other("/welcome.html")
+            elif self.path == "/login-code" and form.get("pw") == [MARKER]:
+                self._see_other("/code.html")
             elif form.get("pw") == [MARKER]:
                 self._see_other("/welcome.html")
             else:
@@ -274,6 +286,38 @@ async def test_a_two_page_sign_in_notes_the_username_then_offers_the_password(mo
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["declare", "snapshot"])
+async def test_a_sign_in_that_asks_for_a_code_next_keeps_its_offer(monkeypatch, first):
+    """The password is right and the site asks for a texted code: the agent hands the code page to the person,
+    whether that is its first command on the page or not, and the offer is kept."""
+    _skip_without_browser()
+    thread_id = f"login-capture-code-{uuid4().hex}"
+    owner = BrowserSessionOwner(namespace="corsia-login-capture", instance_key=uuid4().hex)
+    _quiet_password_steps(monkeypatch, [])
+    browser_control.pane_connected(thread_id, "pane")
+    try:
+        with sign_in_server() as origin, wired(monkeypatch, owner, origin) as holder:
+            endpoint = await _open_sign_in(owner, thread_id, f"{origin}/login-code.html")
+            key = f"{thread_id}:{owner.session_identity(thread_id)}"
+            person = Person(owner, thread_id, endpoint)
+            await person.click("#user")
+            await person.type(ACCOUNT)
+            await person.click("#pw")
+            await person.type(MARKER)
+            await page_value(endpoint, "window.__old = true")
+            await person.enter()
+            await wait_for_new_document(endpoint, "/code.html")
+            if first == "snapshot":
+                assert "Verify" in await owner.run(thread_id, ("snapshot",), session="existing")
+            await owner.declare_person_step(thread_id, "Enter the code the site texted you")
+            assert holder.calls == [("offer_login", key, origin, ACCOUNT, MARKER), ("confirm_offer", key)]
+    finally:
+        browser_control.pane_disconnected(thread_id, "pane")
+        await owner.shutdown()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_a_failed_sign_in_that_returns_its_password_field_drops_the_offer(monkeypatch):
     _skip_without_browser()
     thread_id = f"login-capture-failed-{uuid4().hex}"
@@ -345,8 +389,10 @@ async def test_an_agent_batch_that_loads_the_sign_in_page_then_types_means_no_of
             if popup:
                 # The link opens a new page instead, and agent-browser runs the fill there.
                 await page_value(await owner.page_endpoint(thread_id), "document.getElementById('go').target = '_blank'")
-            # One batch: the click loads a new document, and the fill types into that one.
-            await owner.run(thread_id, ("batch", "click #go", f"fill #user {ACCOUNT}"), session="existing")
+            # Wait inside the batch for the destination before typing into its document.
+            result = await owner.run(thread_id, ("batch", "--bail", "click #go", "wait --url **/login.html",
+                                                  f"fill #user {ACCOUNT}"), session="existing")
+            assert not result.startswith("Error:"), result
             endpoint = await owner.page_endpoint(thread_id)
             assert await page_value(endpoint, "location.pathname + ' ' + user.value") == f"/login.html {ACCOUNT}"
             with pytest.raises(BrowserSessionError, match="asks for a password"):
@@ -365,3 +411,4 @@ async def test_an_agent_batch_that_loads_the_sign_in_page_then_types_means_no_of
 async def capture_settled() -> None:
     while capture._tasks:
         await asyncio.gather(*list(capture._tasks))
+        await asyncio.sleep(0)  # allow task-removal callbacks to run

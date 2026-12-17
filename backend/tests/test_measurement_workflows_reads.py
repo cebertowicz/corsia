@@ -32,10 +32,13 @@ def _body(scope: MeasurementScope, grain_name: str, *, coverage_only: bool = Fal
     from api.measurement_workflows import workflow_runs
     from infra.database import get_db
 
+    grain = resolve_grain(grain_name, "UTC", now=NOW)
     connection = get_db()
     try:
-        body = workflow_runs(connection, "steve", scope, resolve_grain(grain_name, "UTC", now=NOW), now=NOW,
-                             coverage_only=coverage_only)
+        body = workflow_runs(connection, "steve", scope, grain, now=NOW, coverage_only=coverage_only)
+        # Every row opened too, so the per-run reads behind the detail are held to the plain fetch as well.
+        body["opened"] = [workflow_runs(connection, "steve", scope, grain, now=NOW, workflow=row["ref"])
+                          for row in body.get("workflows", [])]
     finally:
         connection.close()
     return json.dumps(body, sort_keys=True, default=str)

@@ -33,8 +33,8 @@ log = logging.getLogger("corsia.key_audit")
 # The import conversation is assembled from these canonical person-facing lines.
 IMPORT_NONE_FOUND = "I didn't find any apps to bring over from Claude Code, Claude Desktop, Cursor, Codex, OpenClaw or Hermes Agent."
 IMPORT_UNSUPPORTED = "CORSIA can't connect to that kind of app yet."
-IMPORT_FOLDER_WAITING_FOR_PLACE = "**{App}**: not working yet. Choose where it works, then approve it."
-IMPORT_KEY_STAYS_IN_CODEX = "Its key stays in Codex, so you'll set it in Settings › Keys after it comes over."
+IMPORT_FOLDER_WAITING_FOR_PLACE = "**{App}**: not working yet. Choose access, then approve it."
+IMPORT_KEY_STAYS_IN_CODEX = "Its key stays in Codex, so you'll set it in Settings › Credentials after it comes over."
 
 
 def _home() -> Path:

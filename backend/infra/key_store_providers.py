@@ -44,7 +44,7 @@ def remove_provider_key(name: str, *, db: sqlite3.Connection | None = None) -> N
 
 
 def provider_key_rows(keys: dict[str, str], labels: dict[str, str], hidden: frozenset[str]) -> list[dict]:
-    """Status rows for Settings › Keys: never a value.
+    """Status rows for Settings › Credentials: never a value.
 
     ``labels`` names the cloud providers to show; a name in ``hidden`` is a
     legacy provider that appears only while it still holds a key.

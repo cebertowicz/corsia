@@ -64,7 +64,7 @@ def remove_server_key(server_id: str, *, db: sqlite3.Connection | None = None) -
 
 
 def server_key_rows(servers: Iterable[dict]) -> list[dict]:
-    """Status rows for Settings › Keys, one per server listed: never a value."""
+    """Status rows for Settings › Credentials, one per server listed: never a value."""
     listed = [(str(s["id"]), str(s["instance_name"])) for s in servers]
     stored = server_keys(server_id for server_id, _ in listed)
     return [

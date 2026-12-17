@@ -19,6 +19,7 @@ from host_access import browser_login_capture as capture, browser_pane, browser_
 from host_access import browser_page_watch as page_watch, browser_step_lifecycle as lifecycle
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_cli import CommandResult
+from host_access.browser_shown import SHOWN
 from host_access.browser_control import PageAccess
 from infra import saved_login_offers
 from tests.test_browser_pane import FakePane, screencast  # noqa: F401 - autouse fixture: no real page screencast
@@ -146,6 +147,10 @@ class FakeCdp:
             return {"object": {"objectId": f"{params['backendNodeId']}:{params['executionContextId']}"}}
         if method == "Runtime.callFunctionOn":
             node, context = (int(part) for part in params["objectId"].split(":"))
+            if node in page.hidden or node not in page.fields:
+                # The read's own shown test (browser_shown) answers for a field the person can't see.
+                assert SHOWN in params["functionDeclaration"]
+                return {"result": {"value": ["", ""]}}
             frame, typed, username = page.fields[node]
             return {"result": {"value": [typed, username] if frame == self.contexts[context] else None}}
         if method == "Runtime.evaluate":
@@ -168,6 +173,7 @@ def _clean_capture_state():
 async def drain_capture() -> None:
     while capture._tasks:
         await asyncio.gather(*list(capture._tasks))
+        await asyncio.sleep(0)  # allow task-removal callbacks to run
 
 
 async def settled_submit(thread_id: str, session_key: str, endpoint: str) -> None:
@@ -198,7 +204,7 @@ def open_step(monkeypatch, nodes=frozenset({7}), visit="doc-1") -> browser_steps
 
 
 def probe(visit="doc-2", host="accounts.example.com", visible=frozenset()) -> PasswordProbe:
-    return PasswordProbe(visit, host, visible, "ws://page", present_nodes=visible)
+    return PasswordProbe(visit, host, visible, "ws://page", present_nodes=visible, shown_nodes=visible)
 
 
 # Rule 1 -----------------------------------------------------------------------------------------------------
@@ -226,7 +232,7 @@ async def test_rule1_the_pane_reads_the_submit_before_the_page_receives_it(monke
     async def endpoint(*_args):
         return "ws://page"
 
-    async def submit(thread_id, session_key, page_endpoint):
+    async def submit(thread_id, session_key, page_endpoint, _open_step):
         order.append(("capture", thread_id, session_key, page_endpoint))
 
     def deliver(name):
@@ -366,7 +372,7 @@ async def test_rule2_reads_only_the_steps_visible_in_process_fields(monkeypatch,
     open_step(monkeypatch, nodes=nodes)
     await settled_submit(THREAD, KEY, "ws://page")
     assert holder.calls == []
-    if case in {"out_of_process", "hidden"}:
+    if case == "out_of_process":
         assert "Runtime.callFunctionOn" not in [method for method, _params in page.calls]
 
 
@@ -516,6 +522,8 @@ async def test_a_step_that_ended_during_the_read_gets_no_offer(monkeypatch, hold
     ("settle", frozenset(), None, "confirm_offer"),
     ("settle", frozenset({7}), None, "drop_offer"),
     ("settle", frozenset(), "password", "drop_offer"),
+    ("settle", frozenset(), "person", "confirm_offer"),
+    ("settle", frozenset({7}), "person", "drop_offer"),
     ("done", frozenset(), None, "drop_offer"),
     ("declined", frozenset(), None, "drop_offer"),
     ("unsettled", frozenset(), None, "drop_offer"),
@@ -535,6 +543,22 @@ def test_rule5_a_session_end_drops_the_offer(holder):
     capture.session_ended(THREAD)
     assert holder.calls == [("drop_offer", KEY), ("drop_offer", KEY)]
     assert capture._state(THREAD).pending is None
+
+
+@pytest.mark.asyncio
+async def test_leaving_a_declined_page_confirms_no_offer_and_the_next_site_drops_it(monkeypatch, holder):
+    """The agent's own open away from a page the person declined (#3254) ends no step, so it never confirms."""
+    monkeypatch.setitem(lifecycle._answers, THREAD, {("password", "doc-2"): lifecycle.Answer(1, True, finished=True)})
+    monkeypatch.setitem(lifecycle._sessions, THREAD, "session-1")
+    capture._state(THREAD).pending = capture._Pending(KEY, "example.com")
+    leave = await lifecycle.step_event(THREAD, lifecycle.Event("navigate", probe(visible=frozenset({7})), session="session-1"))
+    assert (leave.rules, leave.refusal, leave.end, leave.open_kind) == (("R8",), None, None, None)
+    assert holder.calls == [] and capture._state(THREAD).pending is not None
+    assert THREAD not in lifecycle._steps
+    await lifecycle.step_event(THREAD, lifecycle.Event("probe", probe("doc-3", "other.example.org"), session="session-1"))
+    assert holder.calls == [("drop_offer", KEY)]
+    # The decline stays on the visit the agent left.
+    assert lifecycle._answers[THREAD][("password", "doc-2")].declined
 
 
 @pytest.mark.asyncio
@@ -702,7 +726,7 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None):
     owner = SimpleNamespace(_run_admitted=run_admitted, _model_result=lambda _result, _record: "ok",
                             session_identity=lambda _thread: "session-1")
     runtime = SimpleNamespace(record=SimpleNamespace(binding="bound", session="session-1", profile=None, copy_of=None,
-                                                     shared=False))
+                                                     shared=False, site_profile=None))
 
     async def agent(args):
         return await browser_session_commands._run_action(owner, runtime, THREAD, args, None, 10, False)

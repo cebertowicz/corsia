@@ -54,6 +54,11 @@ async def shutdown_owned_tasks(
         exact_labels.append(label)
         if not task.done():
             task.cancel()
+    if any(
+        isinstance(task, asyncio.Future) and task.get_loop() is not asyncio.get_running_loop()
+        for task in exact_tasks
+    ):
+        raise RuntimeError("shutdown task attached to a different loop")
     # A held vendor login must not outlive the backend: Codex's would keep its one callback port.
     exact_tasks.append(stop_all_signins())
     exact_labels.append("account sign-in")

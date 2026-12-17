@@ -183,10 +183,12 @@ def test_codex_error_marker_is_recorded_before_plan_liveness(isolated_db, event,
 
     sink = logger.add(caplog.handler, level="INFO", format="{message}")
     try:
+        # The unanswered-input retry is covered separately; keep its detached
+        # successor from producing another Turn's error while inspecting this one.
         with patch.object(codex_runtime_events, "record_terminal_marker", marker), patch(
             "automation.plan_liveness_terminal.on_thread_turn_complete",
             MagicMock(side_effect=lambda *a, **k: order.append("plan")),
-        ):
+        ), patch("automation.turn_end_effects.queue_unanswered_input_wake"):
             _run(
                 _deliver_codex_terminal(
                     codex_runtime._make_on_event(live, thread_id, MagicMock()),

@@ -28,11 +28,6 @@
 }
 .account-manager .account-signin-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 .account-manager .account-signin-action:disabled { color: var(--text-secondary); cursor: wait; }
-/* The ordinal hangs in its own gutter; account detail rows align with the name column. */
-.account-manager .account.ordered .account-meta,
-.account-manager .account.ordered > .overage-row,
-.account-manager .account.ordered > .account-billing,
-.account-manager .account.ordered > .signin-state { margin-inline-start: calc(var(--space-3) + var(--space-2)); }
 .account-manager .inline-actions,
 .account-manager .signin-actions { display: flex; align-items: center; gap: var(--space-1); flex-wrap: wrap; }
 .account-manager .accounts .btn.ghost { padding-inline: 0; }

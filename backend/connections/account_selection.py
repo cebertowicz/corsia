@@ -8,6 +8,12 @@ from infra.database import write_transaction
 def bind_model_account(thread_id: str, model: str | None, *, account_id: str | None = None,
                        actor_thread_id: str | None = None, defer_receipt: bool = False, db) -> str | None:
     """Bind the selected model's vendor while keeping its exact selector intact."""
+    with write_transaction(db, scope='bind_model_account') as connection:
+        return _bind_model_account(thread_id, model, account_id=account_id, actor_thread_id=actor_thread_id,
+                                   defer_receipt=defer_receipt, db=connection)
+
+
+def _bind_model_account(thread_id, model, *, account_id, actor_thread_id, defer_receipt, db):
     from infra.vendor_turn_binding import model_vendor
 
     provider = model_vendor(str(model or ""), db=db)
@@ -27,7 +33,7 @@ def bind_model_account(thread_id: str, model: str | None, *, account_id: str | N
         project = thread_scope(thread_id, db=db)['project_id']
         if effective_policy(project, provider, db=db)['rollover']:
             destination = rollover_destination(provider, existing['account_id'], harness_base_row(str(model), db=db),
-                                                project, db=db)
+                                                project, db=db, thread_id=thread_id)
             from connections.account_moves import movable_thread
 
             context = db.execute("SELECT user_id,runtime_context_epoch FROM threads WHERE id=?", (thread_id,)).fetchone()
@@ -37,6 +43,20 @@ def bind_model_account(thread_id: str, model: str | None, *, account_id: str | N
                                     reason=_move_reason(existing['account_id'], provider, project, db=db),
                                     defer_receipt=defer_receipt, db=db)
                 return destination
+    if actor_thread_id and account_id is not None and existing is not None \
+            and existing['pending_account_id'] is None and str(existing['account_id']) != account_id:
+        # An agent's explicit choice for a thread already bound elsewhere moves it through the one mover, which
+        # refuses a thread with a running turn or an in-flight write as account_change_requires_idle. The mover
+        # admits only the target chat's project, so the acting agent's project is admitted here too.
+        from connections.account_policy import admit_account, thread_project_scopes
+
+        admit_account(provider, account_id, thread_project_scopes(thread_id, actor_thread_id, db=db),
+                      execution=False, db=db)
+        context = db.execute("SELECT user_id,runtime_context_epoch FROM threads WHERE id=?", (thread_id,)).fetchone()
+        if context is not None:
+            rebind_idle_account(thread_id, account_id, expected_runtime_epoch=context['runtime_context_epoch'],
+                                user_id=context['user_id'], provider=provider, defer_receipt=defer_receipt, db=db)
+            return account_id
     return select_account(thread_id, provider, account_id=account_id, actor_thread_id=actor_thread_id,
                           model=model, db=db)
 

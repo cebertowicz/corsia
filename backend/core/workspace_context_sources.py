@@ -139,16 +139,12 @@ def workspace_context_files(workspace: Path, *, db=None) -> list[WorkspaceContex
     return rows
 
 
-def is_read_only_context_path(path: Path, workspace: Path, *, db=None) -> bool:
-    """Whether every scope reads ``path`` and the doc API never saves it.
+def is_workspace_context_file(path: Path, workspace: Path, *, db=None) -> bool:
+    """Whether ``path`` is one of the workspace's own bootstrap files, which every scope reads.
 
-    True for a canonical workspace bootstrap file and for a generated System
-    projection file.
+    Saving one follows its owner like any other document; only the generated System
+    projection is never saved through the document API.
     """
-    from core.system_projection import is_system_projection_path
-
-    if is_system_projection_path(path, workspace):
-        return True
     try:
         resolved = path.expanduser().resolve(strict=False)
     except OSError:

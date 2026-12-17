@@ -168,6 +168,25 @@ async def test_row_without_stored_size_counts_its_content(isolated_db, monkeypat
     assert row["raw_value"] == pytest.approx(9 / 12)
 
 
+@pytest.mark.parametrize("bad", ["not json", '{"name":"bash"', bytes.fromhex("3c616263")])
+def test_unreadable_metadata_reads_as_an_unnamed_row_not_a_failed_day(isolated_db, bad):
+    """The shared guard (core.tool_row_metadata) keeps json_extract off metadata it would reject."""
+    db = get_db()
+    try:
+        _seed_thread(db, "root", agent=True)
+        _tool(db, "sized", "root", "plan_update", tool_result_byte_count=9)
+        db.execute("INSERT INTO messages(id,thread_id,role,content,metadata,created_at) "
+                   "VALUES ('bad','root','tool','abcd',?,'2026-09-23T12:00:00+00:00')", (bad,))
+        db.commit()
+        rows = {row["id"]: dict(row) for row in db.execute(
+            TOOL_ROWS_SQL, ("root", "2026-09-23", "2026-09-24"))}
+    finally:
+        db.close()
+    assert rows["bad"] == {"id": "bad", "name": None, "mcp_app": None, "recorded_bytes": None, "content_bytes": 4}
+    assert rows["sized"]["name"] == "plan_update" and rows["sized"]["recorded_bytes"] == 9
+    assert run_daily(now=datetime(2026, 9, 28, 12, tzinfo=timezone.utc)) == 28
+
+
 @pytest.mark.asyncio
 async def test_skipped_night_is_caught_up_before_week_is_measured(isolated_db, monkeypatch):
     from api.measurement import measurement_series

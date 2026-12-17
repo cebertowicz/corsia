@@ -59,7 +59,7 @@
 		],
 		[{ id: 'projects', label: 'Projects' }],
 		[
-			{ id: 'keys', label: 'Keys' },
+			{ id: 'keys', label: 'Credentials' },
 			{ id: 'system', label: 'System' },
 			{ id: 'debug', label: 'Debug' },
 		],
@@ -90,7 +90,7 @@
 		const key = connectedAppKey;
 		let drill: SettingsDrill | null = null;
 		if (key) {
-			drill = { title: phone ? 'Keys' : 'Settings', backLabel: 'Connected apps', onBack: returnToConnectedApps };
+			drill = { title: phone ? 'Credentials' : 'Settings', backLabel: 'Connected apps', onBack: returnToConnectedApps };
 		} else if (from) {
 			drill = { title: phone ? labelOf(section) : 'Settings', backLabel: from.name, onBack: returnToProjectPage };
 		} else if (section === 'projects' && project) {
@@ -157,7 +157,7 @@
 				<SettingsSystem {systemStatus} onSwitchSection={(s) => selectSettingsSection(s as SettingsSection)} />
 				<SystemBulletinsSetting />
 			{:else if section === 'keys'}
-				<h2 class="page-title">Keys</h2>
+				<h2 class="page-title">Credentials</h2>
 				<SettingsKeys />
 			{:else if section === 'debug'}
 				<h2 class="page-title">Debug</h2>

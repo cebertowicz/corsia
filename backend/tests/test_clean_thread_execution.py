@@ -131,6 +131,8 @@ async def test_cc_admitted_failure_keeps_one_owner_and_drives_after_unlock(
     )
 
     class Session:
+        returncode = None
+
         async def feed(self, *_args, **_kwargs):
             if failure_stage == "unacknowledged":
                 return

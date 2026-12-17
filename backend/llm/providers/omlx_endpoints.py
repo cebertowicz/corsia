@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from llm.network_urls import http_origin
+from llm.providers.omlx_public_auth import public_headers
 
 _TIMEOUT = 10.0
 
@@ -189,3 +190,22 @@ async def setup_admin_key(cfg: dict, key: str) -> bool:
     if response.status_code == 400:
         return False
     raise OmlxAdminError(f"oMLX could not set its admin key (oMLX HTTP {response.status_code})")
+
+
+async def post_model_route(
+    cfg: dict, api_base: str, model_key: str, action: str, *, timeout: float,
+) -> httpx.Response:
+    """POST ``/v1/models/{id}/{action}`` on oMLX's public route; its answer stands.
+
+    oMLX's public load and unload routes (``verify_api_key``, omlx/server.py)
+    accept the server's main key or any of its sub keys. They are in the
+    0.7.1rc1, 0.7.3 and 0.8.0rc1 sources and answer on 0.8.5; older oMLX was
+    not checked, and a connected server's version is not checked by CORSIA.
+    Its admin routes need a session that only the main key can open (``login``,
+    omlx/admin/routes.py: "sub keys must not grant admin login"), so they are
+    not used here: a refusal or a missing model is the public route's answer.
+    """
+    url = f"{api_base}/models/{model_key}/{action}"
+    headers = await public_headers(cfg, url=url)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        return await client.post(url, headers=headers)

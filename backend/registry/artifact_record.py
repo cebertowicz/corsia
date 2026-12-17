@@ -77,11 +77,11 @@ def _identity_row(_db, identity: dict[str, Any]) -> dict | None:
 
 
 def identity_row_for(artifact_id: str, *, db=None) -> dict | None:
-    """Resolve an artifact identity row by internal id or external id."""
+    """Resolve by internal or external ID, preserving rowid scan order on collisions."""
     _db = db or get_db()
     try:
         row = _db.execute(
-            "SELECT * FROM artifact_identities WHERE id=? OR external_id=?",
+            "SELECT * FROM artifact_identities WHERE id=? OR external_id=? ORDER BY rowid",
             (artifact_id, artifact_id),
         ).fetchone()
         return dict(row) if row else None

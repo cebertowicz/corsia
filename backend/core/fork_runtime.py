@@ -31,6 +31,10 @@ class ForkStepLimitError(ValueError):
     """A kind supplied an unusable step limit for one harness."""
 
 
+class ForkToolRefused(Exception):
+    """A kind's executor refused a call before it reached the tool; the message is the whole reply."""
+
+
 @dataclass(frozen=True, slots=True)
 class ForkKind:
     """The policy that varies between otherwise identical disposable forks."""
@@ -38,7 +42,7 @@ class ForkKind:
     name: str
     tool_allowlist: frozenset[str]
     tool_refusal: str
-    #: Tail of a tool result that no longer fits, formatted with ``excess`` tokens.
+    #: Tail of a tool result that no longer fits, formatted with ``excess`` tokens (and ``tokens``, its plural word).
     over_room_text: str
     tool_executor: ForkToolExecutor
     step_limits: Mapping[str, ForkStepLimit]
@@ -74,8 +78,8 @@ class ForkKind:
         return result
 
 
-def native_iteration_limit(agent: Any) -> int:
-    """Use the ordinary agent iteration bound for a kind's Native calls."""
+def native_iteration_limit(agent: Any) -> int | None:
+    """Use the ordinary agent iteration bound for a kind's Native calls; None is no step cap."""
     return agent.max_iterations
 
 

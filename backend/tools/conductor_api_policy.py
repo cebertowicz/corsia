@@ -1,11 +1,11 @@
-"""Person-only route blocklist for the conductor's in-process API tool."""
+"""Person-only route blocklist and CORSIA-agent-only rows for the conductor's in-process API tool."""
 from __future__ import annotations
 
 import re
 from typing import Any
 
-# The person-only blocklist, the one place to edit. Everything not matched here
-# is callable. Each row is (proposal row, method pattern, path pattern, reason).
+# The person-only blocklist, the one place to edit. Everything not matched here, or by
+# CORSIA_AGENT_ONLY_ROWS below, is callable. Each row is (proposal row, method pattern, path pattern, reason).
 OFF_LIMITS_ROWS = (
     ("B1", ".*", r"^/api/(?:auth|users?|sessions?|tokens?|api-tokens?|passwords?)(?:/|$)",
      "identity: sign in as the person, create users, mint credentials"),
@@ -20,6 +20,8 @@ OFF_LIMITS_ROWS = (
     ("B5", ".*", r"^/api/plans/decisions/[^/]+/answer$",
      "a conductor could answer the person's own decisions"),
     ("B5", ".*", r"^/api/comments/[^/]+/decision$",
+     "a conductor could answer the person's own decisions"),
+    ("B5", ".*", r"^/api/artifacts/[^/]+/suggestions/(?:accept-all|history)$",
      "a conductor could answer the person's own decisions"),
     ("B6", "PUT", r"^/api/(conductor|corsia-agent)$",
      "a conductor could grant or revoke conductor or CORSIA agent authority, including its own"),
@@ -57,6 +59,23 @@ OFF_LIMITS_ROWS = (
      "only the signed-in person may start, cancel or read a sign-in to a connected app, or sign out of it"),
 )
 OFF_LIMITS = tuple((method, path) for _, method, path, _ in OFF_LIMITS_ROWS)
+
+# Routes only the CORSIA agent may call through corsia_api, whatever
+# the caller's conductor role. Each row is (row, method, path pattern, refusal
+# sentence carrying {name}, the CORSIA agent's name read when the refusal is made).
+CORSIA_AGENT_ONLY_ROWS = (
+    ("A1", "POST", r"^/api/settings/network-servers/[^/]+/models/(?:load|unload)$",
+     "Only {name} loads or unloads models. Ask it, or the person."),
+)
+
+
+def corsia_agent_only_refusal(path: str, method: str = "GET") -> str | None:
+    """The refusal sentence when only the CORSIA agent may make this call."""
+    for _, method_pattern, path_pattern, sentence in CORSIA_AGENT_ONLY_ROWS:
+        if re.fullmatch(method_pattern, method) and re.search(path_pattern, path):
+            return sentence
+    return None
+
 
 # Body rules: a route that stays callable but refuses one request field or value.
 # Each row is (row, method, path pattern, field, reason).

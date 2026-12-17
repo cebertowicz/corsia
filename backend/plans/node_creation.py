@@ -295,6 +295,19 @@ def _mark_born_later(
     later_review.arm(connection, plan_id)
 
 
+def _conductor_kind(connection, plan_id: str, actor_id: str | None, provenance: str) -> dict[str, str | None]:
+    """A conductor add's coordinator kind for its creation event, else nothing.
+
+    The boundary authorized this add with the same rule, so the kind is set.
+    """
+    from plans.conductor_add import ADD_PROVENANCE, coordinator_kind
+
+    if provenance != ADD_PROVENANCE:
+        return {}
+    owner = connection.execute("SELECT owner_kind, owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
+    return {"conductor_kind": coordinator_kind(connection, owner, actor_id)}
+
+
 def create_node(
     connection: sqlite3.Connection,
     plan_id: str,
@@ -329,6 +342,7 @@ def create_node(
     workflow_gate: str | None = None,
     workflow_gate_mode: str | None = None,
     workflow_settle: str | None = None,
+    stated: dict[str, str] | None = None,
 ) -> PlanNode:
     """Validate and insert a node without opening another transaction.
 
@@ -336,6 +350,7 @@ def create_node(
     event, the one record ``plans.workflow_fields.refuse_required_skip`` reads.
     ``workflow_settle`` is a review step's settle script name (``plans.review_settle_script``).
     ``later`` is the side of the cut the caller named, or None (``_mark_born_later``).
+    ``stated`` is what the agent said at add (``boundary_fields.STATED_FIELDS``), kept on this event only.
     """
     (
         base_values, workflow_ref, workflow_version, workflow_step, difficulty, size,
@@ -352,15 +367,10 @@ def create_node(
     _insert_node_row(connection, base_values, workflow_ref, workflow_version, workflow_step, difficulty, size,
                      intent, intent_node_id)
     _mark_born_later(connection, plan_id, node_id, kind=kind, parent_id=parent_id, requested=later)
-    from plans.conductor_add import ADD_PROVENANCE, coordinator_kind
-
     service._event(
         connection, node_id, "node_created", actor_id=actor_id, provenance=provenance,
         payload={
-            # The boundary authorized this add with the same rule, so the kind is set.
-            **({"conductor_kind": coordinator_kind(connection, connection.execute(
-                "SELECT owner_kind, owner_id FROM plans WHERE id=?", (plan_id,)).fetchone(), actor_id)}
-               if provenance == ADD_PROVENANCE else {}),
+            **_conductor_kind(connection, plan_id, actor_id, provenance),
             "checkpoint_exception": checkpoint_exception, "workflow_ref": workflow_ref,
             "workflow_version": workflow_version, "workflow_step": workflow_step,
             "difficulty": difficulty, "size": size, "follow_up_of": follow_up_of,
@@ -372,6 +382,7 @@ def create_node(
             **({"workflow_gate": workflow_gate} if workflow_gate else {}),
             **({"workflow_gate_mode": workflow_gate_mode} if workflow_gate_mode else {}),
             **({"workflow_settle": workflow_settle} if workflow_settle else {}),
+            **(stated or {}),
         },
     )
     return service._node_from_row(connection, service._node_row(connection, node_id))

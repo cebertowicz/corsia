@@ -220,7 +220,8 @@ def _beat_inside_sqlite(*, done: int | None = None, total: int | None = None) ->
         beat(done=done, total=total)
     except Exception:
         log.exception("Startup progress stopped publishing")
-        _state = None
+        with _lock:
+            _state = None
 
 
 def finish() -> None:

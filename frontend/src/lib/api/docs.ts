@@ -269,8 +269,8 @@ export async function setArtifactPinned(
 }
 
 /** Read one thread's artifact pane. Read-only: the server repairs after responding. */
-export async function fetchArtifactPane(threadId: string): Promise<PaneData> {
-	return ok(await apiFetch(`/api/threads/${threadId}/artifacts`, { sessionInAddress: true }));
+export async function fetchArtifactPane(threadId: string, signal?: AbortSignal): Promise<PaneData> {
+	return ok(await apiFetch(`/api/threads/${threadId}/artifacts`, { sessionInAddress: true, signal }));
 }
 
 export interface ReconcileReceipt {

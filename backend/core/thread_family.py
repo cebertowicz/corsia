@@ -60,9 +60,13 @@ def _delete_one_thread_rows(
     entry index derived from it, the continuity store, and the chat-comment
     answer index and read stamps, through the same helpers retention uses (#2291).
     """
+    from core.native_last_send import forget_last_send
+    from infra import saved_login_scope
     from infra.chat_comment_answers import delete_thread_chat_comment_index_rows
     from infra.checkpoint_entry_index import delete_thread_checkpoints
     from infra.continuity_store import delete_thread_continuity
+    from infra.credential_generations import mark_thread_deleted
+    from infra.credential_scope import remove_agent
     from infra.passive_changes import append_agent_roster_transition
     from infra.presence import delete_thread_presence
     from infra.thread_updates import delete_thread_updates
@@ -93,6 +97,7 @@ def _delete_one_thread_rows(
     delete_thread_continuity(db, thread_id)
     delete_thread_chat_comment_index_rows(db, thread_id)
     delete_thread_turns(db, thread_id)
+    forget_last_send(thread_id)  # its held Native send, for a fork to copy
     delete_thread_presence(db, thread_id)
     public.delete_pane_view(db, thread_id)
     rehome_on_thread_end(
@@ -117,6 +122,9 @@ def _delete_one_thread_rows(
     # Ending a child can settle plan work and project an update card. Remove
     # updates only after that final plan-side effect, still before the thread.
     delete_thread_updates(db, thread_id)
+    saved_login_scope.stage_thread_end(db, thread_id)
+    mark_thread_deleted(db, thread_id)
+    remove_agent(db, thread_id)
     db.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
     public.rehome(thread_id, db=db)
 

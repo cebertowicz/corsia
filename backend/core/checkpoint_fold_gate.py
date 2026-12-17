@@ -1,4 +1,8 @@
-"""The one gate that keeps a checkpoint fold off an account-limited target (#2477)."""
+"""The early gate that keeps a checkpoint fold off an account-limited target (#2477).
+
+It runs before any wait and raises ``CheckpointTargetLimited``, which each caller turns into
+a refusal or a skip. ``admit_fork`` refuses a limited account again at the claim, for every fork kind.
+"""
 
 from __future__ import annotations
 

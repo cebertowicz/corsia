@@ -77,7 +77,7 @@ def _account_rows(columns: str, *, provider: str | None, include_removed: bool, 
 @fact_memo.memoized_reader
 def list_account_selection_facts(provider: str, *, db) -> list[dict[str, Any]]:
     """Read non-private account facts in the canonical provider selection order."""
-    return [dict(row) for row in _account_rows("a.id,a.state,a.is_default,c.provider",
+    return [dict(row) for row in _account_rows("a.id,a.state,a.is_default,a.created_at,c.provider",
                                                provider=provider, include_removed=False, db=db)]
 
 
@@ -310,16 +310,16 @@ def set_account_state(account_id: str, state: str, *, expected_revision: int, db
             (state, now, state, now, account_id))
         if account["source_home"] is not None:
             from connections.account_evidence import change_login, discovery_record, invalidate_discovery
+            from connections.harness_usage import clear_account_usage
 
             if state == "signed_in":
-                from connections.harness_usage import clear_account_usage
-
                 change_login(account, revision=expected_revision + 1, db=connection)
-                clear_account_usage(account["provider"], account_id, db=connection)
             else:
                 record = discovery_record(account)
                 invalidate_discovery(account, login_seq=record["login_seq"],
                     auth_state=record["auth_state"], db=connection)
+            # A login that changed or is gone has no usage to show: the last reading would read as usable.
+            clear_account_usage(account["provider"], account_id, db=connection)
         return get_account(account_id, db=connection)
 
 

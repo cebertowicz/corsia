@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.skill_validation import is_skill_file
-from core.workspace_context_sources import is_read_only_context_path
+from core.system_projection import is_system_projection_path
+from core.workspace_context_sources import is_workspace_context_file
 from doceditor.comment_actions import DocumentWriter
 from doceditor.document_save_errors import DocumentSaveError, FileChangedOutside
 from doceditor.document_scope import (
@@ -27,6 +28,7 @@ from infra.db_async import run_in_db, run_off_db
 from infra.guidance_git import save_with_history
 from infra.guidance_targets import HistoryTarget, guidance_target, history_target
 from infra.guidance_messages import saver_author
+from infra.internal_principal import current_internal_user
 from registry import service as registry_service
 from registry.durable_writes import write_text
 from registry.promoted_path import moved_save_message
@@ -149,11 +151,14 @@ def _guided_write(
     return payloads[0]
 
 
-def _validate_document_write(body: DocumentSave, user_id: str, *, moved_notice: bool = False) -> Path:
+def _validate_document_write(
+    body: DocumentSave, user_id: str, *, moved_notice: bool = False, in_process: bool = False,
+) -> Path:
     """Blocking. Every rejection comes before any write or Git side effect.
 
     ``moved_notice``: a person's save to a path a promote left is refused as "moved" with the
     document's new path, not as a missing file.
+    ``in_process``: an agent's in-process API call, authenticated as the person.
     """
     db = get_db()
     try:
@@ -171,13 +176,12 @@ def _validate_document_write(body: DocumentSave, user_id: str, *, moved_notice: 
             moved = moved_save_message(path, db=db) if moved_notice and path_write_allowed(path.resolve(strict=False), bases) else None
             from doceditor.document_save_errors import MISSING_DOCUMENT_MESSAGE
             raise DocumentSaveError("moved" if moved else "no_such_file", moved or MISSING_DOCUMENT_MESSAGE) from exc
-        # Workspace context and System projection files are injected into every prompt.
-        # They remain read-only through the document API so this endpoint
-        # cannot become a system-prompt-injection vector.
-        if is_read_only_context_path(resolved, config.WORKSPACE, db=db):
-            raise DocumentSaveError(
-                "context_read_only", "Context file is read-only via the doc API"
-            )
+        # The System projection is generated, so nobody saves it. Workspace context files follow
+        # their owner, except on the in-process path, which ownership would read as the person.
+        if is_system_projection_path(resolved, config.WORKSPACE) or (
+            in_process and is_workspace_context_file(resolved, config.WORKSPACE, db=db)
+        ):
+            raise DocumentSaveError("context_read_only", "Context file is read-only via the doc API")
         if not path_write_allowed(resolved, bases):
             raise DocumentSaveError("outside_scope", "Path is outside this scope's roots")
     finally:
@@ -210,7 +214,7 @@ def validate_live_write(path: Path, text: str, actor) -> Path:
     resolved = _validate_document_write(DocumentSave(
         str(path), text, description=actor.description, project_id=actor.project_id,
         thread_id=thread_id,
-    ), user_id)
+    ), user_id, in_process=current_internal_user() is not None)
     # The live lane renames bytes itself, so the SKILL.md check the HTTP save runs in
     # _save_validated must run here, before the rename (a guidance file never goes live).
     _refuse_invalid_skill(resolved, text)
@@ -337,7 +341,8 @@ async def save_document_text(
     ``by_agent`` saves as ``body.thread_id``, not as the user: guidance history is authored
     by that thread, and the scope-structure rules apply as they do to its file tools.
     """
-    resolved = await run_in_db(lambda: _validate_document_write(body, user_id, moved_notice=not by_agent))
+    in_process = current_internal_user() is not None  # read here: the DB pool drops context variables
+    resolved = await run_in_db(lambda: _validate_document_write(body, user_id, moved_notice=not by_agent, in_process=in_process))
     from doceditor.live_admission import falls_back_to_plain
     from doceditor.live_runtime import get_documents
     from doceditor.live_tools import find_live

@@ -110,13 +110,14 @@ def executable_fingerprint_for_process(process: psutil.Process) -> tuple[str, st
     return executable_fingerprint_for_path(Path(executable))
 
 
+def is_dead_status(status: str) -> bool:
+    """Identify statuses that cannot represent a live browser process."""
+    return status in {psutil.STATUS_ZOMBIE, getattr(psutil, "STATUS_DEAD", "dead"), "terminated"}
+
+
 def is_zombie(pid: int) -> bool:
     try:
-        return psutil.Process(pid).status() in {
-            psutil.STATUS_ZOMBIE,
-            getattr(psutil, "STATUS_DEAD", "dead"),
-            "terminated",
-        }
+        return is_dead_status(psutil.Process(pid).status())
     except psutil.NoSuchProcess:
         return True
     except psutil.AccessDenied:
@@ -148,9 +149,7 @@ def socket_dir_for_namespace(
 ) -> Path:
     """Choose a short private socket path for this owner's backend lifetime."""
     owner_seed = instance_key or namespace
-    digest = hashlib.sha256(
-        f"{owner_seed}\0{namespace}".encode("utf-8")
-    ).hexdigest()[:16]
+    digest = hashlib.sha256(f"{owner_seed}\0{namespace}".encode("utf-8")).hexdigest()[:16]
     socket_dir = default_socket_root() / f"{digest}-{secrets.token_hex(12)}"
     if len(str(socket_dir / ("s" * 32 + ".sock"))) > SOCKET_PATH_LIMIT:
         raise ValueError("browser socket directory path is too long")

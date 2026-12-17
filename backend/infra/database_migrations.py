@@ -274,6 +274,15 @@ from infra.migration_211_to_212_activity_draft_ack import migrate_211_to_212
 from infra.migration_212_to_213_saved_item_fill_audit import migrate_212_to_213
 from infra.migration_213_to_214_script_item_audit import migrate_213_to_214
 from infra.migration_214_to_215_host_command_items import migrate_214_to_215
+from infra.migration_215_to_216_artifact_external_index import migrate_215_to_216
+from infra.migration_216_to_217_credential_scopes import migrate_216_to_217
+from infra.migration_217_to_218_step_standards_receipts import migrate_217_to_218
+from infra.migration_218_to_219_step_script_runs import migrate_218_to_219
+from infra.migration_219_to_220_file_keep import migrate_219_to_220
+from infra.migration_220_to_221_draft_discarded_by import migrate_220_to_221
+from infra.migration_221_to_222_thread_title_usage_index import migrate_221_to_222
+from infra.migration_222_to_223_page_claims import migrate_222_to_223
+from infra.migration_223_to_224_fork_usage_index import migrate_223_to_224
 from infra.migration_mcp_secrets import FROM_VERSION as MCP_SECRETS_FROM_VERSION
 from infra.migration_mcp_secrets import migrate_mcp_secrets
 
@@ -373,7 +382,7 @@ class MigrationResult:
 #: build never inherits the ladder.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218})
 """From-versions proven to only create tables or indexes, add nullable columns
 without references, or create triggers, and never branch on data.
 
@@ -994,6 +1003,15 @@ MIGRATIONS[211] = migrate_211_to_212
 MIGRATIONS[212] = migrate_212_to_213
 MIGRATIONS[213] = migrate_213_to_214
 MIGRATIONS[214] = migrate_214_to_215
+MIGRATIONS[215] = migrate_215_to_216
+MIGRATIONS[216] = migrate_216_to_217
+MIGRATIONS[217] = migrate_217_to_218
+MIGRATIONS[218] = migrate_218_to_219
+MIGRATIONS[219] = migrate_219_to_220
+MIGRATIONS[220] = migrate_220_to_221
+MIGRATIONS[221] = migrate_221_to_222
+MIGRATIONS[222] = migrate_222_to_223
+MIGRATIONS[223] = migrate_223_to_224
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:

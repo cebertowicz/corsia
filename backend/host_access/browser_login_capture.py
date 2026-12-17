@@ -22,7 +22,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Sequence
+from typing import Awaitable, Callable, Sequence
 from urllib.parse import urlsplit
 
 from host_access import browser_login_capture_queue as _queue_state, browser_page_watch
@@ -102,7 +102,7 @@ def _mark(thread_id: str, loader: str) -> None:
     _state(thread_id).marks[loader] = None
 
 
-async def agent_writes(thread_id: str, endpoint: str, args: Sequence[str]) -> PageWatch:
+async def agent_writes(thread_id: str, endpoint: str, args: Sequence[str], profile: str | None = None) -> PageWatch:
     """Start rule 7's watch before an agent command runs; settle it before the pane gets the page back.
 
     A command that can't type marks nothing. A batch that types and switches tabs marks every document.
@@ -115,6 +115,8 @@ async def agent_writes(thread_id: str, endpoint: str, args: Sequence[str]) -> Pa
     state = _state(thread_id)
     marks, state.watches = state.marks, state.watches + 1  # a late settle can't mark the next session
     writes = PageWatch(marks.setdefault, browser_page_watch.WATCH_TIMEOUT, done=partial(_watch_done, thread_id))
+    from host_access import browser_grant_records
+    writes.on_url = lambda url: browser_grant_records.observe_session(profile, url)
     try:
         await writes.start(endpoint)
     except BaseException:
@@ -135,14 +137,27 @@ def _marked(thread_id: str, loader: str) -> bool:
     return not loader or loader in marks or _ANY_DOCUMENT in marks
 
 
-async def person_submit(thread_id: str, session_key: str, endpoint: str) -> None:
-    """Read before delivering input, then queue holder work without holding the input."""
+async def person_submit(thread_id: str, session_key: str, endpoint: str,
+                        open_step: Callable[[], Awaitable[None]] | None = None) -> None:
+    """Read before delivering input, then queue holder work without holding the input.
+
+    With no step held, ``open_step`` (the lifecycle's, which imports this module) first lets a shown password
+    field open its step, inside the same CAPTURE_TIMEOUT as the read.
+    """
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + CAPTURE_TIMEOUT
+    if open_step is not None and password_step(thread_id) is None:
+        try:
+            async with asyncio.timeout_at(deadline):
+                await open_step()
+        except Exception as exc:  # the type only: an error's text can quote the page
+            log.warning("saved-login capture couldn't check the page before a submit (%s)", type(exc).__name__)
     step = password_step(thread_id)
     item, previous, finished = _queue_state.begin(thread_id, session_key)
     flight = _start_submit(thread_id, session_key, step) if step is not None else None
     read = None
     try:
-        read = await asyncio.wait_for(_submit(thread_id, endpoint, step), CAPTURE_TIMEOUT)
+        read = await asyncio.wait_for(_submit(thread_id, endpoint, step), max(0.0, deadline - clock()))
     except asyncio.CancelledError:
         _queue(thread_id, item, previous, finished, _discard(thread_id, flight), lambda: _skipped(thread_id, flight))
         raise
@@ -276,7 +291,9 @@ def step_decided(thread_id: str, result: PasswordProbe | None, end: str | None, 
     """Settle a waiting offer from one step event (rules 5 and 6); never raises into the lifecycle.
 
     A probe of a registrable domain other than the field frame's or the step page's drops it. Otherwise the step's ending confirms it only when the step
-    settled, this event's page shows no password field, and no new step opened; any other ending drops it.
+    settled, this event's page shows no password field, and no new password step opened; any other ending drops it.
+    A person step the agent opens on the next page (a texted code) leaves the offer as an agent's later command would:
+    which of the two observes that page first never decides the offer.
     """
     try:
         state = _state(thread_id)
@@ -290,16 +307,16 @@ def step_decided(thread_id: str, result: PasswordProbe | None, end: str | None, 
                 if flight.domains is not None and domain not in flight.domains:
                     flight.verdict = False
             if end is not None and flight.verdict is not False:
-                flight.verdict = (end == "settle" and result is not None and not result.visible_nodes
-                                  and opened is None)
+                flight.verdict = (end == "settle" and result is not None and not result.shown_nodes
+                                  and opened != "password")
             return
         if (pending := state.pending) is None:
             return
         if result is not None and registrable_domain(result.host) not in pending.sites | {pending.domain}:
             _resolve(thread_id, confirm=False)
         elif end is not None:
-            _resolve(thread_id, confirm=end == "settle" and result is not None and not result.visible_nodes
-                     and opened is None)
+            _resolve(thread_id, confirm=end == "settle" and result is not None and not result.shown_nodes
+                     and opened != "password")
     except Exception:
         log.warning("saved-login capture couldn't settle an offer after a browser step event")
 

@@ -57,7 +57,7 @@ describe('ArtifactPane refresh ownership', () => {
 		token.set('tok');
 		component = mount(ArtifactPane, { target: host, props: { threadId: 'owner-123' } });
 		flushSync();
-		await vi.waitFor(() => expect(fetchArtifactPane).toHaveBeenCalledWith('owner-123'));
+		await vi.waitFor(() => expect(fetchArtifactPane).toHaveBeenCalledWith('owner-123', expect.any(AbortSignal)));
 		const initialCalls = vi.mocked(fetchArtifactPane).mock.calls.length;
 
 		emit('artifacts_changed', {
@@ -77,7 +77,7 @@ describe('ArtifactPane refresh ownership', () => {
 		token.set('tok');
 		component = mount(ArtifactPane, { target: host, props: { threadId: 'owner-123' } });
 		flushSync();
-		await vi.waitFor(() => expect(fetchArtifactPane).toHaveBeenCalledWith('owner-123'));
+		await vi.waitFor(() => expect(fetchArtifactPane).toHaveBeenCalledWith('owner-123', expect.any(AbortSignal)));
 		const initialCalls = vi.mocked(fetchArtifactPane).mock.calls.length;
 
 		emit('artifacts_changed', {

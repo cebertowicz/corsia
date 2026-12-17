@@ -6,6 +6,7 @@ from automation import plan_liveness as liveness
 from automation.continuation.progress import ADVANCED
 from automation.turn_end_effects import PendingTurnEndEffects
 from infra.database import write_transaction
+from infra.db_hold_spans import span
 
 
 def _stopped_open(after) -> bool:
@@ -241,12 +242,11 @@ def on_thread_turn_complete(
         write_transaction(db, scope="plan_thread_turn_complete") as connection,
         public.collect_wake_recipients(connection, effects.drives),
     ):
-        public.harvest_ready_children(
-            db=connection,
-            drives=effects.drives,
-            worker_thread_id=thread_id,
-            changed_plan_ids=effects.changed_plan_ids,
-        )
+        with span("harvest"):
+            public.harvest_ready_children(
+                db=connection, drives=effects.drives, worker_thread_id=thread_id,
+                changed_plan_ids=effects.changed_plan_ids,
+            )
         if outcome == "error":
             reset = provider_reset_liveness.deadline(error or "", clears_at=clears_at)
             wake = (
@@ -260,9 +260,10 @@ def on_thread_turn_complete(
                 connection, thread_id, turn_id, error or "",
             )
             if wake is None:
-                wake = _error_without_reset(
-                    connection, thread_id, turn_id, error or "", runs_again=runs_again,
-                )
+                with span("live_project"):
+                    wake = _error_without_reset(
+                        connection, thread_id, turn_id, error or "", runs_again=runs_again,
+                    )
             # A reset wait replaces any re-run, and its notice says when it resumes.
             runs_again = runs_again and (wake is None or wake.provider_reset_at is None)
             if turn_id is not None and not runs_again:
@@ -270,10 +271,10 @@ def on_thread_turn_complete(
                     connection, thread_id, turn_id=turn_id, error=error or "",
                     resumes_at=wake.provider_reset_at if wake is not None else None,
                 )
-            public.on_worker_turn_end(
-                connection, thread_id, changed_plan_ids=effects.changed_plan_ids,
-                turn_errored=True,
-            )
+            with span("worker_end"):
+                public.on_worker_turn_end(
+                    connection, thread_id, changed_plan_ids=effects.changed_plan_ids, turn_errored=True,
+                )
             return wake
         # Any success proves the provider serves this thread again, whether or
         # not the Turn still carries a selection (debt 26).
@@ -284,13 +285,15 @@ def on_thread_turn_complete(
             ) is not None
             and liveness.clear_provider_reset(thread_id, db=connection)
         )
-        wake = liveness.on_turn_complete(
-            thread_id, db=connection, cycle=0 if cleared_reset else None,
-        )
+        with span("live_project"):
+            wake = liveness.on_turn_complete(
+                thread_id, db=connection, cycle=0 if cleared_reset else None,
+            )
         after = liveness.wake_for(thread_id, connection)
-        told = public.on_worker_turn_end(
-            connection, thread_id, changed_plan_ids=effects.changed_plan_ids,
-        )
+        with span("worker_end"):
+            told = public.on_worker_turn_end(
+                connection, thread_id, changed_plan_ids=effects.changed_plan_ids,
+            )
         if not told and (_stopped_open(after) or _stopped_below_cut(connection, thread_id, after)):
             wake_id = str(after["id"]) if after is not None else f"later:{thread_id}"
             public.notify_stopped_open(connection, thread_id, wake_id=wake_id)

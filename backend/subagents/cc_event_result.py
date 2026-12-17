@@ -15,6 +15,7 @@ from infra.queries import insert_message
 from infra.send_broadcast import broadcast_message_rows, broadcast_stored_message
 from llm.error_cause import cause_fields
 import subagents.cc_event_tool_boundary as tool_boundary
+import subagents.cc_swallowed_cap as swallowed_cap
 import subagents.cc_trust as cc_trust
 from subagents.cc_event_context import CCEventContext, claim_terminal, event_identity, frame
 from subagents.cc_event_context_usage import (
@@ -107,9 +108,10 @@ def _result_metadata(
             "cause": "context_window_exceeded",
             "repair_owner": "ctx-stability",
         })
+    is_error, held_reset = swallowed_cap.classify(ctx, ev, metadata, is_error, apply_now_interrupt_owns_result)
     if is_error and metadata.get("stop_reason") != "interrupted":
         metadata.update(cause_fields(
-            "claude-code", metadata.get("cause"), ev.get("result"), None, ctx.live.model,
+            "claude-code", metadata.get("cause"), ev.get("result"), held_reset, ctx.live.model,
             login_answered=answered,
         ))
     return is_error, metadata
@@ -173,6 +175,7 @@ def _clear_terminal_live_state(ctx: CCEventContext) -> None:
     ctx.live.turn_active = False
     ctx.live.interrupt_requested = False
     ctx.live.apply_now_interrupt_turn = None
+    ctx.live.provider_refused_reset_at = None
 
 
 async def _insert_result_marker(
@@ -249,7 +252,7 @@ async def _record_plan_completion(ctx: CCEventContext, *, turn_id: str) -> TurnE
 
 
 async def _record_plan_error(
-    ctx: CCEventContext, *, error: str, turn_id: str,
+    ctx: CCEventContext, *, error: str, turn_id: str, clears_at: str | None = None,
 ) -> TurnEndEffects:
     """Commit and prepare failed-Turn effects through the canonical owner."""
 
@@ -258,6 +261,7 @@ async def _record_plan_error(
         outcome="error",
         error=error,
         turn_id=turn_id,
+        clears_at=clears_at,
     )
 
 
@@ -312,15 +316,13 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
             identity=event_identity(ctx, ev), bcast=ctx.bcast, db=ctx.db,
         )
     is_error, metadata = _result_metadata(
-        ctx,
-        ev,
-        identity=identity,
-        apply_now_interrupt_owns_result=apply_now,
+        ctx, ev, identity=identity, apply_now_interrupt_owns_result=apply_now,
     )
     content = _marker_content(
         ctx, ev, is_error=is_error, metadata=metadata,
     )
     outcome = _result_outcome(is_error, metadata)
+    refused_reset_at = ctx.live.provider_refused_reset_at
     await _handle_result_error(ctx, ev, metadata, is_error=is_error)
     error = terminal_error(ev, metadata, outcome, stop_requested=ctx.live.checkpoint_wait_scope.stop_requested)
     settlement = await claim_terminal(identity, outcome, error)
@@ -356,9 +358,8 @@ async def on_result(ctx: CCEventContext, ev: dict) -> None:
         if metadata.get("stop_reason") != "interrupted":
             if is_error:
                 effects = await _record_plan_error(
-                    ctx,
-                    error=content,
-                    turn_id=identity.turn_id,
+                    ctx, error=swallowed_cap.plan_error(content, metadata),
+                    turn_id=identity.turn_id, clears_at=refused_reset_at,
                 )
             else:
                 effects = await _record_plan_completion(ctx, turn_id=identity.turn_id)

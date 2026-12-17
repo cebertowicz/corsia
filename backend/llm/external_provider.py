@@ -27,27 +27,16 @@ import httpx
 from infra.database import write_transaction
 from infra.key_store_servers import resolve_server
 
+# Two endpoints serving one model (a vendor's pay-as-you-go key and its plan key)
+# each keep their own row, qualified by the endpoint.
+from llm.network_row_identity import catalog_model_id, served_model_id
+
 log = logging.getLogger(__name__)
 
 PROVIDER = "external"
 PREFIX = "external@"
 DIALECTS = ("openai", "anthropic")
 _ANTHROPIC_VERSION = "2023-06-01"
-
-
-def catalog_model_id(server_id: str, pmid: str) -> str:
-    """A row's ``provider_model_id``: qualified by its endpoint.
-
-    The catalog keys rows by ``(provider, provider_model_id)`` and every External
-    endpoint shares ``provider='external'``, so two endpoints serving the same
-    model (a vendor's pay-as-you-go key and its plan key) need distinct keys. The
-    id the endpoint itself serves is the tail of ``litellm_model``."""
-    return f"{server_id}/{pmid}"
-
-
-def served_model_id(litellm_model: str) -> str:
-    """The model id the endpoint serves, from ``external@<server_id>/<id>``."""
-    return litellm_model.removeprefix(PREFIX).partition("/")[2]
 
 
 def _now() -> str:

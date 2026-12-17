@@ -431,6 +431,10 @@ def test_migrations_touching_usage_have_a_reviewed_rollup_disposition():
         "migration_193_to_194_llm_usage_turn_index.py": False,
         # Adds the per-node usage groups and their triggers; no ledger row or rollup value changes.
         "migration_201_to_202_node_usage_groups.py": False,
+        # Rebuilds the priceable-usage index for the thread_title source; no ledger row or rollup value changes.
+        "migration_221_to_222_thread_title_usage_index.py": False,
+        # Rebuilds the priceable-usage index for the two fork-call sources; no ledger row or rollup value changes.
+        "migration_223_to_224_fork_usage_index.py": False,
     }
     pattern = re.compile(r"\bllm_usage\b")
     found = set()

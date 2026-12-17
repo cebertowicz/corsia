@@ -36,6 +36,8 @@ erDiagram
 ```mermaid
 erDiagram
     artifact_identities ||--o{ doc_review_requests : artifact_id
+    file_removals ||--o{ file_removal_panes : removal_id
+    artifact_identities o|--o{ file_removals : artifact_id
 ```
 
 ## Tables
@@ -59,7 +61,7 @@ Source: `backend/infra/artifact_identity_schema.py`.
 | `created_at` | TEXT | No | Yes | — | — |
 | `updated_at` | TEXT | No | Yes | — | — |
 
-Indexes: `idx_artifact_identities_attention_state` (expression), `idx_artifact_identities_decision_source` (expression), `idx_artifact_identities_upload_path` (path), `idx_measurement_decisions_answered` (expression), `idx_measurement_decisions_raised` (expression), `idx_measurement_decisions_thread` (expression), `sqlite_autoindex_artifact_identities_1` (id, unique), `sqlite_autoindex_artifact_identities_2` (integration, type, external_id, unique).
+Indexes: `idx_artifact_identities_attention_state` (expression), `idx_artifact_identities_decision_source` (expression), `idx_artifact_identities_external_id` (external_id), `idx_artifact_identities_keep_path` (path), `idx_artifact_identities_upload_path` (path), `idx_measurement_decisions_answered` (expression), `idx_measurement_decisions_raised` (expression), `idx_measurement_decisions_thread` (expression), `sqlite_autoindex_artifact_identities_1` (id, unique), `sqlite_autoindex_artifact_identities_2` (integration, type, external_id, unique).
 
 ### `artifact_reconcile_receipts`
 
@@ -104,7 +106,7 @@ Indexes: `idx_artifact_registration_events_artifact` (artifact_id, created_at), 
 
 ### `artifact_registrations`
 
-Source: `backend/infra/schema.py`.
+Source: `backend/infra/artifact_registration_schema.py`.
 
 | Column | Type | Primary key | NOT NULL | Default | References |
 |---|---|---|---|---|---|
@@ -308,6 +310,7 @@ Source: `backend/infra/doc_feedback_schema.py`.
 | `event` | TEXT | No | No | — | — |
 | `event_at` | TEXT | No | No | — | — |
 | `event_by` | TEXT | No | No | — | — |
+| `answered_at` | TEXT | No | No | — | — |
 
 Indexes: `idx_doc_feedback_batch_items_comment` (comment_id), `sqlite_autoindex_doc_feedback_batch_items_1` (batch_id, comment_id, unique).
 
@@ -336,8 +339,12 @@ Source: `backend/infra/doc_feedback_schema.py`.
 | `author_result_notified_at` | TEXT | No | No | — | — |
 | `created_at` | TEXT | No | Yes | — | — |
 | `updated_at` | TEXT | No | Yes | — | — |
+| `edit_checked_at` | TEXT | No | No | — | — |
+| `given_run` | TEXT | No | No | — | — |
+| `given_message_id` | TEXT | No | No | — | — |
+| `check_owed` | INTEGER | No | Yes | 1 | — |
 
-Indexes: `idx_doc_feedback_batches_author` (author_kind, author_id, state, updated_at), `idx_doc_feedback_batches_due` (state, closes_at), `idx_doc_feedback_batches_open` (author_kind, author_id, artifact_id, recipient_id, delivery_policy, partial unique), `idx_doc_feedback_batches_recipient_open` (recipient_id, author_kind, author_id, delivery_policy, state), `sqlite_autoindex_doc_feedback_batches_1` (id, unique).
+Indexes: `idx_doc_feedback_batches_author` (author_kind, author_id, state, updated_at), `idx_doc_feedback_batches_delivered_node` (delivered_node_id), `idx_doc_feedback_batches_due` (state, closes_at), `idx_doc_feedback_batches_open` (author_kind, author_id, artifact_id, recipient_id, delivery_policy, partial unique), `idx_doc_feedback_batches_recipient_open` (recipient_id, author_kind, author_id, delivery_policy, state), `sqlite_autoindex_doc_feedback_batches_1` (id, unique).
 
 ### `doc_feedback_edit_items`
 
@@ -357,6 +364,37 @@ Source: `backend/infra/doc_feedback_schema.py`.
 | `last_at` | TEXT | No | Yes | — | — |
 
 Indexes: `sqlite_autoindex_doc_feedback_edit_items_1` (batch_id, unique).
+
+### `doc_page_claims`
+
+Source: `backend/infra/doc_feedback_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `node_id` | TEXT | Yes | No | — | plan_nodes.id |
+| `thread_id` | TEXT | No | Yes | — | — |
+| `holder` | TEXT | No | Yes | — | — |
+| `fork_id` | TEXT | No | No | — | — |
+| `claimed_at` | TEXT | No | Yes | — | — |
+| `blocked_by` | TEXT | No | No | — | — |
+
+Indexes: `idx_doc_page_claims_fork` (fork_id, partial unique), `idx_doc_page_claims_thread` (thread_id, holder), `sqlite_autoindex_doc_page_claims_1` (node_id, unique).
+
+### `doc_page_news`
+
+Source: `backend/infra/doc_feedback_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `id` | TEXT | Yes | No | — | — |
+| `thread_id` | TEXT | No | Yes | — | threads.id |
+| `node_id` | TEXT | No | Yes | — | plan_nodes.id |
+| `kind` | TEXT | No | Yes | — | — |
+| `batch_id` | TEXT | No | No | — | — |
+| `text` | TEXT | No | Yes | — | — |
+| `created_at` | TEXT | No | Yes | — | — |
+
+Indexes: `idx_doc_page_news_thread` (thread_id), `sqlite_autoindex_doc_page_news_1` (id, unique).
 
 ### `doc_review_requests`
 
@@ -419,3 +457,93 @@ Source: `backend/infra/schema.py`.
 | `updated_at` | TEXT | No | Yes | — | — |
 
 Indexes: `sqlite_autoindex_durable_write_intents_1` (id, unique), `sqlite_autoindex_durable_write_intents_2` (target_path, unique).
+
+### `file_cleanup_rollout`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `singleton` | INTEGER | Yes | No | — | — |
+| `rolled_out_at` | TEXT | No | Yes | — | — |
+
+Indexes: None.
+
+### `file_keep_entry_facts`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `path` | TEXT | Yes | No | — | — |
+| `root` | TEXT | No | No | — | — |
+| `in_work_area` | INTEGER | No | Yes | — | — |
+| `kept` | INTEGER | No | Yes | — | — |
+| `kept_at` | TEXT | No | No | — | — |
+| `source` | TEXT | No | No | — | — |
+| `newest` | REAL | No | No | — | — |
+| `computed_at` | TEXT | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_file_keep_entry_facts_1` (path, unique).
+
+### `file_keep_generation`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `singleton` | INTEGER | Yes | No | — | — |
+| `value` | INTEGER | No | Yes | — | — |
+
+Indexes: None.
+
+### `file_keep_paths`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `path` | TEXT | Yes | No | — | — |
+| `entry_path` | TEXT | No | Yes | — | — |
+
+Indexes: `idx_file_keep_paths_entry` (entry_path), `sqlite_autoindex_file_keep_paths_1` (path, unique).
+
+### `file_keeps`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `path` | TEXT | Yes | No | — | — |
+| `kept_at` | TEXT | No | Yes | — | — |
+| `kept_by_kind` | TEXT | No | Yes | — | — |
+| `kept_by_id` | TEXT | No | No | — | — |
+| `source` | TEXT | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_file_keeps_1` (path, unique).
+
+### `file_removal_panes`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `removal_id` | INTEGER | Yes | Yes | — | file_removals.id |
+| `thread_id` | TEXT | Yes | Yes | — | — |
+
+Indexes: `idx_file_removal_panes_thread` (thread_id, removal_id), `sqlite_autoindex_file_removal_panes_1` (removal_id, thread_id, unique).
+
+### `file_removals`
+
+Source: `backend/infra/keep_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `id` | INTEGER | Yes | No | — | — |
+| `path` | TEXT | No | Yes | — | — |
+| `removed_at` | TEXT | No | Yes | — | — |
+| `owner_thread_id` | TEXT | No | No | — | — |
+| `is_folder` | INTEGER | No | Yes | — | — |
+| `artifact_id` | TEXT | No | No | — | artifact_identities.id |
+
+Indexes: `idx_file_removals_removed_at` (removed_at).

@@ -53,12 +53,15 @@ def _github_state(external_id: str) -> str:
          "--jq", "{state,merged_at}"],
         check=True, capture_output=True, text=True, timeout=15,
     )
+    from registry.pr_lifecycle import pr_end_from_read
+
     payload = json.loads(result.stdout)
     if payload.get("state") == "open":
         return "open"
-    if payload.get("state") != "closed":
+    end = pr_end_from_read(payload)
+    if end is None:
         raise ValueError(f"Unrecognized GitHub PR state for {external_id!r}")
-    return "merged" if payload.get("merged_at") else "closed"
+    return end
 
 
 def reconcile(

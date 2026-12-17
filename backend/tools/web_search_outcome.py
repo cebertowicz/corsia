@@ -1,6 +1,6 @@
 """One reading of a web search: works, key refused, or failed with a reason class.
 
-``web_search``, Settings › Keys' Check button and the conductor's checks all
+``web_search``, Settings › Credentials' Check button and the conductor's checks all
 share this, so a refused key is never mistaken for a network or quota failure.
 
 - **works:** results, or none.

@@ -614,7 +614,7 @@ class TestCCWedgeRegression:
     async def test_cc_stream_feed_raises_on_dead_process(self):
         from subagents.cc_stream import CCStreamSession
 
-        sess = CCStreamSession.__new__(CCStreamSession)
+        sess = CCStreamSession(binary="claude", session_id="dead")
 
         class _DeadProc:
             returncode = 1

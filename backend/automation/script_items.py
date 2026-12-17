@@ -2,9 +2,9 @@
 
 A script names each saved item it uses (``automation_schedule``'s ``saved_items``):
 
-- ``{"name": <Settings › Keys entry>, "place": <host>}``: CORSIA sends the value for the script, only to that host
+- ``{"name": <Settings › Credentials entry>, "place": <host>}``: CORSIA sends the value for the script, only to that host
   (``automation.script_item_proxy``);
-- ``{"name": <Settings › Keys entry>, "given": true}``: the script holds the value (``automation.script_item_given``);
+- ``{"name": <Settings › Credentials entry>, "given": true}``: the script holds the value (``automation.script_item_given``);
 - ``{"login": <saved login id>}``: a saved login's password, sent only to the host of the site it was saved for.
 
 The declared list is in the application the reviewer reads and the person approves, so it is inside
@@ -18,16 +18,16 @@ from __future__ import annotations
 import ipaddress
 import socket
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from infra import saved_fill_identity, saved_item_fills, saved_logins
 from infra.key_store_values import KeyStoreError
 from infra.saved_fill_identity import FillApprovalError
 
-_SHAPE = ('saved_items is a list of {"name": <Keys item>, "place": <host>}, {"name": <Keys item>, "given": true} '
+_SHAPE = ('saved_items is a list of {"name": <Settings › Credentials item>, "place": <host>}, {"name": <Settings › Credentials item>, "given": true} '
           'or {"login": <saved login id>} entries.')
-_ONE_PLACE = ('Give the Keys item "{name}" either a place (the one host CORSIA sends it to) or "given": true, '
+_ONE_PLACE = ('Give the saved item "{name}" either a place (the one host CORSIA sends it to) or "given": true, '
               "not both.")
 _PLACE = ("place is a host name such as api.github.com: lowercase, with no scheme, port, path, IP address or "
           "trailing dot, and not localhost.")
@@ -45,7 +45,7 @@ class ItemsUnavailable(Exception):
 
 @dataclass(frozen=True)
 class ItemUse:
-    """One approved use: a Keys item (``name``) or a saved login (``login``), and its place, or None when given."""
+    """One approved use: a saved item (``name``) or a saved login (``login``), and its place, or None when given."""
 
     name: str | None
     login: str | None
@@ -151,19 +151,42 @@ def declared(thread_id: str, raw: object, *, authenticated: bool) -> list[dict[s
     for key in keys:
         if keys.count(key) > 1:
             raise ValueError(_TWICE.format(name=key.removeprefix("login:")))
+    for entry in entries:
+        require_scope(thread_id, 'item' if 'name' in entry else 'login',
+                      cast(str, entry.get('name') or entry.get('login')), entry['label'])
     return sorted(entries, key=lambda entry: ("login" in entry, entry.get("name") or entry.get("login")))
 
 
-def check_use(owner: str, use: ItemUse) -> None:
-    """The fills' scope check for the owner, now: raises :class:`ItemsUnavailable` when it no longer passes."""
+def require_scope(owner: str, kind: str, credential_id: str, label: str, *, db=None) -> None:
+    """Refuse a chosen credential outside the owner's visible agent scope."""
+    from infra import credential_scope, key_store
+    from infra.database import get_db
+
+    conn = db or get_db()
+    is_provider = (kind == 'item' and credential_id.startswith(key_store.PROVIDER_PREFIX)
+                   and credential_id[len(key_store.PROVIDER_PREFIX):] in key_store.PROVIDER_NAMES)
+    if is_provider:
+        return
+    decision = credential_scope.check(conn, kind, credential_id, owner)
+    if decision.status in {'outside', 'unavailable'}:
+        row = conn.execute('SELECT title FROM threads WHERE id=?', (decision.agent_id,)).fetchone()
+        agent = (row['title'] or '').strip() if row else ''
+        raise ValueError(f"{label} isn't available to {agent or 'an agent'}. "
+                         'The person can add that agent under Access in Credentials.')
+
+
+def check_use(owner: str, use: ItemUse, *, db=None) -> None:
+    """Check the approved owner and current credential choice before a script or command use."""
     try:
+        require_scope(owner, 'item' if use.name is not None else 'login',
+                      use.name if use.name is not None else cast(str, use.login), use.label, db=db)
         if use.name is not None:
-            saved_item_fills.usable_item(owner, use.name)
+            saved_item_fills.usable_item(owner, use.name, db=db)
         else:
             login, _record = saved_fill_identity.usable_login(owner, use.login)
             if urlsplit(login.site).hostname != use.place:
                 raise ItemsUnavailable
-    except (FillApprovalError, KeyStoreError):
+    except (FillApprovalError, KeyStoreError, ValueError):
         raise ItemsUnavailable from None
 
 

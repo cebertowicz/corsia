@@ -130,8 +130,9 @@ async def test_a_stored_kpi_the_evaluator_cannot_compute_reads_as_not_tracked_an
     shown = json.loads(await MeasureStatusTool().execute(_thread_id="owner", kpis=True))
     rows = {row["name"]: row for row in shown["kpis"]}
     then = " in the measures file, then run measure_sync"
-    reasons = {"bad": 'formula "mean" is not one of count, ratio, rate_per_run, share, percentile; use one of them' + then,
-               "none": "has no formula; add one of count, ratio, rate_per_run, share, percentile as its formula" + then,
+    reasons = {"bad": 'formula "mean" is not one of count, ratio, rate_per_run, share, percentile, level; use one of them' + then,
+               "none": ("has no formula; add one of count, ratio, rate_per_run, share, percentile, level "
+                        "as its formula" + then),
                "half": "formula ratio needs den; add it" + then,
                "nonum": "formula count needs num; add it" + then,
                "flatnum": "formula count needs num; add it" + then}

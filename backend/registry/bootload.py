@@ -11,6 +11,10 @@ from infra.database import get_db, write_transaction
 from infra.product_events import emit_product_event
 from registry import models, service
 
+#: Start of the description each synced row carries; the owner-row cleanup matches on it.
+DESCRIPTION_PREFIX = "Bootloader context for this project ("
+
+
 def thread_sentinel(project_id: str) -> str:
     """The ``parent_thread_id`` sentinel for settings-driven rows."""
     return models.project_sentinel(project_id)
@@ -42,7 +46,7 @@ def sync_bootload_documents(
                 service.register_write_strict(
                     thread_sentinel(project_id),
                     identity,
-                    f"Bootloader context for this project ({entry}).",
+                    f"{DESCRIPTION_PREFIX}{entry}).",
                     title=Path(entry).name,
                     db=connection,
                 )

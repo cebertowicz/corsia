@@ -209,7 +209,7 @@ async def test_an_item_no_longer_available_is_refused_mid_run(run, monkeypatch, 
         from automation import script_items
         from infra.key_store_values import KeyStoreError
 
-        def refuse(owner, use):
+        def refuse(owner, use, *, db=None):
             raise script_items.ItemsUnavailable from KeyStoreError("gone")
 
         monkeypatch.setattr(script_item_given, "check_use", refuse)

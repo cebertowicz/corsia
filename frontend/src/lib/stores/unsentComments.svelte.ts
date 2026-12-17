@@ -15,7 +15,7 @@ import { isChat, replyOf, sendable, sendUnsent } from '$lib/unsentCommentSend';
 import { unsentOutcome, unsentReason, unsentRetryCode } from '$lib/unsentCommentOutcome';
 import { CommentSendRefused } from '$lib/chatCommentAnchors';
 import { chatCommentDrafts } from '$lib/chatCommentDrafts.svelte';
-import { CHAT_REPLY_SCOPE } from './commentDraftKeys';
+import { CHAT_REPLY_SCOPE, documentKeyOf } from './commentDraftKeys';
 
 /** What a pressed comment's box, or a pressed reply's line, reads while it goes on its own. */
 export const SENDING = 'Sending…';
@@ -40,7 +40,8 @@ function nameOf(key: string, kept: string | undefined): string {
 	if (reply) return nameOf(reply.scope, undefined);
 	if (!key.startsWith('document:')) return 'an image';
 	try {
-		const [, path] = JSON.parse(key.slice(key.indexOf(':') + 1)) as [string, string];
+		const documentKey = documentKeyOf(key);
+		const [, path] = JSON.parse(documentKey.slice(documentKey.indexOf(':') + 1)) as [string, string];
 		return path.split('/').pop() || path;
 	} catch {
 		return 'a document';

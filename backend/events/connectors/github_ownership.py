@@ -12,6 +12,7 @@ from loguru import logger
 
 _OWN_LOGIN: str | None = None
 _REFRESH_LOCK = threading.Lock()
+_STATE_LOCK = threading.Lock()
 _REFRESH_DONE = threading.Event()
 _REFRESH_DONE.set()
 _LAST_REFRESH_MONOTONIC = float("-inf")
@@ -32,9 +33,10 @@ def refresh_own_login(*, timeout: float = _REFRESH_TIMEOUT_SECONDS) -> str | Non
     global _LAST_REFRESH_MONOTONIC, _OWN_LOGIN
     if not _REFRESH_LOCK.acquire(blocking=False):
         _REFRESH_DONE.wait(timeout)
-        return _OWN_LOGIN
+        return cached_own_login()
     _REFRESH_DONE.clear()
-    _LAST_REFRESH_MONOTONIC = time.monotonic()
+    with _STATE_LOCK:
+        _LAST_REFRESH_MONOTONIC = time.monotonic()
     try:
         try:
             result = subprocess.run(
@@ -46,14 +48,17 @@ def refresh_own_login(*, timeout: float = _REFRESH_TIMEOUT_SECONDS) -> str | Non
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             logger.warning("github ownership: own-login refresh failed: {}", type(exc).__name__)
-            _OWN_LOGIN = None
+            with _STATE_LOCK:
+                _OWN_LOGIN = None
             return None
         login = result.stdout.strip() if result.returncode == 0 else ""
         if not login:
             logger.warning("github ownership: own-login refresh was unavailable")
-            _OWN_LOGIN = None
+            with _STATE_LOCK:
+                _OWN_LOGIN = None
             return None
-        _OWN_LOGIN = login
+        with _STATE_LOCK:
+            _OWN_LOGIN = login
         return login
     finally:
         _REFRESH_DONE.set()
@@ -62,7 +67,8 @@ def refresh_own_login(*, timeout: float = _REFRESH_TIMEOUT_SECONDS) -> str | Non
 
 def cached_own_login() -> str | None:
     """Return the cached GitHub login without performing I/O."""
-    return _OWN_LOGIN
+    with _STATE_LOCK:
+        return _OWN_LOGIN
 
 
 def _ensure_own_login() -> str | None:
@@ -73,17 +79,18 @@ def _ensure_own_login() -> str | None:
     and this event proceeds without a validated declaration.
     """
     global _LAST_REFRESH_MONOTONIC
-    if _OWN_LOGIN:
-        return _OWN_LOGIN
-    if _REFRESH_LOCK.locked():
+    with _STATE_LOCK:
+        if _OWN_LOGIN:
+            return _OWN_LOGIN
+        if _REFRESH_LOCK.locked():
+            return None
+        if time.monotonic() - _LAST_REFRESH_MONOTONIC < _REFRESH_BACKOFF_SECONDS:
+            return None
+        _LAST_REFRESH_MONOTONIC = time.monotonic()
+        threading.Thread(
+            target=refresh_own_login, name="github-own-login-refresh", daemon=True,
+        ).start()
         return None
-    if time.monotonic() - _LAST_REFRESH_MONOTONIC < _REFRESH_BACKOFF_SECONDS:
-        return None
-    _LAST_REFRESH_MONOTONIC = time.monotonic()
-    threading.Thread(
-        target=refresh_own_login, name="github-own-login-refresh", daemon=True,
-    ).start()
-    return None
 
 
 def declared_owner_thread_ids(body: str) -> set[str]:

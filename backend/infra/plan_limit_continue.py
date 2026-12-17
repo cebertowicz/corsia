@@ -164,7 +164,7 @@ def _refusal_chain_reached_account_cap(db: sqlite3.Connection, turn_id: str) -> 
     last one is held when every account is limited and resumes at the reset.
     """
     from connections.account_policy import thread_scope
-    from connections.account_rollover import rollover_order
+    from connections.account_rollover import rollover_accounts
     from connections.provider_policy import effective_policy
     from connections.vendor_accounts import get_account
     from infra.vendor_login import read_turn_receipt
@@ -177,7 +177,7 @@ def _refusal_chain_reached_account_cap(db: sqlite3.Connection, turn_id: str) -> 
     if turn is None:
         return True
     project = thread_scope(str(turn["thread_id"]), db=db)["project_id"]
-    accounts = rollover_order(provider, project, effective_policy(project, provider, db=db), db=db)
+    accounts = rollover_accounts(provider, project, effective_policy(project, provider, db=db), db=db)
     if accounts is None:
         return False
     cap = len(accounts)

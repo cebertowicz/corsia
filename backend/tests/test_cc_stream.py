@@ -43,6 +43,35 @@ def _media_projection(*items: tuple[str, str, bytes]) -> ValidatedMediaProjectio
     return ValidatedMediaProjection(images, tuple(image.sha256 for image in images))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("returncode", [0, -9, 1])
+async def test_feed_dead_process_without_reader_error_keeps_existing_error(returncode):
+    from types import SimpleNamespace
+    from subagents.cc_stream import CCStreamSession
+
+    session = CCStreamSession(binary="claude", session_id="dead")
+    session._proc = SimpleNamespace(stdin=object(), returncode=returncode)
+    with pytest.raises(RuntimeError, match=rf"feed to dead CC process \(returncode={returncode}\)"):
+        await session.feed("hello")
+
+
+@pytest.mark.asyncio
+async def test_dead_session_retains_reader_error_across_feeds_but_new_session_does_not():
+    from types import SimpleNamespace
+    from subagents.cc_stream import CCStreamSession
+
+    session = CCStreamSession(binary="claude", session_id="dead")
+    session._proc = SimpleNamespace(stdin=object(), returncode=-9)
+    session._reader_error = RuntimeError("bridge refused")
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="bridge refused"):
+            await session.feed("hello")
+    fresh = CCStreamSession(binary="claude", session_id="fresh")
+    fresh._proc = SimpleNamespace(stdin=object(), returncode=-9)
+    with pytest.raises(RuntimeError, match="feed to dead CC process"):
+        await fresh.feed("hello")
+
+
 class TestBuildCmd:
     def _session(self, **kw):
         from subagents.cc_stream import CCStreamSession

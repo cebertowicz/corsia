@@ -117,6 +117,27 @@ def test_lookup_error_prevents_every_write(db):
     assert _state(db, first)[1] is None
 
 
+@pytest.mark.parametrize("stdout, state", [
+    ('{"state":"open","merged_at":null}', "open"),
+    ('{"state":"closed","merged_at":"2026-11-30T10:00:00Z"}', "merged"),
+])
+def test_github_lookup_reads_open_and_merged(monkeypatch, stdout, state):
+    monkeypatch.setattr(
+        history.subprocess, "run",
+        lambda *_a, **_k: type("Result", (), {"stdout": stdout})(),
+    )
+    assert history._github_state("o/r#9") == state
+
+
+def test_github_lookup_refuses_an_unknown_state(monkeypatch):
+    monkeypatch.setattr(
+        history.subprocess, "run",
+        lambda *_a, **_k: type("Result", (), {"stdout": '{"state":"draft"}'})(),
+    )
+    with pytest.raises(ValueError, match="Unrecognized GitHub PR state"):
+        history._github_state("o/r#9")
+
+
 def test_github_lookup_uses_current_state_without_pr_content(monkeypatch):
     calls = []
 

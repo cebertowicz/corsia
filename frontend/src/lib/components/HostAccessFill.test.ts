@@ -15,7 +15,7 @@ afterEach(() => { for (const target of targets.splice(0)) target.remove(); });
 function fill(overrides: Partial<HostAccessFill> = {}): HostAccessFill {
 	return {
 		id: 'fill-1', kind: 'fill', state: 'awaiting_user', thread_id: 'agent', root_thread_id: 'agent',
-		agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login', username: 'me@example.com', item_label: null,
+		agent: 'Bookkeeper', root_agent: 'Bookkeeper', site: 'https://example.com', domain: 'example.com', fill_kind: 'login', username: 'me@example.com', item_label: null, choice_unset: false,
 		revision: 1, application_hash: 'a'.repeat(64), decision_capability: 'capability',
 		max_duration_seconds: 1800, requested_duration_seconds: null, duration_seconds: null, standing: false, expires_at: null,
 		created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
@@ -256,6 +256,46 @@ function checked(host: HTMLElement): string | undefined {
 function approve(host: HTMLElement): void {
 	[...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Approve')?.click();
 }
+
+it('shows the full visible agent name only when a temporary worker is given standing access', async () => {
+	const name = 'InternationalAccountsReconciliationAndReportingCoordinator';
+	const { host, component } = pending(fill({ thread_id: 'child', root_thread_id: 'root', agent: 'Worker', root_agent: name }));
+	expect(optionTexts(host)).toContain('Until I turn it off');
+	expect(host.textContent).not.toContain(`Approving also lets ${name} use this login.`);
+	choose(host, 'until_revoked');
+	expect(host.querySelector('.hint')?.textContent).toBe(`Approving also lets ${name} use this login.`);
+	choose(host, '300');
+	expect(host.querySelector('.hint')).toBeNull();
+	await unmount(component);
+});
+
+it.each([[false, 'login'], [true, 'login'], [false, 'item'], [true, 'item']] as const)(
+	'describes the first standing choice to root or helper (helper=%s, kind=%s)', async (helper, kind) => {
+	const { host, component } = pending(fill({ choice_unset: true, fill_kind: kind, ...(helper ? { thread_id: 'child', root_thread_id: 'root' } : {}) }));
+	expect(host.textContent).not.toContain(`Other agents ask you each time; their scripts and commands can’t use this ${kind === 'item' ? 'saved item' : 'login'} until you add them in Credentials.`);
+	choose(host, 'until_revoked');
+	const select = durationSelect(host)!;
+	const hint = host.querySelector('.hint')!;
+	expect(hint.textContent).toContain(`Other agents ask you each time; their scripts and commands can’t use this ${kind === 'item' ? 'saved item' : 'login'} until you add them in Credentials.`);
+	expect(select.getAttribute('aria-describedby')).toBe(hint.id);
+	if (helper) expect(hint.textContent).toContain(`Approving also lets Bookkeeper use this ${kind === 'item' ? 'saved item' : 'login'}.`);
+	choose(host, '300');
+	expect(select.hasAttribute('aria-describedby')).toBe(false);
+	await unmount(component);
+});
+
+it('names the saved item when a helper is given standing access', async () => {
+	const { host, component } = pending(fill({ fill_kind: 'item', thread_id: 'child', root_thread_id: 'root', root_agent: 'Planner' }));
+	choose(host, 'until_revoked');
+	expect(host.querySelector('.hint')?.textContent).toBe('Approving also lets Planner use this saved item.');
+	await unmount(component);
+});
+
+it('uses the plain label if a malformed request has no root agent', async () => {
+	const { host, component } = pending(fill({ thread_id: 'child', root_thread_id: 'root', root_agent: undefined }));
+	expect(optionTexts(host)).toContain('Until I turn it off');
+	await unmount(component);
+});
 
 it('starts on the duration the agent asked for, and never on Until I turn it off', async () => {
 	const { host, component, onApprove } = pending(fill({ requested_duration_seconds: 900 }));

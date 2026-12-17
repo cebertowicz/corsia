@@ -110,7 +110,7 @@
 	   Dropped or not, they end on the row's content edge, in the same column as every other row's controls. */
 	.settings-row.stack { flex-wrap: wrap; }
 	.stack .face { flex: 1 1 16rem; }
-	.stack .actions { margin-left: auto; }
+	.stack .actions { margin-left: auto; flex-wrap: wrap; }
 	.face:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 	/* An opening row's hover fill takes in the chevron, so its focus ring does too, unless the row carries its own button. */
 	.with-chev:not(:has(> .actions button)):has(.face:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }

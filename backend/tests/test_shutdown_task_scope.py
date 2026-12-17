@@ -16,7 +16,7 @@ def session_task_snapshot(integration_client):
     originals['_github_ownership_login_task'] = getattr(state, '_github_ownership_login_task', None)
     suspended = [task for task in originals.values() if task is not None
                  and task.get_coro().__name__ == '_suspend_forever']
-    assert len(suspended) == 6
+    assert len(suspended) == 7
     assert all(not task.done() and not task.cancelling() and task.get_loop().is_running()
                for task in suspended)
     with pytest.MonkeyPatch.context() as owned_lifespan:
@@ -87,12 +87,14 @@ async def test_foreign_task_still_refuses_join_and_is_cleaned_on_its_owner_loop(
     async def no_signins():
         pass
 
-    monkeypatch.setattr(account_controls, 'stop_all_signins', no_signins)
+    stop_signins = Mock(side_effect=no_signins)
+    monkeypatch.setattr(account_controls, 'stop_all_signins', stop_signins)
     task = foreign.create_task(held())
     monkeypatch.setattr(state, '_idle_recovery_task', task)
     try:
         with pytest.raises(RuntimeError, match='attached to a different loop'):
             await shutdown_owned_tasks([None] * 6, Mock())
+        stop_signins.assert_not_called()
         assert task.cancelling() == 1
     finally:
         async def drain_owner():

@@ -114,19 +114,6 @@ export function createProviderPolicyState(projectId?: string | (() => string | u
 			: null, `unit:${provider.provider_key}:${unitId}`);
 	}
 
-	function move(provider: ProviderEntry, unitId: string, direction: -1 | 1, visibleIds?: string[]) {
-		void save(provider, (current) => {
-			const order = current.units.map((unit) => unit.id);
-			const visible = visibleIds ? order.filter((id) => visibleIds.includes(id)) : order;
-			const index = visible.indexOf(unitId);
-			const destination = index + direction;
-			if (index < 0 || destination < 0 || destination >= visible.length) return null;
-			const from = order.indexOf(unitId), to = order.indexOf(visible[destination]);
-			[order[from], order[to]] = [order[to], order[from]];
-			return { order };
-		}, `order:${provider.provider_key}:${unitId}`);
-	}
-
 	function isPending(target: string): boolean { return pendingTargets.has(target); }
 	function hasFailure(target: string): boolean { return target in failures; }
 	function failureTextFor(target: string): string | null { return failures[target] ?? null; }
@@ -142,6 +129,5 @@ export function createProviderPolicyState(projectId?: string | (() => string | u
 		save,
 		toggleScope,
 		setEnabled,
-		move,
 	};
 }

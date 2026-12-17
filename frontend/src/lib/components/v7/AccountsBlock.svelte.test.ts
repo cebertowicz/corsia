@@ -97,7 +97,7 @@ describe('rendering and actions', () => {
 			vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
 				const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
 				return path.startsWith('/api/provider-policy')
-					? Promise.resolve(response({ providers: [{ provider_key: 'codex', capabilities: { units: 'accounts', rollover: false }, rollover: false, order: null, disabled: [], revision: 1, units: [{ id: 'default', label: 'Plus account 1', enabled: true }, { id: 'work', label: 'Work', enabled: true }] }] }))
+					? Promise.resolve(response({ providers: [{ provider_key: 'codex', capabilities: { units: 'accounts', rollover: false }, rollover: false, disabled: [], revision: 1, units: [{ id: 'default', label: 'Plus account 1', enabled: true }, { id: 'work', label: 'Work', enabled: true }] }] }))
 					: Promise.resolve(response({ accounts: [defaultAccount, workAccount] }));
 			}));
 			const component = mount(AccountsBlock, { target: document.body, props: { provider } });
@@ -119,7 +119,7 @@ describe('rendering and actions', () => {
 				const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
 				if (init?.method === 'PUT') return Promise.resolve(response({ detail: 'Could not save subscriptions.' }, 500));
 				return path.startsWith('/api/provider-policy')
-					? Promise.resolve(response({ providers: [{ provider_key: 'codex', capabilities: { units: 'accounts', rollover: false }, rollover: false, order: null, disabled: [], revision: 1, units: [{ id: 'default', label: 'Plus account 1', enabled: true }, { id: 'work', label: 'Work', enabled: true }] }] }))
+					? Promise.resolve(response({ providers: [{ provider_key: 'codex', capabilities: { units: 'accounts', rollover: false }, rollover: false, disabled: [], revision: 1, units: [{ id: 'default', label: 'Plus account 1', enabled: true }, { id: 'work', label: 'Work', enabled: true }] }] }))
 					: Promise.resolve(response({ accounts: [defaultAccount, workAccount] }));
 			}));
 			const component = mount(AccountsBlock, { target: document.body, props: { provider } });
@@ -138,7 +138,7 @@ describe('rendering and actions', () => {
 		it('keeps the error and offers Retry when the policy cannot be re-read after a failed save', async () => {
 			token.set('test-token');
 			let policyReads = 0;
-			const policy = { providers: [{ provider_key: 'codex', capabilities: { units: 'accounts', rollover: false }, rollover: false, order: null, disabled: [], revision: 1, units: [{ id: 'default', label: 'Plus account 1', enabled: true }, { id: 'work', label: 'Work', enabled: true }] }] };
+			const policy = { providers: [{ provider_key: 'codex', capabilities: { units: 'accounts', rollover: false }, rollover: false, disabled: [], revision: 1, units: [{ id: 'default', label: 'Plus account 1', enabled: true }, { id: 'work', label: 'Work', enabled: true }] }] };
 			vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
 				const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
 				if (init?.method === 'PUT') return Promise.resolve(response({ detail: 'provider policy revision changed', code: 'policy_changed' }, 409));
@@ -158,13 +158,12 @@ describe('rendering and actions', () => {
 
 		describe('workspace account policy', () => {
 			const signedIn = (id: string, name: string) => ({ ...workAccount, id, name, state: 'signed_in' as const, label: { name, email: null, text: name, custom: name } });
-			const entry = (ids: string[], order: string[] | null = null) => ({
-				provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: true, order, disabled: [], revision: 1,
+			const entry = (ids: string[]) => ({
+				provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: true, disabled: [], revision: 1,
 				units: ids.map((id) => ({ id, label: id, enabled: true })),
 			});
 			const rowIds = () => [...document.querySelectorAll('[id^="vendor-account-"]')].map((row) => row.id.replace('vendor-account-', ''));
 			const numbers = () => [...document.querySelectorAll('.account-usage-row .order')].map((node) => node.textContent);
-			const moveButton = (name: string, direction: 'up' | 'down') => document.querySelector<HTMLButtonElement>(`[aria-label="Move ${name} ${direction}"]`)!;
 
 			it('hides rollover and account switches when only one policy account is visible', async () => {
 				token.set('test-token');
@@ -192,72 +191,26 @@ describe('rendering and actions', () => {
 				unmount(component);
 			});
 
-			it('moves between visible accounts when the hidden Default is in the saved order', async () => {
+			it('renders policy units in server order without numbers or move controls', async () => {
 				token.set('test-token');
-				let units = ['a', 'default', 'b'];
-				vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-					if (init?.method === 'PUT') {
-						units = JSON.parse(String(init.body)).order;
-						return Promise.resolve(response(entry(units, units)));
-					}
-					return String(input).startsWith('/api/provider-policy')
-						? Promise.resolve(response({ providers: [entry(units, units)] }))
-						: Promise.resolve(response({ accounts: [signedIn('a', 'Alpha'), removedDefault, signedIn('b', 'Bravo')] }));
-				}));
+				vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => String(input).startsWith('/api/provider-policy')
+					? Promise.resolve(response({ providers: [entry(['b', 'default', 'a'])] }))
+					: Promise.resolve(response({ accounts: [signedIn('a', 'Alpha'), removedDefault, signedIn('b', 'Bravo')] }))));
 				const component = mount(AccountsBlock, { target: document.body, props: { provider } });
-				await vi.waitFor(() => expect(numbers()).toEqual(['1', '2']));
-				expect(moveButton('Alpha', 'up').disabled).toBe(true);
-				expect(moveButton('Bravo', 'down').disabled).toBe(true);
-				moveButton('Alpha', 'down').click();
 				await vi.waitFor(() => expect(rowIds()).toEqual(['b', 'a']));
-				expect(units).toEqual(['b', 'default', 'a']);
 				unmount(component);
 			});
 
-			it('shows the saved rollover order, and a move visibly swaps the rows it acts on', async () => {
-				token.set('test-token');
-				// The accounts list order differs from the saved order: c, a, b.
-				let units = ['c', 'a', 'b'];
-				let puts: unknown[] = [];
-				vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-					const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
-					if (init?.method === 'PUT') {
-						const body = JSON.parse(String(init.body));
-						puts.push(body);
-						units = body.order;
-						return Promise.resolve(response(entry(units, units)));
-					}
-					return path.startsWith('/api/provider-policy')
-						? Promise.resolve(response({ providers: [entry(units, units)] }))
-						: Promise.resolve(response({ accounts: [signedIn('a', 'Alpha'), signedIn('b', 'Bravo'), signedIn('c', 'Charlie')] }));
-				}));
-				const component = mount(AccountsBlock, { target: document.body, props: { provider } });
-				await vi.waitFor(() => expect(rowIds()).toEqual(['c', 'a', 'b']));
-				await vi.waitFor(() => expect(numbers()).toEqual(['1', '2', '3']));
-				expect(moveButton('Charlie', 'up').disabled).toBe(true);
-				expect(moveButton('Charlie', 'down').disabled).toBe(false);
-				expect(moveButton('Bravo', 'up').disabled).toBe(false);
-				expect(moveButton('Bravo', 'down').disabled).toBe(true);
-
-				moveButton('Charlie', 'down').click();
-				await vi.waitFor(() => expect(rowIds()).toEqual(['a', 'c', 'b']));
-				expect(puts).toEqual([expect.objectContaining({ order: ['a', 'c', 'b'] })]);
-				expect(moveButton('Alpha', 'up').disabled).toBe(true);
-				expect(moveButton('Charlie', 'up').disabled).toBe(false);
-				unmount(component);
-			});
-
-			it('numbers only the units and puts an account with no unit after them', async () => {
+			it('keeps the policy units in order when an account is removed', async () => {
 				token.set('test-token');
 				const removed = { ...signedIn('gone', 'Removed one'), state: 'removed' as const };
 				vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
 					const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
-					if (path.startsWith('/api/provider-policy')) return Promise.resolve(response({ providers: [entry(['b', 'a'], ['b', 'a'])] }));
+					if (path.startsWith('/api/provider-policy')) return Promise.resolve(response({ providers: [entry(['b', 'a'])] }));
 					return Promise.resolve(response({ accounts: [removed, signedIn('a', 'Alpha'), signedIn('b', 'Bravo')] }));
 				}));
 				const component = mount(AccountsBlock, { target: document.body, props: { provider } });
-				await vi.waitFor(() => expect(numbers()).toEqual(['1', '2']));
-				expect(rowIds()).toEqual(['b', 'a']);
+				await vi.waitFor(() => expect(rowIds()).toEqual(['b', 'a']));
 				unmount(component);
 			});
 
@@ -281,7 +234,6 @@ describe('rendering and actions', () => {
 				await loadVendorAccounts();
 				await vi.waitFor(() => expect(document.querySelector('[aria-label="Use Bravo"]')).not.toBeNull());
 				expect(document.body.textContent).toContain('Roll over when an account hits its limit');
-				expect(numbers()).toEqual(['1', '2']);
 				unmount(component);
 			});
 		});

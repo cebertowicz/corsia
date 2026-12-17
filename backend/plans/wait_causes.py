@@ -196,7 +196,8 @@ def delegation_facts(node_plans, *, db) -> dict[str, dict]:
     )
     from connections import read_account_readiness
     from infra.packed_rows import fetch_all
-    with account_read_snapshot(db):
+    from infra.db_hold_spans import span
+    with span("deleg_facts"), account_read_snapshot(db):
         rows = fetch_all(db, sql, (node_waits.encoded_ids(node_ids), *states))
         readiness = read_account_readiness(
             [str(row['child_id']) for row in rows if row['stalled'] == 'account'], db=db)

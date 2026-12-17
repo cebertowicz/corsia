@@ -11,15 +11,13 @@ from typing import Any, Sequence
 from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
-from host_access import browser_agent_verbs, browser_fill_marks, browser_history, browser_login_capture, browser_pane_state, browser_saved_fills, browser_step_lifecycle
+from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
 from infra.product_events import emit_product_event
 
-# A pane's own commands: the person's navigation, the page metadata their pane shows, and their pane's size
-# and theme. They are not agent commands, so the password guard (AR3, AR4) does not refuse them.
+# Pane commands are the person's, so the agent password guard does not refuse them.
 _PANE_COMMANDS = {("open",), ("back",), ("forward",), ("reload",), ("get", "url"),
                   ("get", "title"), ("set", "viewport"), ("set", "media")}
-# The secret boundary also applies to sessions without a resolved owner.
 _COOKIE_COMMANDS = {"cookies", "state", "storage", "auth", "profiles", "stream", "dashboard", "connect",
                     ("network", "har"), ("network", "requests"), ("get", "cdp-url")}
 _SECRET_REFUSAL = "browser cookies, saved sign-ins and stored logins are not available to agents"
@@ -35,7 +33,7 @@ def raise_cleanup_failures(failures: Sequence[BaseException | None]) -> None:
     unresolved = [failure for failure in failures if failure is not None]
     if unresolved:
         pending = all(isinstance(failure, BrowserSessionCleanupError) and failure.recovery == "pending" for failure in unresolved)
-        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "operator_required") from unresolved[0]
+        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "restart") from unresolved[0]
 
 
 def require_settled(runtime: Any) -> None:
@@ -132,6 +130,8 @@ def _saved_command(args: Sequence[str], *, pane: bool, single_dash_fill: bool = 
             command == "screenshot" and len(args) == 2 and not args[1].startswith("-") or
             tuple(args[:2]) == ("screenshot", "--full") and len(args) == 3 and not args[2].startswith("-") or
             command == "tab" and (len(args) == 1 or len(args) == 2 and args[1] not in {"new", "close"}) or
+            command == "upload" and len(args) >= 3 and not args[1].startswith("-") and
+            all(os.path.isabs(path) for path in args[2:]) or
             command in browser_agent_verbs.VERBS and browser_agent_verbs.admitted(args))
 
 
@@ -152,23 +152,24 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
     except identity.BrowserIdentityError as exc:
         raise BrowserSetupError(str(exc)) from exc
     await owner._pin_native()
-    runtime = await owner._admit(thread_id, lease_id=lease_id, show_window=show_window, session=session)
+    runtime = await browser_session_reap.admit(owner, thread_id, lease_id=lease_id, show_window=show_window, session=session)
     if not pane and runtime.chrome is not None and runtime.chrome.exited:
         runtime = await _start_again(owner, runtime, lease_id=lease_id, show_window=show_window, session=session)
-    trusted_navigation = (navigation_url is not None and not pane and not _javascript_url(navigation_url) and
-                          tuple(args) == ("eval", f"location.href = {json.dumps(navigation_url)}; 'navigating'"))
+    trusted_navigation, open_url = browser_own_open.own_open(
+        args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
     if (saved_sign_in := bool(runtime.record.profile or runtime.record.copy_of)) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
-        if _script_config(config) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2")):
-            raise BrowserSessionError(browser_agent_verbs.refusal(args) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
-    # Pane and agent commands share this lock, but direct person interaction and
-    # lifecycle cleanup do not. The lifecycle lock remains inside _run_admitted.
+        if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2")):
+            raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
+    await browser_grant_cleanup.lift_stranded_fence(owner, runtime, pane=pane)
+    browser_grant_cleanup.require_unfenced(runtime, pane=pane)
     owner._queued_actions += 1
     try:
         await runtime.action_lock.acquire()
     finally:
         owner._queued_actions -= 1
     try:
-        rendered = await _run_action(owner, runtime, thread_id, args, lease_id, timeout, pane, trusted_navigation)
+        browser_grant_cleanup.require_unfenced(runtime, pane=pane)
+        rendered = await _run_action(owner, runtime, thread_id, args, lease_id, timeout, pane, open_url)
         if (show_window or pane) and not rendered.startswith("Error:"):
             # A connected pane already shows the page, so only an agent's share reveals it.
             await _share(runtime, thread_id, reveal=not pane)
@@ -202,7 +203,7 @@ async def _start_again(owner: Any, runtime: Any, *, lease_id: str | None, show_w
 
 
 async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[str],
-                      lease_id: str | None, timeout: float, pane: bool, navigation: bool = False) -> str:
+                      lease_id: str | None, timeout: float, pane: bool, open_url: str | None = None) -> str:
     command = partial(_command, owner, runtime, lease_id)
     opening_unlaunched_session = args[0] == "open" and runtime.record.binding is None
     guarded = not pane and not opening_unlaunched_session
@@ -217,24 +218,21 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
     note, filled_field_visit, saved_fill = None, False, False
     if guarded:
         access = await browser_control.check_page_access(
-            thread_id, partial(browser_cdp.page_password_probe, endpoint), tuple(args),
+            thread_id, partial(browser_cdp.page_password_probe, endpoint), browser_own_open.checked_args(args, open_url),
             resolve=partial(browser_dom_write.target_node, command, endpoint), session=runtime.record.session,
-            current_session=partial(owner.session_identity, thread_id))
+            current_session=partial(owner.session_identity, thread_id), navigation_url=open_url)
         note, filled_field_visit, saved_fill = access.note, access.filled_field_visit, access.saved_fill
         # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
         await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
     # A command the guard let through marks against a saved-login fill; capture marks each document typing passes through.
-    async with (browser_fill_marks.agent_command(thread_id, runtime.record.session, endpoint, () if pane else args, navigation=navigation) as finished,
-                await browser_login_capture.agent_writes(thread_id, endpoint, () if pane else args) as writes):
+    async with (browser_fill_marks.agent_command(thread_id, runtime.record.session, endpoint, () if pane else args, navigation=open_url is not None and args[0] == "eval", profile=runtime.record.site_profile) as finished,
+                await browser_login_capture.agent_writes(thread_id, endpoint, () if pane else args, runtime.record.site_profile) as writes):
         if not pane:
             browser_pane_state.agent_acted(thread_id)
         if shared_write:
-            try:
-                return _noted(await browser_dom_write.shared_action(command, endpoint, args, partial(browser_pane_state.agent_acted, thread_id)), note)
-            except browser_dom_write.DomWriteRefused as exc:
-                await asyncio.to_thread(emit_product_event, "browser_pane", "agent_write_refused", thread_id=thread_id,
-                                        properties={"command": args[0], "reason": exc.reason})
-                raise
+            written = await browser_dom_write.counted_shared_action(command, endpoint, args, thread_id,
+                                                                    partial(browser_pane_state.agent_acted, thread_id))
+            return _noted(written, note)
         saved_sign_in = bool(runtime.record.profile or runtime.record.copy_of)
         if guarded and args[0] == "fill" and len(args) == 3 and await browser_dom_write.is_dropdown(command, endpoint, args[1]):
             # The native fill clears a dropdown's choice and still reports it filled. With the pane open a fill
@@ -244,6 +242,11 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
                 # browser_agent_verbs), never as a fill turned into one here.
                 raise BrowserSessionError(_SAVED_DROPDOWN_REFUSAL)
             args = ("select", args[1], args[2])
+        landing = None
+        if args[0] == "upload":
+            if not guarded:
+                raise BrowserSessionError("there is no page open to upload to")
+            landing = await browser_upload.require_top_document_field(command, endpoint, args[1], timeout, thread_id)
         history = saved_sign_in and not pane and args[0] in {"back", "forward"}
         browser_pane_state.page_command_starting(thread_id, tuple(args))
         async with browser_history.after_history_move(owner, runtime, thread_id, command, active=history):
@@ -265,6 +268,9 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
     rendered = owner._model_result(result, runtime.record)
     if saved_sign_in and not pane:
         rendered = browser_agent_verbs.saved_result(args, rendered, unfinished)
+    if landing is not None and not unfinished and not rendered.startswith("Error:"):
+        # The site the reply names comes from the document the check marked, confirmed still showing after the upload.
+        rendered = await browser_upload.landed(command, landing)
     if args[0] == "tab" and len(args) == 2 and args[1] != "list" and not unfinished and not rendered.startswith("Error:"):
         browser_pane_state.target_changed(thread_id)
     # Only the open that starts a session reveals the pane tab, so a tab the person closed stays shut until
@@ -311,6 +317,7 @@ async def declare_person_step(owner: Any, thread_id: str, instruction: str) -> N
     """Give the current shared-browser page to the person and arrange its observed completion."""
     await owner._pin_native()
     runtime = await owner._admit(thread_id, lease_id=None, show_window=None, session="existing")
+    browser_grant_cleanup.require_unfenced(runtime)
     command = partial(_command, owner, runtime, None)
     endpoint = await browser_cdp.page_endpoint(command)
     await browser_control.declare_person_step(
@@ -320,21 +327,22 @@ async def declare_person_step(owner: Any, thread_id: str, instruction: str) -> N
     await _share(runtime, thread_id, reveal=True)
 
 
-async def close_thread(owner: Any, thread_id: str) -> str:
-    """Guard the agent's close command before entering the common session-end path."""
+async def close_thread(owner: Any, thread_id: str, *, agent_close: bool = False) -> str:
+    """Guard a close before entering the common session-end path; only the agent's own close ends its step."""
     if not isinstance(thread_id, str) or not thread_id:
         raise BrowserSessionError("browser close requires exact thread identity")
     runtime = owner._sessions.get(thread_id)
     if runtime is None:
         return "Browser session is already closed."
-    if browser_step_lifecycle.has_step(thread_id):
-        await guard_close(owner, runtime)
-    await owner._close_runtime(runtime)
-    return "Browser session closed."
+    if not await browser_session_reap.reap_unverified(owner, runtime):
+        if browser_step_lifecycle.has_step(thread_id):
+            await guard_close(owner, runtime)
+        await owner._close_runtime(runtime, agent_close=agent_close)
+    return browser_session_reap.close_message(runtime)
 
 
 async def guard_close(owner: Any, runtime: Any) -> None:
-    """Refuse a healthy page still owned by a step; unreachable pages cannot block cleanup."""
+    """Refuse a healthy page still owned by a step; a declined step or an unreachable page cannot block cleanup."""
     if runtime.record.terminal_state != "running":
         return
     command = partial(_command, owner, runtime, None)
@@ -347,20 +355,25 @@ async def guard_close(owner: Any, runtime: Any) -> None:
     except BrowserSessionCleanupError:
         return
     except BrowserSessionError as exc:
-        if str(exc) not in {browser_control.PAGE_CHECK_FAILED, browser_control.PAGE_CHECK_REFUSED, browser_cli.BROWSER_BUSY}:
+        if str(exc) not in {browser_control.PAGE_CHECK_FAILED, browser_control.PAGE_CHECK_REFUSED, browser_cli.BROWSER_BUSY,
+                            browser_control.PASSWORD_DECLINED}:
             raise
 
 
-async def end_session(thread_id: str, session: str) -> None:
+async def end_session(thread_id: str, session: str, *, agent_close: bool = False, shutdown: bool = False) -> None:
     """Keep a failed step hook observable without preventing producer teardown."""
     try:
-        await browser_step_lifecycle.step_event(thread_id, browser_step_lifecycle.Event("session_ended", session=session))
+        await browser_step_lifecycle.step_event(
+            thread_id, browser_step_lifecycle.Event("session_ended", session=session, agent_close=agent_close,
+                                                    shutdown=shutdown),
+        )
     except Exception:
         logging.getLogger(__name__).exception("browser session-end step hook failed for %s", thread_id)
         browser_step_lifecycle.discard_session(thread_id)
     finally:
         browser_control.browser_closed(thread_id)
         browser_fill_marks.forget(thread_id)
+        browser_file_chooser.session_ended(thread_id)
         browser_login_capture.session_ended(thread_id, browser_login_capture.session_key(thread_id, session))
 
 

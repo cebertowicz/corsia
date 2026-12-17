@@ -45,7 +45,7 @@ class FakeSocket {
 	receive(message: Record<string, unknown>) { this.onmessage?.({ data: JSON.stringify(message) }); }
 }
 
-const OFFER = { site: 'https://example.com', domain: 'example.com', username: 'sam@example.com', update: false };
+const OFFER = { site: 'https://example.com', domain: 'example.com', username: 'sam@example.com', update: false, offer_id: 'offer-1' };
 let host: HTMLDivElement;
 let component: ReturnType<typeof mount> | null = null;
 let offers: Array<typeof OFFER | null>;
@@ -53,7 +53,9 @@ let saveStatus: number;
 let saveBody: unknown;
 let calls: string[];
 
-const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); flushSync(); };
+// Sixteen rounds drain one click's promise chain: every awaited promise takes its rounds, and a 409
+// answer deepens the chain with the re-ask it makes before deciding what to show.
+const settle = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); flushSync(); };
 const dock = () => host.querySelector<HTMLElement>('.save-offer');
 const liveText = () => [...host.querySelectorAll('[aria-live="polite"]')].map(node => node.textContent).join('|');
 const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('.save-offer button')].find(node => node.textContent?.trim() === name)!;
@@ -367,7 +369,7 @@ describe('save-login offer: Save, Not now and closing', () => {
 		await signIn(socket, canvas);
 		button('Save').click();
 		await settle();
-		expect(calls).toContain('POST /api/saved-logins/offer/save {"thread_id":"thread"}');
+		expect(calls).toContain('POST /api/saved-logins/offer/save {"thread_id":"thread","offer_id":"offer-1"}');
 		expect(dock()!.textContent).toContain('Saved');
 		expect(liveText()).toContain('Saved');
 		await vi.advanceTimersByTimeAsync(CONFIRMATION_HOLD_MS);
@@ -503,6 +505,137 @@ describe('save-login offer: Save, Not now and closing', () => {
 		expect(host.querySelector(`[id="${dock()!.getAttribute('aria-labelledby')}"]`)!.textContent).toBe(detail);
 	});
 
+	it('on a 409, shows the offer a newer sign-in left when the re-read returns it', async () => {
+		offers = [OFFER, { ...OFFER, username: 'alex@example.com', offer_id: 'offer-2' }];
+		saveStatus = 409;
+		saveBody = { detail: 'Saving isn\u2019t available for this sign-in. Unless the login is already saved, it\u2019s offered again the next time you sign in.' };
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		expect(dock()!.textContent).toContain('sam@example.com');
+		button('Save').click();
+		await settle();
+		expect(gets()).toHaveLength(2);
+		expect(dock()!.textContent).toContain('alex@example.com');
+		expect(dock()!.textContent).not.toContain('sam@example.com');
+		expect(dock()!.textContent).not.toContain('Saving isn\u2019t available');
+		expect(dock()!.querySelector('.question')!.textContent).toContain('Save the example.com login');
+		expect(button('Save')).toBeTruthy();
+		expect(button('Save').disabled).toBe(false);
+		expect(button('Not now')).toBeTruthy();
+		expect(liveText()).toContain('alex@example.com');
+	});
+
+	it('on a 409 whose re-read returns nothing, shows the refusal sentence', async () => {
+		offers = [OFFER, null];
+		saveStatus = 409;
+		saveBody = { detail: 'Saving isn\u2019t available for this sign-in. Unless the login is already saved, it\u2019s offered again the next time you sign in.' };
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		button('Save').click();
+		await settle();
+		expect(gets()).toHaveLength(2);
+		expect(dock()!.querySelector('.question')!.textContent).toBe('Saving isn\u2019t available for this sign-in. Unless the login is already saved, it\u2019s offered again the next time you sign in.');
+		expect(button('Save')).toBeUndefined();
+		expect(button('Close')).toBeTruthy();
+	});
+
+	/** From here on, each offer read waits until its own turn is released; every other request answers at once. */
+	function holdReads() {
+		const answer = globalThis.fetch as (input: string, init?: RequestInit) => Promise<unknown>;
+		const waiting: Array<() => void> = [];
+		vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+			if (input.startsWith('/api/saved-logins/offer?')) await new Promise<void>(resolve => { waiting.push(resolve); });
+			return answer(input, init);
+		}));
+		return waiting;
+	}
+
+	it('on a 409 while a newer sign-in is already being read, waits for that read and starts no second one', async () => {
+		const newer = { ...OFFER, username: 'alex@example.com', offer_id: 'offer-2' };
+		offers = [OFFER, newer];
+		saveStatus = 409;
+		saveBody = { detail: 'gone' };
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		const waiting = holdReads();
+		await signIn(socket, canvas);
+		expect(waiting).toHaveLength(1);
+		button('Save').click();
+		await settle();
+		expect(waiting).toHaveLength(1);
+		waiting[0]();
+		await settle();
+		expect(waiting).toHaveLength(1);
+		expect(dock()!.textContent).toContain('alex@example.com');
+		// The newer login is saved, and nothing left over from the refused save brings its question back.
+		saveStatus = 200;
+		saveBody = { saved: true };
+		button('Save').click();
+		await settle();
+		expect(calls.at(-1)).toBe('POST /api/saved-logins/offer/save {"thread_id":"thread","offer_id":"offer-2"}');
+		expect(waiting).toHaveLength(1);
+		expect(dock()!.querySelector('.done')).not.toBeNull();
+		expect(button('Save')).toBeUndefined();
+	});
+
+	it.each([
+		['Not now', () => button('Not now').click()],
+		['a move to another site', (socket: FakeSocket) => socket.receive({ type: 'browser_metadata', url: 'https://example.org/x', title: 'T', domain: 'example.org' })],
+	])('on a 409, %s during the re-read keeps the dock closed when the answer lands', async (_name, leave) => {
+		offers = [OFFER, { ...OFFER, username: 'alex@example.com', offer_id: 'offer-2' }];
+		saveStatus = 409;
+		saveBody = { detail: 'gone' };
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		const waiting = holdReads();
+		button('Save').click();
+		await settle();
+		expect(waiting).toHaveLength(1);
+		leave(socket);
+		await settle();
+		expect(dock()).toBeNull();
+		waiting[0]();
+		await settle();
+		expect(dock()).toBeNull();
+		expect(liveText()).not.toContain('alex@example.com');
+	});
+
+	it('a sign-in on another site still gets its offer when the old dock closes while that offer is being read', async () => {
+		offers = [OFFER, { ...OFFER, site: 'https://example.org', domain: 'example.org', offer_id: 'offer-2' }];
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		const waiting = holdReads();
+		await signIn(socket, canvas);
+		socket.receive({ type: 'browser_metadata', url: 'https://example.org/x', title: 'T', domain: 'example.org' });
+		await settle();
+		expect(dock()).toBeNull();
+		waiting[0]();
+		await settle();
+		expect(dock()!.textContent).toContain('example.org');
+	});
+
+	it('on a 409, shows no refusal and announces nothing when the stream resets while the re-read is on its way', async () => {
+		saveStatus = 409;
+		saveBody = { detail: 'Saving isn’t available for this sign-in. Unless the login is already saved, it’s offered again the next time you sign in.' };
+		const { socket, canvas } = render();
+		await signIn(socket, canvas);
+		const answer = globalThis.fetch as (input: string, init?: RequestInit) => Promise<unknown>;
+		let release!: () => void;
+		const held = new Promise<void>(resolve => { release = resolve; });
+		vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+			if (input.startsWith('/api/saved-logins/offer?')) await held;
+			return answer(input, init);
+		}));
+		button('Save').click();
+		await settle();
+		socket.drop();
+		flushSync();
+		release();
+		await settle();
+		expect(dock()?.textContent ?? '').not.toContain('Saving isn’t available');
+		expect(liveText()).not.toContain('Saving isn’t available');
+	});
+
 	it('keeps the asking height as the dock’s floor when a refusal takes the question’s place', async () => {
 		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 96));
 		await refuse(409, { detail: 'Saving isn’t available for this sign-in. Unless the login is already saved, it’s offered again the next time you sign in.' });
@@ -620,7 +753,7 @@ describe('save-login offer: Save, Not now and closing', () => {
 	});
 
 	it('shows the newer login after a second sign-in on the same site, so Save stores only what the person saw', async () => {
-		const second = { ...OFFER, username: 'alex@example.com' };
+		const second = { ...OFFER, username: 'alex@example.com', offer_id: 'offer-2' };
 		offers = [OFFER, second];
 		const { socket, canvas } = render();
 		await signIn(socket, canvas);
@@ -635,7 +768,7 @@ describe('save-login offer: Save, Not now and closing', () => {
 		let release: (value: unknown) => void = () => {};
 		const base = fetch as unknown as (input: string, init?: RequestInit) => Promise<unknown>;
 		vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => input.endsWith('/save') ? new Promise((resolve) => { release = resolve; }) : base(input, init)));
-		offers = [OFFER, { ...OFFER, username: 'alex@example.com' }];
+		offers = [OFFER, { ...OFFER, username: 'alex@example.com', offer_id: 'offer-2' }];
 		const { socket, canvas } = render();
 		await signIn(socket, canvas);
 		button('Save').click();
@@ -683,7 +816,7 @@ describe('save-login offer: Save, Not now and closing', () => {
 
 	it('asks about a new sign-in made while Saved shows, and the old confirmation no longer closes it', async () => {
 		vi.useFakeTimers();
-		offers = [OFFER, { ...OFFER, username: 'alex@example.com' }];
+		offers = [OFFER, { ...OFFER, username: 'alex@example.com', offer_id: 'offer-2' }];
 		const { socket, canvas } = render();
 		await signIn(socket, canvas);
 		button('Save').click();

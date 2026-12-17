@@ -23,6 +23,7 @@ from loguru import logger
 
 from core.document_history_paths import MAX_HISTORY_BYTES, is_history_text
 from infra.backend_git import GIT_CONFIG_ARGS
+from infra.guidance_cache_lock import cache_lock
 from infra.guidance_history_paths import digest, file_version, find_commit, is_empty_git_dir, read_regular, write_bytes as _write_bytes
 from infra.guidance_index_sync import CORSIA_COMMITTER, consume_records, index_lock_fault, record_failure, seed_legacy_records
 from infra.guidance_messages import (
@@ -82,13 +83,14 @@ def _git_entry(workspace: Path) -> tuple[int, int] | None:
 def workspace_repository(workspace: Path, *, create: bool = False) -> tuple[Path | None, str | None]:
     """The workspace's own repository, never an enclosing one; a guidance save or Linux shell launch passes ``create``, where an empty ``.git`` counts as absent."""
     workspace = workspace.resolve(strict=False)
-    key = (workspace, create, _git_entry(workspace))
-    if (known := _REPOSITORIES.get(key)) is not None:
-        return known
-    found = _workspace_repository(workspace, create)
-    if found[0] is not None:
-        _REPOSITORIES[(workspace, create, _git_entry(workspace))] = found
-    return found
+    with cache_lock(workspace):
+        key = (workspace, create, _git_entry(workspace))
+        if (known := _REPOSITORIES.get(key)) is not None:
+            return known
+        found = _workspace_repository(workspace, create)
+        if found[0] is not None:
+            _REPOSITORIES[(workspace, create, _git_entry(workspace))] = found
+        return found
 
 
 def _workspace_repository(workspace: Path, create: bool) -> tuple[Path | None, str | None]:
@@ -118,10 +120,11 @@ def recorded_blob_reader(workspace: Path):
 
 def git_dir(repo: Path) -> Path:
     """The repository's Git directory, read from Git once per ``.git`` entry."""
-    key = (repo, _git_entry(repo))
-    if (known := _GIT_DIRS.get(key)) is None:
-        known = _GIT_DIRS[key] = Path(_git(repo, "rev-parse", "--absolute-git-dir").strip())
-    return known
+    with cache_lock(repo.resolve(strict=False)):
+        key = (repo, _git_entry(repo))
+        if (known := _GIT_DIRS.get(key)) is None:
+            known = _GIT_DIRS[key] = Path(_git(repo, "rev-parse", "--absolute-git-dir").strip())
+        return known
 
 
 def _acquire(repo: Path, directory: Path | None = None) -> tuple[int, float]:

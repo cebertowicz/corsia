@@ -99,13 +99,13 @@ describe('ConnectAppFlow', () => {
 		expect(document.body.textContent).toContain('Set it up');
 	});
 
-	it('shows Where it works after a complete setup without the setup hint or safety notice', () => {
+	it('shows Access after a complete setup without the setup hint or safety notice', () => {
 		render();
 		press('Continue');
 		type('Name', 'Files');
 		type('What it runs', 'npx -y @example/app');
 		press('Continue');
-		expect(document.body.textContent).toContain('Where it works');
+		expect(document.body.textContent).toContain('Access');
 		expect(document.body.textContent).toContain('All projects');
 		expect(document.body.textContent).not.toContain('Agents in Garden plan, Outside projects and any new project will be able to use it.');
 		(document.body.querySelectorAll('input[type="radio"]')[1] as HTMLInputElement).click();

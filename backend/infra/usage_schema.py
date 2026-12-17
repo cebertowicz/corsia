@@ -113,6 +113,27 @@ USAGE_SCHEMA_SQL = """
     CREATE INDEX IF NOT EXISTS idx_guidance_loads_trial_thread_time
         ON guidance_loads(thread_id, created_at, lesson_id, lesson_behavioral_sha256, id)
         WHERE variant='with' AND lesson_id IS NOT NULL AND lesson_behavioral_sha256 IS NOT NULL;
+
+    -- One standards file a workflow step's doer received (or was only told of, or could
+    -- not be read) at the step's start (core.step_standards). The revision is the sha256.
+    CREATE TABLE IF NOT EXISTS step_standards_receipts (
+        id TEXT PRIMARY KEY,
+        node_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        turn_id TEXT,
+        scope_kind TEXT NOT NULL CHECK (scope_kind IN ('workspace', 'project', 'agent')),
+        scope_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        sha256 TEXT,
+        bytes INTEGER,
+        created_at TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('delivered', 'named')),
+        error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_step_standards_receipts_path
+        ON step_standards_receipts(path, sha256);
+    CREATE INDEX IF NOT EXISTS idx_step_standards_receipts_node
+        ON step_standards_receipts(node_id);
 """ + LIMIT_HISTORY_SCHEMA_SQL
 # The hourly rollup Measurement reads in place of the ledger (``api.usage_rollup``).
 USAGE_SCHEMA_SQL += USAGE_ROLLUP_SQL

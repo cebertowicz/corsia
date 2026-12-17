@@ -22,7 +22,7 @@ export type HeldLine = {
 	allLimited?: true;
 };
 
-/** What the account sentences read: the vendor's accounts (labels) and the scope's rollover order, as the picker has them. */
+/** What the account sentences read: the vendor's accounts (labels) and the scope's rollover setting, as the picker has them. */
 export interface HeldLineAccounts {
 	accounts: VendorAccount[];
 	policy?: PickerPolicy;
@@ -69,7 +69,7 @@ function accountLine(model: Model, now: Date, context: HeldLineAccounts | undefi
 		};
 	}
 	if (!context || !model.connection) return null;
-	const rows = pickerAccounts(model.connection, [model], context.accounts, context.policy, model.id);
+	const rows = pickerAccounts(model.connection, [model], context.accounts, model.id);
 	const limited = rows.find((row) => row.account.id === bound.account_id);
 	const ready = new Set(entries.filter((entry) => !entry.selected && entry.status === 'ready').map((entry) => entry.account_id));
 	const next = rows.find((row) => ready.has(row.account.id));

@@ -36,6 +36,9 @@
   --space-px-2: 2px;
   --space-px-3: 3px;
   --space-8: 48px;
+  /* A labelled field's label column and the gap after it; the dialogs' key foot lines up under them. */
+  --field-label-column: 140px;
+  --field-column-gap: 14px;
   /* The comment margin column: one width for every surface that shows threads beside text (a document's column, a wide chat's). */
   --margin-column: 308px;
 

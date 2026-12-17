@@ -314,12 +314,13 @@ def test_209_to_211_preserves_old_orphan_without_whole_scan(tmp_path, ladder):
 
 
 @pytest.mark.parametrize("breaks_fk", [False, True])
-def test_mixed_additive_and_nonadditive_steps_take_full_path(tmp_path, ladder, breaks_fk):
+def test_mixed_additive_and_nonadditive_steps_take_full_path(tmp_path, ladder, breaks_fk, monkeypatch):
+    from infra import database_migrations
     from infra.migration_211_to_212_activity_draft_ack import migrate_211_to_212
 
     _register_209_and_210(ladder)
-    # 214 is declared additive, so the data-changing step in this range is 215:
-    # a range that mixes the two kinds still takes the whole-database path.
+    # Model 215 as a future nonadditive step for this synthetic ladder.
+    monkeypatch.setattr(database_migrations, 'ADDITIVE_STEPS', database_migrations.ADDITIVE_STEPS - {215})
     ladder[211] = migrate_211_to_212
     from infra.migration_212_to_213_saved_item_fill_audit import migrate_212_to_213
     ladder[212] = migrate_212_to_213

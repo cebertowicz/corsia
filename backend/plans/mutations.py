@@ -246,6 +246,7 @@ def insert_node(
     watchdog_budget_seconds: int | None = None,
     actor_id: str | None = None,
     provenance: str = "plan_mutation", db=None, later: bool | None = None,
+    stated: dict[str, str] | None = None,
 ) -> PlanNode:
     """Insert a DOD-bearing node before a sibling or append within a parent."""
     with service._connection(db) as connection, service._write(connection):
@@ -265,7 +266,7 @@ def insert_node(
             spawn_kind=spawn_kind,
             watchdog_budget_seconds=watchdog_budget_seconds, follow_up_of=None,
             actor_id=actor_id, provenance=provenance, node_id=service._id(),
-            later=later,
+            later=later, stated=stated,
         )
 
 

@@ -13,7 +13,8 @@ from typing import Any, NamedTuple
 from core.context_source_paths import role_file_label
 from core.role_context_sources import ROLE_ORDER
 from core.skill_scanning import skill_files
-from core.workspace_context_sources import is_read_only_context_path
+from core.system_projection import is_system_projection_path
+from core.workspace_context_sources import is_workspace_context_file
 from core.workspace_layout import resolve_workspace_root
 from infra import config
 from registry import service as registry_service
@@ -30,14 +31,14 @@ class FileLookup(NamedTuple):
 
 
 def shared_context_path(path: Path, *, db=None) -> bool:
-    """Whether every scope reads ``path``: a read-only context file, or a workspace skill or role file.
+    """Whether every scope reads ``path``: a workspace context file, a System projection file, or a workspace skill or role file.
 
     Only the files the loaders deliver to every scope qualify: a role file
     they read, and a ``SKILL.md`` in the workspace or a role's skill folder.
     Anything else under those folders stays with the workspace scope, as does
     saving any of them.
     """
-    if is_read_only_context_path(path, config.WORKSPACE, db=db):
+    if is_system_projection_path(path, config.WORKSPACE) or is_workspace_context_file(path, config.WORKSPACE, db=db):
         return True
     root = resolve_workspace_root(config.WORKSPACE).resolve(strict=False)
     resolved = path.resolve(strict=False)

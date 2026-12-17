@@ -10,15 +10,38 @@ import logging
 import pytest
 
 from host_access import browser_login_fill as fill
-from infra import product_events, saved_fill_identity, saved_login_fills, saved_logins
+from infra import product_events, saved_fill_identity, saved_login_fills, saved_login_scope, saved_logins
 from infra.database import get_db
 from test_browser_login_fill import SITE, USER, world  # noqa: F401 - the fixture
 import tools.browser_saved_login as choice
 from tools.browser_actions import BrowserFillTool
 
+@pytest.mark.asyncio
+async def test_top_form_submit_returns_enter_after_unacknowledged_key_up(monkeypatch, caplog):
+    import asyncio
+    from host_access import browser_cdp, browser_login_page
+
+    calls = []
+    class Client:
+        async def call(self, method, **params):
+            calls.append((method, params))
+            if method == "Runtime.callFunctionOn":
+                return {"result": {"value": "enter"}}
+            if params["type"] == "keyUp":
+                await asyncio.Event().wait()
+            return {}
+
+    monkeypatch.setattr(browser_cdp.browser_cdp_input, "INPUT_ACK_TIMEOUT", 0.02)
+    caplog.set_level(logging.INFO, logger=browser_cdp.browser_cdp_input.__name__)
+    status = await asyncio.wait_for(browser_login_page.submit(Client(), browser_login_page.SignInForm(1, True)), 0.5)
+    assert status == "enter"
+    assert [params["type"] for method, params in calls if method == "Input.dispatchKeyEvent"] == ["keyDown", "keyUp"]
+    assert "input acknowledgement timed out: Input.dispatchKeyEvent keyUp" in caplog.text
+
+
 THREAD = "thread-fill"
 PERSON = "person"
-REAL_MAY_FILL = saved_login_fills.may_fill
+REAL_MAY_FILL = saved_login_scope.may_fill
 REAL_PAGE_URL = choice._page_url
 
 
@@ -30,7 +53,7 @@ def agent(world, monkeypatch):  # noqa: F811
                (THREAD, PERSON, "Bookkeeper", "t", "t"))
     db.commit()
     db.close()
-    monkeypatch.setattr(saved_login_fills, "may_fill", REAL_MAY_FILL)
+    monkeypatch.setattr(saved_login_scope, "may_fill", REAL_MAY_FILL)
     monkeypatch.setattr(saved_login_fills, "_approvals", {})
     world.page_url = f"{SITE}/login"
 
@@ -99,7 +122,7 @@ async def test_a_login_another_person_saved_answers_exactly_as_one_that_doesnt_e
     saved_logins.save_login(site=SITE, username="other@example.com", password="Another-secret-1", saved_by="someone")
     theirs = await _fill(saved_login={"site": SITE, "username": "other@example.com"})
     missing = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
-    assert theirs == missing == choice.NO_MATCH + choice.ON_PAGE.format(usernames=USER)
+    assert theirs == missing == choice.NO_MATCH + choice.ON_PAGE.format(site=SITE, usernames=USER)
     assert _requests() == []
 
 
@@ -113,7 +136,7 @@ async def test_a_grant_for_a_login_now_saved_by_someone_else_fills_nothing(agent
     db.execute("UPDATE saved_logins SET saved_by = 'someone' WHERE id = ?", (agent.login_id,))
     db.commit()
     db.close()
-    assert saved_login_fills.may_fill(THREAD, agent.login_id) is False
+    assert saved_login_scope.may_fill(THREAD, agent.login_id) is False
     assert agent.typed == []
 
 
@@ -148,20 +171,55 @@ async def test_the_executor_answers_another_persons_out_of_date_login_with_no_st
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("page_url", [None, "http://example.com/login", "https://elsewhere.example/login", "about:blank"])
-async def test_the_list_covers_only_the_current_pages_site(agent, page_url):
+@pytest.mark.parametrize("page_url", [None, "about:blank"])
+async def test_with_no_sign_in_page_read_the_refusal_says_to_open_it(agent, page_url):
+    """#3937: an empty list from no readable page is not 'no login on this site'; the agent is told to open it."""
     agent.page_url = page_url
     text = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
-    assert text == choice.NO_MATCH + choice.NONE_ON_PAGE
+    assert text == choice.NO_MATCH + choice.NO_PAGE
+    assert "this page's site" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page_url", ["http://example.com/login", choice.READ_NO_SITE])
+async def test_a_read_sign_in_page_with_no_one_https_site_never_says_to_try_again(agent, page_url):
+    """An http page, or sign-in fields split across more than one frame, was read: reopening it gives the same
+    answer, so the agent is told that, not to open the page and try again."""
+    agent.page_url = page_url
+    text = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
+    assert text == choice.NO_MATCH + choice.NO_ONE_SITE
+    assert "try again" not in text.lower()
+
+
+@pytest.mark.asyncio
+async def test_the_list_covers_only_the_current_pages_site_and_names_it_when_empty(agent):
+    agent.page_url = "https://elsewhere.example/login"
+    text = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
+    assert text == choice.NO_MATCH + " You may use no saved login on this page, with site https://elsewhere.example."
 
 
 @pytest.mark.asyncio
 async def test_the_list_names_usernames_only_never_an_id_status_or_password(agent, caplog):
     saved_logins.mark_out_of_date(agent.login_id)
     text = await _fill(saved_login={"site": SITE, "username": "nobody@example.com"})
-    assert text == choice.NO_MATCH + choice.ON_PAGE.format(usernames=USER)
+    assert text == choice.NO_MATCH + choice.ON_PAGE.format(site=SITE, usernames=USER)
     assert agent.login_id not in text and "date" not in text
     _never_shown(agent, caplog, text)
+
+
+@pytest.mark.asyncio
+async def test_a_list_chosen_by_a_sign_in_frame_on_another_site_names_that_site_and_naming_it_asks(agent):
+    """#3937: the sign-in field sits in a frame from the saved login's site, on a page from another site. The agent
+    names the page's site and is refused; the list names the frame's site, and naming that site reaches the login."""
+    agent.page_url = f"{SITE}/sign-in-frame"  # _page_url's answer: the origin of the frame holding the field
+    refused = await _fill(saved_login={"site": "https://shop.example.net", "username": USER})
+    assert refused == ("No saved login you may use matches that site and username. Saved logins you may use on this "
+                       f"page, with site {SITE}: {USER}.")
+    assert _requests() == []
+    named = await _fill(saved_login={"site": SITE, "username": USER})
+    assert named == fill.ASKED.format(site=SITE, username=USER)
+    [request] = _requests()
+    assert request["thread_id"] == THREAD and agent.typed == []
 
 
 @pytest.mark.asyncio
@@ -203,8 +261,8 @@ async def test_a_browser_that_never_answers_the_page_read_leaves_the_list_out_wi
     # The sign-in field is in a frame: its frame's origin chooses the list, never the page's address.
     ("https://id.example.com", "https://id.example.com"),
     ("page", "https://shop.example.net/checkout"),
-    # Fields in more than one frame, or a frame that isn't https: nothing is listed.
-    (None, None),
+    # Fields in more than one frame, or a frame that isn't https: read, with no one site to list by.
+    (None, ""),
 ])
 async def test_the_list_is_chosen_by_the_sign_in_fields_frame_then_the_page_address(monkeypatch, listed, expected):
     from types import SimpleNamespace

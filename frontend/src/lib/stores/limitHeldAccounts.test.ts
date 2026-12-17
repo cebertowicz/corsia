@@ -45,7 +45,7 @@ const THIRD = account('third', 'Studio · sam@studio.example.com');
 const ACCOUNTS = [PERSONAL, ACME, THIRD];
 const back = (iso: string) => resetLabel(iso, true, now);
 /** The scope's policy as read, rollover off: the move is the person's to make. */
-const OFF = { accounts: ACCOUNTS, policy: { rollover: false, order: [] } };
+const OFF = { accounts: ACCOUNTS, policy: { rollover: false } };
 
 describe('limitHeldLine with accounts: another account is ready', () => {
 	const bound = limitedEntry('personal', FIRST, { selected: true });
@@ -63,8 +63,7 @@ describe('limitHeldLine with accounts: another account is ready', () => {
 	it('picks the first ready account in the picker order, not a second ordering', () => {
 		const row = model([bound, readyEntry('acme'), readyEntry('third')]);
 		expect(limitHeldLine(row, now, OFF)?.action?.accountId).toBe('acme');
-		const policy = { rollover: false, order: ['third', 'personal', 'acme'] };
-		expect(limitHeldLine(row, now, { accounts: ACCOUNTS, policy })?.action?.accountId).toBe('acme');
+		expect(limitHeldLine(row, now, { accounts: [PERSONAL, THIRD, ACME], policy: OFF.policy })?.action?.accountId).toBe('third');
 	});
 
 	it('offers no move before the policy is read, since rollover may be on', () => {
@@ -76,7 +75,7 @@ describe('limitHeldLine with accounts: another account is ready', () => {
 
 	it('with rollover on, names the limited account and asks for no move: the backend makes it', () => {
 		const row = model([bound, readyEntry('acme'), readyEntry('third')]);
-		const policy = { rollover: true, order: ['third', 'personal', 'acme'] };
+		const policy = { rollover: true };
 		expect(limitHeldLine(row, now, { accounts: ACCOUNTS, policy })).toEqual({
 			text: `Personal Max · sam@example.com is at its limit · back ${back(FIRST)}`,
 			planLimit: false,

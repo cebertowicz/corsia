@@ -18,6 +18,7 @@ from tools.sandbox_config import (
     registered_repo_for_path,
     repo_worktree_branch,
     repo_worktree_root,
+    resolved_path,
 )
 
 
@@ -95,6 +96,18 @@ def registered_providers() -> list[GroupingProvider]:
 def register_provider(provider: GroupingProvider) -> None:
     """Register an additional grouping provider (e.g. a future connector)."""
     _PROVIDERS.append(provider)
+
+
+def group_and_resolved_path(
+    path: str | None, *, policies: list[RepoPolicy], cache: dict
+) -> tuple[GroupAssignment | None, Path | None]:
+    """Share the grouping path resolution with other pane projections."""
+    resolved = None
+    if path and '://' not in path:
+        # The same per-request resolve the sandbox lookups below reuse.
+        resolved = resolved_path(Path(path), cache)
+    assignment = group_for_path(path, policies=policies, cache=cache)
+    return assignment, resolved
 
 
 def group_for_path(

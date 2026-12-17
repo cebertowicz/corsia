@@ -209,7 +209,7 @@ async def test_touch_field_boxes_on_a_scrolled_page_on_real_chrome():
         await asyncio.sleep(0.2)
         fields = (await browser_text_fields.probe_fields(endpoint, width, height * 2))[0]
         assert fields == [{'x': 10, 'y': 200, 'width': 120, 'height': 24, 'kind': 'text'},
-                          {'x': 10, 'y': height - 10, 'width': 120, 'height': 10, 'kind': 'text'}]
+                          {'x': 10, 'y': height - 10, 'width': 120, 'height': 10, 'kind': 'text', 'cut': True}]
 
 
 @pytest.mark.asyncio

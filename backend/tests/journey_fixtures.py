@@ -57,10 +57,7 @@ async def one_turn(
     """Send one message on a fresh socket and read to the turn's terminal frame."""
     async with TurnDriver(client.backend) as driver:
         await driver.subscribe(thread_id)
-        await driver.send(thread_id, text)
-        return await driver.collect(
-            thread_id, until=("turn_complete", "error"), timeout=timeout,
-        )
+        return await driver.send_and_collect(thread_id, text, timeout=timeout)
 
 
 async def user_rows(client: BackendClient, thread_id: str) -> list[dict]:

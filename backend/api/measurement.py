@@ -16,6 +16,7 @@ from api.measurement_cost import register_cost_route
 from api.measurement_findings import derive_findings_state
 from api.measurement_join import joined_read
 from api.measurement_limits import first_recorded_period, limits_by_period, router as limits_router
+from api.measurement_no_task_calls import router as no_task_calls_router
 from api.measurement_recent import router as recent_router
 from api.measurement_workflow_share import workflow_share_family
 from api.measurement_workflows import router as workflows_router
@@ -35,7 +36,8 @@ from api.measurement_partial import current_period_outcomes
 from api.measurement_queries import prepare_outcome_periods, query_family
 from api.measurement_size import size_family, size_rows
 from api.measurement_windows import series_windows
-from api.measurement_scope import resolve_grain, scope_cte, validate_scope
+from api.measurement_scope import resolve_grain, validate_scope
+from api.measurement_index_cost import index_cost
 from infra.auth import require_user
 from infra.database import get_db
 from infra.db_async import run_bulk
@@ -48,6 +50,7 @@ router = APIRouter(prefix="/api/measurement", tags=["measurement"])
 router.include_router(limits_router)
 router.include_router(recent_router)
 router.include_router(workflows_router)
+router.include_router(no_task_calls_router)
 router.include_router(agent_kpis_router)
 
 
@@ -274,15 +277,9 @@ async def measurement_index(project: str = Query(...), agent: str = Query(...),
         try:
             selected_scope = validate_scope(db, user["id"], project, agent)
             params = selected_scope.params(user["id"])
-            cost = db.execute(scope_cte() + """
-                SELECT COALESCE(SUM(cost_usd),0) AS known_cost_usd, COUNT(*) AS n,
-                  COUNT(*)-COUNT(cost_usd) AS unknown_cost_rows
-                FROM llm_usage WHERE thread_id IN (SELECT id FROM scope_threads)
-            """, params).fetchone()
-            total = int(cost["n"] or 0)
+            cost_metadata = index_cost(db, params)
             breaks = derive_breaks(db, REGISTRY, resolve_grain("days", zone))
-            return selected_scope.response(), {"known_cost_usd": float(cost["known_cost_usd"] or 0),
-                                               "unknown_cost_share": (int(cost["unknown_cost_rows"] or 0) / total if total else 0)}, presence_coverage(db, user["id"], zone), breaks
+            return selected_scope.response(), cost_metadata, presence_coverage(db, user["id"], zone), breaks
         finally:
             db.close()
 

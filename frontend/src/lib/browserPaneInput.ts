@@ -1,6 +1,9 @@
 import { AnimationFrameCoalescer, type PanePoint } from './browserPane';
 
-type MouseInput = { type: 'input_mouse'; eventType: string; x: number; y: number; button?: string; clickCount?: number; deltaX?: number; deltaY?: number };
+type MouseInput = { type: 'input_mouse'; eventType: string; x: number; y: number; button?: string; clickCount?: number; deltaX?: number; deltaY?: number; reduced?: boolean };
+
+/** Whether the person viewing this pane asked their device for reduced motion. */
+export const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 type WheelDelta = { deltaX: number; deltaY: number; deltaMode: number };
 
 // CDP's mouseWheel deltas are CSS pixels; a line is the 40 px Chrome scrolls per wheel line.
@@ -52,8 +55,8 @@ export class BrowserPaneInput {
 
 	constructor(private send: (message: MouseInput) => void, private readonly onScroll: (delta: PanePoint) => void = () => {}) {}
 
-	private mouse(eventType: string, point: PanePoint): void {
-		this.send({ type: 'input_mouse', eventType, ...point, button: eventType === 'mouseMoved' && this.pressed === null ? 'none' : this.pressedButton, clickCount: eventType === 'mouseMoved' ? 0 : 1 });
+	private mouse(eventType: string, point: PanePoint, reduced = false): void {
+		this.send({ type: 'input_mouse', eventType, ...point, button: eventType === 'mouseMoved' && this.pressed === null ? 'none' : this.pressedButton, clickCount: eventType === 'mouseMoved' ? 0 : 1, ...(reduced ? { reduced } : {}) });
 	}
 
 	press(event: PointerPosition, point: PanePoint): void {
@@ -99,7 +102,9 @@ export class BrowserPaneInput {
 			if (tapped) {
 				this.pressedButton = 'left';
 				this.mouse('mouseMoved', touch.point);
-				this.mouse('mousePressed', touch.point);
+				// A tap can show a field the page's view cuts off: the host scrolls it in at once for a viewer who asked for
+				// reduced motion, and BrowserPaneTouch hides that move in a crossfade, instead of easing it.
+				this.mouse('mousePressed', touch.point, reducedMotion());
 				this.mouse('mouseReleased', point);
 			}
 			this.touch = null;

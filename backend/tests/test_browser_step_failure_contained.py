@@ -191,7 +191,7 @@ async def _stub_page(monkeypatch) -> None:
         return "ws://fixture"
 
     async def probe(_endpoint, _known):
-        return browser_cdp.PasswordProbe("visit", "example.test", frozenset(), "target", present_nodes=frozenset())
+        return browser_cdp.PasswordProbe("visit", "example.test", frozenset(), "target", present_nodes=frozenset(), shown_nodes=frozenset())
 
     monkeypatch.setattr(browser_cdp, "page_endpoint", endpoint)
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)

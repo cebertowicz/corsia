@@ -258,16 +258,68 @@ def seed() -> None:
         db.close()
 
 
-def read(scope: MeasurementScope | None = None) -> dict[str, Any]:
-    """The section for the pinned grain and scope."""
+def table(scope: MeasurementScope | None = None, *, now: datetime = NOW, **asked: Any) -> dict[str, Any]:
+    """The section's table (or, with ``workflow=``, one opened workflow) for the pinned grain and scope.
+
+    An opened workflow named with no ``offset`` is read page by page, two runs at a time unless ``limit`` says
+    otherwise, and put back together as one entry with its ``history`` and its window's ``runs``: every test
+    that reads an opened workflow this way also checks that its pages add up to the whole.
+    """
     from infra.database import get_db
 
-    grain: Grain = resolve_grain("weeks", "UTC", now=NOW)
+    grain: Grain = resolve_grain("weeks", "UTC", now=now)
     connection = get_db()
     try:
-        return workflow_runs(connection, "steve", scope or MeasurementScope("all", None), grain, now=NOW)
+        if asked.get("workflow") is None or "offset" in asked:
+            return workflow_runs(connection, "steve", scope or MeasurementScope("all", None), grain, now=now, **asked)
+        return whole_entry(lambda offset: workflow_runs(
+            connection, "steve", scope or MeasurementScope("all", None), grain, now=now,
+            **{"limit": 2, **asked, "offset": offset}))
     finally:
         connection.close()
+
+
+PAGED = ("history", "weekly", "versions", "agent_measures")
+
+
+def whole_entry(page_at: Any) -> dict[str, Any]:
+    """Every page of one opened workflow, following ``next_offset``, as one entry with ``history`` and ``runs``.
+
+    Each page must carry the same figures, verdict, summary and steps; its runs, weekly points, versions and
+    agents' figures are the next slice of each, and no page is longer than the limit asked.
+    """
+    first = page = page_at(0)
+    if not page["workflows"]:
+        assert (page["total"], page["next_offset"]) == (0, None)
+        return page
+    common = {key: value for key, value in first["workflows"][0].items() if key not in PAGED}
+    lists: dict[str, list[Any]] = {key: [] for key in PAGED}
+    while True:
+        (entry,) = page["workflows"]
+        assert {key: value for key, value in entry.items() if key not in PAGED} == common
+        for key in PAGED:
+            # Each part is the next slice of itself: it starts where the page starts.
+            assert len(lists[key]) == min(page["offset"], len(lists[key]) + len(entry[key])), key
+            lists[key].extend(entry[key].items() if key == "agent_measures" else entry[key])
+        if page["next_offset"] is None:
+            break
+        assert page["next_offset"] > page["offset"]
+        page = page_at(page["next_offset"])
+    history = lists["history"]
+    assert len(history) == first["total"] == len({row["run_id"] for row in history})
+    rows = [{key: value for key, value in row.items() if key != "in_window"} for row in history]
+    runs = [plain for plain, row in zip(rows, history) if row["in_window"]]
+    agents = dict(lists["agent_measures"])
+    assert len(agents) == len(lists["agent_measures"])
+    return {**page, "offset": 0, "workflows": [{**common, "runs": runs, "history": rows, "weekly": lists["weekly"],
+                                                 "versions": lists["versions"], "agent_measures": agents}]}
+
+
+def read(scope: MeasurementScope | None = None, *, now: datetime = NOW) -> dict[str, Any]:
+    """The whole section: the table's coverage and order, with every row opened in its place."""
+    rows = table(scope, now=now)
+    return {**rows, "workflows": [table(scope, now=now, workflow=row["ref"])["workflows"][0]
+                                  for row in rows["workflows"]]}
 
 
 @pytest.fixture
@@ -315,9 +367,9 @@ def test_verdict_reason_has_specific_copy(reason: str) -> None:
 def test_workflow_with_only_older_runs_remains_visible(db) -> None:
     seed()
     later = NOW + timedelta(days=90)
-    grain = resolve_grain("weeks", "UTC", now=later)
-    body = workflow_runs(db, "steve", MeasurementScope("all", None), grain, now=later)
-    close = entry_by_ref(body, CLOSE)
+    row = entry_by_ref(table(now=later), CLOSE)
+    assert row["runs"] == 0 and row["history_runs"] == 5
+    close = entry_by_ref(read(now=later), CLOSE)
     assert close["runs"] == []
     assert close["history"]
     assert close["weekly"]
@@ -382,6 +434,7 @@ def test_an_unrelated_reached_record_never_reaches_the_section(section, db) -> N
     older = history.versions()[0]  # V3: superseded by the current version, so not this entry's verdict
     write_verdicts(db, [Evaluation(subject_of("workflow", CLOSE, older), "root", freeze_plan(history, older),
                                    Verdict("revert", "quality_fell", 3, (), {}), False)])
+    db.commit()  # as the daily job's write transaction does; each read ends by rolling back
     assert reached_detail(db, [subject_of("workflow", CLOSE, older)])[
         subject_of("workflow", CLOSE, older)]["word"] == "revert"
     verdict = entry_by_ref(read(), CLOSE)["verdict"]
@@ -401,6 +454,7 @@ def test_a_reached_verdict_is_read_from_its_record_and_never_redecided(section, 
     subject = subject_of("workflow", CLOSE, current)
     write_verdicts(db, [Evaluation(subject, "root", freeze_plan(history, current),
                                    Verdict("keep", "quality_held", 2, (), {"baseline": V3}), False)])
+    db.commit()  # as the daily job's write transaction does; each read ends by rolling back
     assert subject in read_snapshot(db, now=NOW, workflow_refs=[CLOSE]).reached
     assert entry_by_ref(read(), CLOSE)["verdict"] == {
         "word": "keep", "reason": "quality_held", "look": 2, "inputs": {"baseline": V3}}
@@ -631,9 +685,10 @@ def test_route_returns_visible_plan_target_for_worker_run(db) -> None:
     app = FastAPI()
     app.include_router(measurement.router)
     app.dependency_overrides[measurement.require_user] = lambda: {'id': 'steve'}
-    response = TestClient(app).get('/api/measurement/workflows?project=all&agent=none&grain=weeks&timezone=UTC')
+    response = TestClient(app).get(
+        f'/api/measurement/workflows?project=all&agent=none&grain=weeks&timezone=UTC&workflow={CLOSE}')
     assert response.status_code == 200
-    runs = {run['run_id']: run for run in response.json()['workflows'][0]['runs']}
+    runs = {run['run_id']: run for run in response.json()['workflows'][0]['history'] if run['in_window']}
     assert runs['worker-run']['agent'] == {'id': 'worker', 'label': 'Worker'}
     assert runs['worker-run']['plan_target'] == {'thread_id': 'root', 'step_id': node.id}
     assert runs['nested-run']['agent'] == {'id': 'grandchild', 'label': 'Nested worker'}
@@ -644,8 +699,11 @@ def test_route_returns_visible_plan_target_for_worker_run(db) -> None:
     with raw_plan_seed(db):
         db.execute("UPDATE plan_nodes SET state='closed' WHERE id=?", (node.id,))
     db.commit()
-    response = TestClient(app).get('/api/measurement/workflows?project=all&agent=none&grain=weeks&timezone=UTC')
-    assert all(run['plan_target'] is None for run in response.json()['workflows'][0]['runs'])
+    response = TestClient(app).get(
+        f'/api/measurement/workflows?project=all&agent=none&grain=weeks&timezone=UTC&workflow={CLOSE}')
+    detached = [run for run in response.json()['workflows'][0]['history'] if run['in_window']]
+    assert {run['run_id'] for run in detached} == {'worker-run', 'nested-run'}
+    assert all(run['plan_target'] is None for run in detached)
 
 
 def test_the_route_answers_for_the_page_parameters_and_the_live_window(db) -> None:
@@ -673,12 +731,25 @@ def test_the_route_answers_for_the_page_parameters_and_the_live_window(db) -> No
 
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"definition_version", "scope", "period", "window", "coverage", "workflows"}
+    assert set(body) == {"definition_version", "scope", "period", "window", "coverage", "workflows",
+                         "total", "offset", "next_offset"}
     assert body["definition_version"] == 1 and body["scope"] == {"project": "all", "agent": None}
     assert body["window"] == {"from": live.latest.first, "to": live.period_end(live.latest.last)}
     assert headline(body["coverage"]) == {"under_workflow": 1, "all_tasks": 2}
-    (entry,) = body["workflows"]
-    assert [run["run_id"] for run in entry["runs"]] == ["clock-run-in"]
+    assert (body["total"], body["offset"], body["next_offset"]) == (1, 0, None)
+    (row,) = body["workflows"]
+    assert row["ref"] == CLOSE and row["owner"] is None and row["runs"] == 1 and row["history_runs"] == 2
+
+    # One opened workflow: its runs paged in start order, each saying whether it started in the window; no coverage.
+    opened = TestClient(app).get(
+        f"/api/measurement/workflows?project=all&agent=none&grain=weeks&timezone=UTC&workflow={CLOSE}").json()
+    assert set(opened) == {"definition_version", "scope", "period", "window", "workflows",
+                           "total", "offset", "next_offset"}
+    assert (opened["total"], opened["offset"], opened["next_offset"]) == (2, 0, None)
+    (entry,) = opened["workflows"]
+    assert "runs" not in entry
+    assert [(run["run_id"], run["in_window"]) for run in entry["history"]] == [
+        ("clock-run-in", True), ("clock-run-late", False)]
     assert entry["ref"] == CLOSE and entry["owner"] is None
 
     # Coverage alone: the same coverage and window, no run list, and the run history is never read.
@@ -688,7 +759,55 @@ def test_the_route_answers_for_the_page_parameters_and_the_live_window(db) -> No
         alone = TestClient(app).get(
             "/api/measurement/workflows?project=all&agent=none&grain=weeks&timezone=UTC&coverage_only=true")
     assert alone.status_code == 200
-    assert alone.json() == {key: value for key, value in body.items() if key != "workflows"}
+    assert alone.json() == {key: value for key, value in body.items()
+                            if key not in {"workflows", "total", "offset", "next_offset"}}
+
+
+def test_an_opened_workflow_ten_times_longer_reads_whole_in_pages_that_do_not_grow(db) -> None:
+    """At 800 runs, ten times sdlc-process's 80, every page of the default read still fits an agent's tool.
+
+    The opened entry's real rows are repeated to 80 and to 800 runs, with a year of weekly points, 30 versions
+    and 40 agents in the window, and paged as the route pages them: every run is read exactly once, each page stays under the
+    32 KB an agent's tool returns, and the largest page at 800 runs is no larger than at 80 but for the
+    digits of its counts.
+    """
+    from api.measurement_workflows import DETAIL_PAGE, _history_page
+
+    seed()
+    (entry,) = table(workflow=CLOSE, offset=0, limit=1000)["workflows"]
+
+    def grown(count: int, weeks: int, versions: int, agents: int) -> list[dict[str, Any]]:
+        def repeat(rows: list[dict[str, Any]], size: int, key: str) -> list[dict[str, Any]]:
+            return [{**rows[index % len(rows)], key: f"{rows[index % len(rows)][key]}-{index:04d}"}
+                    for index in range(size)]
+        history = repeat([{k: v for k, v in row.items() if k != "in_window"} for row in entry["history"]],
+                         count, "run_id")
+        (figures,) = entry["agent_measures"].values()
+        return [{**entry, "runs": history[-5:], "history": history,
+                 "weekly": repeat(entry["weekly"], weeks, "start"),
+                 "versions": repeat(entry["versions"], versions, "id"),
+                 "agent_measures": {f"agent-{index:04d}": figures for index in range(agents)}}]
+
+    def largest_page(count: int) -> int:
+        entries = grown(count, 52, 30, 40)
+        window = frozenset(run["run_id"] for run in entries[0]["runs"])
+        seen: list[str] = []
+        named: list[str] = []
+        sizes: list[int] = []
+        offset: int | None = 0
+        while offset is not None:
+            page = _history_page(entries, window, offset, DETAIL_PAGE)
+            sizes.append(len(json.dumps(page)))
+            seen.extend(run["run_id"] for run in page["workflows"][0]["history"])
+            named.extend(page["workflows"][0]["agent_measures"])
+            assert page["total"] == count
+            offset = page["next_offset"]
+        assert seen == [run["run_id"] for run in entries[0]["history"]]
+        assert named == sorted(entries[0]["agent_measures"])
+        return max(sizes)
+
+    small, large = largest_page(80), largest_page(800)
+    assert large < 32_768 and large - small <= 4
 
 
 def test_the_coverage_headline_is_the_share_series_summed_over_its_window(db, monkeypatch) -> None:

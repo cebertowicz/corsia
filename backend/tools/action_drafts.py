@@ -97,13 +97,19 @@ def record_draft(
     return {"draft_id": draft_id, "revision": revision, "recorded_at": now}
 
 
-def _transition(draft_id: str, before: str, after: str, db, **columns) -> None:
-    """Move one draft ``before`` -> ``after``; any other current state is refused."""
+def _transition(draft_id: str, before: str, after: str, db, *, require_thread_id: str | None = None, **columns) -> None:
+    """Move one draft ``before`` -> ``after``; any other current state is refused.
+
+    ``require_thread_id`` adds the conversation to the same conditional UPDATE, so a
+    verb only its own conversation may perform settles in one statement.
+    """
     sets = ", ".join(["state=?", *(f"{name}=?" for name in columns)])
+    where = "WHERE id=? AND state=?" + (" AND thread_id=?" if require_thread_id is not None else "")
+    tail = (draft_id, before) if require_thread_id is None else (draft_id, before, require_thread_id)
     with write_transaction(db, scope="action_draft_transition") as conn:
         cursor = conn.execute(
-            f"UPDATE action_drafts SET {sets} WHERE id=? AND state=?",
-            (after, *columns.values(), draft_id, before),
+            f"UPDATE action_drafts SET {sets} {where}",
+            (after, *columns.values(), *tail),
         )
         if cursor.rowcount != 1:
             raise DraftError(f"The draft is not {before}.")
@@ -124,7 +130,16 @@ def release_claim(draft_id: str, *, db: sqlite3.Connection | None = None) -> Non
 
 def discard_draft(draft_id: str, *, db: sqlite3.Connection | None = None) -> None:
     """Close an open draft as not to send, once: the person's Don't send."""
-    _transition(draft_id, "open", "discarded", db)
+    _transition(draft_id, "open", "discarded", db, discarded_by="person")
+
+
+def withdraw_draft(draft_id: str, thread_id: str, *, db: sqlite3.Connection | None = None) -> None:
+    """Close an open draft as not to send, once, by the conversation that saved it.
+
+    Recorded as the agent's withdrawal, never as the person's Don't send, so the
+    person's Activity records and the agent's notice stay truthful.
+    """
+    _transition(draft_id, "open", "discarded", db, discarded_by="agent", require_thread_id=thread_id)
 
 
 def mark_sent(

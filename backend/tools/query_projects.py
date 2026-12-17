@@ -115,7 +115,7 @@ class GetThreadHistoryTool(Tool):
                         "entirely when you only want the messages; 'full' returns "
                         "whole tool results and whole messages. Re-reading history "
                         "with 'full' puts everything "
-                        "you already folded back into your context, so ask for "
+                        "your checkpoints already summarized back into your context, so ask for "
                         "one exact row instead: from_seq=N, to_seq=N, "
                         "tool_output='full'."
                     )

@@ -17,7 +17,7 @@ from infra.send_service import SendRejected
 from infra.send_types import InboxQueuedInput
 import tools.delegation as delegation
 from tools.base import Tool
-from tools.delegate_task import with_task_line
+from tools.handed_task import VERSION_FIELD, version_refusal, with_task_line
 from tools.delegation_send_context import fetch_send_target, native_send_scope_error
 
 
@@ -75,6 +75,7 @@ class DelegateSendTool(Tool):
                         "any input it blocked on you for still open."
                     ),
                 },
+                "version": VERSION_FIELD,
                 "target_scope_id": {
                     "type": ["string", "null"],
                     "description": (
@@ -135,13 +136,17 @@ class DelegateSendTool(Tool):
             ))
         except public.PlanInputError as exc:
             return f"Error: invalid request, fix and resend - {exc}"
+        version = kwargs.get("version")
+        refused = await version_refusal(step, version)
+        if refused is not None:
+            return refused
         text = with_task_line(message.strip(), step, from_thread_id)
         if await delegation.run_in_db(send_needs_hold, current, target):
             held = await delegation.run_in_db(partial(
                 held_replies.hold,
                 user_id=current["user_id"], sender_thread_id=from_thread_id,
                 recipient_thread_id=thread_id, text=text, via="tool",
-                plan_node_id=requested, idempotency_key=kwargs.get("idempotency_key"),
+                plan_node_id=requested, idempotency_key=kwargs.get("idempotency_key"), version=version,
             ))
             if not held["duplicate"]:
                 await announce_hold(held)
@@ -158,7 +163,9 @@ async def deliver(
     The one tail both a direct send and an approved held reply run, so a held reply is delivered
     exactly as a send would have been.
     """
-    plan_task = await _prepare_plan_task(step, thread_id, from_thread_id, current, requested)
+    plan_task = await _prepare_plan_task(
+        step, thread_id, from_thread_id, current, requested, kwargs.get("version"),
+    )
     if isinstance(plan_task, str):
         return plan_task
     sent = await _send(thread_id, target, text, from_thread_id, current, kwargs)
@@ -191,7 +198,8 @@ async def _answer_needs(from_thread_id: str, thread_id: str, node_id: str, kwarg
     return {"needs_cleared": cleared}
 
 
-async def _prepare_plan_task(step, thread_id: str, from_thread_id: str, current, requested):
+async def _prepare_plan_task(step, thread_id: str, from_thread_id: str, current, requested,
+                             version: str | None = None):
     """Attach the named task before delivery, or describe an unattached send."""
     from plans import public
 
@@ -208,6 +216,7 @@ async def _prepare_plan_task(step, thread_id: str, from_thread_id: str, current,
                 thread_id,
                 current,
                 via="delegate_send",
+                version=version,
             ))
         except Exception as exc:
             if not isinstance(exc, (public.PlanError, PermissionError)):

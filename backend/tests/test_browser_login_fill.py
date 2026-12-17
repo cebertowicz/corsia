@@ -19,7 +19,8 @@ from host_access import (
     browser_saved_fills, browser_session_commands, browser_step_lifecycle,
 )
 from host_access.browser_session_state import BrowserSessionError
-from infra import key_store_values, saved_login_fills, saved_login_results, saved_logins
+from host_access.browser_shown import SHOWN
+from infra import key_store_values, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
 from infra.database import get_db
 
 THREAD = "thread-fill"
@@ -30,7 +31,7 @@ ENDPOINT = "ws://127.0.0.1:9/devtools/page/T1"
 
 class Owner:
     def __init__(self, declare: BaseException | None = None) -> None:
-        self.runtime = SimpleNamespace(action_lock=asyncio.Lock(), record=SimpleNamespace(session="s1"))
+        self.runtime = SimpleNamespace(action_lock=asyncio.Lock(), record=SimpleNamespace(session="s1", site_profile=None))
         self.declared: list[str] = []
         self.declare = declare
 
@@ -51,7 +52,7 @@ REAL_SETTLED = fill._settled
 
 
 class Requests:
-    def __init__(self, _site_domain) -> None:
+    def __init__(self, _site_domain, _document="") -> None:
         pass
 
     async def start(self, _endpoint):
@@ -77,7 +78,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
                         grants=[True], form=page.SignInForm(7, True), outcome="signed_in", linked=False)
     _clear_marks()
 
-    def may_fill(thread_id, login):
+    def may_fill(thread_id, login, *, db=None):
         w.steps.append("may_fill")
         return w.grants.pop(0) if len(w.grants) > 1 else w.grants[0]
 
@@ -137,7 +138,7 @@ def world(isolated_db, tmp_path, monkeypatch, caplog):
         return w.linked
 
     monkeypatch.setattr(fill, "_owner", lambda: w.owner)
-    monkeypatch.setattr(saved_login_fills, "may_fill", may_fill)
+    monkeypatch.setattr(saved_login_scope, "may_fill", may_fill)
     monkeypatch.setattr(key_store_values, "resolve", resolve)
     monkeypatch.setattr(browser_saved_fills, "mark_saved_fill", mark)
     monkeypatch.setattr(browser_cdp, "page_endpoint", endpoint)
@@ -223,13 +224,26 @@ async def test_a_step_already_open_on_the_sign_in_page_counts_as_the_persons_ste
 async def test_the_document_and_session_are_marked_and_the_approval_checked_just_before_the_value_is_read(world, caplog):
     text = await fill.fill_saved_login(THREAD, world.login_id)
     assert world.steps[world.steps.index("read") - 1] == "may_fill"
-    assert world.steps[-5:] == ["mark", "may_fill", "read", "type", "submit"]
+    assert world.steps[-6:] == ["mark", "may_fill", "read", "may_fill", "type", "submit"]
     assert world.typed == [(USER, world.sentinel)]
     # The mark names the document checked before typing: only it gets the filled-field allowlist.
     assert browser_saved_fills.saved_fill_session(THREAD, "s1")
     assert browser_control._saved_fill_document(THREAD, "s1", world.loaders[0])
     assert not browser_control._saved_fill_document(THREAD, "s1", "a-later-document")
     _never_shown(world, caplog, text)
+
+
+@pytest.mark.asyncio
+async def test_missing_password_does_not_ask_type_submit_or_record(world, monkeypatch):
+    key_store_values._write({})
+    results = _results(monkeypatch)
+    async def unexpected_ask(*args, **kwargs):
+        pytest.fail('missing value opened an approval request')
+    monkeypatch.setattr(fill, '_ask', unexpected_ask)
+    text = await fill.fill_saved_login(THREAD, world.login_id)
+    assert text == (f"The saved login for {SITE} wasn't filled: its saved password is missing. "
+                    'Ask the person to save it again in Settings › Credentials.')
+    assert not world.typed and 'submit' not in world.steps and results == []
 
 
 @pytest.mark.asyncio
@@ -500,9 +514,11 @@ class FrameCdp:
             return {}
         if method == "DOM.getFrameOwner":
             return {"backendNodeId": int(params["frameId"][1:]) + 1}
-        if method == "DOM.getBoxModel":
-            size = 0 if f"F{params['backendNodeId'] - 1}" in self.hidden else 10
-            return {"model": {"border": [0, 0, size, 0, size, size, 0, size]}}
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": str(params["backendNodeId"])}}
+        if method == "Runtime.callFunctionOn":  # the frame element's shown test (browser_shown)
+            assert SHOWN in params["functionDeclaration"]
+            return {"result": {"value": f"F{int(params['objectId']) - 1}" not in self.hidden}}
         if method == "Page.getFrameTree":
             (origin, _), *children = self.frames
             child = [{"frame": {"id": f"F{i}", "securityOrigin": o}} for i, (o, _) in enumerate(children, 1)]
@@ -531,6 +547,15 @@ ONE = {"passwords": 1, "form": True, "user": True, "action": "https://example.co
     ([("https://example.com", {**ONE, "action": "http://login.example.com/session"})], "insecure_action"),
     ([("https://example.com", {**ONE, "action": "http://example.net/session"})], "form_action"),
     ([("https://example.com", {**ONE, "action": "javascript:void(0)"})], "form_action"),
+    # Every place the form can send, one per line: any one elsewhere refuses it, another site before an insecure one.
+    ([("https://example.com", {**ONE, "action": "https://example.com/session\nhttps://example.com/reset"})],
+     page.SignInForm(100, True)),
+    ([("https://example.com", {**ONE, "action": "https://example.com/session\nhttps://collect.example.net/p"})],
+     "form_action"),
+    ([("https://example.com", {**ONE, "action": "http://example.com/session\nhttps://collect.example.net/p"})],
+     "form_action"),
+    ([("https://example.com", {**ONE, "action": "https://example.com/session\nhttp://example.com/session"})],
+     "insecure_action"),
     ([("https://example.com", {**ONE, "method": "get"})], "get_form"),
     ([("https://example.com", {**ONE, "method": "dialog"})], page.SignInForm(100, True)),
     ([("https://example.com", {**ONE, "action": "https://example.net/p", "method": "get"})], "form_action"),
@@ -570,7 +595,7 @@ async def test_the_result_waits_for_the_page_to_settle_as_the_password_step_does
     async def probe(_endpoint, _known):
         visit, host, shown = pending.pop(0) if len(pending) > 1 else pending[0]
         return browser_cdp.PasswordProbe(visit, host, frozenset({1}) if shown else frozenset(), "T1",
-                                         present_nodes=frozenset())
+                                         present_nodes=frozenset(), shown_nodes=frozenset({1}) if shown else frozenset())
 
     # A clock that moves only by the settle's own sleeps, so a loaded machine can't stretch a 0.01 s sleep
     # past REPROBE_EVERY and settle on the page before it changed.
@@ -589,9 +614,15 @@ async def test_the_result_waits_for_the_page_to_settle_as_the_password_step_does
 
 
 def _sent(tracker: page.Requests, request: str, now: float, kind: str = "XHR", method: str = "POST",
-          url: str = "https://login.example.com/session") -> None:
-    tracker.note({"method": "Network.requestWillBeSent",
-                  "params": {"requestId": request, "type": kind, "request": {"url": url, "method": method}}}, now)
+          url: str = "https://login.example.com/session", loader: str | None = None) -> None:
+    params = {"requestId": request, "type": kind, "request": {"url": url, "method": method}}
+    if loader is not None:
+        params["loaderId"] = loader
+    tracker.note({"method": "Network.requestWillBeSent", "params": params}, now)
+
+
+def _answered(tracker: page.Requests, request: str, now: float) -> None:
+    tracker.note({"method": "Network.responseReceived", "params": {"requestId": request}}, now)
 
 
 def _finished(tracker: page.Requests, request: str, now: float) -> None:
@@ -609,6 +640,47 @@ def test_only_sign_in_requests_started_since_the_submit_count_and_stay_open_unti
     _finished(tracker, "sign-in", 500.0)
     assert not tracker.open_since_submit()
     assert tracker.seen == 1
+
+
+def test_an_answered_request_the_fill_page_sent_stops_holding_the_result_once_the_page_has_moved_on():
+    """Chrome may never report the end of the body of a script's sign-in request whose page then goes to the
+    next page. One its server hasn't answered yet still holds the result, so a slow server is never read as
+    a rejected password."""
+    tracker = page.Requests("example.com", "fill-doc")
+    tracker.submitted(10.0)
+    _sent(tracker, "fetch", 10.5, kind="Fetch", loader="fill-doc")
+    assert tracker.seen == 1
+    # Still in flight (a keepalive the script didn't await before leaving): it holds, wherever the main frame is.
+    for visit in ("fill-doc", "", "next-doc"):
+        assert tracker.open_since_submit(visit), visit
+    _answered(tracker, "fetch", 10.8)
+    assert tracker.open_since_submit("fill-doc") and tracker.open_since_submit("")
+    assert not tracker.open_since_submit("next-doc")
+    # A navigation's own POST carries the new document's loader id, and a frame's request its frame's: both still
+    # hold the result until they finish, wherever the main frame is.
+    _sent(tracker, "form-post", 10.6, kind="Document", loader="next-doc")
+    _sent(tracker, "frame", 10.7, loader="frame-doc")
+    for request in ("form-post", "frame"):
+        assert tracker.open_since_submit("fill-doc") and tracker.open_since_submit("next-doc")
+        _finished(tracker, request, 11.0)
+    assert not tracker.open_since_submit("next-doc")
+    # With no fill document known, nothing is let go.
+    unknown = page.Requests("example.com")
+    unknown.submitted(10.0)
+    _sent(unknown, "fetch", 10.5, kind="Fetch", loader="fill-doc")
+    _answered(unknown, "fetch", 10.8)
+    assert unknown.open_since_submit("next-doc")
+
+
+def test_a_finished_request_leaves_nothing_behind_and_a_response_to_an_unwatched_request_is_ignored():
+    tracker = page.Requests("example.com", "fill-doc")
+    tracker.submitted(10.0)
+    _answered(tracker, "stray", 10.2)
+    _sent(tracker, "fetch", 10.5, kind="Fetch", loader="fill-doc")
+    _answered(tracker, "fetch", 10.8)
+    _finished(tracker, "fetch", 11.0)
+    assert not tracker.open_since_submit("next-doc")
+    assert vars(tracker)["_answered"] == set() and vars(tracker)["_open"] == {}
 
 
 # Analytics, a captcha, the page's own reads: none of them is the form's POST to the saved site.
@@ -668,7 +740,7 @@ async def _settle(monkeypatch, tracker: page.Requests, probes, on_probe=None) ->
             on_probe(count[0], tracker, asyncio.get_running_loop().time())
         visit, host, shown = pending.pop(0) if len(pending) > 1 else pending[0]
         return browser_cdp.PasswordProbe(visit, host, frozenset({1}) if shown else frozenset(), "T1",
-                                         present_nodes=frozenset())
+                                         present_nodes=frozenset(), shown_nodes=frozenset({1}) if shown else frozenset())
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     return await fill._settled(ENDPOINT, "example.com", tracker)
@@ -738,7 +810,7 @@ async def test_a_slow_correct_sign_in_marks_nothing_out_of_date_and_records_unkn
 
     async def probe(_endpoint, _known):
         # The sign-in page still shows its password field: only the open request keeps this from 'rejected'.
-        return browser_cdp.PasswordProbe("L1", "example.com", frozenset({1}), "T1", present_nodes=frozenset())
+        return browser_cdp.PasswordProbe("L1", "example.com", frozenset({1}), "T1", present_nodes=frozenset(), shown_nodes=frozenset({1}))
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     text = await fill.fill_saved_login(THREAD, world.login_id)
@@ -773,7 +845,7 @@ async def test_an_analytics_post_after_the_submit_marks_nothing_out_of_date(worl
     monkeypatch.setattr(fill, "SETTLE_LIMIT", 0.3)
 
     async def probe(_endpoint, _known):
-        return browser_cdp.PasswordProbe("L1", "example.com", frozenset({1}), "T1", present_nodes=frozenset())
+        return browser_cdp.PasswordProbe("L1", "example.com", frozenset({1}), "T1", present_nodes=frozenset(), shown_nodes=frozenset({1}))
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     text = await fill.fill_saved_login(THREAD, world.login_id)

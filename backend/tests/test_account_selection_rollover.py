@@ -350,9 +350,10 @@ def test_default_claim_requires_its_own_discovery(accounts):  # noqa: F811
 
 
 def test_signed_out_default_refuses_a_claim(accounts):  # noqa: F811
-    from connections.account_policy import AccountAdmissionError, require_claim
+    from connections.account_policy import AccountAdmissionError, require_claim, select_account
 
     db, default, _, _ = accounts
+    select_account('destination', 'codex', account_id=default['id'], db=db)
     set_account_state(default["id"], "signed_out", expected_revision=default["revision"], db=db)
     with pytest.raises(AccountAdmissionError) as refused:
         require_claim("codex", thread_id="destination", model="codex/test", db=db)
@@ -900,7 +901,7 @@ def test_projectless_thread_admission_is_unchanged(accounts):
     db, legacy, second, third = accounts
     _known_default(db, legacy)
     _name_project(db, "destination", None)
-    assert select_account("destination", "codex", db=db) == legacy["id"]
+    assert select_account("destination", "codex", account_id=legacy['id'], db=db) == legacy["id"]
     _accept_at_fixed_time(db, "first")
 
     assert require_claim("codex", thread_id="destination", model="codex/test", db=db) == legacy["id"]

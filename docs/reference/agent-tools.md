@@ -65,6 +65,7 @@ Pack: `artifacts`
 | `artifact_relocate` | Move an artifact's file, keeping its identity |
 | `artifact_resolve` | Look up an artifact by id, path or external id |
 | `artifact_update` | Change an artifact's description, visibility or pin |
+| `draft_withdraw` | Take back an unsent draft you saved, so the person no longer sees it as an ask |
 | `promote_artifact` | Move a working file into shared/ and register it |
 
 ## Document comments
@@ -89,7 +90,7 @@ Pack: `history`
 | `get_checkpoints` | Read past checkpoint conclusions |
 | `get_thread_history` | Read a thread's messages |
 | `read_tool_result` | Page through a large earlier tool result |
-| `request_checkpoint` | Fold 32,768+ tokens after a finished phase |
+| `request_checkpoint` | Checkpoint 32,768+ tokens after a finished phase |
 | `search_history` | Keyword search across message history |
 | `user_presence` | Is the user in this conversation now; have they been here since your last reply |
 | `workspace_commit` | Commit workspace files |
@@ -199,6 +200,7 @@ Pack: `web`
 | Tool | Description |
 |---|---|
 | `browser_run_steps` | Run setup steps from a System or installed skill |
+| `browser_upload` | Attach files to a page's file upload field |
 | `web_fetch` | Fetch a URL as readable text |
 | `web_search` | Search the web |
 

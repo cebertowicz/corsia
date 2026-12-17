@@ -73,6 +73,22 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
     # operation schema spends the published contract budget without teaching.
     "workflow_ref": {"type": "string"},
     "workflow_step": {"type": "string"},
+    # When each is required: ``tools.add_needs_workflow``.
+    "no_workflow_reason": {
+        **TEXT,
+        "description": (
+            "Required on a task sized M or larger (or sized unknown) that is not inside a "
+            "workflow run: why no workflow fits. To run the work under a workflow instead, "
+            "add a run (a phase with workflow_ref) under the plain phase that holds the work."
+        ),
+    },
+    "deliverable": {
+        **TEXT,
+        "description": (
+            "Required with no_workflow_reason or workflow_ref on work sized M or larger (or "
+            "sized unknown): what it hands over when done."
+        ),
+    },
     # `workflow_fields` owns the rubric and rejects invalid levels with its
     # agent-facing refusal; keep the published contract to the stored shape.
     "difficulty": {"type": ["string", "null"]},
@@ -176,6 +192,11 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         ),
     },
     "verdict": {"type": "string", "enum": ["pass", "fail"]},
+    # Every operation that puts a review in front of a reviewer can name the
+    # version its settle script checks the work against, and on a script-settled
+    # step is refused without one. No copy of its own: the published plan_update
+    # schema is byte-budgeted, and that refusal names what to pass.
+    "version": TEXT,
     "artifact_ids": {
         "type": "array",
         "uniqueItems": True,

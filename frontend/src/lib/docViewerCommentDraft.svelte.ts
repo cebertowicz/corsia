@@ -1,11 +1,14 @@
 import { untrack } from 'svelte';
+import { fromStore } from 'svelte/store';
+import { user } from '$lib/stores/auth';
 import { createMentionSelection, type MentionOccurrence } from '$lib/components/comments/mentionSelection';
 import { commentDraft, commentDraftScope, cancelCommentCapture, discardCommentDraft, dropCommentDraft, setCommentBody, type CommentDraft } from '$lib/stores/commentDraft';
 import { documentDraftKey, keptCommentDrafts } from '$lib/stores/keptCommentDrafts.svelte';
+import { isDocumentDraft, nextDocumentDraftKey } from '$lib/stores/commentDraftKeys';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { selectComment, selectionRange, SELECTION_LOST, SELECTION_RECONNECTED, type CommentSelection } from '$lib/stores/commentSelection';
 import { postLive } from '$lib/stores/liveCommentPost';
-import { forgetDraft, timed, timedPost } from '$lib/stores/commentPostTiming';
+import { forgetDraft, posting, timed, timedPost } from '$lib/stores/commentPostTiming';
 import { EARLIER_VERSION_POSTED } from '$lib/stores/docComments';
 import type { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
 import { addComment } from '$lib/stores/docComments';
@@ -73,8 +76,7 @@ export function createViewerCommentDraft(context: Context) {
 	let pending = $state<ViewerSelection>(null);
 	const keepKey = () => documentDraftKey(context.target());
 	let selected: CommentSelection | undefined;
-	/** Every composer this viewer opened: once a post's text is stored, one of these showing it is that draft. */
-	const opened = new WeakSet<object>();
+	const draftIsPosting = (key: string) => { const id = keptCommentDrafts.get(key)?.clientId; return !!id && posting(id); };
 	// The pending mark of a posted widget comment, held (the draft is gone by then) until its placed mark is drawn.
 	let posted = $state.raw<{ id: string; selection: CommentSelection } | null>(null);
 	// The hold clears on every way out: the comment is drawn, or ends not_placed, orphaned or absent (the effect below);
@@ -127,29 +129,34 @@ export function createViewerCommentDraft(context: Context) {
 	/** Cancel, the one way to drop typed text. */
 	function cancel(): void {
 		posted = null;
-		forgetDraft(keptCommentDrafts.get(keepKey())?.clientId);
-		keptCommentDrafts.forget(keepKey()); discardCommentDraft(context.scope()); context.onClose();
+		const key = context.draft()?.key ?? keepKey();
+		forgetDraft(keptCommentDrafts.get(key)?.clientId);
+		keptCommentDrafts.forget(key); discardCommentDraft(context.scope()); context.onClose();
+		restore(true);
 	}
 	/** What the composer holds, kept for this document until it posts or is cancelled. */
 	function setBody(body: string): void {
 		setCommentBody(body, context.scope());
 		const draft = scoped;
 		// Its passage goes with it, so it comes back there; a box with no place leaves the kept one as it is.
-		if (draft?.mentionSelection) keptCommentDrafts.keep(keepKey(), body, draft.mentionSelection, draft.unplaced ? undefined : draft.place);
+		if (draft?.mentionSelection) keptCommentDrafts.keep(draft.key ?? keepKey(), body, draft.mentionSelection, draft.unplaced ? undefined : draft.place);
 	}
 	function start(): void { open(false); }
-	function open(unplaced: boolean): void {
+	function open(unplaced: boolean, restoringKey?: string): void {
 		if (!pending) return;
-		cancelCommentCapture(context.scope());
-		// The next composer on this document starts from what the last one held, its tags and why it did not post.
-		const old = context.draft(), same = old?.scope === context.scope() ? old : null, kept = keptCommentDrafts.get(keepKey());
+		const old = context.draft(), documentKey = keepKey();
+		const oldest = keptCommentDrafts.keys().filter(key => isDocumentDraft(key, documentKey)).sort()[0];
+		const oldKey = old?.scope === context.scope() ? old.key ?? documentKey : oldest ?? documentKey;
+		const busy = !restoringKey && draftIsPosting(oldKey);
+		if (!busy) cancelCommentCapture(context.scope());
+		const key = restoringKey ?? (busy ? nextDocumentDraftKey(documentKey) : oldKey);
+		const same = !busy && !restoringKey && old?.scope === context.scope() ? old : null, kept = keptCommentDrafts.get(key);
 		const body = same?.body ?? kept?.body ?? '';
 		// Its own copy of the tags: the composer before it clears its own when its post lands.
 		const mentionSelection = (same?.mentionSelection ?? kept?.mentionSelection)?.copy() ?? createMentionSelection(body);
 		const identity = {};
-		opened.add(identity);
 		commentDraft.set({ from: pending.from, to: pending.to, text: pending.text, top: pending.top,
-			body, mentionSelection, error: unplaced ? UNPLACED : same && !same.unplaced ? same.error : kept?.error, label: typeof pending.label === 'function' ? pending.label() : pending.label, holdUntilDrawn: pending.inWidget, scope: context.scope(), key: keepKey(), selection: selected, identity, sequence: 0, origin: keptCommentDrafts.origin(keepKey()),
+			body, mentionSelection, error: unplaced ? UNPLACED : same && !same.unplaced ? same.error : kept?.error, label: typeof pending.label === 'function' ? pending.label() : pending.label, holdUntilDrawn: pending.inWidget, scope: context.scope(), key, selection: selected, identity, sequence: 0, origin: keptCommentDrafts.origin(key),
 			...(unplaced ? { unplaced } : { place: uniquePlaceOf(context.text(), pending.from, pending.to, pending.text) }) });
 		const value = pending;
 		pending = null; selected = undefined;
@@ -158,7 +165,7 @@ export function createViewerCommentDraft(context: Context) {
 	async function submit(text: string, taggedAgentIds: string[] = [], threadId: string | null = null, mentions: MentionOccurrence[] = []): Promise<string | null> {
 		const draft = context.draft();
 		if (!draft || draft.scope !== context.scope()) return null;
-		const key = keepKey(), tags = draft.mentionSelection ?? createMentionSelection(text);
+		const key = draft.key ?? keepKey(), tags = draft.mentionSelection ?? createMentionSelection(text);
 		const mine = (update: (value: CommentDraft) => CommentDraft | null) => commentDraft.update(value => value && value.identity === draft.identity ? update(value) : value);
 		keptCommentDrafts.clearError(key);
 		mine(value => ({ ...value, error: undefined }));
@@ -202,10 +209,8 @@ export function createViewerCommentDraft(context: Context) {
 		}, draft.selection ? liveFailureMessage : postFailureMessage, () => waits || keptCommentDrafts.onScreen(key)));
 		// Posted: the text is the server's now, so no composer brings it back, whether this one is still open or not. Text
 		// or tags changed since the press (in this composer, or one opened after it closed) stay, with a fresh id for their own post.
-		const stored = keptCommentDrafts.posted(key, text, taggedAgentIds);
-		// A composer this viewer opened from the draft while it posted, left unedited, shows what is stored now: it is that
-		// draft, and ends as the one that pressed does.
-		const that = (value: CommentDraft | null) => !!value && (value.identity === draft.identity || (stored && value.scope === draft.scope && opened.has(value.identity!)));
+		keptCommentDrafts.posted(key, text, taggedAgentIds);
+		const that = (value: CommentDraft | null) => !!value && value.identity === draft.identity;
 		const open = () => that(context.draft()) && context.scope() === draft.scope && context.isOpen();
 		if (!open()) commentDraft.update(value => that(value) ? null : value);
 		// A widget comment's mark is painted by the widget after placement, so only it holds the pending mark that long.
@@ -224,22 +229,38 @@ export function createViewerCommentDraft(context: Context) {
 	// that is found as kept (`findPlace`), sending if it was pressed; otherwise on no text, with why, and it is not sent until
 	// the person selects where it goes. One typed on a passage that could not be told apart waits for a selection, as before.
 	let resumed = '';
-	$effect(() => {
-		const key = keepKey(), kept = keptCommentDrafts.get(key);
-		if (!key || resumed === key || !context.ready() || !kept?.body.trim() || !(kept.place || kept.send)) return;
-		untrack(() => {
-			// Already held as the one draft (open here or in another viewer of the document): it is not opened a second time.
-			if (context.isOpen() || context.draft()?.key === key) return;
-			const span = kept.place && findPlace(context.text(), kept.place);
-			const offer = context.offerFor(span ? span[0] : 0, span ? span[1] : 0);
-			if (!offer) return;
-			resumed = key;
-			if (span) select(offer);
-			else { keptCommentDrafts.unsend(key); pending = { ...offer, text: kept.place?.quote ?? '' }; selected = undefined; }
-			open(!span);
-			if (span) unsentComments.open(key);
+	const signedIn = fromStore(user);
+	function restore(pressedOnly = false): boolean {
+		const documentKey = keepKey();
+		if (!documentKey || !context.ready() || context.isOpen() || context.draft()?.scope === context.scope()) return false;
+		// A draft of this document already held, by this viewer or another one of it, is not opened a second time.
+		const held = context.draft()?.key;
+		if (held && isDocumentDraft(held, documentKey)) return false;
+		// A draft whose post is still out, and not yet refused, is not opened: its own press settles it, and a box opened on it
+		// would stay after it lands. A refusal keeps its reason before the post ends, so a refused one comes back with it.
+		const out = (key: string) => draftIsPosting(key) && !keptCommentDrafts.get(key)?.error;
+		const key = keptCommentDrafts.keys().filter(key => isDocumentDraft(key, documentKey) && !out(key)).sort().find(key => {
+			const draft = keptCommentDrafts.get(key);
+			return !!draft?.body.trim() && !!(draft.place || draft.send) && (!pressedOnly || !!(draft.send || draft.error));
 		});
+		if (!key) return false;
+		const kept = keptCommentDrafts.get(key)!;
+		const span = kept.place && findPlace(context.text(), kept.place);
+		const offer = context.offerFor(span ? span[0] : 0, span ? span[1] : 0);
+		if (!offer) return false;
+		if (span) select(offer);
+		else { keptCommentDrafts.unsend(key); pending = { ...offer, text: kept.place?.quote ?? '' }; selected = undefined; }
+		open(!span, key);
+		if (span) unsentComments.open(key);
+		return true;
+	}
+	$effect(() => {
+		const key = keepKey(), person = signedIn.current?.id ?? '';
+		keptCommentDrafts.get(key);
+		const load = `${person}:${key}`;
+		if (!key || resumed === load || !context.ready()) return;
+		untrack(() => { if (restore()) resumed = load; });
 	});
 	return { get pending() { return pending; }, get reason() { return reason; }, get draft() { return scoped; }, get hasText() { return hasText; },
-		get pendingComment() { return pendingComment; }, get keepKey() { return keepKey(); }, select, leave, start, cancel, setBody, submit };
+		get pendingComment() { return pendingComment; }, get keepKey() { return keepKey(); }, select, leave, start, cancel, setBody, submit, restore };
 }

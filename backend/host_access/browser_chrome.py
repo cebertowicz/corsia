@@ -42,6 +42,9 @@ def chrome_argv(executable: str, port: int, profile: Path, *, headless: bool, ua
              f"--user-data-dir={profile}", *browser_launch.managed_launch_args(ua, headless=headless).splitlines()]
     if headless:
         flags.append("--headless=new")
+        # Headless Chrome sizes its window from the screen; keep the size it had on its 800x600 one (#3897).
+        if not browser_launch.has_switch(flags, "window-size"):
+            flags.append("--window-size=756,556")
     return [executable, *flags]
 
 
@@ -81,9 +84,19 @@ class ChromeProcess:
         temporary = None
         child = None
         owned = None
+        copy_lock = None
         try:
+            browser_launch.inherited_args()  # Reject unsafe switches before creating private state.
             if profile is None:
-                temporary = Path(tempfile.mkdtemp(prefix="session-", dir=browser_launch.profile_root()))
+                from host_access.browser_copy_sweep import lock_profile_root
+                root = browser_launch.profile_root()
+                locking = asyncio.create_task(asyncio.to_thread(lock_profile_root, root, exclusive=False))
+                try:
+                    copy_lock = await asyncio.shield(locking)
+                except asyncio.CancelledError:
+                    os.close(await locking)
+                    raise
+                temporary = Path(tempfile.mkdtemp(prefix="session-", dir=root))
             target = Path(profile) if profile else temporary
             assert target is not None
             target.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -104,10 +117,19 @@ class ChromeProcess:
             # the dead-owner sweep can find. Only the milliseconds since the spawn are unrecorded.
             from host_access.browser_identity import BrowserPidAbsent
             from host_access.browser_owner_lock import record_launched_chrome
+            recording = asyncio.create_task(asyncio.to_thread(
+                record_launched_chrome, record[0], record[1], owned, profile))
             try:
-                await asyncio.to_thread(record_launched_chrome, record[0], record[1], owned, profile)
+                try:
+                    await asyncio.shield(recording)
+                except asyncio.CancelledError:
+                    await recording
+                    raise
             except BrowserPidAbsent as exc:
                 raise RuntimeError(CHROME_EXITED) from exc  # it exited before it could be recorded
+            if copy_lock is not None:
+                os.close(copy_lock)
+                copy_lock = None
             for _ in range(100):
                 if child.returncode is not None:
                     raise RuntimeError(CHROME_EXITED)
@@ -128,6 +150,9 @@ class ChromeProcess:
             elif temporary is not None:
                 shutil.rmtree(temporary)
             raise
+        finally:
+            if copy_lock is not None:
+                os.close(copy_lock)
 
     @property
     def exited(self) -> bool:
@@ -153,21 +178,16 @@ class ChromeProcess:
             # Give that exit time to complete before signalling the remaining group.
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.process.wait(), 5)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(self.process.pid, signal.SIGTERM)
+        self._signal_group(signal.SIGTERM)
         try:
             await asyncio.wait_for(self.process.wait(), 5)
         except asyncio.TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(self.process.pid, signal.SIGKILL)
+            self._signal_group(signal.SIGKILL, unbounded_next=True)
             await self.process.wait()
         # The leader may have exited before a helper. The private group remains ours.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(self.process.pid, signal.SIGKILL)
+        self._signal_group(signal.SIGKILL)
         for _ in range(50):
-            try:
-                os.killpg(self.process.pid, 0)
-            except ProcessLookupError:
+            if not self._group_present():
                 if self.temporary_profile is not None:
                     shutil.rmtree(self.temporary_profile)
                     self.temporary_profile = None
@@ -175,3 +195,29 @@ class ChromeProcess:
                 return
             await asyncio.sleep(0.1)
         raise RuntimeError("managed Chrome process group has not exited")
+
+    def _signal_group(self, selected: signal.Signals, *, unbounded_next: bool = False) -> None:
+        """Signal the group; a macOS denial is settled by close()'s next bounded step.
+
+        macOS denies a signal to a group whose only members have exited and are not yet
+        reaped. After TERM, the leader's 5-second exit wait reaps it (asyncio is its sole
+        reaper) or times out into KILL; after the last KILL, the absence check proves the
+        group gone or raises. The timeout's KILL is followed by an unbounded wait, so a
+        denial there stands and is raised while the leader still runs.
+        """
+        try:
+            os.killpg(self.process.pid, selected)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            if unbounded_next and self.process.returncode is None:
+                raise
+
+    def _group_present(self) -> bool:
+        try:
+            os.killpg(self.process.pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True  # exited members not yet reaped still hold the group
+        return True

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import infra.config as config
 from infra.packed_rows import fetch_all
 import plans.hierarchy as hierarchy
@@ -16,11 +18,11 @@ LIVE_THREAD = "archived_at IS NULL AND COALESCE(lifecycle_state,'active') != 'ar
 
 def _plan_row(item):
     """Accept a full rollup or its plan row for shared owner filtering."""
-    return item.plan if isinstance(item, rollup.PlanRollup) else item
+    return item.plan if isinstance(item, rollup.PlanProjection) else item
 
 
 def owner_index(
-    projected: list, actor: PlanActor, *, db, include_archived: bool,
+    projected: Sequence, actor: PlanActor, *, db, include_archived: bool,
     exclude_archived_projects: bool = False,
 ) -> dict:
     """Batch accessible owner labels for full or compact plan projections.

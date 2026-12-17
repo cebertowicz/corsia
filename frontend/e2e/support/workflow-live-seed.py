@@ -78,6 +78,10 @@ def skill(workspace: Path, ref: str, steps: list[tuple[str, str, bool]], owner: 
     for item, (_, _, gate) in zip(definition, steps):
         if gate:
             item['gate'] = 'acceptance'
+    # Each step waits on the one before it, so a failed step closes the rest and its run ends failed;
+    # a failure closes only the work that depends on it.
+    for item, prior in zip(definition[1:], definition):
+        item['after'] = [prior['id']]
     sidecar = folder / 'corsia.yaml'
     sidecar.write_text(f'handler: {{kind: instruction}}\nworkflow:\n  owner: {owner}\n  steps:\n'
                        + ''.join(f'    - {json.dumps(item)}\n' for item in definition), encoding='utf-8')
@@ -100,6 +104,7 @@ class Seed:
         self.gate_writer = 'hold'
         self.turn_number = 0
         self.identity = None
+        self.work_phase: str | None = None
 
     async def update(self, operation: str, params: dict) -> dict:
         self.serial += 1
@@ -157,8 +162,15 @@ class Seed:
             self.identity = open_turn(db, self.thread_id, helper_id)
         finally:
             db.close()
+        # A run starts under the plain phase that holds its piece of work, as an agent's run does. One
+        # phase holds every run of this thread, so plan order never ranks one run's work above another's.
+        if self.work_phase is None:
+            work = await self.update('add', {'kind': 'phase', 'title': 'Disposable workflow runs',
+                                             'acceptance_criteria': 'Every run under it settled'})
+            self.work_phase = work['node']['id']
         created = await self.update('add', {'kind': 'phase', 'title': f'Run {ref}', 'acceptance_criteria':
-                                            'Every required step settled', 'workflow_ref': ref, 'size': 'M'})
+                                            'Every required step settled', 'workflow_ref': ref, 'size': 'M',
+                                            'parent_id': self.work_phase})
         phase = created['node']['id']
         first = created['steps'][0]['id']
         gate = None if gate_index is None else created['steps'][gate_index]['id']

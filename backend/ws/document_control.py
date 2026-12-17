@@ -16,6 +16,7 @@ from doceditor.live_lane import Operation
 from doceditor.live_publication_record import WriteActor
 from doceditor.live_runtime import LiveEntry, get_documents
 from doceditor.live_store import BrowserMessage, StoreRefused
+from doceditor.live_watch import follow_focus
 from doceditor.live_text import utf16_length
 from infra.db_async import run_in_db
 from infra.state import send_to_client
@@ -24,7 +25,7 @@ from ws.document_failures import failure_state
 from ws.document_send import closed_socket_error, observe_send
 
 FRAME_TYPES = {"doc_open", "doc_update", "doc_sync", "doc_flush", "doc_replace", "doc_choice", "doc_close", "doc_positions",
-               "doc_release"}
+               "doc_release", "doc_focus"}
 
 
 @dataclass
@@ -254,6 +255,8 @@ async def _operate(socket, user: dict, data: dict) -> None:
     if kind == "doc_release":
         live.release_held(_client_id(data.get("client_id")), socket)
         return
+    if kind == "doc_focus":
+        return await follow_focus(entry, socket, data.get("focused"))
     if kind == "doc_close":
         await _leave(socket, artifact_id)
         return
@@ -358,6 +361,7 @@ async def _leave(socket, artifact_id: str) -> None:
     section_turn.leave(socket, artifact_id)
     if subscription is not None:
         subscription.entry.live.release_holder(socket)
+        await follow_focus(subscription.entry, socket, False)
     if subscription is None or any(artifact_id in rows for rows in _subscriptions.values()):
         return
     async def flush():

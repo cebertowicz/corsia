@@ -10,8 +10,6 @@ export interface PickerAccount {
 	marked: boolean;
 	/** Marked, and chosen during a running turn: the next turn moves to it. */
 	pending: boolean;
-	/** Rollover position, only while the scope's policy has rollover on. */
-	order: number | null;
 	/** A person can choose it: signed in and not at its limit. */
 	choosable: boolean;
 }
@@ -19,8 +17,6 @@ export interface PickerAccount {
 /** The effective rollover policy of the open thread's scope, per vendor. */
 export interface PickerPolicy {
 	rollover: boolean;
-	/** Account ids, first is used first. */
-	order: string[];
 }
 
 /** Keyed by vendor (`provider_key`); a vendor the policy gives no rollover to is absent. */
@@ -34,7 +30,7 @@ export const pickerPolicyProject = writable<string | null | undefined>(undefined
 
 /**
  * The one way to read the policy for a project and vendor: a reader never compares projects itself.
- * Undefined when the store holds another project's policy (or none), so a caller shows no order and
+ * Undefined when the store holds another project's policy (or none), so a caller
  * asks `loadPickerPolicy` instead of using a stale one.
  */
 export const policyFor = derived(
@@ -57,7 +53,7 @@ export async function loadPickerPolicy(projectId?: string | null): Promise<void>
 	const next: Record<string, PickerPolicy> = {};
 	for (const entry of result.value.providers) {
 		if (entry.capabilities.units !== 'accounts' || !entry.capabilities.rollover) continue;
-		next[entry.provider_key] = { rollover: entry.rollover, order: entry.order ?? entry.units.map((unit) => unit.id) };
+		next[entry.provider_key] = { rollover: entry.rollover };
 	}
 	pickerPolicy.set(next);
 	pickerPolicyProject.set(projectId ?? null);
@@ -91,24 +87,15 @@ export function vendorRows(provider: string, all: Model[], accounts: VendorAccou
  * account left is the way on, unmarked.
  */
 export function pickerAccounts(
-	provider: string, all: Model[], accounts: VendorAccount[], policy: PickerPolicy | undefined, current?: string | null,
+	provider: string, all: Model[], accounts: VendorAccount[], current?: string | null,
 ): PickerAccount[] {
-	let rows = vendorRows(provider, all, accounts);
+	const rows = vendorRows(provider, all, accounts);
 	const marked = markedEntry(all.filter((model) => (model.connection ?? model.provider ?? model.backend) === provider), current);
 	if (rows.length < 2 && !(rows.length === 1 && marked === null)) return [];
-	const ordered = policy?.rollover === true;
-	if (ordered) {
-		const rank = (account: VendorAccount) => {
-			const index = policy.order.indexOf(account.id);
-			return index < 0 ? Number.MAX_SAFE_INTEGER : index;
-		};
-		rows = [...rows].sort((a, b) => rank(a) - rank(b));
-	}
-	return rows.map((account, index) => ({
+	return rows.map((account) => ({
 		account,
 		marked: account.id === marked?.account_id,
 		pending: account.id === marked?.account_id && marked.pending === true,
-		order: ordered ? index + 1 : null,
 		choosable: account.state !== 'signed_out' && account.usage?.state !== 'limited',
 	}));
 }

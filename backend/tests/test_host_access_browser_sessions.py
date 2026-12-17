@@ -203,10 +203,10 @@ async def test_lease_fences_new_and_unlabelled_bound_work(synthetic_browser, mon
     entered, release = asyncio.Event(), asyncio.Event()
     original = fake.owner._close_runtime
 
-    async def paused(runtime):
+    async def paused(runtime, *, shutdown=False):
         entered.set()
         await release.wait()
-        await original(runtime)
+        await original(runtime, shutdown=shutdown)
 
     monkeypatch.setattr(fake.owner, '_close_runtime', paused)
     task = asyncio.create_task(fake.owner.terminate_lease('lease'))
@@ -229,7 +229,8 @@ async def test_shutdown_cleanup_is_concurrent(synthetic_browser, monkeypatch):
     entered, release = asyncio.Event(), asyncio.Event()
     calls = []
 
-    async def prove(runtime):
+    async def prove(runtime, *, shutdown=False):
+        assert shutdown
         calls.append(runtime)
         if len(calls) == 2:
             entered.set()
@@ -246,16 +247,17 @@ async def test_shutdown_cleanup_is_concurrent(synthetic_browser, monkeypatch):
     assert owner.live_count() == 0
 
 
-async def test_shared_pid_guard_does_not_signal(synthetic_browser):
+async def test_shared_pid_guard_does_not_signal(synthetic_browser, caplog):
     fake = synthetic_browser
     await fake.owner.run('thread', ['snapshot'])
     first = fake.owner._sessions['thread'].record
     other = await fake.owner._admit('other', lease_id=None)
     # Corrupt in-memory ownership deliberately; this exercises the guard, not binding.
     other.record = replace(other.record, binding=first.binding)
-    with pytest.raises(sessions.BrowserSessionCleanupError, match='shared'):
-        await fake.owner.close_thread('thread')
-    assert fake.children[first.session].poll() is None
+    # The close fails on the shared identity and its record is dropped, but a pid two records name is left alone.
+    await fake.owner.close_thread('thread')
+    assert 'BrowserSessionCleanupError' in caplog.text and 'daemon=left' in caplog.text
+    assert fake.children[first.session].poll() is None and 'thread' not in fake.owner._sessions
     assert len(fake.calls) == 1
 
 

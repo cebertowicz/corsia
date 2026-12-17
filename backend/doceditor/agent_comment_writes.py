@@ -199,9 +199,10 @@ async def reply(request: CommentInput, client_id: str | None):
 # -- decisions ---------------------------------------------------------------------------------
 
 
-def _decidable(user_id: str, thread_id: str):
+def _decidable(user_id: str, thread_id: str, decision: str):
     def check(db, comment, artifact):
-        check_decider(user_id=user_id, actor_thread_id=thread_id, artifact=artifact, db=db)
+        check_decider(user_id=user_id, actor_thread_id=thread_id, artifact=artifact, db=db,
+                      comment=comment, decision=decision)
         if comment.get("replacement") is None:
             raise CommentActionError("not_suggestion", "This comment is not a suggestion.")
     return check
@@ -217,7 +218,7 @@ async def _decide_now(comment_id: str, decision: str, *, thread_id: str, user_id
 async def decide(comment_id: str, decision: str, *, thread_id: str, user_id: str, decided_by: str,
                  reason: str | None = None):
     """Accept or reject one suggestion as an agent, or save the decision in line."""
-    target = await run_in_db(_target, comment_id, user_id, _decidable(user_id, thread_id))
+    target = await run_in_db(_target, comment_id, user_id, _decidable(user_id, thread_id, decision))
     run = lambda: _decide_now(comment_id, decision, thread_id=thread_id, user_id=user_id,  # noqa: E731
                               decided_by=decided_by, reason=reason)
     if target is None:

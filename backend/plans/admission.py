@@ -153,21 +153,14 @@ def reconcile_plan(
 ) -> Reconciled:
     """Release invalid selections, then fill empty executor slots in plan order.
 
-    Every eligibility change calls this inside its own transaction, so the
-    next eligible task is selected with no `start`, next Turn or sweep. A
-    valid selection is never preempted; a release still deferred by an
-    in-flight call keeps its slot until that call settles. Thread-owned plans
-    batch eligibility and offer only their canonically first eligible task,
-    because every task has the same sole executor; multi-executor scope plans
-    retain their full scan. ``candidate_ids`` may carry an already-read ordered
-    candidate set; ``select`` still enforces every eligibility predicate.
+    Eligibility changes reconcile in their own transaction, selecting the next
+    task without a start or sweep. Valid selections are never preempted, and
+    deferred releases keep their slot until the in-flight call settles.
+    Thread plans offer their first eligible task (all share one executor); scope
+    plans scan all tasks. ``candidate_ids`` may supply an ordered candidate set.
 
-    Telling the newly selected executors happens here, with the selection, so
-    every writer that changes eligibility delivers the same news. The one fact
-    a caller knows and this does not is ``causing_executor``, never told twice:
-    the thread whose own write this is, whose result carries these facts, or a
-    thread the caller wakes itself, whose wake must then carry them, the
-    handoff description included (``plan_wake.selected_fact``).
+    This tells newly selected executors, except ``causing_executor``, whose
+    result or caller's wake carries the facts (``plan_wake.selected_fact``).
 
     A worker plan's reconciliation then reconciles its delegator's plan
     (``delegated_selection``). ``from_worker`` marks that one: it goes no
@@ -180,7 +173,8 @@ def reconcile_plan(
            WHERE plan_id=? AND released_at IS NULL ORDER BY selected_at,id""",
         (plan_id,),
     ).fetchall()
-    valid_ids = {row["id"] for row in validity.valid_selections(db, open_rows)}
+    valid_rows = validity.valid_selections(db, open_rows)
+    valid_ids = {row["id"] for row in valid_rows}
     # Only an attempt this reconciliation opened is news to anyone: a selection
     # that was already valid belongs to an executor already working on it.
     held_before = {str(row["id"]) for row in open_rows}
@@ -195,18 +189,24 @@ def reconcile_plan(
     selected: list[tuple[str, str]] = []
     plan = service._plan_row(db, plan_id)
     candidates = candidate_ids
-    if candidates is None and plan["owner_kind"] == "thread":
+    automatic_thread_pick = candidates is None and plan["owner_kind"] == "thread"
+    if automatic_thread_pick:
         first_eligible_id = validity.first_eligible_active_id(db, plan)
-        candidates = (
-            (first_eligible_id,) if first_eligible_id is not None else ()
-        )
+        candidates = (first_eligible_id,) if first_eligible_id is not None else ()
     elif candidates is None:
         candidates = tuple(node_order.active_task_ids(db, plan_id))
-    for node_id in _in_plan_order(db, plan, candidates):
-        attempt, _conflict = select(
-            node_id, actor_id=actor_id, provenance=provenance,
-            db=db, touch=False,
-        )
+    ordered = _in_plan_order(db, plan, candidates)
+    # Reuse validity only if neither release nor an ordering wake changed state.
+    reusable = {str(row["node_id"]): row for row in valid_rows} if (
+        automatic_thread_pick and len(valid_rows) == len(open_rows) and ordered == candidates
+    ) else {}
+    for node_id in ordered:
+        attempt = reusable.get(node_id)
+        if attempt is None:
+            attempt, _conflict = select(
+                node_id, actor_id=actor_id, provenance=provenance,
+                db=db, touch=False,
+            )
         if attempt is not None and str(attempt["id"]) not in held_before:
             selected.append((node_id, str(attempt["executor_thread_id"])))
     reconciled = Reconciled(tuple(released), tuple(selected))

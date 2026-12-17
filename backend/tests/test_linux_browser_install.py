@@ -37,6 +37,14 @@ def test_linux_launch_keeps_other_inherited_flags(monkeypatch, blocked):
     assert '--use-fake-device-for-media-stream' in args[1]
 
 
+@pytest.mark.parametrize('inherited', ['--screen-info={1280x800}', '--screen-info'])
+def test_inherited_screen_switch_wins(monkeypatch, inherited):
+    monkeypatch.setattr(browser_launch, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setenv('AGENT_BROWSER_ARGS', inherited)
+    args = browser_launch.managed_launch_args(None, headless=True).splitlines()
+    assert [arg for arg in args if arg.startswith('--screen-info')] == [inherited]
+
+
 @pytest.mark.parametrize(('show_window', 'ua'), [(False, 'Mozilla/5.0 (X11; Linux x86_64) Chrome/156.0.0.0'),
                                                     (False, None), (False, ''), (True, 'Fixture UA')])
 def test_linux_launch_user_agent_is_a_separate_argument(monkeypatch, show_window, ua):
@@ -44,9 +52,12 @@ def test_linux_launch_user_agent_is_a_separate_argument(monkeypatch, show_window
     monkeypatch.setattr(launch, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setenv('AGENT_BROWSER_ARGS', '--foo=1,--bar=2\n--baz=3')
     args = launch.flags(SimpleNamespace(show_window=show_window), ua)
+    screen = '' if show_window else '\n--screen-info={1920x1080}'
     assert args[0:2] == ['--args', '--foo=1\n--bar=2\n--baz=3\n--disable-blink-features=AutomationControlled\n'
-                         '--use-fake-device-for-media-stream']
+                         f'--use-fake-device-for-media-stream{screen}']
     assert ' ' not in args[1]
+    # agent-browser sizes the window on Linux; a window-size switch here would change the page size.
+    assert '--window-size' not in args[1]
     if not show_window and ua:
         assert args[2:4] == ['--user-agent', ua]
         assert args.count(ua) == 1

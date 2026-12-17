@@ -1,6 +1,6 @@
 """One classifier decides what a search came to, and nothing it returns carries the key.
 
-``web_search`` and Settings › Keys' Check both read it, so a refused key is
+``web_search`` and Settings › Credentials' Check both read it, so a refused key is
 never reported as a network, timeout or quota failure, and the provider's error
 text (which may echo the key) never reaches an agent or the person.
 """

@@ -506,5 +506,6 @@ class TestCodexAppServerSessionEnvGate:
                     asyncio.run(session.start())
 
         build_env.assert_called_once_with(source_home=Path("/account/codex"), isolated_home=Path("/corsia/codex"), govern_model_catalog=True, confined=False,
-                                            projection_receipt=None, catalog_source=None, cache_receipt=None)
+                                            projection_receipt=None, catalog_source=None, cache_receipt=None,
+                                            cache_account_id=None)
         assert captured_env == isolated_env

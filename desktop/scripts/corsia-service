@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+# Do not leak a free-threaded-only setting to other Python programs or hooks.
+unset PYTHON_GIL
 
 resources="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)"
 contents="$(CDPATH= cd -- "$resources/.." && pwd -P)"
@@ -28,7 +30,7 @@ export PYTHONNOUSERSITE=1
 export PYTHONDONTWRITEBYTECODE=1
 # -P keeps the current directory off sys.path, so only the bundle's
 # cli_location answers, whatever directory the launcher starts in.
-login_path="$(PYTHONPATH="$resources/backend" "$resources/python/bin/python3" -P -c 'from cli_location import login_shell_path; print(login_shell_path() or "")' 2>/dev/null || true)"
+login_path="$(PYTHONPATH="$resources/backend" "$resources/python314t/bin/python3" -P -c 'from cli_location import login_shell_path; print(login_shell_path() or "")' 2>/dev/null || true)"
 base_path="$resources/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Bundled Git's exec path leads, ahead of the login PATH, so a plain `git` never
 # reaches /usr/bin/git, which asks to install the Command Line Tools on a Mac
@@ -41,7 +43,8 @@ export PATH="$CORSIA_SERVICE_PATH"
 # when backend guidance history or spawned harnesses run it.
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_TERMINAL_PROMPT=0
-export PYTHONPATH="$resources/python/backend-packages"
+export PYTHONPATH="$resources/python314t/backend-packages"
+export CORSIA_ONNX_PYTHON="$resources/python/bin/python3"
 
 # service.json (written once by the app shell) names the adopted state root,
 # workspace and port. It is parsed, never sourced, by the backend's one reader.
@@ -51,7 +54,7 @@ service_file_port=""
 config_notes=""
 config_error=""
 if [ -f "$app_dir/service.json" ]; then
-  config_notes="$(PYTHONNOUSERSITE=1 "$resources/python/bin/python3" -I -B -c '
+  config_notes="$(PYTHONNOUSERSITE=1 "$resources/python314t/bin/python3" -I -B -c '
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -93,7 +96,7 @@ fi
 # Resolve only after service.json can pin an adopted state root. The preview
 # layout migration is a no-op for an adopted root because it is not the app
 # metadata directory.
-state_dir="$(PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 "$resources/python/bin/python3" -I -c '
+state_dir="$(PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 "$resources/python314t/bin/python3" -I -c '
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -102,7 +105,7 @@ state = default_state_root()
 move_preview_layout(Path(sys.argv[2]), state)
 print(state)
 ' "$resources/backend" "$app_dir")" || exit 1
-LOGS_DIR="$(PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 "$resources/python/bin/python3" -I -c '
+LOGS_DIR="$(PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 "$resources/python314t/bin/python3" -I -c '
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -238,4 +241,4 @@ printf 'CORSIA bundled backend: git=%s\n' "$(command -v git || echo none)"
 printf '%s' "$config_notes" | while IFS= read -r note; do
   if [ -n "$note" ]; then printf 'CORSIA bundled backend: %s\n' "$note"; fi
 done
-exec "$resources/python/libexec/CORSIA" -m uvicorn main:app --app-dir "$resources/backend" "$@"
+exec "$resources/python314t/libexec/CORSIA" -X gil=0 -m uvicorn main:app --app-dir "$resources/backend" "$@"

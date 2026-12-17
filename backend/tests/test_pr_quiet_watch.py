@@ -52,11 +52,17 @@ class FakeGitHub:
                 "required_status_checks": [{"context": c} for c in contexts]}}]
 
     def pr(self, number: int, head: str = H, *, state: str = "open",
-           draft: bool = False, mergeable: bool | None = True) -> None:
-        self.bodies[f"repos/{REPO}/pulls/{number}"] = {
+           draft: bool = False, mergeable: bool | None = True,
+           merged: bool | None = None, merged_at: str | None = None) -> None:
+        """``merged`` and ``merged_at`` are REST's own fields; None leaves ``merged`` out."""
+        body = {
             "state": state, "head": {"sha": head}, "base": {"ref": "main"}, "draft": draft,
             "mergeable": mergeable, "html_url": f"https://github.com/{REPO}/pull/{number}",
+            "merged_at": merged_at,
         }
+        if merged is not None:
+            body["merged"] = merged
+        self.bodies[f"repos/{REPO}/pulls/{number}"] = body
 
     def runs(self, head: str, *runs: dict) -> None:
         """Each run is its own workflow unless it names one; its check suite
@@ -670,6 +676,93 @@ async def test_ended_pr_reads_only_its_pull_and_drops_its_rows(gh, wakes, parked
     assert gh.reads == ["repos/o/r/pulls/11"]
     assert wakes.await_count == 0
     assert get_setting("pr_quiet:o/r#11") is None
+
+
+def _pr_record(number: int) -> tuple[str | None, list]:
+    """The PR's recorded end and whether each of its pane rows is retired."""
+    from infra.database import get_db
+
+    db = get_db()
+    state = db.execute(
+        "SELECT json_extract(metadata, '$.pr_state') FROM artifact_identities "
+        "WHERE external_id=?", (f"{REPO}#{number}",),
+    ).fetchone()[0]
+    retired = [row[0] is not None for row in db.execute(
+        "SELECT r.retired_at FROM artifact_registrations r "
+        "JOIN artifact_identities i ON i.id=r.artifact_id WHERE i.external_id=?",
+        (f"{REPO}#{number}",),
+    )]
+    return state, retired
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("merged, end", [(True, "merged"), (False, "closed")])
+async def test_an_end_the_webhook_never_recorded_is_recorded_from_the_read(
+    gh, wakes, parked, monkeypatch, merged, end,
+):
+    """A PR the registry still holds open (its close webhook never landed, or it
+    was registered after it closed) is ended from the read the sweep already
+    makes: its file-list rows leave, nothing wakes, and the next sweep no longer
+    reads it. The only notice is the file list's own refresh frame."""
+    from registry import pr_lifecycle
+
+    frames: list = []
+    monkeypatch.setattr(pr_lifecycle, "deliver", lambda messages: frames.extend(messages))
+    _webhook()
+    _owner(31)
+    gh.pr(31, state="closed", merged=merged,
+          merged_at="2026-11-30T10:00:00Z" if merged else None)
+
+    await _sweep(gh, T0, monkeypatch)
+    assert _pr_record(31) == (end, [True])
+    assert gh.reads == ["repos/o/r/pulls/31"]
+    assert wakes.await_count == 0
+    assert [frame["type"] for _user, frame in frames] == ["artifacts_changed"]
+
+    gh.reads.clear()
+    await _sweep(gh, T0 + timedelta(minutes=5), monkeypatch)
+    assert gh.reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_merge_time_alone_records_merged(gh, wakes, parked, monkeypatch):
+    """The REST read's rule (``pr_end_from_read``): a merge time means merged even
+    without the ``merged`` flag, as the one-time reconciliation has always read it."""
+    _webhook()
+    _owner(32)
+    gh.pr(32, state="closed", merged_at="2026-11-30T10:00:00Z")
+
+    await _sweep(gh, T0, monkeypatch)
+    assert _pr_record(32) == ("merged", [True])
+    assert wakes.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_backlog_of_ended_prs_ends_in_one_sweep_without_waking_anyone(
+    gh, wakes, parked, monkeypatch,
+):
+    """The first sweep after this change ends every stale PR it reads. Each
+    costs the one read it already cost and one file-list refresh frame; no
+    thread is woken and no plan is touched."""
+    from registry import pr_lifecycle
+
+    frames: list = []
+    monkeypatch.setattr(pr_lifecycle, "deliver", lambda messages: frames.extend(messages))
+    resolved = AsyncMock(return_value=True)
+    monkeypatch.setattr(delivery, "deliver_and_resolve_to_thread", resolved)
+    _webhook()
+    numbers = range(40, 60)
+    for number in numbers:
+        _owner(number)
+        gh.pr(number, state="closed", merged=number % 2 == 0,
+              merged_at="2026-11-30T10:00:00Z" if number % 2 == 0 else None)
+
+    await _sweep(gh, T0, monkeypatch)
+    assert all(_pr_record(n)[1] == [True] for n in numbers)
+    assert len(gh.reads) == len(numbers)
+    assert wakes.await_count == 0 and resolved.await_count == 0
+    assert len(frames) == len(numbers)
+    assert {frame["type"] for _user, frame in frames} == {"artifacts_changed"}
 
 
 @pytest.mark.asyncio

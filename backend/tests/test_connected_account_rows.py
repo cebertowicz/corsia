@@ -1,4 +1,4 @@
-"""Connected accounts as Connected apps rows: the list, and Sign out, Remove and Where it works for one row."""
+"""Connected accounts as Connected apps rows: the list, and Sign out, Remove and Access for one row."""
 
 from __future__ import annotations
 

@@ -40,19 +40,32 @@ async def test_forget_logs_a_failed_fork_task(caplog):
 
 
 @pytest.mark.asyncio
-async def test_native_refuses_unenforceable_limit_before_provider_call(monkeypatch):
+async def test_native_fork_has_no_step_cap_and_runs_until_cancelled(monkeypatch):
+    """Native forks take the agent's step bound, which is none by default: past 200 steps a
+    review is still running, and only its caller's cancel (its wall) ends it."""
     from core import fork_native as native
-    from core.fork_runtime import ForkStepLimitError
+    from llm.router import LLMResponse, ToolCallRequest
     from test_checkpoint_provider_adapters import _request, _source
 
+    cancel = asyncio.Event()
+    calls = 0
+
     async def agent():
-        return SimpleNamespace()
+        return SimpleNamespace(max_iterations=None, tools=None)
+
+    async def complete(**_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 205:
+            cancel.set()
+        return LLMResponse(content="", tool_calls=[ToolCallRequest(id=f"call-{calls}", name="not_allowed", arguments={})])
 
     monkeypatch.setattr(native, "_get_agent", agent)
     monkeypatch.setattr(native, "_provider_params", lambda *_args: {})
-    kind = replace(ARTIFACT_REVIEW_KIND, step_limits={"native": None, "claude-code": 3, "codex": 3})
-    with pytest.raises(ForkStepLimitError, match="has no Native step limit"):
-        await native.invoke_fork(_request(_source(native)), asyncio.Event(), kind=kind)
+    monkeypatch.setattr(native, "_chat_completion", complete)
+    with pytest.raises(asyncio.CancelledError):
+        await native.invoke_fork(_request(_source(native)), cancel, kind=ARTIFACT_REVIEW_KIND)
+    assert calls == 205
 
 
 @pytest.mark.asyncio
@@ -65,7 +78,7 @@ async def test_review_refuses_send_spawn_and_file_write_before_dispatch(name):
         return "unexpected"
 
     result = await execute_fork_tool(
-        ARTIFACT_REVIEW_KIND, SimpleNamespace(thread_id="reviewer"),
+        ARTIFACT_REVIEW_KIND, SimpleNamespace(fork_id="review-1", thread_id="reviewer"),
         SimpleNamespace(execute=execute), asyncio.Event(), name, {},
     )
     assert result == ARTIFACT_REVIEW_KIND.tool_refusal
@@ -263,13 +276,13 @@ async def test_busy_reviewer_pass_writes_as_reviewer_without_turn_or_node(review
         assert state._current_thread_id.get() == "reviewer"
         return next(replies)
 
-    async def busy_source(request_):
+    async def cold_start(request_, _kind):
         return request_
 
     monkeypatch.setattr(native, "_get_agent", agent)
     monkeypatch.setattr(native, "_provider_params", lambda *_args: {})
     monkeypatch.setattr(native, "_chat_completion", complete)
-    monkeypatch.setattr("core.artifact_review_runtime._source", busy_source)
+    monkeypatch.setattr("core.fork_last_send.fork_request", cold_start)
     before_turns = db.execute("SELECT COUNT(*) FROM active_turns WHERE thread_id='reviewer'").fetchone()[0]
     await _run(row["id"], provider, asyncio.Event())
     comment = db.execute("SELECT * FROM doc_comments WHERE body='The claim needs evidence.'").fetchone()
@@ -321,11 +334,20 @@ def test_foreground_turn_end_delivers_fork_feedback_without_ending_the_fork(revi
     assert stored(db, row["id"])["state"] == "forked"
 
 
-def test_startup_escalates_each_orphaned_review_once(review_env):
+def test_startup_escalates_each_orphaned_review_once(review_env, monkeypatch):
     """R: a fork that died with the process escalates once; settled requests stay."""
     from core.artifact_review_capture import reconcile_startup_reviews
     from doc_feedback_helpers import seed_thread
     from doceditor import review_feedback, review_requests
+
+    # Record wakes instead of running them: a real reviewer turn would write to the plan
+    # tables whenever it finished, during or after this test. This test is about escalation.
+    woken: list[list[str]] = []
+
+    async def drive_threads(thread_ids):
+        woken.append(list(thread_ids))
+
+    monkeypatch.setattr("plans.public.drive_threads", drive_threads)
 
     db, aid = review_env
     seed_thread(db, "third", title="Third")
@@ -347,6 +369,7 @@ def test_startup_escalates_each_orphaned_review_once(review_env):
     escalated = stored(db, orphan["id"])
     assert escalated["node_id"] and escalated["fork_id"] is None
     assert escalated["state"] == "handed_back" and escalated["reason"] == "interrupted"
+    assert woken == [["reviewer"]]
     assert db.execute("SELECT COUNT(*) FROM plan_nodes").fetchone()[0] == 1
     assert {rid: stored(db, rid) for rid in before} == before
 
@@ -422,11 +445,11 @@ async def test_review_fork_usage_records_each_call_once_unattributed(review_env,
         await request_.on_usage("call-2", "native/test", measured)
         return ProviderForkResult("", None)
 
-    async def busy_source(request_):
+    async def cold_start(request_, _kind):
         return request_
 
     monkeypatch.setattr(native, "invoke_fork", invoke)
-    monkeypatch.setattr("core.artifact_review_runtime._source", busy_source)
+    monkeypatch.setattr("core.fork_last_send.fork_request", cold_start)
     await _run(row["id"], provider, asyncio.Event())
 
     rows = db.execute("SELECT * FROM llm_usage WHERE thread_id='reviewer'").fetchall()

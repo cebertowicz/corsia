@@ -4,13 +4,14 @@ Select with CORSIA_NATIVE_BROWSER_TEST=1 and absolute binary/Chrome paths.
 Generic integration suites do not install or launch this optional native dependency.
 """
 import asyncio
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import sys
 from threading import Thread
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -22,7 +23,7 @@ from host_access import browser_identity as identity
 from host_access.browser_sessions import BrowserSessionError, BrowserSessionOwner
 from ws import browser_clipboard, browser_stream
 from ws.browser_frames import PaneFrames
-from tests.browser_native_window import wait_for_headed_window
+from tests.browser_native_window import PHASE_SECONDS, wait_for_headed_window, wait_for_window_map
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
     os.environ.get('CORSIA_NATIVE_BROWSER_TEST') != '1', reason='explicit native-browser job only',
@@ -229,6 +230,24 @@ async def test_native_launch_gives_pages_fake_capture_devices(native_owner):
         await server.wait_closed()
 
 
+async def test_native_headless_page_sees_a_desktop_screen(native_owner):
+    """Headless Chrome reports an 800x600 screen unless told otherwise; no desktop display is that size (#3897)."""
+    thread = 'native-screen'
+    try:
+        assert not (await native_owner.run(thread, ['open', 'about:blank'])).startswith('Error:')
+        assert not native_owner._sessions[thread].record.show_window
+        async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread)) as cdp:
+            result = await cdp.call('Runtime.evaluate', returnByValue=True,
+                                    expression='[screen.width, screen.height, outerWidth, outerHeight]')
+        width, height, outer_width, outer_height = result['result']['value']
+        assert [width, height] == [1920, 1080]
+        if sys.platform == 'darwin':
+            # The server launches Chrome here; its window keeps the size it had on the 800x600 screen.
+            assert [outer_width, outer_height] == [756, 556]
+    finally:
+        await native_owner.close_thread(thread)
+
+
 async def test_native_pane_fits_both_shapes_on_each_tab(native_owner, monkeypatch):
     thread, connection = 'native-fit', 'pane'
     monkeypatch.setattr(browser_pane.PROCESS_OWNER, 'browser_sessions', lambda: native_owner)
@@ -324,6 +343,46 @@ async def test_native_pane_open_writes_on_a_stale_or_off_page_ref_say_why(native
         finally:
             browser_control.pane_disconnected(thread, 'pane')
             browser_pane.clear_page_endpoint(thread, 'pane')
+
+
+@pytest.mark.parametrize('second_client', [False, True])
+async def test_headed_still_page_sends_first_frame_on_each_start(native_owner, second_client):
+    thread = 'native-still-first-frame'
+    assert not (await native_owner.run(thread, ('open', 'about:blank'), show_window=True)).startswith('Error:')
+    endpoint = await native_owner.page_endpoint(thread)
+    async with browser_cdp.CdpClient(endpoint) as setup:
+        await setup.call('Runtime.evaluate', expression="document.body.innerHTML = '<p>Still page</p>'")
+    await wait_for_window_map(native_owner.socket_dir)
+    async with AsyncExitStack() as stack:
+        if second_client:
+            preload = await stack.enter_async_context(browser_cdp.CdpClient(endpoint))
+            await preload.call('Page.enable')
+            await preload.call('Page.addScriptToEvaluateOnNewDocument', source=browser_screencast.PRELOAD,
+                               worldName=browser_screencast.WORLD, runImmediately=True)
+        # The page is still once it has painted: two animation frames after the change, it has drawn and
+        # has nothing left to draw, so only the start's own draw can produce the first frame.
+        async with asyncio.timeout(PHASE_SECONDS), browser_cdp.CdpClient(endpoint) as paint:
+            await paint.call('Runtime.evaluate', awaitPromise=True, expression=(
+                'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))'))
+        # Decision: five starts on one still page, so a start that draws only some of the time is likely
+        # caught; a failing run still ends within five times the fixture's frame bound.
+        for iteration in range(1, 6):
+            frames = asyncio.Queue()
+            cast = browser_screencast.PaneScreencast(endpoint, lambda message: frames.put_nowait(json.loads(message)))
+            running = asyncio.create_task(cast.run())
+            arrived = asyncio.create_task(frames.get())
+            try:
+                # The same bound the headed fixture gives a first frame: this test checks that a frame
+                # comes, not how fast.
+                done, _ = await asyncio.wait({arrived, running}, timeout=PHASE_SECONDS,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                detail = f'iteration {iteration}; frames received {cast.received}'
+                assert arrived in done, f'{detail}; screencast ended: {running.exception() if running.done() else None!r}'
+                assert arrived.result()['data'], detail
+            finally:
+                arrived.cancel()
+                running.cancel()
+                await asyncio.gather(arrived, running, return_exceptions=True)
 
 
 @pytest.mark.parametrize('headed', [False, True])

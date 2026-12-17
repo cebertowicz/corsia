@@ -1179,11 +1179,17 @@ async def test_shutdown_during_a_slow_load_or_call_leaves_no_model_process(
 
     from core.onnx_child import OnnxChild
     from jobs import corrections_realtime
+    from onnx_test_runtime import install_fake_runtime
 
+    install_fake_runtime(monkeypatch, tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path / "classifier-python" / "classifier-packages"))
+    from test_onnx_support import stuck_in_call, stuck_in_load
+
+    child_target = stuck_in_load if target is _stuck_in_load else stuck_in_call
     children = []
 
     def real_child(manifest, spec):
-        children.append(OnnxChild(manifest, spec, target=target))
+        children.append(OnnxChild(manifest, spec, target=child_target))
         return children[-1]
 
     monkeypatch.setattr(corrections_runtime, "OnnxChild", real_child)
@@ -1202,7 +1208,7 @@ async def test_shutdown_during_a_slow_load_or_call_leaves_no_model_process(
 
     await asyncio.wait_for(corrections_realtime.shutdown(), timeout=20)
 
-    assert process.exitcode is not None
+    assert process.process.returncode is not None
     with pytest.raises(ProcessLookupError):
         os.kill(process.pid, 0)
     assert worker.child is None and children[0]._process is None

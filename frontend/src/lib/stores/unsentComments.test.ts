@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 import type { DraftSend } from './keptCommentDraftsStorage';
+import { nextDocumentDraftKey } from './commentDraftKeys';
 
 const wire = vi.hoisted(() => ({
 	posts: [] as { artifactId: string; body: Record<string, unknown> }[],
@@ -182,6 +183,16 @@ describe('what the server answers', () => {
 		await returnToApp(page);
 		expect(wire.posts).toHaveLength(1);
 		expect(get(page.toast.toasts)).toHaveLength(1);
+	});
+
+	it('a refused draft of its own on a document, started while another posted, names the document too', async () => {
+		const page = await open(), { key } = pressed(page, { key: nextDocumentDraftKey(KEY(page)) });
+		wire.answer.push(refusal(page, 409, 'passage_gone', PASSAGE_GONE));
+		await connect(page);
+		expect(get(page.toast.toasts).map((toast) => toast.message)).toEqual([
+			`Your comment on notes.md, “Move it to Monday please, the…”: ${PASSAGE_GONE}`,
+		]);
+		expect(page.drafts.keptCommentDrafts.get(key)).toMatchObject({ error: PASSAGE_GONE });
 	});
 
 	it('a refusal while its box is on screen says why there only', async () => {

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from infra.database import write_transaction
 from llm.local_downloads import settle_listed
 from llm.model_metadata import extract_context_length
+from llm.network_row_identity import catalog_model_id, served_model_id
 from llm.omlx_capabilities import apply_admin_model, apply_metadata, capture_reported
 
 log = logging.getLogger(__name__)
@@ -228,7 +229,7 @@ def _network_model_payload(
         if engine else 1 if _looks_like_vlm(provider_model_id) else 0
     )
     return {
-        "provider_model_id": provider_model_id,
+        "provider_model_id": catalog_model_id(server_id, provider_model_id),
         "litellm_model": f"{provider}@{server_id}/{provider_model_id}",
         "display_name": model_alias or provider_model_id.split("/")[-1],
         "description": description,
@@ -240,17 +241,20 @@ def _network_model_payload(
 
 
 def _upsert_network_model(db, provider: str, payload: dict, now: str) -> str:
+    # Keyed by transport string, so a row never moves to another server, and a
+    # row written with the bare model id before ids were qualified by server is
+    # adopted and re-keyed rather than duplicated.
     existing = db.execute(
-        "SELECT id FROM models WHERE provider = ? AND provider_model_id = ?",
-        (provider, payload["provider_model_id"]),
+        "SELECT id FROM models WHERE provider = ? AND litellm_model = ?",
+        (provider, payload["litellm_model"]),
     ).fetchone()
     if existing:
         db.execute(
-            """UPDATE models SET available = 1, litellm_model = ?,
+            """UPDATE models SET available = 1, provider_model_id = ?,
                display_name = ?, description = ?,
                context_window = COALESCE(?, context_window), supports_vision = ?,
                supports_reasoning = ?, metadata_json = ?, last_seen_at = ?, updated_at = ? WHERE id = ?""",
-            (payload["litellm_model"], payload["display_name"],
+            (payload["provider_model_id"], payload["display_name"],
              payload["description"], payload["context_window"],
              payload["supports_vision"], payload["supports_reasoning"], payload["metadata_json"], now, now,
              existing["id"]),
@@ -285,14 +289,14 @@ def _reconcile_stale_network_models(
     from infra.settings import get_host_access_reviewer_model
 
     stale_rows = db.execute(
-        "SELECT id, provider_model_id, litellm_model, source FROM models "
+        "SELECT id, litellm_model, source FROM models "
         "WHERE provider = ? AND litellm_model LIKE ?",
         (provider, f"{provider}@{server_id}/%"),
     ).fetchall()
     configured_reviewer = get_host_access_reviewer_model(db=db)
     missing = 0
     for row in stale_rows:
-        if row["provider_model_id"] in seen_pmids:
+        if served_model_id(row["litellm_model"]) in seen_pmids:
             continue
         if row["source"] == "discovered" and row["id"] != configured_reviewer:
             db.execute("DELETE FROM models WHERE id = ?", (row["id"],))

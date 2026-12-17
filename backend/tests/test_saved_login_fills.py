@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import infra.saved_login_fills as fills
+import infra.saved_login_scope as fill_scope
 import infra.saved_logins as saved_logins
 from auth_fixtures import OTHER_USER as OTHER_PERSON, OWNER_USER as PERSON, TEST_PASSWORD
 from host_access.decision_capability import INTERACTIVE_UI_HEADER, USER_DECISION_HEADER
@@ -59,6 +60,7 @@ def _approve(row, seconds=600, user_id=PERSON):
 def test_a_request_names_the_agent_site_username_and_time_from_server_records(world):
     row = fills.request_fill(AGENT_THREAD, world["login"])
     assert row["kind"] == "fill" and row["state"] == "awaiting_user"
+    assert row["choice_unset"] is True
     assert row["agent"] == "Bookkeeper"
     assert row["site"] == "https://example.com" and row["username"] == "me@example.com"
     assert row["kind"] == "fill" and row["fill_kind"] == "login" and row["item_label"] is None
@@ -70,10 +72,18 @@ def test_a_request_names_the_agent_site_username_and_time_from_server_records(wo
     assert message["lease_id"] == row["id"] and AGENT_THREAD in message["thread_ids"]
 
 
+def test_request_reports_existing_choice_even_when_it_names_nobody(world):
+    selection = {"everyone": False, "projects": [], "outside": False, "agents": []}
+    fill_scope.change_scope("login", world["login"], selection, expected_revision=0)
+    row = fills.request_fill(AGENT_THREAD, world["login"])
+    assert row["choice_unset"] is False
+
+
 def test_a_subagent_request_shows_in_its_root_chat_with_a_name_even_untitled(world):
     row = fills.request_fill("worker-thread", world["login"])
     assert row["root_thread_id"] == AGENT_THREAD
     assert row["agent"] == "An agent"
+    assert row["root_agent"] == "Bookkeeper"
     assert [item["id"] for item in fills.listed(PERSON, AGENT_THREAD)] == [row["id"]]
     assert fills.listed(OTHER_PERSON) == []
 
@@ -102,16 +112,16 @@ def test_unknown_thread_or_login_is_refused(world):
 def test_may_fill_only_under_a_live_grant_for_exactly_that_thread_and_login(world, monkeypatch):
     login = world["login"]
     row = fills.request_fill(AGENT_THREAD, login)
-    assert fills.may_fill(AGENT_THREAD, login) is False  # before approval
+    assert fill_scope.may_fill(AGENT_THREAD, login) is False  # before approval
     granted = _approve(row, seconds=60)
     assert granted["state"] == "active" and granted["duration_seconds"] == 60 and granted["expires_at"]
-    assert fills.may_fill(AGENT_THREAD, login) is True
-    assert fills.may_fill(OTHER_THREAD, login) is False  # another thread
-    assert fills.may_fill(AGENT_THREAD, world["other_login"]) is False  # another login
-    assert fills.may_fill("worker-thread", login) is False  # not even its own subagent
+    assert fill_scope.may_fill(AGENT_THREAD, login) is True
+    assert fill_scope.may_fill(OTHER_THREAD, login) is False  # another thread
+    assert fill_scope.may_fill(AGENT_THREAD, world["other_login"]) is False  # another login
+    assert fill_scope.may_fill("worker-thread", login) is False  # not even its own subagent
     clock = fills.time.monotonic
     monkeypatch.setattr(fills.time, "monotonic", lambda: clock() + 61)
-    assert fills.may_fill(AGENT_THREAD, login) is False  # after expiry
+    assert fill_scope.may_fill(AGENT_THREAD, login) is False  # after expiry
     assert fills.listed(PERSON) == []
 
 
@@ -135,11 +145,11 @@ def test_a_live_grant_stops_filling_once_its_login_is_out_of_date_or_gone(world)
     login, other = world["login"], world["other_login"]
     _approve(fills.request_fill(AGENT_THREAD, login))
     _approve(fills.request_fill(AGENT_THREAD, other))
-    assert fills.may_fill(AGENT_THREAD, login) is True and fills.may_fill(AGENT_THREAD, other) is True
+    assert fill_scope.may_fill(AGENT_THREAD, login) is True and fill_scope.may_fill(AGENT_THREAD, other) is True
     saved_logins.mark_out_of_date(login)
-    assert fills.may_fill(AGENT_THREAD, login) is False
+    assert fill_scope.may_fill(AGENT_THREAD, login) is False
     saved_logins.delete_login(other)
-    assert fills.may_fill(AGENT_THREAD, other) is False
+    assert fill_scope.may_fill(AGENT_THREAD, other) is False
 
 
 def test_deny_and_revoke_end_it(world):
@@ -148,16 +158,16 @@ def test_deny_and_revoke_end_it(world):
     denied = fills.deny_fill(row["id"], user_id=PERSON, revision=row["revision"],
                              application_hash=row["application_hash"])
     assert denied["state"] == "denied"
-    assert fills.may_fill(AGENT_THREAD, login) is False
+    assert fill_scope.may_fill(AGENT_THREAD, login) is False
     with pytest.raises(fills.FillApprovalNotFound, match="^This sign-in request is closed. Ask the agent to try "
                        "again if it still needs to sign in.$"):
         _approve(row)  # a denied request can't be approved afterwards
     granted = _approve(fills.request_fill(AGENT_THREAD, login))
-    assert fills.may_fill(AGENT_THREAD, login) is True
+    assert fill_scope.may_fill(AGENT_THREAD, login) is True
     revoked = fills.revoke_fill(granted["id"], user_id=PERSON, revision=granted["revision"],
                                 application_hash=granted["application_hash"])
     assert revoked["state"] == "revoked"
-    assert fills.may_fill(AGENT_THREAD, login) is False
+    assert fill_scope.may_fill(AGENT_THREAD, login) is False
     with pytest.raises(fills.FillApprovalNotFound, match="^This approval has ended.$"):
         fills.revoke_fill(granted["id"], user_id=PERSON, revision=granted["revision"],
                           application_hash=granted["application_hash"])
@@ -176,7 +186,7 @@ def test_decisions_need_the_current_request_of_the_same_person(world):
     with pytest.raises(fills.FillApprovalNotFound):
         fills.revoke_fill(row["id"], user_id=PERSON, revision=row["revision"],
                           application_hash=row["application_hash"])  # not granted yet
-    assert fills.may_fill(AGENT_THREAD, world["login"]) is False
+    assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is False
 
 
 @pytest.mark.parametrize("seconds", [0, -1, 1801, 3600, True, 60.0, "60", None])
@@ -184,7 +194,7 @@ def test_a_duration_outside_one_to_1800_seconds_is_refused_not_clamped(world, se
     row = fills.request_fill(AGENT_THREAD, world["login"])
     with pytest.raises(fills.FillDurationError):
         _approve(row, seconds=seconds)
-    assert fills.may_fill(AGENT_THREAD, world["login"]) is False
+    assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is False
     assert fills.listed(PERSON)[0]["state"] == "awaiting_user"
 
 
@@ -204,7 +214,7 @@ def test_every_request_offers_at_least_the_drawers_shortest_choice(world):
     assert all(row["max_duration_seconds"] >= SHORTEST_DRAWER_CHOICE for row in rows)
     assert all(row["max_duration_seconds"] >= SHORTEST_DRAWER_CHOICE for row in fills.listed(PERSON))
     _approve(rows[0], seconds=SHORTEST_DRAWER_CHOICE)
-    assert fills.may_fill(AGENT_THREAD, world["login"]) is True
+    assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is True
 
 
 def test_a_call_naming_another_thread_from_inside_an_agents_turn_is_refused(world):
@@ -217,12 +227,12 @@ def test_a_call_naming_another_thread_from_inside_an_agents_turn_is_refused(worl
     try:
         with pytest.raises(fills.FillApprovalError, match="own thread"):
             fills.request_fill(OTHER_THREAD, login)
-        assert fills.may_fill(OTHER_THREAD, login) is False  # granted, but not to this turn's thread
+        assert fill_scope.may_fill(OTHER_THREAD, login) is False  # granted, but not to this turn's thread
         own = fills.request_fill(AGENT_THREAD, login)
         assert own["thread_id"] == AGENT_THREAD
     finally:
         state._current_thread_id.reset(token)
-    assert fills.may_fill(OTHER_THREAD, login) is True
+    assert fill_scope.may_fill(OTHER_THREAD, login) is True
     assert granted["thread_id"] == OTHER_THREAD
 
 
@@ -232,7 +242,7 @@ def test_auto_approve_never_approves_a_fill_and_no_lease_is_made(world):
     save_setting_merge("agents", {"defaults": {"host_access_auto_approve": True}})
     row = fills.request_fill(AGENT_THREAD, world["login"])
     assert row["state"] == "awaiting_user"
-    assert fills.may_fill(AGENT_THREAD, world["login"]) is False
+    assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is False
     _approve(row)
     db = get_db()
     try:
@@ -243,9 +253,9 @@ def test_auto_approve_never_approves_a_fill_and_no_lease_is_made(world):
 
 def test_a_restart_drops_every_grant(world):
     _approve(fills.request_fill(AGENT_THREAD, world["login"]))
-    assert fills.may_fill(AGENT_THREAD, world["login"]) is True
+    assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is True
     restarted = importlib.reload(fills)
-    assert restarted.may_fill(AGENT_THREAD, world["login"]) is False
+    assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is False
     assert restarted.listed(PERSON) == []
 
 
@@ -260,14 +270,56 @@ def test_no_agent_tool_names_the_fill_approval_module():
         if ".venv" not in path.parts and "tests" not in path.parts
         and "saved_login_fills" in path.read_text(encoding="utf-8", errors="replace")
     }
-    # The person's approval routes, the person's login delete route, the fill executor and the rejected-fill
-    # recorder; the saved-item approvals, which open and read their requests through it; and Activity's row source,
-    # which lists only the person's own waiting requests (never a grant) and answers through the same routes.
+    # The approval route, fill executor, result recorder, saved-item approvals,
+    # scope lifecycle module and Activity's waiting requests use the shared store.
     assert callers == {
-        "api/host_access.py", "api/saved_logins.py",
-        "host_access/browser_login_fill.py", "infra/saved_login_results.py", "infra/saved_item_fills.py",
-        "infra/activity_approval_rows.py",
+        "api/host_access.py", "host_access/browser_login_fill.py", "infra/saved_login_results.py",
+        "infra/saved_item_fills.py", "infra/saved_login_scope.py", "infra/activity_approval_rows.py",
     }
+    scope_callers = {
+        path.relative_to(backend).as_posix()
+        for path in backend.rglob("*.py")
+        if ".venv" not in path.parts and "tests" not in path.parts
+        and "saved_login_scope" in path.read_text(encoding="utf-8", errors="replace")
+    }
+    assert scope_callers == {
+        "api/credential_scope.py", "core/thread_family.py", "host_access/browser_login_fill.py",
+        "infra/saved_item_fills.py", "infra/saved_login_fills.py", "infra/saved_login_results.py",
+        "infra/saved_logins.py",
+    }
+
+
+def test_scope_route_only_changes_scope():
+    import ast
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1] / 'api' / 'credential_scope.py'
+    tree = ast.parse(source.read_text(encoding='utf-8'))
+    used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name) and node.value.id == 'saved_login_scope'}
+    assert used == {'change_scope'}
+
+
+def test_login_store_only_stages_approval_cleanup():
+    import ast
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1] / 'infra' / 'saved_logins.py'
+    tree = ast.parse(source.read_text(encoding='utf-8'))
+    used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name) and node.value.id == 'saved_login_scope'}
+    assert used == {'stage_credential_end'}
+
+
+def test_thread_family_only_stages_approval_cleanup():
+    import ast
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1] / 'core' / 'thread_family.py'
+    tree = ast.parse(source.read_text(encoding='utf-8'))
+    used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name) and node.value.id == 'saved_login_scope'}
+    assert used == {'stage_thread_end'}
 
 
 # --- The person's routes -------------------------------------------------------------------------
@@ -312,12 +364,12 @@ def test_an_agent_token_cannot_approve_deny_or_revoke(world, kind):
         }).status_code == 403
         assert _post(client, machine, pending, "approve", capability, duration_seconds=600).status_code == 403
         assert _post(client, machine, pending, "reject", capability).status_code == 403
-        assert fills.may_fill(AGENT_THREAD, world["login"]) is False
+        assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is False
         granted = _post(client, session, pending, "approve", capability, duration_seconds=600)
         assert granted.status_code == 200 and granted.json()["state"] == "active"
         active = _listed(client, session)
         assert _post(client, machine, active, "revoke", active["decision_capability"]).status_code == 403
-        assert fills.may_fill(AGENT_THREAD, world["login"]) is True
+        assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is True
 
 
 def test_a_persons_session_approves_denies_and_revokes(world):
@@ -335,20 +387,20 @@ def test_a_persons_session_approves_denies_and_revokes(world):
         approved = _post(client, session, pending, "approve", pending["decision_capability"], duration_seconds=300)
         assert approved.status_code == 200
         assert approved.json()["expires_at"].endswith("Z") and approved.json()["duration_seconds"] == 300
-        assert fills.may_fill(AGENT_THREAD, world["login"]) is True
+        assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is True
         assert _post(client, session, pending, "approve", pending["decision_capability"],
                      duration_seconds=300).status_code == 404  # already decided
         active = _listed(client, session)
         assert active["state"] == "active"
         revoked = _post(client, session, active, "revoke", active["decision_capability"])
         assert revoked.status_code == 200 and revoked.json()["state"] == "revoked"
-        assert fills.may_fill(AGENT_THREAD, world["login"]) is False
+        assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is False
 
         fills.request_fill(AGENT_THREAD, world["login"])
         again = _listed(client, session)
         denied = _post(client, session, again, "reject", again["decision_capability"])
         assert denied.status_code == 200 and denied.json()["state"] == "denied"
-        assert fills.may_fill(AGENT_THREAD, world["login"]) is False
+        assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is False
 
 
 def test_another_persons_session_cannot_see_or_decide(world):
@@ -365,7 +417,7 @@ def test_another_persons_session_cannot_see_or_decide(world):
         assert [row for row in seen if row.get("kind") == "fill"] == []
         assert _post(client, theirs, pending, "approve", pending["decision_capability"],
                      duration_seconds=60).status_code == 404
-    assert fills.may_fill(AGENT_THREAD, world["login"]) is False
+    assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is False
 
 
 # --- Product events --------------------------------------------------------------------------------
@@ -469,50 +521,62 @@ def test_until_revoked_stays_live_past_the_cap_until_revoked(world, monkeypatch)
     granted = _approve_standing(row)
     assert granted["state"] == "active" and granted["standing"] is True
     assert granted["duration_seconds"] is None and granted["expires_at"] is None
-    assert fills.may_fill(AGENT_THREAD, login) is True
+    assert fill_scope.may_fill(AGENT_THREAD, login) is True
     clock = fills.time.monotonic
     monkeypatch.setattr(fills.time, "monotonic", lambda: clock() + fills.MAX_GRANT_SECONDS * 100)
-    assert fills.may_fill(AGENT_THREAD, login) is True
-    held = fills.get(granted["id"], user_id=PERSON)
-    assert held["state"] == "active" and held["standing"] is True
-    assert fills.may_fill(OTHER_THREAD, login) is False  # another thread
-    assert fills.may_fill(AGENT_THREAD, world["other_login"]) is False  # another login
-    assert fills.may_fill("worker-thread", login) is False  # not even its own subagent
-    revoked = fills.revoke_fill(granted["id"], user_id=PERSON, revision=granted["revision"],
-                                application_hash=granted["application_hash"])
-    assert revoked["state"] == "revoked"
-    assert fills.may_fill(AGENT_THREAD, login) is False
-    assert fills._approvals == {}
+    assert fill_scope.may_fill(AGENT_THREAD, login) is True
+    db = get_db()
+    lineage = db.execute("SELECT user_id, spawned_by FROM threads WHERE id = ?", ("worker-thread",)).fetchone()
+    assert (lineage["user_id"], lineage["spawned_by"]) == (PERSON, AGENT_THREAD)
+    db.execute("INSERT INTO threads (id,user_id,title,spawned_by,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+               ("other-worker", PERSON, "Worker", OTHER_THREAD, "t", "t"))
+    db.commit()
+    db.close()
+    assert fill_scope.may_fill(OTHER_THREAD, login) is False
+    assert fill_scope.may_fill("other-worker", login) is False
+    assert fill_scope.may_fill(AGENT_THREAD, world["other_login"]) is False
+    assert fill_scope.may_fill("worker-thread", login) is True
+    selection = {"everyone": False, "projects": [], "outside": False, "agents": []}
+    from infra import credential_scope
+    db = get_db()
+    revision = credential_scope.get(db, "login", login)["revision"]
+    db.close()
+    fill_scope.change_scope("login", login, selection, expected_revision=revision)
+    assert fill_scope.may_fill(AGENT_THREAD, login) is False
+    timed = _approve(fills.request_fill(AGENT_THREAD, login), seconds=60)
+    assert timed["state"] == "active"
+    assert fill_scope.may_fill(AGENT_THREAD, login) is True
+    assert fill_scope.may_fill("worker-thread", login) is False
 
 
 def test_until_revoked_ends_at_a_restart(world):
     _approve_standing(fills.request_fill(AGENT_THREAD, world["login"]))
-    assert fills.may_fill(AGENT_THREAD, world["login"]) is True
+    assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is True
+    _approve(fills.request_fill(AGENT_THREAD, world["other_login"]))
     restarted = importlib.reload(fills)
-    assert restarted.may_fill(AGENT_THREAD, world["login"]) is False
+    assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is True
+    assert fill_scope.may_fill(AGENT_THREAD, world["other_login"]) is False
     assert restarted._approvals == {}
 
 
 def test_until_revoked_ends_when_its_login_goes_out_of_date_and_a_resave_does_not_revive_it(world):
     login = world["login"]
     _approve_standing(fills.request_fill(AGENT_THREAD, login))
-    other = _approve_standing(fills.request_fill(AGENT_THREAD, world["other_login"]))
-    saved_logins.mark_out_of_date(login)  # by no path that ends its grants
-    # The check at use fails closed and ends it; no read sweeps for it.
-    assert fills.may_fill(AGENT_THREAD, login) is False
-    assert list(fills._approvals) == [other["id"]]
+    _approve_standing(fills.request_fill(AGENT_THREAD, world["other_login"]))
+    saved_logins.mark_out_of_date(login)
+    assert fill_scope.may_fill(AGENT_THREAD, login) is False
+    assert fill_scope.may_fill(AGENT_THREAD, world["other_login"]) is True
     saved_logins.save_login(site="https://example.com", username="me@example.com", password=RESAVED, saved_by=PERSON)
-    assert fills.may_fill(AGENT_THREAD, login) is False
-    assert fills.may_fill(AGENT_THREAD, world["other_login"]) is True
+    assert fill_scope.may_fill(AGENT_THREAD, login) is True
+    assert fill_scope.may_fill(AGENT_THREAD, world["other_login"]) is True
 
 
 def test_reading_the_list_or_one_request_does_not_look_up_any_login(world, monkeypatch):
-    standing = _approve_standing(fills.request_fill(AGENT_THREAD, world["login"]))
+    _approve_standing(fills.request_fill(AGENT_THREAD, world["login"]))
     timed = _approve(fills.request_fill(AGENT_THREAD, world["other_login"]))
     looked_up: list[object] = []
     monkeypatch.setattr(saved_logins, "get_login", lambda *args, **kwargs: looked_up.append(args))
     rows = fills.listed(PERSON)
-    fills.get(standing["id"], user_id=PERSON)
     fills.get(timed["id"], user_id=PERSON)
     assert [row["id"] for row in rows] == [timed["id"]] and looked_up == []
 
@@ -530,16 +594,16 @@ def test_a_login_going_out_of_date_ends_its_waiting_requests_too(world, monkeypa
     world["nudges"].clear()
     saved_login_results.fill_failed(AGENT_THREAD, login)
     assert list(fills._approvals) == [kept["id"]]
-    assert [args for args, _ in events] == [("saved_login", "fill_expired")] * 2
-    assert {kwargs["thread_id"] for _, kwargs in events} == {AGENT_THREAD, OTHER_THREAD}
-    assert len(world["nudges"]) == 2
+    assert [args for args, _ in events] == [("saved_login", "fill_expired")]
+    assert {kwargs["thread_id"] for _, kwargs in events} == {OTHER_THREAD}
+    assert len(world["nudges"]) == 1
     # The person's approve gets the closed-request answer an ended request already gives, for either choice.
     for choice in ({"duration_seconds": 900}, {"until_revoked": True}):
         with pytest.raises(fills.FillApprovalNotFound, match="^This sign-in request is closed. Ask the agent to try "
                            "again if it still needs to sign in.$"):
             fills.approve_fill(waiting["id"], user_id=PERSON, revision=waiting["revision"],
                                application_hash=waiting["application_hash"], **choice)
-    assert fills.may_fill(OTHER_THREAD, login) is False
+    assert fill_scope.may_fill(OTHER_THREAD, login) is False
     # The waiting agent's next ask gets the out-of-date answer it already gets, with the person's step.
     with pytest.raises(fills.FillApprovalError) as refused:
         fills.request_fill(OTHER_THREAD, login)
@@ -555,9 +619,9 @@ def test_a_rejected_fill_ends_the_grant_before_the_login_can_be_saved_again(worl
     login = world["login"]
     _approve_standing(fills.request_fill(AGENT_THREAD, login))
     saved_login_results.fill_failed(AGENT_THREAD, login)
-    assert fills._approvals == {}  # ended at once, with no read in between
+    assert fill_scope.may_fill(AGENT_THREAD, login) is False
     saved_logins.save_login(site="https://example.com", username="me@example.com", password=RESAVED, saved_by=PERSON)
-    assert fills.may_fill(AGENT_THREAD, login) is False
+    assert fill_scope.may_fill(AGENT_THREAD, login) is True
 
 
 @pytest.mark.parametrize("extra", [
@@ -572,7 +636,7 @@ def test_approve_needs_exactly_one_of_a_duration_or_until_revoked(world, extra):
         fills.approve_fill(row["id"], user_id=PERSON, revision=row["revision"],
                            application_hash=row["application_hash"], **extra)
     assert fills.listed(PERSON)[0]["state"] == "awaiting_user"
-    assert fills.may_fill(AGENT_THREAD, world["login"]) is False
+    assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is False
 
 
 def _routes_client():
@@ -596,7 +660,7 @@ def test_an_agent_token_cannot_approve_until_revoked(world, kind):
         pending = _listed(client, session)
         response = _post(client, machine, pending, "approve", pending["decision_capability"], until_revoked=True)
         assert response.status_code == 403
-        assert fills.may_fill(AGENT_THREAD, world["login"]) is False
+        assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is False
         assert _listed(client, session)["state"] == "awaiting_user"
 
 
@@ -617,11 +681,11 @@ def test_the_route_refuses_both_or_neither_and_approves_until_revoked(world):
             response = _post(client, session, pending, "approve", capability, **body)
             assert response.status_code == 422, body
             assert "Pick one: a duration or until revoked." in response.text, body
-        assert fills.may_fill(AGENT_THREAD, world["login"]) is False
+        assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is False
         granted = _post(client, session, pending, "approve", capability, until_revoked=True)
         assert granted.status_code == 200
         assert granted.json()["standing"] is True and granted.json()["expires_at"] is None
-        assert fills.may_fill(AGENT_THREAD, world["login"]) is True
+        assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is True
 
 
 def _chat_list(client, credential, query):
@@ -639,7 +703,7 @@ def test_the_chats_lease_list_leaves_out_a_standing_grant_and_keeps_a_timed_one(
     session, _ = issue_token(PERSON, kind="session")
     standing = _approve_standing(fills.request_fill(AGENT_THREAD, world["login"]))
     timed = _approve(fills.request_fill(AGENT_THREAD, world["other_login"]), seconds=900)
-    assert fills.may_fill(AGENT_THREAD, world["login"]) is True  # still live, only not listed
+    assert fill_scope.may_fill(AGENT_THREAD, world["login"]) is True  # still live, only not listed
     assert [row["id"] for row in fills.listed(PERSON)] == [timed["id"]]
     assert [row["id"] for row in fills.listed(PERSON, AGENT_THREAD)] == [timed["id"]]
     with _client() as client:
@@ -652,7 +716,7 @@ def test_the_chats_lease_list_leaves_out_a_standing_grant_and_keeps_a_timed_one(
 
 
 def test_deleting_a_login_ends_every_request_and_grant_for_it(world, monkeypatch):
-    from infra import product_events
+    from infra import credential_scope, product_events
     from infra.accounts import issue_token
 
     events: list[tuple[tuple, dict]] = []
@@ -669,13 +733,19 @@ def test_deleting_a_login_ends_every_request_and_grant_for_it(world, monkeypatch
             json={"password": TEST_PASSWORD},
         )
         assert response.status_code == 200
-    assert fills.may_fill(AGENT_THREAD, login) is False
+    assert fill_scope.may_fill(AGENT_THREAD, login) is False
     assert list(fills._approvals) == [kept["id"]]
     assert pending["id"] not in fills._approvals
-    assert [args for args, _ in events] == [("saved_login", "fill_revoked")] * 2
-    assert {kwargs["thread_id"] for _, kwargs in events} == {AGENT_THREAD, OTHER_THREAD}
+    assert [args for args, _ in events] == [("saved_login", "fill_revoked")]
+    assert {kwargs["thread_id"] for _, kwargs in events} == {OTHER_THREAD}
     assert all(kwargs["properties"] is None for _, kwargs in events)
-    assert fills.may_fill(AGENT_THREAD, other) is True
+    assert fill_scope.may_fill(AGENT_THREAD, other) is True
+    db = get_db()
+    assert credential_scope.get(db, "login", login) is None
+    db.close()
+    replacement = saved_logins.save_login(site="https://example.com", username="me@example.com",
+                                          password=RESAVED, saved_by=PERSON)
+    assert fill_scope.may_fill(AGENT_THREAD, replacement) is False
 
 
 def test_duration_events_carry_only_the_thread_and_minutes_or_standing(world, monkeypatch):

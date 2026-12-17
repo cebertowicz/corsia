@@ -83,7 +83,7 @@ def removed(accounts):
     for provider in PROVIDERS:
         thread, model = THREADS[provider], MODELS[provider]
         assert resolve_execution_target(model, db=db).harness == provider
-        bound[provider] = select_account(thread, provider, db=db)
+        bound[provider] = select_account(thread, provider, account_id=legacy['id'] if provider == 'codex' else None, db=db)
         assert bound[provider] is not None
         frozen = turn_account_id(thread, model, db=db)
         assert frozen == bound[provider]
@@ -186,19 +186,19 @@ async def _feed(session, observed, accepted):
                        on_accepted=lambda: accepted.append(True))
 
 
-def test_order_and_default_survive_persistence_and_existing_binding(accounts):
+def test_existing_binding_survives_policy_change(accounts):
     from connections.account_policy import select_account
     from connections.provider_policy import effective_policy
     db, legacy, second, third = accounts
     ordered = [third["id"], second["id"], legacy["id"]]
     saved = set_legacy_policy("destination-project", "codex", allowlist=ordered,
                        default_account_id=second["id"], db=db)
-    assert saved["order"] == [second["id"], third["id"], legacy["id"]]
     assert effective_policy("destination-project", "codex", db=db) == {key: value for key, value in saved.items() if key != "units"}
-    assert select_account("destination", "codex", db=db) == second["id"]
+    chosen = select_account("destination", "codex", db=db)
+    assert chosen == min((legacy, second, third), key=lambda row: (row['created_at'], row['id']))['id']
     set_legacy_policy("destination-project", "codex", allowlist=ordered,
                default_account_id=third["id"], db=db)
-    assert select_account("destination", "codex", db=db) == second["id"]
+    assert select_account("destination", "codex", db=db) == chosen
     assert db.execute("SELECT model FROM threads WHERE id='destination'").fetchone()[0] == "codex/test"
 
 
@@ -215,36 +215,36 @@ def test_actor_and_destination_deny_all_cannot_spoof_cross_project(accounts, den
     assert db.execute("SELECT COUNT(*) FROM thread_vendor_accounts WHERE thread_id='destination'").fetchone()[0] == 0
 
 
-def test_unordered_policy_skips_a_denied_default(accounts):
+def test_policy_skips_a_denied_default(accounts):
     from connections.account_policy import scope_account
     from connections.provider_policy import ordered_accounts, set_policy
 
     db, legacy, second, third = accounts
-    denied_default = set_policy("destination-project", "codex", rollover=False, order=None,
+    denied_default = set_policy("destination-project", "codex", rollover=False,
                                 disabled=[legacy["id"]], expected_revision=0, db=db)
-    assert denied_default["order"] is None
-    assert scope_account("codex", project_id="destination-project", db=db) == (second["id"], None)
+    expected = min((second, third), key=lambda row: (row['created_at'], row['id']))['id']
+    assert scope_account("codex", project_id="destination-project", db=db) == (expected, None)
 
-    ordered = set_policy("destination-project", "codex", rollover=False, order=[second["id"]],
+    ordered = set_policy("destination-project", "codex", rollover=False,
                          disabled=[legacy["id"], third["id"]], expected_revision=1, db=db)
     assert [account["id"] for account in ordered_accounts("codex", ordered, db=db)] == [second["id"]]
     assert scope_account("codex", project_id="destination-project", db=db) == (second["id"], None)
 
 
-def test_authorized_cross_project_intersection_retains_destination_order(accounts):
+def test_authorized_cross_project_intersection_preserves_binding(accounts):
     from connections.account_policy import AccountAdmissionError, select_account
     from connections.provider_policy import set_policy
 
     db, legacy, second, third = accounts
-    set_policy("actor-project", "codex", rollover=False, order=[legacy["id"], second["id"]],
+    set_policy("actor-project", "codex", rollover=False,
                disabled=[third["id"]], expected_revision=0, db=db)
-    set_policy("destination-project", "codex", rollover=False, order=[third["id"], second["id"], legacy["id"]],
+    set_policy("destination-project", "codex", rollover=False,
                disabled=[], expected_revision=0, db=db)
     assert select_account("destination", "codex", account_id=legacy["id"], db=db) == legacy["id"]
     assert select_account("destination", "codex", actor_thread_id="actor", db=db) == legacy["id"]
     with pytest.raises(AccountAdmissionError) as error:
         select_account("destination", "codex", account_id=third["id"], actor_thread_id="actor", db=db)
-    assert [item["id"] for item in error.value.alternatives] == [second["id"], legacy["id"]]
+    assert [item["id"] for item in error.value.alternatives] == [item['id'] for item in sorted((legacy, second), key=lambda row: (row['created_at'], row['id']))]
     assert all("source_home" not in item and "discovery" not in item for item in error.value.alternatives)
 
 
@@ -273,7 +273,7 @@ def test_workspace_rollover_moves_a_limited_projectless_thread_to_the_next_enabl
     db.execute("UPDATE models SET context_window=200000 WHERE id='codex/test'")
     _ready(db, second)
     assert select_account("workspace", "codex", account_id=legacy["id"], db=db) == legacy["id"]
-    set_policy(None, "codex", rollover=True, order=[legacy["id"], second["id"]], disabled=[],
+    set_policy(None, "codex", rollover=True, disabled=[],
                expected_revision=0, db=db)
     harness_usage.record_limited(provider="codex", receipt=capture_receipt("codex", account_id=legacy["id"], db=db),
                                  reason="usage_limit", resets_at="2099-01-01T00:00:00+00:00",
@@ -288,10 +288,10 @@ def test_project_policy_returns_to_workspace_after_project_override_is_removed(a
     from connections.provider_policy import effective_policy, set_policy, set_use_workspace
 
     db, legacy, second, _ = accounts
-    workspace = set_policy(None, "codex", rollover=True, order=[legacy["id"], second["id"]], disabled=[],
+    workspace = set_policy(None, "codex", rollover=True, disabled=[],
                            expected_revision=0, db=db)
     set_use_workspace("destination-project", use_workspace=False, expected_revision=0, db=db)
-    project = set_policy("destination-project", "codex", rollover=False, order=[second["id"]],
+    project = set_policy("destination-project", "codex", rollover=False,
                          disabled=[legacy["id"]], expected_revision=workspace["revision"], db=db)
     assert effective_policy("destination-project", "codex", db=db) == {key: value for key, value in project.items() if key != "units"}
 
@@ -310,14 +310,14 @@ def test_project_override_owns_every_provider_policy(accounts):
     db.execute("INSERT INTO provider_policies(project_id,provider_key,rollover,order_json,disabled_json,revision) "
                "VALUES ('destination-project','claude-code',1,NULL,'[]',1)")
     db.commit()
-    workspace = set_policy(None, 'codex', rollover=True, order=[second['id'], legacy['id']], disabled=[],
+    workspace = set_policy(None, 'codex', rollover=True, disabled=[],
                            expected_revision=0, db=db)
 
     project = effective_policy('destination-project', 'codex', db=db)
 
     assert project == {
         'provider_key': 'codex', 'capabilities': workspace['capabilities'], 'scope': 'project',
-        'rollover': False, 'order': None, 'disabled': [], 'revision': 0,
+        'rollover': False, 'disabled': [], 'revision': 0,
     }
 
 
@@ -325,15 +325,15 @@ def test_first_project_policy_write_clones_all_workspace_provider_rows(accounts)
     from connections.provider_policy import effective_policy, set_policy
 
     db, _, codex, _ = accounts
-    workspace_claude = set_policy(None, 'claude-code', rollover=True, order=None, disabled=[],
+    workspace_claude = set_policy(None, 'claude-code', rollover=True, disabled=[],
                                   expected_revision=0, db=db)
-    set_policy('destination-project', 'codex', rollover=True, order=[codex['id']], disabled=[],
+    set_policy('destination-project', 'codex', rollover=True, disabled=[],
                expected_revision=0, db=db)
 
     project_claude = effective_policy('destination-project', 'claude-code', db=db)
 
-    assert {key: project_claude[key] for key in ('rollover', 'order', 'disabled', 'revision')} == {
-        key: workspace_claude[key] for key in ('rollover', 'order', 'disabled', 'revision')
+    assert {key: project_claude[key] for key in ('rollover', 'disabled', 'revision')} == {
+        key: workspace_claude[key] for key in ('rollover', 'disabled', 'revision')
     }
     assert project_claude['scope'] == 'project'
 
@@ -343,7 +343,7 @@ def test_workspace_destination_offer_uses_limited_workspace_threads(accounts, mo
     from connections.provider_policy import set_policy
 
     db, default, _, _ = accounts
-    set_policy(None, 'codex', rollover=True, order=[default['id']], disabled=[], expected_revision=0, db=db)
+    set_policy(None, 'codex', rollover=True, disabled=[], expected_revision=0, db=db)
     calls = []
     monkeypatch.setattr('infra.connection_limit_release.limited_workspace_threads',
                         lambda provider, *, db: calls.append(provider) or [])
@@ -354,36 +354,38 @@ def test_workspace_destination_offer_uses_limited_workspace_threads(accounts, mo
     assert calls == ['codex']
 
 
-def test_policy_payload_orders_units_by_saved_policy_order(accounts):
+def test_policy_payload_orders_units_by_creation_and_id(accounts):
     from connections.provider_policy import policy_payload, set_policy
 
     db, first, second, third = accounts
-    set_policy('destination-project', 'codex', rollover=False, order=[second['id'], first['id']],
+    set_policy('destination-project', 'codex', rollover=False,
                disabled=[third['id']], expected_revision=0, db=db)
 
     codex = next(provider for provider in policy_payload('destination-project', db=db)['providers']
                  if provider['provider_key'] == 'codex')
 
+    expected = sorted((first, second, third), key=lambda row: (row['created_at'], row['id']))
     assert [(unit['id'], unit['enabled']) for unit in codex['units']] == [
-        (second['id'], True), (first['id'], True), (third['id'], False),
+        (row['id'], row['id'] != third['id']) for row in expected
     ]
 
 
-def test_turn_selection_and_settings_read_one_account_order(accounts):
+def test_turn_selection_and_settings_read_stable_account_order(accounts):
     from connections.account_policy import permitted_accounts
     from connections.provider_policy import policy_payload, set_policy
     from connections.vendor_accounts import set_account_state
 
     db, default, second, third = accounts
     set_account_state(third["id"], "removed", expected_revision=third["revision"], db=db)
-    set_policy("destination-project", "codex", rollover=True, order=[second["id"]], disabled=[], expected_revision=0, db=db)
+    set_policy("destination-project", "codex", rollover=True, disabled=[], expected_revision=0, db=db)
 
     selection = [a["id"] for a in permitted_accounts("codex", project_ids=["destination-project"], selection_only=True, db=db)]
     full = [a["id"] for a in permitted_accounts("codex", project_ids=["destination-project"], db=db)]
     units = [u["id"] for u in next(p for p in policy_payload("destination-project", db=db)["providers"]
                                    if p["provider_key"] == "codex")["units"]]
 
-    assert selection == full == units == [second["id"], default["id"]]
+    expected = [row['id'] for row in sorted((default, second), key=lambda row: (row['created_at'], row['id']))]
+    assert selection == full == units == expected
 
 
 def test_preloaded_accounts_keep_policy_and_removed_filter(accounts):
@@ -393,7 +395,7 @@ def test_preloaded_accounts_keep_policy_and_removed_filter(accounts):
 
     db, default, second, third = accounts
     set_account_state(third['id'], 'removed', expected_revision=third['revision'], db=db)
-    set_policy('destination-project', 'codex', rollover=True, order=[], disabled=[second['id']],
+    set_policy('destination-project', 'codex', rollover=True, disabled=[second['id']],
                expected_revision=0, db=db)
     rows = list_accounts(provider='codex', include_removed=True, db=db)
     loaded = permitted_accounts('codex', project_ids=['destination-project'], db=db, accounts=rows)
@@ -406,12 +408,12 @@ def test_unsaved_policy_skips_disabled_default_and_denies_when_all_are_disabled(
     from connections.provider_policy import set_policy
 
     db, default, second, third = accounts
-    set_policy('destination-project', 'codex', rollover=False, order=None, disabled=[default['id']],
+    set_policy('destination-project', 'codex', rollover=False, disabled=[default['id']],
                expected_revision=0, db=db)
 
     assert chosen_account_id('destination', 'codex', db=db) == second['id']
 
-    set_policy('destination-project', 'codex', rollover=False, order=None,
+    set_policy('destination-project', 'codex', rollover=False,
                disabled=[default['id'], second['id'], third['id']], expected_revision=1, db=db)
 
     assert turn_account('codex', thread_id='destination', db=db) == (default['id'], 'account_project_denied')
@@ -422,7 +424,7 @@ def test_workspace_disabled_account_is_refused_while_an_unbound_inheriting_threa
     from connections.provider_policy import set_policy
 
     db, legacy, second, _ = accounts
-    set_policy(None, "codex", rollover=False, order=[second["id"]], disabled=[legacy["id"]],
+    set_policy(None, "codex", rollover=False, disabled=[legacy["id"]],
                expected_revision=0, db=db)
 
     with pytest.raises(AccountAdmissionError, match="account_project_denied"):
@@ -481,7 +483,7 @@ def test_affected_account_threads_includes_rollover_destination_for_limited_bind
     db.execute("UPDATE models SET context_window=200000 WHERE id='codex/test'")
     _ready(db, second)
     assert select_account("workspace", "codex", account_id=first["id"], db=db) == first["id"]
-    set_policy(None, "codex", rollover=True, order=[first["id"], second["id"]],
+    set_policy(None, "codex", rollover=True,
                disabled=[], expected_revision=0, db=db)
     harness_usage.record_limited(
         provider="codex", receipt=capture_receipt("codex", account_id=first["id"], db=db),
@@ -540,9 +542,9 @@ def test_affected_account_threads_match_the_per_thread_judgment(accounts):
     db, first, second, third = accounts
     db.execute("UPDATE models SET context_window=200000 WHERE id='codex/test'")
     _ready(db, second)
-    set_policy(None, "codex", rollover=True, order=[first["id"], second["id"]],
+    set_policy(None, "codex", rollover=True,
                disabled=[], expected_revision=effective_policy(None, "codex", db=db)["revision"], db=db)
-    set_policy("actor-project", "codex", rollover=False, order=None, disabled=[third["id"]],
+    set_policy("actor-project", "codex", rollover=False, disabled=[third["id"]],
                expected_revision=effective_policy("actor-project", "codex", db=db)["revision"], db=db)
     harness_usage.record_limited(
         provider="codex", receipt=capture_receipt("codex", account_id=first["id"], db=db),
@@ -604,7 +606,7 @@ def test_workspace_policy_write_schedules_a_workspace_following_project_head(acc
     scheduled = []
     monkeypatch.setattr(limit_drive, "schedule_limited_heads", scheduled.append)
 
-    set_policy(None, "codex", rollover=True, order=[legacy["id"], second["id"]], disabled=[],
+    set_policy(None, "codex", rollover=True, disabled=[],
                expected_revision=0, db=db)
 
     assert scheduled == [["destination"]]
@@ -620,7 +622,7 @@ def test_policy_change_refreshes_only_threads_it_can_re_hold(accounts, monkeypat
     db.execute("INSERT INTO messages(id,thread_id,role,content,created_at,input_order,delivery_state) "
                "VALUES ('waiting','queued','user','hello','t',1,'queued')")
     db.commit()
-    assert select_account("destination", "codex", db=db) == legacy["id"]
+    assert select_account("destination", "codex", account_id=legacy["id"], db=db) == legacy["id"]
     refreshed = []
     original = holds.refresh_thread_holds
     monkeypatch.setattr(holds, "refresh_thread_holds",
@@ -680,6 +682,9 @@ def test_activation_race_commits_model_and_holds_instead_of_failing_settlement(o
     from infra.model_switches import activate_ready_switch, request_switch
 
     db, legacy, second, third = other_model
+    from connections.account_policy import select_account
+
+    select_account('destination', 'codex', account_id=legacy['id'], db=db)
     request_switch("destination", "codex/other", operation_id="op", requested_at="2026-09-30T12:00:00",
                    actor_kind="agent", actor_id="actor", db=db)
     assert _binding(db) == legacy["id"]

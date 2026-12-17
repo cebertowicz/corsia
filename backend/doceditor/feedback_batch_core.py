@@ -9,7 +9,6 @@ from typing import Literal
 import infra.sweep_wake as sweep_wake
 from infra.write_effects import after_commit
 
-AGENT_QUIET = 120
 USER_IDLE = 120
 IMMEDIATE_IDLE = 5
 # A person's typing pauses mid-thought for 5-15 s; a separate edit comes a minute or more later.
@@ -37,9 +36,12 @@ def _after(value: str, seconds: int) -> str:
 
 
 def new_deadline(author_kind: str, delivery_policy: str, now: str, *, edit: bool = False) -> str:
-    """When a batch closes: an immediate comment goes after a short idle, a person's edit once they pause typing."""
+    """When a batch closes: an agent's at once, a person's comment after a short idle, an edit once they pause.
+
+    An agent's batch is due when written; the sweep woken after its commit delivers it.
+    """
     if author_kind == "agent":
-        return _after(now, AGENT_QUIET)
+        return now
     if delivery_policy != IMMEDIATE:
         return _after(now, USER_IDLE)
     return _after(now, EDIT_IDLE if edit else IMMEDIATE_IDLE)

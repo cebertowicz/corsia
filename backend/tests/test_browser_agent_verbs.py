@@ -111,6 +111,33 @@ async def test_a_listed_key_refused_for_launch_scripts_gets_the_script_refusal(s
     await saved.owner.shutdown()
 
 
+async def test_eval_on_a_saved_sign_in_is_refused_with_the_tools_that_read_the_page(saved):
+    with pytest.raises(BrowserSessionError) as refused:
+        await saved.owner.run("a", ["eval", "document.title"])
+    assert str(refused.value) == verbs.EVAL_REFUSAL
+    for tool in ("browser_snapshot", "browser_screenshot", "browser_click", "browser_fill", "browser_input"):
+        assert tool in verbs.EVAL_REFUSAL
+    assert "its list_tabs option" in verbs.EVAL_REFUSAL
+    assert saved.calls == []
+    await saved.owner.shutdown()
+
+
+async def test_eval_with_launch_scripts_names_no_tool_since_every_command_is_refused(saved, monkeypatch):
+    monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
+    with pytest.raises(BrowserSessionError) as refused:
+        await saved.owner.run("a", ["eval", "document.title"])
+    assert str(refused.value) == commands._SCRIPT_REFUSAL
+    assert saved.calls == []
+    await saved.owner.shutdown()
+
+
+def test_the_eval_tool_tells_agents_not_to_plan_on_it():
+    from tools.browser_actions import BrowserEvalTool
+    description = BrowserEvalTool.description
+    assert "don't plan on it" in description and "saved sign-in" in description
+    assert description.index("browser_snapshot") < description.index("Where it does run")
+
+
 @pytest.mark.parametrize("args", [["select", "@e5", "a", "b"], ["hover", "text=Pay"], ["scroll", "down", "-s", "#x"]])
 async def test_other_excluded_shapes_are_refused_before_any_command_runs(saved, args):
     with pytest.raises(BrowserSessionError, match="unavailable in a browser session with a saved sign-in"):
@@ -148,7 +175,7 @@ async def test_history_after_a_held_page_loads_the_page_fresh(saved, monkeypatch
     visible = frozenset({7}) if held == "visible_password" else frozenset()
 
     async def probe(endpoint, _known):
-        return browser_cdp.PasswordProbe("visit", "bank.test", visible, endpoint, present_nodes=visible)
+        return browser_cdp.PasswordProbe("visit", "bank.test", visible, endpoint, present_nodes=visible, shown_nodes=visible)
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     # The open step would refuse the command first, so only the guard decision is set up for it.
@@ -402,7 +429,7 @@ async def test_a_failed_check_after_history_fails_closed(saved, monkeypatch):
         calls["count"] += 1
         if calls["count"] > 1:  # the guard's own probe passes; the one after the history move fails
             raise RuntimeError("target gone")
-        return browser_cdp.PasswordProbe("visit", "bank.test", frozenset(), endpoint, present_nodes=frozenset())
+        return browser_cdp.PasswordProbe("visit", "bank.test", frozenset(), endpoint, present_nodes=frozenset(), shown_nodes=frozenset())
 
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
     with pytest.raises(BrowserSessionError, match="couldn't be checked"):
@@ -493,15 +520,12 @@ async def test_a_history_failure_leaves_the_page_unreadable(saved, monkeypatch, 
     await saved.owner.shutdown()
 
 
-async def test_a_close_that_fails_after_a_failed_blank_is_recorded_and_blocks_the_session(saved, monkeypatch, caplog):
-    """The restored page may still be open, so the close failure is logged, reported, and the session stays blocked."""
-    from unittest.mock import AsyncMock
-
-    from host_access import browser_reporting
+async def test_a_close_that_fails_after_a_failed_blank_is_recorded_and_the_next_command_starts_fresh(saved, monkeypatch, caplog):
+    """The restored page may still be open, so the close failure is logged and the browser's leftovers are
+    stopped; the session is dropped rather than blocked, and the next command gets a fresh browser."""
     from host_access.browser_sessions import BrowserSessionCleanupError
-    report = AsyncMock(return_value=("a", "notice"))
-    monkeypatch.setattr(browser_reporting, "report_cleanup", report)
     await _held_page(saved, monkeypatch, [])
+    seen = []
 
     async def reopen_fresh(_endpoint):
         raise RuntimeError("target gone")
@@ -510,24 +534,32 @@ async def test_a_close_that_fails_after_a_failed_blank_is_recorded_and_blocks_th
     real = saved.owner._run_admitted
 
     async def run_admitted(runtime, args, **kwargs):
+        seen.append(runtime)
         if tuple(args) == ("open", "about:blank"):
             raise BrowserSessionError("browser is gone")
         return await real(runtime, args, **kwargs)
 
-    async def end_session(*_args):
-        # Fails inside the real close, so the close's own failure recording is what's under test.
-        raise BrowserSessionCleanupError("browser client settlement is unresolved")
+    real_end = commands.end_session
+    failed = []
+
+    async def end_session(*args, **kwargs):
+        # Fails inside the real close once, so the close's own failure recording is what's under test.
+        if not failed:
+            failed.append(True)
+            raise BrowserSessionCleanupError("browser client settlement is unresolved")
+        await real_end(*args, **kwargs)
 
     monkeypatch.setattr(saved.owner, "_run_admitted", run_admitted)
     monkeypatch.setattr(commands, "end_session", end_session)
     with pytest.raises(RuntimeError, match="target gone"):
         await saved.owner.run("a", ["back"])
-    assert any(record.levelname == "ERROR" and "could not be closed after history" in record.message
-               for record in caplog.records)
-    report.assert_awaited_once()
-    with pytest.raises(BrowserSessionCleanupError) as blocked:
-        await saved.owner.run("a", ["snapshot"])
-    assert blocked.value.recovery == "operator_required"
+    assert "browser close not confirmed (BrowserSessionCleanupError)" in caplog.text
+    before = seen[0]
+    assert not before.leftover and "daemon=left" not in caplog.text
+    assert before.record.terminal_state == "closed" and "a" not in saved.owner._sessions
+    monkeypatch.setattr(saved.owner, "_run_admitted", real)
+    result = await saved.owner.run("a", ["snapshot"])
+    assert "browser restarted" in result and saved.owner._sessions["a"] is not before
 
 
 COVER_TEXT = ("Element '#pay' is covered by <div class=\"modal\" data-account=\"4417\">Account 4417</div> at its click "

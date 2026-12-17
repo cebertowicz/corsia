@@ -58,7 +58,7 @@ async def test_real_handlers_without_a_credential(isolated_db):
 
 
 BLOCKLIST_ROWS = {
-    "B1": 1, "B2": 1, "B3": 1, "B4": 3, "B5": 2, "B6": 1, "B8": 4,
+    "B1": 1, "B2": 1, "B3": 1, "B4": 3, "B5": 3, "B6": 1, "B8": 4,
     "B9": 1, "B10": 1, "B11": 11, "B12": 1, "B15": 1, "B16": 1,
 }
 
@@ -73,6 +73,18 @@ def test_blocklist_rows_are_pinned():
     assert dict(Counter(row for row, *_ in OFF_LIMITS_ROWS)) == BLOCKLIST_ROWS
     assert all(reason for *_, reason in OFF_LIMITS_ROWS)
     assert [(row, field) for row, _, _, field, _ in BODY_FIELD_ROWS] == [("B13", "api_base")]
+
+
+def test_corsia_agent_only_rows_are_pinned():
+    """Changing the CORSIA-agent-only list is deliberate: update this pin with it."""
+    from collections import Counter
+
+    from tools.conductor_api_policy import CORSIA_AGENT_ONLY_ROWS
+
+    assert dict(Counter(row for row, *_ in CORSIA_AGENT_ONLY_ROWS)) == {"A1": 1}
+    assert [sentence for *_, sentence in CORSIA_AGENT_ONLY_ROWS] == [
+        "Only {name} loads or unloads models. Ask it, or the person.",
+    ]
 
 
 def _concrete(path):
@@ -149,6 +161,8 @@ async def test_previously_refused_settings_read_succeeds(isolated_db):
     ("PUT", "/api/keys/web-search/value"), ("POST", "/api/keys/x/clear"),
     ("POST", "/api/keys/x/remove"),
     ("POST", "/api/plans/decisions/d/answer"), ("POST", "/api/comments/c/decision"),
+    ("POST", "/api/artifacts/a/suggestions/accept-all"),
+    ("POST", "/api/artifacts/a/suggestions/history"),
     ("PUT", "/api/conductor"),
     ("DELETE", "/api/settings/providers/openai"), ("DELETE", "/api/settings/network-servers/s"),
     ("POST", "/api/vendor-accounts/a/signin"), ("POST", "/api/vendor-accounts/a/signout"),
@@ -179,7 +193,8 @@ def test_every_blocklist_row_has_a_refused_representative():
     for method, path in [s for s in samples.values()] + [
         ("PUT", "/api/keys/k/value"), ("DELETE", "/api/settings/providers/p"),
         ("DELETE", "/api/settings/network-servers/s"), ("POST", "/api/plans/decisions/d/answer"),
-        ("POST", "/api/comments/c/decision"), ("PUT", "/api/conductor"),
+        ("POST", "/api/comments/c/decision"), ("POST", "/api/artifacts/a/suggestions/accept-all"),
+        ("PUT", "/api/conductor"),
         ("POST", "/api/vendor-accounts/a/signin"), ("POST", "/api/vendor-accounts/a/signout"),
         ("DELETE", "/api/vendor-accounts/a/signin"), ("DELETE", "/api/vendor-accounts/a"),
         ("POST", "/api/tools/x"), ("POST", "/api/webhooks/x"),
@@ -248,6 +263,67 @@ async def test_person_session_routes_refuse_the_conductor(isolated_db):
                                ("POST", "/api/system/restart", None)):
         result = json.loads(await tool.execute(method, path, body=body, _thread_id=conductor))
         assert result["status"] == 403, (method, path, result)
+
+
+def _retitle(thread_id: str, title: str) -> None:
+    from infra.thread_titles import write_thread_title
+    from infra.time import utc_now_iso
+
+    db = get_db()
+    try:
+        write_thread_title(db, thread_id, title, utc_now_iso())
+        db.commit()
+    finally:
+        db.close()
+
+
+_LOAD_PATHS = (
+    "/api/settings/network-servers/missing/models/load",
+    "/api/settings/network-servers/missing/models/unload",
+)
+
+
+@pytest.mark.asyncio
+async def test_the_corsia_agent_loads_and_unloads_models(isolated_db):
+    """The CORSIA agent reaches the handler on both routes."""
+    agent, _, _ = _actors()
+    tool = CorsiaApiTool()
+    for path in _LOAD_PATHS:
+        result = json.loads(await tool.execute("POST", path, body={"model": "m"}, _thread_id=agent))
+        assert result["status"] == 404, result
+
+
+@pytest.mark.asyncio
+async def test_a_project_conductor_is_refused_with_the_corsia_agents_name(isolated_db):
+    agent, _, project = _actors()
+    _retitle(agent, "Juniper")
+    tool = CorsiaApiTool()
+    for path in _LOAD_PATHS:
+        refused = await tool.execute("POST", path, body={"model": "m"}, _thread_id=project)
+        assert refused == "Error: Only Juniper loads or unloads models. Ask it, or the person.", refused
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_names_the_corsia_agent_as_it_is_now(isolated_db):
+    agent, _, project = _actors()
+    _retitle(agent, "Juniper")
+    tool = CorsiaApiTool()
+    refused = await tool.execute("POST", _LOAD_PATHS[0], body={"model": "m"}, _thread_id=project)
+    assert "Only Juniper loads or unloads models." in refused, refused
+    _retitle(agent, "Atlas")
+    refused = await tool.execute("POST", _LOAD_PATHS[0], body={"model": "m"}, _thread_id=project)
+    assert refused == "Error: Only Atlas loads or unloads models. Ask it, or the person.", refused
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_falls_back_to_the_role_phrase_without_a_name(isolated_db):
+    agent, _, project = _actors()
+    _retitle(agent, "")
+    tool = CorsiaApiTool()
+    refused = await tool.execute("POST", _LOAD_PATHS[0], body={"model": "m"}, _thread_id=project)
+    assert refused == (
+        "Error: Only the CORSIA agent loads or unloads models. Ask it, or the person."
+    ), refused
 
 
 @pytest.mark.parametrize("method,path", [

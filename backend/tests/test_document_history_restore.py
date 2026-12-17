@@ -267,8 +267,8 @@ async def test_an_invalid_skill_version_refuses_with_its_own_kind(skill):
 
 
 @pytest.mark.asyncio
-async def test_a_read_only_file_refuses_with_its_own_kind(skill):
-    """A file the document API never saves says that, instead of a failure line with a Retry."""
+async def test_a_workspace_context_file_restores_like_any_document(skill):
+    """A workspace context file follows its owner like any document, so its owner restores a version."""
     workspace, thread_id, _path, _user = skill
     context = workspace / "context" / "demo.md"
     assert _save(workspace, context, "First text.\n").outcome == "written"
@@ -278,8 +278,8 @@ async def test_a_read_only_file_refuses_with_its_own_kind(skill):
     response = await files.restore_version('test', files.RestoreBody(
         path=str(context), version=first, base_sha256=sha("Second text.\n"), thread_id=thread_id))
 
-    assert refusal(response) == (403, "context_read_only")
-    assert context.read_text() == "Second text.\n"
+    assert response["sha256"] == sha("First text.\n")
+    assert context.read_text() == "First text.\n"
 
 
 def test_document_open_says_whether_the_file_is_recorded(history_scope):

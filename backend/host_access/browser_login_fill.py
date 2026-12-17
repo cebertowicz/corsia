@@ -21,11 +21,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_control, browser_fill_marks, browser_login_page as page
-from host_access import browser_saved_fills, browser_session_commands, browser_step_lifecycle
+from host_access import browser_grant_records, browser_saved_fills, browser_session_commands, browser_step_lifecycle
 from host_access.browser_domain import registrable_domain
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
-from infra import saved_login_fills, saved_login_results, saved_logins
-from infra.database import get_db
+from infra import credential_generations, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
+from infra.database import write_transaction
+from infra.key_store_values import MissingStoredValue
 
 log = logging.getLogger(__name__)
 # How long after submitting the page may take to settle before the result counts as unknown: as long as an agent's
@@ -51,6 +52,8 @@ REFUSED = {
     "get_form": "The saved login for {site} wasn't filled: the sign-in form would put the password in the page address.",
     "changed": "The saved login for {site} wasn't filled: the sign-in form changed while it was being checked.",
     "no_grant": "The saved login for {site} wasn't filled: the person's approval ended before it could be used.",
+    "missing": ("The saved login for {site} wasn't filled: its saved password is missing. "
+                "Ask the person to save it again in Settings › Credentials."),
     "gone": "The saved login wasn't filled: it's no longer saved.",
     "page": ("The saved login for {site} wasn't filled: the page didn't respond as expected. Take a snapshot to see "
              "where it is."),
@@ -70,8 +73,8 @@ _RESULT_KNOWN = frozenset({"signed_in", "rejected"})
 MAX_MINUTES = saved_login_fills.MAX_GRANT_SECONDS // 60
 
 
-def _origin(url: str) -> str | None:
-    """The https origin a login would be saved under, or None for anything else."""
+def saved_site(url: str) -> str | None:
+    """The https origin a login would be saved under, or None for anything else: the site an agent names to use it."""
     try:
         parts = urlsplit(url.strip())
         return saved_logins.normalized_site(f"{parts.scheme}://{parts.netloc}")
@@ -85,7 +88,7 @@ def _usable(thread_id: str, url: str) -> list[saved_logins.SavedLogin]:
     In this version an agent may use every login its person saved; each fill still needs their grant. A login
     someone else saved is left out, so it answers exactly as one that doesn't exist.
     """
-    origin = _origin(url)
+    origin = saved_site(url)
     if origin is None:
         return []
     try:
@@ -115,7 +118,7 @@ async def fill_saved_login(thread_id: str, login_id: str, *, requested_seconds: 
 
     ``requested_seconds`` is only the duration a new request asks for; a live grant is used as it is.
     """
-    if not await asyncio.to_thread(saved_login_fills.may_fill, thread_id, login_id):
+    if not await asyncio.to_thread(saved_login_scope.may_fill, thread_id, login_id):
         return await _ask(thread_id, login_id, requested_seconds)
     try:
         login = await asyncio.to_thread(saved_logins.get_login, login_id)
@@ -128,6 +131,8 @@ async def fill_saved_login(thread_id: str, login_id: str, *, requested_seconds: 
     except BrowserSessionError:
         return NO_BROWSER
     async with runtime.action_lock:
+        if browser_grant_records.fenced(runtime.record.site_profile):
+            return NO_BROWSER  # A site clear fences agent commands on browsers holding its site.
         try:
             status = await _fill(thread_id, login, runtime, partial(browser_session_commands._command, owner, runtime, None))
         except Exception as exc:  # noqa: BLE001 - any failure is the fixed page line; nothing typed escapes in it
@@ -207,7 +212,7 @@ async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logi
             return form
         if browser_cdp.loader_id(await cdp.call("Page.getFrameTree")) != loader:
             return "changed"
-    requests = page.Requests(domain)
+    requests = page.Requests(domain, loader)
     try:
         async with asyncio.timeout_at(deadline):
             await requests.start(endpoint)
@@ -215,7 +220,7 @@ async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logi
         # saved-sign-in command limit. An unread loader id counts as every document.
         browser_saved_fills.mark_saved_fill(thread_id, session, loader)
         status = await _type(cdp, form, thread_id, login, deadline)
-        if status == "no_grant":
+        if status in {"no_grant", "missing"}:
             return status
         try:
             # From here the value may be in the page, so every end records a result exactly once, and a failure
@@ -252,7 +257,10 @@ async def _record_unknown(thread_id: str, login: saved_logins.SavedLogin) -> Non
 async def _type(cdp: browser_cdp.CdpClient, form: page.SignInForm, thread_id: str, login: saved_logins.SavedLogin,
                 deadline: float) -> str:
     """'no_grant' when nothing was read, so nothing was typed; else type_values's status, or 'uncertain'."""
-    text = await asyncio.to_thread(_saved_value, thread_id, login.id)
+    try:
+        text = await asyncio.to_thread(_saved_value, thread_id, login.id)
+    except MissingValue:
+        return "missing"
     if text is None:
         return "no_grant"
     try:
@@ -265,17 +273,33 @@ async def _type(cdp: browser_cdp.CdpClient, form: page.SignInForm, thread_id: st
         del text
 
 
+class MissingValue(Exception):
+    """A live grant's saved value is missing."""
+
+
+class GrantEnded(Exception):
+    """Authorization changed while a value was read."""
+
+
 def _saved_value(thread_id: str, login_id: str) -> str | None:
     """The saved value, only under a live approval checked immediately before it is read."""
-    db = get_db()
     try:
-        if not saved_login_fills.may_fill(thread_id, login_id):
-            return None
-        return saved_logins.password_for_fill(login_id, db=db)
-    except ValueError:
+        with write_transaction(None, scope='saved_login_fill_read') as db:
+            if not saved_login_scope.may_fill(thread_id, login_id, db=db):
+                return None
+            before = credential_generations.read_snapshot(db, 'login', login_id, thread_id)
+        try:
+            value = saved_logins.password_for_fill(login_id)
+        finally:
+            with write_transaction(None, scope='saved_login_fill_read') as db:
+                if (not saved_login_scope.may_fill(thread_id, login_id, db=db) or
+                        credential_generations.read_snapshot(db, 'login', login_id, thread_id) != before):
+                    raise GrantEnded
+        return value
+    except MissingStoredValue:
+        raise MissingValue from None
+    except (GrantEnded, ValueError):
         return None
-    finally:
-        db.close()
 
 
 async def _settled(endpoint: str, site_domain: str, requests: page.Requests,
@@ -286,10 +310,11 @@ async def _settled(endpoint: str, site_domain: str, requests: page.Requests,
     sign-in frame); anywhere else the result is 'unknown'.
 
     It re-probes REPROBE_AFTER_INPUT after the submit and after each change, and settles once the page's
-    document, host and visible password field have held for REPROBE_EVERY with no sign-in request started
-    since the submit still open. One still open at SETTLE_LIMIT, however slow, leaves the result 'unknown':
-    a slow server is never read as a rejected password. Each probe ends by the same limit, so a page that stops
-    answering ends the wait there too.
+    document, host and shown password field have held for REPROBE_EVERY with no sign-in request started
+    since the submit still open (one the fill page sent stops counting once the page has moved on from it and its
+    response has arrived). One still open at SETTLE_LIMIT, however slow, leaves the result 'unknown': a slow server
+    is never read as a rejected password. Each probe ends by the same limit, so a page that stops answering ends
+    the wait there too.
     """
     clock = asyncio.get_running_loop().time
     deadline, last, still_since = clock() + SETTLE_LIMIT, None, clock()
@@ -302,15 +327,15 @@ async def _settled(endpoint: str, site_domain: str, requests: page.Requests,
         except Exception:  # noqa: BLE001 - a page mid-navigation can't be probed; the next probe decides
             last = None
             continue
-        now, state = clock(), (probe.visit, probe.host, bool(probe.visible_nodes))
-        if state != last or requests.open_since_submit():
+        now, state = clock(), (probe.visit, probe.host, bool(probe.shown_nodes))
+        if state != last or requests.open_since_submit(probe.visit):
             last, still_since = state, now
             continue
         if now - still_since < browser_step_lifecycle.REPROBE_EVERY:
             continue
         if registrable_domain(probe.host) not in sites | {site_domain}:
             return "unknown"
-        if not probe.visible_nodes:
+        if not probe.shown_nodes:
             return "signed_in"
         if requests.seen:
             return "rejected"

@@ -24,7 +24,8 @@ import uuid
 import zlib
 
 from infra.database import get_db, write_transaction
-from llm.external_provider import PREFIX, PROVIDER, _now, catalog_model_id, served_model_id
+from llm.external_provider import PREFIX, PROVIDER, _now
+from llm.network_row_identity import catalog_model_id, served_model_id
 
 log = logging.getLogger(__name__)
 

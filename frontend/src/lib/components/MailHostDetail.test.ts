@@ -78,7 +78,7 @@ describe('MailHostDetail', () => {
 		const root = render(account('AOL', { problem: null, calendar_missing: true }, ['mail']));
 		expect(root.querySelector('.capabilities')?.textContent).toBe('ReachesEmail');
 		expect(root.textContent).toContain("AOL didn’t offer a calendar to CORSIA, so only email is connected.");
-		expect(button(root, 'Where it works…')).toBeDefined();
+		expect(button(root, 'Access…')).toBeDefined();
 		expect(button(root, 'Sign out')).toBeUndefined();
 	});
 	it('opens three server fields with the error on the failing one and Save only once changed', async () => {
@@ -177,20 +177,20 @@ describe('MailHostDetail', () => {
 		expect(onChanged).not.toHaveBeenCalled();
 		expect(button(root, 'Retry')).toBeDefined();
 	});
-	it('shows only Save and Cancel while editing: no Where it works…, no Remove', () => {
+	it('shows only Save and Cancel while editing: no Access…, no Remove', () => {
 		const root = render(unreachable());
-		expect(button(root, 'Where it works…')).toBeDefined();
+		expect(button(root, 'Access…')).toBeDefined();
 		expect(button(root, 'Remove')).toBeDefined();
 		button(root, 'Edit server')!.click();
 		flushSync();
-		expect(button(root, 'Where it works…')).toBeUndefined();
+		expect(button(root, 'Access…')).toBeUndefined();
 		expect(button(root, 'Remove')).toBeUndefined();
 		expect([...root.querySelectorAll('button')].map((candidate) => candidate.textContent?.trim())).toEqual(['Cancel']);
 		type('#mailhost-imap', 'mail.example.com');
 		expect([...root.querySelectorAll('button')].map((candidate) => candidate.textContent?.trim())).toEqual(['Save', 'Cancel']);
 		button(root, 'Cancel')!.click();
 		flushSync();
-		expect(button(root, 'Where it works…')).toBeDefined();
+		expect(button(root, 'Access…')).toBeDefined();
 		expect(button(root, 'Remove')).toBeDefined();
 	});
 	it('keeps the typed server values when the CORSIA password is wrong, and clears only the password', async () => {

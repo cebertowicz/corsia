@@ -12,7 +12,7 @@ so the claim stays there. Two reads used to answer otherwise, and #2386's held c
   ``frontend/src/lib/components/heldAccountNotice.ts`` reads for its existing Sign in row.
 
 The two answers can differ only where the changed account leaves the rollover order at all:
-``ordered_accounts`` keeps every permitted, non-removed account in it (saved order first) and
+``ordered_accounts`` keeps every permitted, non-removed account in it and
 ``account_model_status`` reports a lifecycle reason over a usage limit, so the sources that leave
 it are the signed-out, the removed and the project-denied. Those three are pinned here against the
 movable causes, for both CLI vendors, through the real lifecycle, readiness and admission owners:

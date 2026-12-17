@@ -101,9 +101,9 @@ def pr_end_state(payload: Mapping[str, Any]) -> PrEnd | None:
     says so.
 
     Replaces the copies this rule kept in ``events.github_mapper`` and
-    ``events.router`` (#2381 review, EAS2). The one-time REST reconciliation in
-    ``registry/pr_history_reconciliation.py`` reads GitHub's REST shape
-    (``state``/``merged_at``), not this webhook shape, and stays separate.
+    ``events.router`` (#2381 review, EAS2). A REST read of the pull request has
+    GitHub's other shape (``state``/``merged_at``); its rule is
+    ``registry.pr_lifecycle.pr_end_from_read``.
     """
     if payload.get("action") != "closed":
         return None

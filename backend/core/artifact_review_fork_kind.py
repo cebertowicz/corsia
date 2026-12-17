@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from core.fork_runtime import ForkKind
-from core.checkpoint_fork_kind import REVIEW_FORK_STEP_LIMITS
+from core.checkpoint_fork_kind import FORK_STEP_LIMITS
 from core.artifact_review_capture import (
     preserve_on_shutdown, provider_failure, review_end_handler, review_limit_or_failure_handler,
 )
@@ -15,6 +15,16 @@ from core.artifact_review_usage import bind_usage
 REVIEW_TOOL_ALLOWLIST = frozenset({
     "read_file", "list_dir", "glob", "grep", "doc_comments_list", "doc_comment_create", "doc_feedback_send",
 })
+
+
+def unwrap_review_tool(name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Resolve only review writes the ordinary foreground dispatcher advertises."""
+    if (name == "tool_call" and isinstance(arguments, dict)
+            and set(arguments) == {"name", "arguments"}
+            and arguments["name"] in ("doc_comment_create", "doc_feedback_send")
+            and isinstance(arguments["arguments"], dict)):
+        return arguments["name"], arguments["arguments"]
+    return name, arguments
 
 
 async def execute_review_tool(
@@ -27,8 +37,9 @@ async def execute_review_tool(
     from infra.db_async import run_in_db
     from tools.host_action_admission import without_host_lease
 
+    target, target_arguments = unwrap_review_tool(name, arguments)
     try:
-        request_id = await run_in_db(authorize_tool, request, name, arguments)
+        request_id = await run_in_db(authorize_tool, request, target, target_arguments)
     except PermissionError as error:
         return f"{str(error).capitalize()}. {ARTIFACT_REVIEW_KIND.tool_refusal}"
     with tool_invocation_context(None), without_host_lease():
@@ -45,7 +56,7 @@ ARTIFACT_REVIEW_KIND = ForkKind(
         "leave your comments and call doc_feedback_send now."
     ),
     tool_executor=execute_review_tool,
-    step_limits=REVIEW_FORK_STEP_LIMITS,
+    step_limits=FORK_STEP_LIMITS,
     end_handler=review_end_handler,
     limit_or_failure_handler=review_limit_or_failure_handler,
     usage_binder=bind_usage,

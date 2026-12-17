@@ -1,4 +1,4 @@
-"""Settings › Keys lists provider keys as status rows, and notes ignored environment keys.
+"""Settings › Credentials lists provider keys as status rows, and notes ignored environment keys.
 
 A provider row says whether a key is set and never carries it. A legacy
 provider appears only while it holds a key and can be removed there with the

@@ -48,7 +48,7 @@ async def test_models_endpoint_schedules_the_stale_check_without_waiting(monkeyp
     result = await api_models.list_models()
 
     assert calls == ["stale"]
-    assert result == {"models": [{"id": "row"}], "active_local_threads": 0}
+    assert result == {"models": [{"id": "row"}], "active_local_threads": 0, "local_server_load": {}}
 
 
 @pytest.mark.asyncio

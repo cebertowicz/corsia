@@ -23,3 +23,4 @@ backend/tests/test_shell_execution_envelopes.py
 backend/tests/test_test_instance_logs_sandbox_macos.py
 backend/tests/test_tool_work_off_event_loop.py
 backend/tests/test_browser_lock_real_chrome.py
+backend/tests/test_browser_profile_restore_real.py

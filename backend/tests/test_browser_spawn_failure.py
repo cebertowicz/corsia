@@ -109,7 +109,7 @@ async def test_executed_client_pipe_failure_is_unknown(pipe_failure, cancel, cap
 @pytest.mark.parametrize('route', ['thread', 'lease', 'shutdown'])
 @pytest.mark.parametrize('bound', [False, True])
 @pytest.mark.parametrize('cancel', [False, True])
-async def test_pipe_failure_retains_owner_across_cleanup(
+async def test_pipe_failure_stops_what_it_can_prove_and_never_claims_the_rest(
     synthetic_browser, pipe_failure, monkeypatch, route, bound, cancel, caplog,
 ):
     fake = synthetic_browser
@@ -117,27 +117,37 @@ async def test_pipe_failure_retains_owner_across_cleanup(
     await owner._pin_native()
     if bound:
         await owner.run('thread', ['snapshot'], lease_id='lease')
-    monkeypatch.setattr(owner, '_invoke', pipe_failure.invoke)
+    seen = []
+
+    async def invoke(argv, *, timeout):
+        seen.append(owner._sessions['thread'])
+        return await pipe_failure.invoke(argv, timeout=timeout)
+
+    monkeypatch.setattr(owner, '_invoke', invoke)
     attempt = owner.run('thread', ['snapshot'], lease_id='lease', timeout=30)
-    expected = cli.CommandCancelled if cancel else sessions.BrowserSessionCleanupError
+    expected = cli.CommandCancelled if cancel else sessions.BrowserSessionError
     with pytest.raises(expected):
         await pipe_failure.settle(attempt, cancel)
-    runtime = owner._sessions['thread']
-    assert runtime.attempt.completion == 'unknown' and owner.live_count() == 1
-    assert runtime.record.terminal_state == 'death_unverified'
-    assert (runtime.record.pid is not None) == bound
+    runtime, = seen
+    assert runtime.attempt.completion == 'unknown' and (runtime.record.pid is not None) == bound
     assert 'cause=runtime_error' in caplog.text
+    if cancel:
+        # A cancelled command's leftovers are stopped at the thread's next browser action (G3).
+        assert owner._sessions['thread'] is runtime and runtime.record.terminal_state == 'death_unverified'
     for _ in range(2):
-        with pytest.raises(sessions.BrowserSessionCleanupError):
-            if route == 'thread':
-                await owner.close_thread('thread')
-            elif route == 'lease':
-                await owner.terminate_lease('lease')
-            else:
-                await owner.shutdown()
-        assert owner._sessions['thread'] is runtime
-        assert runtime.attempt.completion == 'unknown' and owner.live_count() == 1
-        if bound:
-            assert fake.children[runtime.record.session].poll() is None
+        if route == 'thread':
+            await owner.close_thread('thread')
+        elif route == 'lease':
+            await owner.terminate_lease('lease')
+        else:
+            await owner.shutdown()
+        assert 'thread' not in owner._sessions and owner.live_count() == 0
+    if bound:
+        # The bound daemon is stopped through the identity recorded at launch.
+        assert fake.children[runtime.record.session].wait(timeout=EXIT_TIMEOUT) is not None
+        assert not runtime.leftover
+    else:
+        # A client ran, so a daemon it may have started is not claimed gone.
+        assert runtime.leftover
     assert 'private-' not in caplog.text
     assert runtime.record.session not in caplog.text

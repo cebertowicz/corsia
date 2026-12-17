@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
@@ -24,14 +25,17 @@ _warn_once: dict[str, bool] = {
 }
 
 
+_warn_lock = threading.Lock()
 _DEFAULT_PROJECT = "corsia"
 
 
 def _log_failure(kind: str, message: str, exc: BaseException) -> None:
     """Log an analytics failure at WARNING first, DEBUG thereafter."""
-    if not _warn_once.get(kind, False):
-        log.warning("%s: %s (further occurrences logged at debug)", message, exc)
+    with _warn_lock:
+        first = not _warn_once.get(kind, False)
         _warn_once[kind] = True
+    if first:
+        log.warning("%s: %s (further occurrences logged at debug)", message, exc)
     else:
         log.debug("%s: %s", message, exc)
 
@@ -64,8 +68,23 @@ def emit_product_event(
 
     project_id = payload.get("project_id") or project
 
+    capture_error: Exception | None = None
+    encoded_payload = ""
     try:
-        conn = analytics_db.get_db()
+        encoded_payload = json.dumps(payload)
+    except Exception as exc:  # noqa: BLE001
+        capture_error = exc
+
+    try:
+        with analytics_db.connection() as conn:
+            if capture_error is None:
+                try:
+                    conn.execute(
+                        "INSERT INTO product_events VALUES (?, ?, ?, ?, ?, ?)",
+                        (datetime.now(timezone.utc), category, action, encoded_payload, thread_id, project_id),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    capture_error = exc
     except ImportError as exc:
         _log_failure("init", "duckdb not installed; analytics disabled", exc)
         return False
@@ -76,20 +95,8 @@ def emit_product_event(
         _log_failure("init", "analytics db open failed", exc)
         return False
 
-    try:
-        conn.execute(
-            "INSERT INTO product_events VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                datetime.now(timezone.utc),
-                category,
-                action,
-                json.dumps(payload),
-                thread_id,
-                project_id,
-            ),
-        )
-    except Exception as exc:  # noqa: BLE001
-        _log_failure("capture", "analytics emit failed", exc)
+    if capture_error is not None:
+        _log_failure("capture", "analytics emit failed", capture_error)
         return False
     return True
 
@@ -113,6 +120,7 @@ def flush() -> None:
 
 def _reset_for_tests() -> None:
     """Reset module state for tests."""
-    for k in _warn_once:
-        _warn_once[k] = False
+    with _warn_lock:
+        for k in _warn_once:
+            _warn_once[k] = False
     analytics_db._reset_for_tests()

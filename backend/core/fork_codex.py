@@ -10,20 +10,13 @@ from typing import Any
 
 from history.types import HistoryBoundary
 from core.fork_account import admit_fork, bind_fork_session
-
 from core.fork_runtime import ForkKind
 from llm.resolution import ExecutionTarget
-from core.fork_codex_result import (
-    CodexForkCapture,
-)
+from core.fork_codex_result import CodexForkCapture
 
 from core.fork_types import (
-    ProviderForkRejected,
-    WarmForkUnusable,
-    ProviderForkRequest,
-    ProviderForkResult,
+    ColdInputCallback, ProviderForkRejected, ProviderForkRequest, ProviderForkResult, WarmForkUnusable,
 )
-from core.fork_types import ColdInputCallback
 from core.fork_codex_root import registered_rollout as _registered_rollout
 from core.fork_capture import warm_capture_refused
 
@@ -101,13 +94,21 @@ async def capture_warm_source(
 ) -> CodexWarmSource | None:
     """Freeze exactly the rollout prefix present at the safe boundary."""
     del binary
+    source = await capture_or_refusal(thread_id, boundary, target=target, prefix_bytes=prefix_bytes)
+    return warm_capture_refused(thread_id, "codex", source) if isinstance(source, str) else source
+
+
+async def capture_or_refusal(
+    thread_id: str, boundary: HistoryBoundary, *, target: ExecutionTarget, prefix_bytes: int | None = None,
+) -> CodexWarmSource | str:
+    """Like ``capture_warm_source``, returning the refusal's reason instead of logging it."""
     if target.harness != "codex":
-        return warm_capture_refused(thread_id, "codex", "target_not_codex")
+        return "target_not_codex"
     if boundary.thread_id != thread_id:
-        return warm_capture_refused(thread_id, "codex", "boundary_thread_mismatch")
+        return "boundary_thread_mismatch"
     proof = await asyncio.to_thread(_warm_source_proof, thread_id, prefix_bytes)
     if isinstance(proof, str):
-        return warm_capture_refused(thread_id, "codex", proof)
+        return proof
     provider_id, rollout, effort, sessions_root, size, digest, cwd, receipt = proof
     return CodexWarmSource(
         thread_id,

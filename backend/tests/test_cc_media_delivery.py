@@ -174,7 +174,7 @@ async def test_cc_runtime_cold_and_live_paths_forward_fresh_projection(monkeypat
 
     async def resume(thread_id: str, **_kwargs):
         live = runtime._Live(
-            session=SimpleNamespace(working_dir=None),
+            session=SimpleNamespace(working_dir=None, returncode=None),
             parent_thread_id=None,
             name="cc",
             model=target.transport_model,

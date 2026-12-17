@@ -11,22 +11,26 @@ from plans import artifact_links, hierarchy, node_order, node_states, node_waits
 from plans.models import PlanState
 
 
-@dataclass(frozen=True)
-class PlanRollup:
+@dataclass(frozen=True, kw_only=True)
+class PlanProjection:
+    """The plan and nodes common to full and progress-free projections."""
+
+    plan: dict
+    nodes: list[dict]
+    tree: Any = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class PlanRollup(PlanProjection):
     """One plan with aggregate progress and ordered node hierarchy.
 
     ``moving`` says whether a step in this plan, or in a plan delegated below
     it, is running; a delegated step reads it to show its child's work.
     """
 
-    plan: dict
     progress: dict
-    nodes: list[dict]
     moving: bool = False
     open_above: int = 0
-    #: The loaded open tree when ``nodes`` are the open work and a window, not the whole plan
-    #: (``plans.open_rollup``); None for the full projection.
-    tree: Any = None
 
 
 @dataclass(frozen=True)

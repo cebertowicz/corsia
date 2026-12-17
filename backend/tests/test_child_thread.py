@@ -81,7 +81,14 @@ def child_db(tmp_path, monkeypatch):
             local_only INTEGER NOT NULL DEFAULT 0,
             history_epoch INTEGER NOT NULL DEFAULT 0,
             next_message_seq INTEGER NOT NULL DEFAULT 1,
-            last_context_change_seq INTEGER NOT NULL DEFAULT 0
+            last_context_change_seq INTEGER NOT NULL DEFAULT 0,
+            -- A child's first account is placed by the assignments counted on these columns.
+            lifecycle_state TEXT DEFAULT 'active',
+            dormant_at TEXT,
+            archived_at TEXT,
+            purged_at TEXT,
+            agent_enabled INTEGER DEFAULT 0,
+            agent_status TEXT DEFAULT 'active'
         );
         CREATE TABLE IF NOT EXISTS messages (
             id TEXT PRIMARY KEY,
@@ -127,7 +134,25 @@ def child_db(tmp_path, monkeypatch):
             context_window INTEGER,
             metadata_json TEXT,
             created_at TEXT,
-            updated_at TEXT
+            updated_at TEXT,
+            -- A child's first account is placed on its model's catalog row, which reads these columns.
+            alias TEXT,
+            description TEXT,
+            supports_vision INTEGER DEFAULT 0,
+            supports_tools INTEGER DEFAULT 1,
+            supports_reasoning INTEGER DEFAULT 0,
+            default_temperature REAL DEFAULT 0.3,
+            default_max_tokens INTEGER DEFAULT 8192,
+            last_used_at TEXT,
+            runtime_state TEXT DEFAULT 'idle',
+            last_error TEXT,
+            load_started_at TEXT,
+            load_completed_at TEXT,
+            inference_overrides TEXT,
+            load_overrides TEXT,
+            estimated_memory_gb REAL,
+            discovered_at TEXT,
+            last_seen_at TEXT
         );
         CREATE TABLE IF NOT EXISTS active_turns (
             id TEXT PRIMARY KEY,

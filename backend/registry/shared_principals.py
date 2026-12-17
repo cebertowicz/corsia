@@ -9,6 +9,7 @@ from typing import Collection
 
 from core.workspace_layout import resolve_project_root
 from infra.conductor import WORKSPACE_SCOPE, get_scope_coordinator
+from infra.path_resolve import resolve_with_memo
 from infra.queries import thread_available_sql
 from infra.workspace_paths import WorkspaceReference, workspace_selection_for_root
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
@@ -267,9 +268,16 @@ def shared_roots(*, workspace: Path, db) -> list[Path]:
     return [root / "shared" for root in roots]
 
 
-def is_under_shared_roots(path: str | Path, roots: list[Path]) -> bool:
-    """Return whether ``path`` is below one of the precomputed ``roots``."""
-    candidate = Path(path).expanduser().resolve(strict=False)
+def is_under_shared_roots(
+    path: str | Path, roots: list[Path], *, memo: dict[Path, Path] | None = None,
+) -> bool:
+    """Return whether ``path`` is below one of the precomputed ``roots``.
+
+    A caller checking many paths passes one ``memo`` dict for the batch (see
+    ``resolve_with_memo``), so sibling files share their directories' resolves
+    instead of each re-walking every directory above it.
+    """
+    candidate = resolve_with_memo(path, memo)
     return any(
         candidate != root and candidate.is_relative_to(root) for root in roots
     )

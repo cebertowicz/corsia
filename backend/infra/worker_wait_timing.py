@@ -9,6 +9,7 @@ import logging
 import math
 from datetime import UTC, datetime
 
+from infra.analytics_db import cursor_connection
 from infra.product_events import analytics_disabled
 from infra.request_timing import Aggregate, CLIENT_TIMING_RETENTION_DAYS
 
@@ -34,28 +35,34 @@ def record_worker_wait(wait_seconds: float, outcome: str) -> None:
 
 
 def _write_batch(batch: dict[tuple[str, str], Aggregate]) -> None:
-    from infra.analytics_db import get_db
+    values = ", ".join("(?, ?, ?, ?, ?, ?)" for _ in batch)
+    params = [value for (day, outcome), aggregate in batch.items()
+              for value in (day, outcome, aggregate.count, aggregate.sum_ms,
+                            aggregate.max_ms, aggregate.buckets)]
+    _write_prepared(values, params, bool(batch))
 
-    cur = get_db().cursor()
-    try:
-        cur.sql("BEGIN TRANSACTION")
-        values = ", ".join("(?, ?, ?, ?, ?, ?)" for _ in batch)
-        params = [value for (day, outcome), aggregate in batch.items()
-                  for value in (day, outcome, aggregate.count, aggregate.sum_ms,
-                                aggregate.max_ms, aggregate.buckets)]
-        if batch:
-            cur.execute(
-                "INSERT INTO worker_wait_daily (day, outcome, count, sum_ms, max_ms, buckets) VALUES " + values + " "
-                "ON CONFLICT (day, outcome) DO UPDATE SET "
-                "count = worker_wait_daily.count + excluded.count, "
-                "sum_ms = worker_wait_daily.sum_ms + excluded.sum_ms, "
-                "max_ms = GREATEST(worker_wait_daily.max_ms, excluded.max_ms), "
-                "buckets = list_transform(list_zip(worker_wait_daily.buckets, excluded.buckets), "
-                "bucket -> bucket[1] + bucket[2])", params,
-            )
-        cur.sql("COMMIT")
-    finally:
-        cur.close()
+
+def _write_prepared(values: str, params: list, has_rows: bool) -> None:
+    with cursor_connection() as db:
+        cur = db.cursor()
+        try:
+            cur.sql("BEGIN TRANSACTION")
+            if has_rows:
+                cur.execute(
+                    "INSERT INTO worker_wait_daily (day, outcome, count, sum_ms, max_ms, buckets) VALUES " + values + " "
+                    "ON CONFLICT (day, outcome) DO UPDATE SET "
+                    "count = worker_wait_daily.count + excluded.count, "
+                    "sum_ms = worker_wait_daily.sum_ms + excluded.sum_ms, "
+                    "max_ms = GREATEST(worker_wait_daily.max_ms, excluded.max_ms), "
+                    "buckets = list_transform(list_zip(worker_wait_daily.buckets, excluded.buckets), "
+                    "bucket -> bucket[1] + bucket[2])", params,
+                )
+            cur.sql("COMMIT")
+        finally:
+            try:
+                cur.close()
+            finally:
+                del cur
 
 
 def _swap_pending() -> dict[tuple[str, str], Aggregate]:

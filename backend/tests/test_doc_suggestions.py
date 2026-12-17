@@ -161,14 +161,83 @@ async def test_non_owner_agent_is_refused_with_the_correction(integration_client
     suggestion = await _suggest(other, doc)
     before = doc.read_text()
     refusal = ("Only the document's owner (Context Owner), the conductor, or the user can accept or reject "
-               "suggestions. To propose a change, suggest it with `doc_comment_create` "
+               "its suggestions. You can reject a suggestion of your own, one at a time with "
+               "`doc_comment_update`, to withdraw it, then suggest again to replace it. "
+               "To propose a change, suggest it with `doc_comment_create` "
                "(`doc_path`, `quote`, `replacement`); to raise a point, reply to the suggestion.")
 
     assert await _tool_decide(other, suggestion["id"], "accept") == f"Error: {refusal}"
-    route = _patch(integration_client, _OWNER, suggestion["id"], decision="reject", as_session_id=other)
-    assert (route.status_code, route.json()["detail"]) == (403, refusal)
+    assert doc.read_text() == before
+    assert _row(suggestion["id"])["decision"] is None
+
+
+@pytest.mark.asyncio
+async def test_an_agent_withdraws_its_own_suggestion_by_rejecting_it(integration_client, doc, _registrable_roots):
+    """The author may reject its own open suggestion, through the tool or the route; the text stays."""
+    from doceditor import comments as store
+    from doceditor.suggestion_overlap import is_pending_suggestion
+
+    owner, artifact_id = await _own(integration_client, doc, title="Context Owner")
+    author = _mk_thread(integration_client, _OWNER, title="Author")
+    before = doc.read_text()
+
+    by_tool = await _suggest(author, doc)
+    withdrawn = json.loads(await _tool_decide(author, by_tool["id"], "reject"))["comment"]
+    assert (withdrawn["decision"], withdrawn["decided_by_thread_id"]) == ("rejected", author)
+
+    by_route = await _suggest(author, doc, replacement="Another tail sentence")
+    route = _patch(integration_client, _OWNER, by_route["id"], decision="reject", as_session_id=author)
+    assert route.status_code == 200, route.text
+    assert route.json()["comment"]["decision"] == "rejected"
+    assert doc.read_text() == before
+    assert not any(is_pending_suggestion(row) for row in store.list_for_artifact(artifact_id))
+
+    replaced = await _suggest(author, doc, replacement="A third tail sentence")
+    assert _row(replaced["id"])["decision"] is None
+
+
+@pytest.mark.asyncio
+async def test_an_author_still_cannot_accept_its_own_or_reject_another_agents(
+        integration_client, doc, _registrable_roots):
+    owner, _ = await _own(integration_client, doc, title="Context Owner")
+    author = _mk_thread(integration_client, _OWNER, title="Author")
+    other = _mk_thread(integration_client, _OWNER, title="Not Owner")
+    own = await _suggest(author, doc)
+    before = doc.read_text()
+
+    assert (await _tool_decide(author, own["id"], "accept")).startswith("Error: Only the document's owner")
+    route = _patch(integration_client, _OWNER, own["id"], decision="reject", as_session_id=other)
+    assert route.status_code == 403
     assert route.json()["kind"] == "not_owner"
     assert doc.read_text() == before
+    assert _row(own["id"])["decision"] is None
+
+    assert json.loads(await _tool_decide(owner, own["id"], "reject"))["comment"]["decision"] == "rejected"
+    again = _patch(integration_client, _OWNER, own["id"], decision="reject", as_session_id=author)
+    assert (again.status_code, again.json()["kind"]) == (409, "decided"), again.text
+
+
+@pytest.mark.asyncio
+async def test_on_a_document_the_person_owns_the_refusal_names_only_the_person(
+        integration_client, doc, _registrable_roots):
+    """The conductor may not decide on a person-owned document, so the refusal doesn't offer it."""
+    from infra.database import get_db
+    from registry.shared_principals import UI_PRINCIPAL
+
+    owner, artifact_id = await _own(integration_client, doc, title="Context Owner")
+    other = _mk_thread(integration_client, _OWNER, title="Not Owner")
+    suggestion = await _suggest(other, doc)
+    db = get_db()
+    try:
+        db.execute("UPDATE artifact_registrations SET parent_thread_id=? WHERE artifact_id=? AND parent_thread_id=?",
+                   (UI_PRINCIPAL, artifact_id, owner))
+        db.commit()
+    finally:
+        db.close()
+
+    refusal = await _tool_decide(owner, suggestion["id"], "accept")
+    assert refusal.startswith("Error: Only the user, who owns this document, can accept or reject its suggestions."), refusal
+    assert "conductor" not in refusal
     assert _row(suggestion["id"])["decision"] is None
 
 

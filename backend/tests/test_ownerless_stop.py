@@ -15,6 +15,7 @@ async def _settle_stop_work(before) -> None:
     pending = background_tasks - before
     while pending:
         await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.sleep(0)  # allow task-removal callbacks to run
         pending = background_tasks - before
 
 

@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Iterator, Mapping
 
 from infra.database import write_transaction
+from infra.db_hold_spans import span
 from infra.write_effects import connection_key
 
 
@@ -50,9 +51,10 @@ def transaction(db) -> Iterator[sqlite3.Connection]:
             yield connection
         finally:
             _OPEN_WRITES.reset(outer)
-        touched = status_context.mark_touched(connection, since=started)
-        if touched:
-            from plans import notifications
+        with span("touched"):
+            touched = status_context.mark_touched(connection, since=started)
+            if touched:
+                from plans import notifications
 
-            status_drain.schedule(connection, touched)
-            notifications.report_touched(touched, db=connection)
+                status_drain.schedule(connection, touched)
+                notifications.report_touched(touched, db=connection)

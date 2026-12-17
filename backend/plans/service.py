@@ -253,8 +253,8 @@ def add_node(plan_id: str, *, kind: str, title: str, acceptance_criteria: str,
              checkpoint_exception: bool = False,
              assignee: str | None = None, spawn_kind: str | None = None,
              watchdog_budget_seconds: int | None = None, actor_id: str | None = None,
-             provenance: str = "plan_service", db=None, later: bool | None = None,
-             person_step: bool = True, announce: bool = True) -> PlanNode:
+             provenance: str = "plan_service", db=None, later: bool | None = None, person_step: bool = True,
+             announce: bool = True, stated: dict[str, str] | None = None) -> PlanNode:
     """Add one DOD-bearing node at a valid tree position; ``announce=False`` keeps its moves off cards and receipts."""
     with plan_write.transaction(db) as connection:
         return _create_node(
@@ -266,7 +266,7 @@ def add_node(plan_id: str, *, kind: str, title: str, acceptance_criteria: str,
             intent_node_id=intent_node_id, checkpoint_exception=checkpoint_exception, assignee=assignee,
             spawn_kind=spawn_kind, watchdog_budget_seconds=watchdog_budget_seconds, follow_up_of=None,
             actor_id=actor_id, provenance=provenance, node_id=_id(), later=later,
-            person_step=person_step, announce=announce,
+            person_step=person_step, announce=announce, stated=stated,
         )
 
 def get_node(node_id: str, *, db=None) -> PlanNode:

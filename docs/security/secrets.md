@@ -7,7 +7,7 @@ Where CORSIA keeps keys, who can read them, how credential values are kept away 
 | What | Where | Readable by |
 |---|---|---|
 | Provider API keys, the web search key, connected-account tokens (Google, Microsoft, mail hosts), connected app keys and their sign-in grants | The **key store**: one file, `keys/values.json`, in CORSIA's state folder | The CORSIA server process, and anything else running as your user outside CORSIA |
-| Names, labels and dates of those keys | CORSIA's database | The server; the person in **Settings → Keys** |
+| Names, labels and dates of those keys | CORSIA's database | The server; the person in **Settings → Credentials** |
 | Claude Code and Codex sign-ins | One folder per account in CORSIA's state folder (`runtime/vendor-accounts/`), made when you sign that account in through CORSIA. Not in the key store | The CORSIA server and the tool it launches for that account; not agent shells or leased commands |
 | The agents' GitHub account token, if you set that account up | `hosts.yml` in the account's own folder, under `~/.config/corsia-gh-agent` by default (`CORSIA_GH_AGENT_CONFIG_DIR` moves it). Not in the key store | **Agent shells, read only**, so agents can use `gh` and `git` as that account; anything else running as your user |
 | Your session and API tokens | Only a SHA-256 digest is stored; see [Accounts and access](accounts-and-access.md) | — |
@@ -60,7 +60,7 @@ If a key sits in a file inside the workspace (a `.env`, a config file):
 3. Commands the agent runs can still use the real value, and outbound network access is not limited.
 4. A whole-file rewrite by an agent can replace the value with `[REDACTED]`.
 
-**What to do:** keep keys CORSIA uses in **Settings → Keys**, not in workspace files. Keep other secrets outside the workspace. If a file must hold one, assume every agent in the workspace can use it.
+**What to do:** keep keys CORSIA uses in **Settings → Credentials**, not in workspace files. Keep other secrets outside the workspace. If a file must hold one, assume every agent in the workspace can use it.
 
 ## Sign-in tokens for connected apps
 

@@ -109,8 +109,9 @@ class SyntheticBrowser:
         env = dict(os.environ, AGENT_BROWSER_DAEMON='1', AGENT_BROWSER_SESSION=session,
                    AGENT_BROWSER_SOCKET_DIR=str(self.owner.socket_dir))
         env.update(env_changes or {})
+        # A real agent-browser daemon detaches and leads its own process group; CORSIA stops it by that group.
         child = subprocess.Popen([sys.executable, '-u', '-c', code, str(self.owner.socket_dir), session],
-                                 env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                                 env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
         self.children[session] = child
         self.all_children.append(child)
         return child
@@ -171,8 +172,10 @@ def synthetic_browser(monkeypatch):
     monkeypatch.setattr(browser_executables, 'trusted_chrome', lambda path: path)
     monkeypatch.setattr(browser_executables, 'verify_google', lambda path: None)
     # The synthetic Chrome has no OS process; real process recording has its own tests.
-    from host_access import browser_owner_lock
+    from host_access import browser_owner_lock, browser_session_reap
     monkeypatch.setattr(browser_owner_lock, 'record_launched_chrome', lambda *_: None)
+    # The server starts this fixture's Chrome on every platform, so a failed close can confirm it gone.
+    monkeypatch.setattr(browser_session_reap, 'SERVER_STARTS_CHROME', True)
 
     async def chrome_launch(executable, *, profile, headless, ua, record):
         target = Path(profile) if profile else root / f'ephemeral-{len(fake.chrome_calls)}'
@@ -193,7 +196,7 @@ def synthetic_browser(monkeypatch):
 
     async def no_password_field(endpoint, _known):
         return browser_cdp.PasswordProbe('synthetic-visit', 'synthetic.test', frozenset(), endpoint,
-                                         present_nodes=frozenset())
+                                         present_nodes=frozenset(), shown_nodes=frozenset())
     monkeypatch.setattr(browser_cdp, 'page_endpoint', synthetic_page)
     monkeypatch.setattr(browser_cdp, 'page_password_probe', no_password_field)
     monkeypatch.setattr(browser_cli, 'chrome_executable', lambda: (None, 'default'))

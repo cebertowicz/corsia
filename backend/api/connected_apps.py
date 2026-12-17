@@ -105,7 +105,7 @@ def _config(body: dict[str, Any]) -> dict[str, Any]:
 
     refs = _key_refs(body.get("key_refs"))
     if contains_forbidden_fields(config) or contains_forbidden_fields(refs):
-        raise _refusal("Credential values are refused. Declare only the key names in key_refs; the person sets values in Settings > Keys.")
+        raise _refusal("Credential values are refused. Declare only the key names in key_refs; the person sets values in Settings > Credentials.")
     try:
         oauth_settings(config)
         from tools.mcp_secrets import header_schemes
@@ -147,25 +147,25 @@ async def list_servers(
         return [row for row in rows if row["reach"]["mode"] == "all"] if place == "workspace" else rows
 
     def read() -> list[dict[str, object]]:
-        from connections.app_reach import app_reaches_thread, list_apps
+        from connections.app_reach import app_reaches_thread, key_entry_names, list_apps
         from connections.account_policy import project_exists
+        from infra import key_store_values
 
         db = _db()
         apps = list_apps(db=db)
         if human:
-            if project is not None:
-                if not project_exists(project, db=db):
-                    raise _refusal("project not found", 404)
-                return [server_row(app, on_here=app_reaches_project(app, project), full=True, db=db, person=True) for app in apps]
-            if place == "workspace":
-                return [server_row(app, on_here=True, full=True, db=db, person=True) for app in apps if app["reach"]["mode"] == "all"]
-            return [server_row(app, on_here=True, full=True, db=db, person=True) for app in apps]
-        thread_id, _scope = _agent_thread(user, db)
-        return [
-            server_row(app, on_here=reachable, full=reachable, db=db)
-            for app in apps
-            for reachable in (app_reaches_thread(app["id"], thread_id, db=db),)
-        ]
+            if project is not None and not project_exists(project, db=db):
+                raise _refusal("project not found", 404)
+            rows = [(app, app_reaches_project(app, project) if project is not None else True, True)
+                    for app in apps if place != "workspace" or app["reach"]["mode"] == "all"]
+        else:
+            thread_id, _scope = _agent_thread(user, db)
+            rows = [(app, reachable, reachable) for app in apps
+                    for reachable in (app_reaches_thread(app["id"], thread_id, db=db),)]
+        names = set().union(*(key_entry_names(app["id"], app["config"]) for app, _, full in rows if full))
+        present = key_store_values.present(db, names)
+        return [server_row(app, on_here=on_here, full=full, db=db, person=human, present_entries=present)
+                for app, on_here, full in rows]
 
     return {
         "servers": await run_in_db(read), "accounts": await run_in_db(read_accounts),
@@ -235,7 +235,7 @@ async def update_server(app_id: str, body: dict[str, Any], user: dict = Depends(
     revision = _expected_revision(body)
     human = is_person_session(user)
     if not human and "reach" in body:
-        raise _refusal("Agents cannot change where an app works; ask the person in Connected apps.", 403)
+        raise _refusal("Agents cannot change an app's access; ask the person in Connected apps.", 403)
 
     def update() -> dict[str, object]:
         if human:
@@ -264,7 +264,7 @@ async def update_server(app_id: str, body: dict[str, Any], user: dict = Depends(
 async def update_server_reach(app_id: str, body: dict[str, Any], user: dict = Depends(require_user)) -> dict[str, object]:
     """A person changes reach through the core's revision-checked transaction."""
     if not is_person_session(user):
-        raise _refusal("Only the signed-in person can change where an app works; open Connected apps.", 403)
+        raise _refusal("Only the signed-in person can change an app's access; open Connected apps.", 403)
     if set(body) != {"reach", "expected_revision"}:
         raise _refusal("reach changes need reach and expected_revision")
     try:
@@ -287,7 +287,7 @@ _DECIDE_ONLY = "Only the signed-in person can approve or decline an app; open Co
 async def approve_server(
     app_id: str, body: dict[str, Any] | None = Body(None), user: dict = Depends(require_user),
 ) -> dict[str, object]:
-    """Approve a proposal, optionally choosing where it works in the same revision-checked write."""
+    """Approve a proposal, optionally setting access in the same revision-checked write."""
     person_only(user, "approve", app_id, copy=_DECIDE_ONLY, db=_db())
     body = body or {}
     if not set(body) <= {"reach", "expected_revision"}:

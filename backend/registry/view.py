@@ -3,7 +3,10 @@
 The pane is a typed projection of artifacts only — no ``threads.spawned_by``
 query, no subagent/session rows. Live worktree files collapse under a derived
 worktree-group node (Git built in via the grouping-provider registry); every
-visible row carries a backend-resolved presentation descriptor.
+visible row carries a backend-resolved presentation descriptor. The one
+non-artifact node is the collapsed ``Deleted`` group at the very end: what
+cleanup removed from this pane in the last 30 days, drawn from
+``registry.keep_removals`` and absent when nothing left.
 
 Assembling the pane is strictly read-only: it may read verified linked-worktree
 Git metadata for grouping but spawns no Git process and mutates nothing, so a
@@ -24,7 +27,7 @@ from datetime import datetime, timezone
 import infra.config as config
 from infra.database import get_db
 from infra.project_repo_policy import list_registered_repo_policies
-from registry import grouping, presentation
+from registry import grouping, pane_layout, presentation
 from registry.doc_freshness import freshness
 from registry.identity_bridge import (
     OWNER_REGISTRATION_STATES,
@@ -37,27 +40,35 @@ from registry.retirement_predicate import RETIREMENT_NOT_EXEMPT_CLAUSE
 
 
 def pane_for_thread(thread_id: str) -> dict:
-    """Assemble the hierarchical pane payload for one thread. Read-only."""
+    """Assemble the read-only pane; item kept is bool or None when unknown."""
     db = get_db()
     try:
         arts = _artifacts_for_thread(db, thread_id)
-        policies = list_registered_repo_policies(db=db)
+        invalid_policies: list[str] = []
+        policies = list_registered_repo_policies(db=db, invalid=invalid_policies)
         needs_attention = _needs_attention(db, thread_id)
         not_exempt_ids = _not_exempt_artifact_ids(db, thread_id)
+        from registry.keep_pane import pane_keep_fields
+        from registry.keep_removals import removed_for_thread
+
+        now = datetime.now(timezone.utc)
+        group_cache: dict = {}
+        groups_and_paths = {a['path']: grouping.group_and_resolved_path(a['path'], policies=policies, cache=group_cache)
+                            for a in arts if a.get('path')}
+        paths = [path for path, (_, resolved) in groups_and_paths.items() if resolved is not None]
+        resolved_paths = {path: groups_and_paths[path][1] for path in paths}
+        keep_fields = pane_keep_fields(db, resolved_paths, now, policies=policies,
+                                       policy_invalid=bool(invalid_policies))
+        visible = _items_with_keep(arts, not_exempt_ids, keep_fields)
+        removed = removed_for_thread(db, thread_id, now)
     finally:
         db.close()
 
-    cache: dict = {}
-    visible = [
-        (artifact, _artifact_item(artifact, not_exempt_ids)) for artifact in arts
-    ]
-
     attention_ids = {item["artifact_id"] for item in needs_attention}
     groups: dict[str, dict] = {}
-    group_sort: dict[str, str] = {}
     top_level: list[dict] = []
     for a, item in visible:
-        assignment = grouping.group_for_path(a.get("path"), policies=policies, cache=cache)
+        assignment = groups_and_paths.get(a.get("path"), (None, None))[0]
         if assignment is None:
             top_level.append(item)
             continue
@@ -73,36 +84,47 @@ def pane_for_thread(thread_id: str) -> dict:
                 "children": [],
             }
             groups[assignment.key] = group
-            group_sort[assignment.key] = ""
         group["children"].append(item)
         group["file_count"] += 1
         group["attention"] = group["attention"] or item["id"] in attention_ids
-        group_sort[assignment.key] = max(group_sort[assignment.key], item["updated_at"] or "")
 
-    # Pinned rows sort above the rest, recency ordering the rest and each tier.
-    # A pinned file inside a worktree group leads its group rather than being
-    # lifted out of it: the group is how the user reads those paths, and
-    # promoting one child would strand it from the branch it belongs to.
+    # One approved order, settled in ``registry.pane_layout`` so every reader of
+    # ``nodes`` sees the same list: pinned rows first, then the rows that stay for
+    # now (last change first), then the rows that leave (latest leave date first,
+    # so the soonest to leave sits last). A pinned file inside a worktree group
+    # leads its group rather than being lifted out of it — the group is how the
+    # user reads those paths — and the group itself is placed by that leading row.
     for group in groups.values():
-        group["children"].sort(
-            key=lambda c: (c.get("pinned", False), c.get("updated_at") or ""),
-            reverse=True,
-        )
+        pane_layout.sort_rows(group["children"])
 
     nodes = top_level + list(groups.values())
-    nodes.sort(
-        key=lambda n: (
-            n.get("pinned", False),
-            n.get("updated_at") or group_sort.get(n.get("key", ""), "") or "",
-        ),
-        reverse=True,
-    )
+    pane_layout.sort_nodes(nodes)
+
+    # FK7: approved file keep and cleanup design, project owner's decision 2026-12-01.
+    # What cleanup took from this pane is a collapsed group at the very end, and
+    # only while something is in it (the 30-day cut is ``removed_for_thread``'s).
+    deleted = pane_layout.deleted_group(removed)
+    if deleted is not None:
+        nodes.append(deleted)
     return {
         "nodes": nodes,
         "needs_attention": needs_attention,
         # One-release stale-client compatibility; no producer or History lane.
         "history": [],
     }
+
+
+def _items_with_keep(arts, not_exempt_ids, keep_fields):
+    visible = []
+    for artifact in arts:
+        item = _artifact_item(artifact, not_exempt_ids)
+        item.update(kept=False, leave_date=None)
+        path = artifact.get("path")
+        if path in keep_fields:
+            kept, leave = keep_fields[path]
+            item.update(kept=kept, leave_date=leave)
+        visible.append((artifact, item))
+    return visible
 
 
 def _non_pane_type_exclusion() -> tuple[str, list[str]]:
@@ -299,6 +321,7 @@ def checkpoint_pane_rows(db, thread_id: str) -> list[dict]:
     ).fetchall()
     now = datetime.now(timezone.utc)
     roots = shared_roots(workspace=config.WORKSPACE, db=db)
+    memo: dict = {}  # one resolve per directory for the whole batch
     result = []
     for raw in rows:
         row = dict(raw)
@@ -307,7 +330,7 @@ def checkpoint_pane_rows(db, thread_id: str) -> list[dict]:
         if (
             row["relationship_state"] in OWNER_REGISTRATION_STATES
             and path
-            and is_under_shared_roots(path, roots)
+            and is_under_shared_roots(path, roots, memo=memo)
         ):
             metadata = parse_metadata(row["metadata"])
             row["update_trigger"] = metadata.get("update_trigger")

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from loguru import logger
@@ -15,9 +17,18 @@ def connect_fixture_harnesses(db, binaries: dict[str, str | None], rows, now: st
     """Connect each configured fixture harness and sign in its Default: a harness runs only on its own account.
 
     ``rows`` are the fixture catalog rows, ``(model_id, harness, provider_model_id, ...)``.
+    The Codex connection also carries a fresh refresh envelope, the way a successful catalog sweep
+    leaves one: with none, every catalog trigger is armed to re-ask the harness, and the re-ask
+    republishes the account's model cache under the first send's turn (#3717).
     """
+    from connections.harness_model_rows import CODEX_SOURCE
+    from connections.harness_models import record_refresh_attempt
     from infra.database import write_transaction
+    from infra.time import utc_now_iso
 
+    # Read the version before the write transaction: the read starts a process, and a process has no
+    # business holding a write ticket open.
+    codex_version = _probed_version(binaries["codex"]) if binaries.get("codex") else None
     with write_transaction(db, scope="fixture_harnesses") as connection:
         for harness, binary in binaries.items():
             if binary is None:
@@ -30,6 +41,28 @@ def connect_fixture_harnesses(db, binaries: dict[str, str | None], rows, now: st
                 (f"mock-{harness}", harness, json.dumps(config), now, now),
             )
             _sign_in_default(harness, [row for row in rows if row[1] == harness], db=connection)
+            if harness == "codex" and codex_version is not None:
+                # The envelope is the clock the stale check reads, so it carries this sweep's moment
+                # rather than the fixed date the seeded catalog rows carry: an old date reads as stale
+                # and the check re-asks the harness anyway.
+                record_refresh_attempt(harness, harness_version=codex_version, source=CODEX_SOURCE,
+                                       timestamp=utc_now_iso(), error=None, db=connection)
+
+
+def _probed_version(binary: str) -> str:
+    """The version the catalog check will read for this binary, so the stamped envelope matches it.
+
+    It is read by the check's own reader, ``connections.harness_models.binary_version``, so the
+    command, its time limit and the version pattern stay the product's. Naming the version instead,
+    or reading it some other way, would let the two drift apart: an envelope carrying a version the
+    check does not read makes it re-ask the harness, which is what #3717 is about.
+    The reader is async and this seeding is synchronous code called from inside the app's lifespan,
+    where an event loop is already running, so it gets a loop of its own on a one-off thread.
+    """
+    from connections.harness_models import binary_version
+
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        return reader.submit(asyncio.run, binary_version(binary)).result()
 
 
 def _sign_in_default(harness: str, rows, *, db) -> None:

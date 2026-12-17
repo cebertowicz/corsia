@@ -1577,8 +1577,8 @@ async def test_bash_uses_direct_safehouse_argv_and_backend_selected_envelope(
     )
     monkeypatch.setattr(
         processes.ProcessOwner,
-        "_runtime_marker_processes",
-        lambda _self, _runtime: (),
+        "_owned_marker_processes",
+        lambda _self, _marker, **_kwargs: (),
     )
     monkeypatch.setattr(shell.asyncio, "create_subprocess_shell", legacy_spawn)
 

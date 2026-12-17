@@ -46,6 +46,14 @@ READER_ALLOWLIST = frozenset({
     "tests/test_saved_logins_leaks.py",
     "tests/test_saved_logins_keys_routes.py",
     "tests/test_saved_login_fills_leaks.py",
+    # Counts private reads while checking credential scope enforcement.
+    "tests/test_credential_scope.py",
+    # Pauses the private read to prove ordering under scope narrowing.
+    "tests/test_credential_scope_reads.py",
+    # Spies on the item reader to prove scope refusal and reads outside write transactions.
+    "tests/test_script_item_given.py",
+    # Spies on the item reader to prove scope refusal and reads outside write transactions.
+    "tests/test_script_item_proxy.py",
 })
 READERS = ("password_for_fill", "blanking_values", "item_value_for_fill", "item_blanking_values")
 
@@ -215,7 +223,7 @@ def _offer_refusals(password: str, key: str) -> list[BaseException]:
         lambda: offers.offer_login(key, "https://example.com", password + "\x00", password),
         lambda: offers.offer_login(key, "https://example.com", "me", password + "\x00"),
         lambda: offers.note_username(key, password, password + "\x00"),
-        lambda: offers.save_offer(key, saved_by="person"),
+        lambda: offers.save_offer(key, "0" * 32, saved_by="person"),
     ]
     raised = []
     for attempt in attempts:
@@ -255,6 +263,11 @@ async def test_an_offered_password_appears_nowhere_but_the_values_file(state, tm
     password, marker = _sentinel()
     forms = _forms(password, marker)
     key, body = "t-1:s1", {"thread_id": "t-1"}
+
+    def save_body() -> dict:
+        """The pane's save body for the offer held now: it posts the shown offer's id."""
+        return {**body, "offer_id": offers._offers[key].offer_id}
+
     responses: list[str] = []
     snapshots: list[dict[Path, bytes]] = []
 
@@ -266,7 +279,7 @@ async def test_an_offered_password_appears_nowhere_but_the_values_file(state, tm
         offers.note_username(key, "https://example.com", "me@example.com")
         assert offers.offer_login(key, "https://example.com", None, password)
         await call("GET", "/offer", params=body)
-        await call("POST", "/offer/save", json=body)
+        await call("POST", "/offer/save", json=save_body())
         offers.drop_offer(key)
         assert offers._offers == {}
         offers.offer_login(key, "https://example.com", "me@example.com", password)
@@ -280,10 +293,10 @@ async def test_an_offered_password_appears_nowhere_but_the_values_file(state, tm
         offers.confirm_offer(key)
         with monkeypatch.context() as failing:
             failing.setattr(saved_logins.key_store_values, "put", _unreadable_store)
-            await call("POST", "/offer/save", json=body)
+            await call("POST", "/offer/save", json=save_body())
         assert key in offers._offers and saved_logins.list_logins() == []
         snapshots.append(_files_except_values(tmp_path))
-        await call("POST", "/offer/save", json=body)
+        await call("POST", "/offer/save", json=save_body())
         assert offers._offers == {}
         await call("GET", "", params=None)
         errors = _offer_refusals(password, key)
@@ -351,6 +364,7 @@ class FramePage:
 
     async def call_in(self, session, method, **params):
         from host_access.browser_session_state import BrowserSessionError
+        from host_access.browser_shown import SHOWN
 
         self.calls.append(f"{session} {method} {params!r}")
         if session is not None and method == self.fail:
@@ -362,8 +376,6 @@ class FramePage:
             return {}
         if method == "DOM.getFrameOwner":
             return {"backendNodeId": 5}
-        if method == "DOM.getBoxModel":
-            return {"model": {"border": [0, 0, 40, 0, 40, 10, 0, 10]}}
         if method == "Page.getFrameTree":
             frame = ({"id": "T1", "loaderId": "L1", "securityOrigin": self.ORIGIN} if session else
                      {"id": "top", "loaderId": "L0", "securityOrigin": "https://shop.example.net"})
@@ -371,7 +383,12 @@ class FramePage:
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 7 if session else 3}
         if method == "DOM.resolveNode":
+            if session is None and params.get("backendNodeId") == 5:
+                return {"object": {"objectId": "owner"}}  # the frame element, for its shown test
             return {"object": {"objectId": "field"}} if session else {}
+        if method == "Runtime.callFunctionOn" and params.get("objectId") == "owner":
+            assert SHOWN in params["functionDeclaration"]
+            return {"result": {"value": True}}
         if method == "Runtime.callFunctionOn" and "executionContextId" in params:
             return {"result": {"value": "typed"}}  # a fill typing into the frame's kept field
         if method == "Runtime.callFunctionOn":

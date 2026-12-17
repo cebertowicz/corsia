@@ -6,7 +6,6 @@ export type ProviderEntry = {
 	provider_key: string;
 	capabilities: { units: 'accounts' | 'models' | 'self'; rollover: boolean };
 	rollover: boolean;
-	order: string[] | null;
 	disabled: string[];
 	revision: number;
 	units: { id: string; label: string; enabled: boolean }[];
@@ -37,7 +36,7 @@ export function loadProviderPolicy(projectId?: string) {
 }
 export function saveProviderPolicy(provider: ProviderEntry, projectId?: string) {
 	return request<ProviderEntry>(`/api/provider-policy/${encodeURIComponent(provider.provider_key)}${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`, {
-		method: 'PUT', body: JSON.stringify({ expected_revision: provider.revision, rollover: provider.rollover, order: provider.order, disabled: provider.disabled }),
+		method: 'PUT', body: JSON.stringify({ expected_revision: provider.revision, rollover: provider.rollover, disabled: provider.disabled }),
 	});
 }
 export function saveUseWorkspace(projectId: string, useWorkspace: boolean, expectedRevision: number) {
