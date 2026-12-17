@@ -87,7 +87,6 @@ async def test_comment_only_sends_validate_before_storage(thread_rows, monkeypat
             get_db_fn=lambda: SimpleNamespace(close=lambda: None), run_in_db_fn=run,
             get_thread_for_user_fn=lambda *_a, **_k: row, touch_thread_fn=lambda *_a: None,
             send_thread_input_fn=send_service.send_thread_input,
-            handle_cc_main_message_fn=ignore, handle_codex_main_message_fn=ignore,
         )
     else:
         await ws_module._handle_subagent_feed(
