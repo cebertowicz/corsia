@@ -625,7 +625,8 @@ async def after_approval_ends(owner, thread, registry, identity, client, headers
                               origin, field, button, evidence, markers):
     """Observe stale refs after the grant's site clear has completed."""
     from auth_fixtures import OWNER_USER
-    from host_access import browser_grant_effects, browser_grant_records, browser_session_commands
+    from host_access import (browser_grant_cleanup, browser_grant_effects, browser_grant_records,
+                             browser_session_commands)
     from host_access.browser_domain import url_domain
     from host_access.decision_capability import INTERACTIVE_UI_HEADER, USER_DECISION_HEADER
     from tests.test_browser_frame_password_real import _until
@@ -635,19 +636,42 @@ async def after_approval_ends(owner, thread, registry, identity, client, headers
         headers={**headers, INTERACTIVE_UI_HEADER: "1"}))
     assert leases.status_code == 200
     approval = next(row for row in leases.json()["leases"] if row["id"] == approval_id)
-    revoked = await bounded("revoke approval", client.post(
-        f"/api/host-access/leases/fills/{approval_id}/revoke",
-        json={"revision": approval["revision"], "application_hash": approval["application_hash"]},
-        headers={**headers, USER_DECISION_HEADER: approval["decision_capability"]}))
-    assert revoked.status_code == 200
     profile = browser_grant_effects.owner_profile(OWNER_USER)
     domain = url_domain(origin)
+    # The clear's own outcome (cleared, deferred, clear_failed, superseded, browser_closed), as the product emits it.
+    # A clear that finds no running saved-profile browser reports deferred and keeps the record PENDING for that
+    # profile's next launch, so the clear has ended when it reports an outcome with the fence lowered.
+    clear_outcomes: list[str] = []
+    emit = browser_grant_cleanup.emit_product_event
+
+    def recorded_emit(name, action, properties=None, **kwargs):
+        if name == "browser_signout" and action == "site_clear" and properties:
+            clear_outcomes.append(str(properties.get("outcome")))
+        return emit(name, action, properties=properties, **kwargs)
 
     async def cleared():
-        pending = await asyncio.to_thread(browser_grant_records.pending, profile)
-        return True if domain not in pending and not browser_grant_records.fenced(profile) else None
+        if browser_grant_records.fenced(profile) or not clear_outcomes:
+            return None
+        return clear_outcomes[-1]
 
-    await bounded("grant site clear", _until(cleared))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(browser_grant_cleanup, "emit_product_event", recorded_emit)
+        revoked = await bounded("revoke approval", client.post(
+            f"/api/host-access/leases/fills/{approval_id}/revoke",
+            json={"revision": approval["revision"], "application_hash": approval["application_hash"]},
+            headers={**headers, USER_DECISION_HEADER: approval["decision_capability"]}))
+        assert revoked.status_code == 200
+        try:
+            outcome = await bounded("grant site clear", _until(cleared))
+        except BaseException:
+            pending = await asyncio.to_thread(browser_grant_records.pending, profile)
+            holders = [(runtime.record.thread_id == thread, runtime.record.profile == profile)
+                       for runtime in owner._sessions.values()]
+            record_step(f"site clear state: outcomes={clear_outcomes} fenced={browser_grant_records.fenced(profile)} "
+                        f"pending={domain in pending} holders(agent, saved profile)={holders}")
+            raise
+    record_step(f"site clear outcomes: {clear_outcomes}")
+    assert outcome in ("cleared", "deferred"), f"The site clear ended {clear_outcomes}"
     steps = []
     for number, name, args in ((5, "browser_snapshot", {}),
                                (6, "browser_fill", {"selector": field, "text": CODE}),
@@ -857,6 +881,12 @@ async def code_page_journey(isolated_db, tmp_path, monkeypatch, caplog, *, appro
                 if approval_ends:
                     assert "Signed in" not in markers and all(
                         all(page["title"] != "Signed in" for page in row["pages"]) for row in outcome)
+                    # Both halves of the clear, at every stale-ref step: the site's tabs are closed and its
+                    # cookies (the code page's challenge included) are gone.
+                    assert all(not page["url"].startswith(origin) for row in outcome for page in row["pages"]), \
+                        "A tab on the site survived the approval's end"
+                    assert all(row["site_cookie_count"] == 0 for row in outcome), \
+                        "The site's cookies survived the approval's end"
     finally:
         prior_failure = sys.exc_info()[0] is not None
         evidence.write()
