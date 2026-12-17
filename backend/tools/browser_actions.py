@@ -115,6 +115,11 @@ class BrowserFillTool(Tool):
         "- Enter test data\n"
         "- Sign in with a login the person saved: pass saved_login (and no selector or text) on the site's "
         "sign-in page. CORSIA asks the person to approve, then types it; you never see the password.\n"
+        "- After your approved saved_login fill, check for a code even if it says signed in. Only in that "
+        "uninterrupted sign-in, on the same tab, site and account, read and fill the one matching new sign-in "
+        "code from connected mail or texts using selector and text. The fill proves past approval only. On "
+        "withdrawal, expiry, refusal or a lost tab, stop and report it. After interruption or if the match is "
+        "unclear, leave the code alone and use browser_person_step. Never read or use other codes or share a code in chat.\n"
         "- Fill another saved item (an API key, an account number): pass saved_item and the field's selector (no "
         "text). CORSIA asks the person to approve it for that site, then fills it in; you never see it.\n\n"
         "Get element refs from browser_snapshot (e.g. @e5)."
@@ -221,8 +226,8 @@ class BrowserPersonStepTool(Tool):
         "Give the current browser page to the person to complete, then end your turn. "
         "CORSIA puts the step in their Needs you list, which opens the page in their CORSIA pane, and wakes you "
         "when the page changes. The reply says whether their pane is already showing the page. "
-        "Use this for sign-in, account choice, verification, passkeys, or phone prompts; never ask for or "
-        "read a password or code."
+        "Use this for sign-in, account choice, verification, passkeys or phone prompts outside browser_fill's "
+        "approved saved-login flow. Never ask for a password or code."
     )
     parameters = {
         "type": "object",

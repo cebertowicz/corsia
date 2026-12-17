@@ -106,8 +106,9 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/login-journey-logs"
-          # Measured 8s on run 46756869276 (Ubuntu 24.04 runner); bound = 180s (22.5x).
-          # This aggregate cap preempts up to 34 * 20s bounded calls (680s), including cleanup.
+          # Measured 8s on run 46756869276 (Ubuntu 24.04 runner); bound = 180s (22.5x) for the first journey.
+          # The code-page and approval-ended journeys have no measured run yet; all three share the cap.
+          # This aggregate cap preempts up to 121 * 20s bounded calls (2420s), including cleanup.
           # It permits the 60s faulthandler to fire and is 180/900 of the 15-minute job ceiling.
           PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 \
             CORSIA_JOURNEY_EVIDENCE_DIR="$RUNNER_TEMP/login-journey-evidence" \
@@ -115,8 +116,8 @@ jobs:
             timeout --kill-after=10s 180s .venv/bin/python -m pytest -c backend/pytest.ini \
             backend/tests/test_browser_saved_login_journey_e2e.py -m integration \
             -vv --tb=short --show-capture=no -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-journey-logs/run.log"
-          # The integration journey must run once; a skip is not a pass.
-          grep -q " 1 passed" "$RUNNER_TEMP/login-journey-logs/run.log"
+          # All three integration journeys must run; a skip is not a pass.
+          grep -q " 3 passed" "$RUNNER_TEMP/login-journey-logs/run.log"
       - name: Upload saved-login journey evidence
         if: always()
         continue-on-error: true
