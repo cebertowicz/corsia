@@ -31,9 +31,11 @@ def keep_linked_documents(db: sqlite3.Connection, thread_id: str, message_id: st
     last check is pure, and the resolve behind it is the only filesystem work
     this makes, so an ordinary message costs no stat at all.
 
-    A mark that fails is logged and lost, never allowed to fail the message that
-    carries it (``registry.keep_store._keep_safely`` does the same for a comment
-    and a review ask).
+    Nothing here is allowed to fail the message that carries it: a mark that fails
+    is logged and lost (``registry.keep_store._keep_safely`` does the same for a
+    comment and a review ask), and so is the resolve behind it, because resolving
+    links stats and resolves paths and an ``OSError`` there is the hook's to absorb,
+    not the person's message to lose.
     """
     from core.attention_notice import _linked_documents
 
@@ -50,16 +52,19 @@ def keep_linked_documents(db: sqlite3.Connection, thread_id: str, message_id: st
         metadata = {}
     if not reaches_the_person(db, metadata):
         return
-    text = row["text"] or ""
-    if not targets(text):
-        return
-    thread = db.execute(
-        "SELECT user_id, project_id FROM threads WHERE id=?", (thread_id,),
-    ).fetchone()
-    if thread is None:
-        return
-    for path in _linked_documents(db, text, str(thread["user_id"]), thread["project_id"]):
-        try:
-            write_keep(path, kind="shown", by_id=None, source="message", db=db)
-        except Exception:
-            log.exception("Keep mark not written for a document linked in message %s", message_id)
+    try:
+        text = row["text"] or ""
+        if not targets(text):
+            return
+        thread = db.execute(
+            "SELECT user_id, project_id FROM threads WHERE id=?", (thread_id,),
+        ).fetchone()
+        if thread is None:
+            return
+        for path in _linked_documents(db, text, str(thread["user_id"]), thread["project_id"]):
+            try:
+                write_keep(path, kind="shown", by_id=None, source="message", db=db)
+            except Exception:
+                log.exception("Keep mark not written for a document linked in message %s", message_id)
+    except Exception:
+        log.exception("Files linked in message %s are not kept: resolving the links failed", message_id)

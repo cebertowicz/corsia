@@ -7,6 +7,7 @@ the design puts none.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from pathlib import Path
@@ -171,3 +172,52 @@ def _say_hidden(db, text: str, turn: str = "t1") -> str:
     from tests.test_reply_not_visible_wake import _say
 
     return _say(db, text, turn=turn)
+
+
+def _refuse(plan: Path):
+    """A resolve that meets a refused stat, the way an unreadable directory does."""
+
+    def refuse(*args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(plan))
+
+    return refuse
+
+
+def test_a_resolve_that_refuses_still_lets_the_message_through(db, workspace, monkeypatch, caplog):
+    """A refused stat costs the keep, never the message that named the file."""
+    plan = workspace / "plan.md"
+    plan.write_text("The plan.", encoding="utf-8")
+    monkeypatch.setattr(path_cards, "lookup_file", _refuse(plan))
+
+    with caplog.at_level(logging.ERROR, logger="infra.message_link_keep"):
+        message_id = _post(db, "The plan is in plan.md.", for_user=True)
+
+    row = db.execute("SELECT role FROM messages WHERE id=?", (message_id,)).fetchone()
+    assert row is not None and row["role"] == "assistant"
+    assert _keeps(db) == []
+    assert "are not kept" in caplog.text
+
+
+@pytest.mark.focus_nudge
+@pytest.mark.asyncio
+async def test_a_resolve_that_refuses_still_shows_the_flipped_reply(
+    db, workspace, monkeypatch, caplog
+):
+    """The same refusal on the Focus fallback: the reply still shows, the keep is lost."""
+    plan = workspace / "plan.md"
+    plan.write_text("The plan.", encoding="utf-8")
+    _take_in(db)
+    _say_hidden(db, "Thinking about plan.md")
+    await _end(db)
+    _take_nudge(db, "t2")
+    shown = _say_hidden(db, "The plan is in plan.md.", turn="t2")
+
+    monkeypatch.setattr(path_cards, "lookup_file", _refuse(plan))
+    with caplog.at_level(logging.ERROR, logger="infra.message_link_keep"):
+        await _end(db, turn="t2")
+
+    row = db.execute("SELECT role,metadata FROM messages WHERE id=?", (shown,)).fetchone()
+    assert row is not None and row["role"] == "assistant"
+    assert json.loads(row["metadata"] or "{}").get("for_user")
+    assert _keeps(db) == []
+    assert "are not kept" in caplog.text
