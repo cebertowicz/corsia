@@ -232,8 +232,17 @@ def test_a_failed_task_no_accepted_chain_reaches_is_a_seed_read_to_its_own_termi
     assert _chains(db) == {}
 
 
+def _in_run(db, node: str, plan: str = "plan") -> None:
+    """Put ``node`` under a workflow run's phase, as run materialization places a step."""
+    with raw_plan_seed(db):
+        db.execute("INSERT INTO plan_nodes (id,plan_id,order_key,kind,title,acceptance_criteria,state,commitment_id,requirements_revision,revision,workflow_ref,created_at,updated_at) "
+                   "VALUES (?,?,1,'phase','run','done','active',?,1,1,'decision-brief','t','t')", (f"run-{node}", plan, f"run-{node}"))
+        db.execute("UPDATE plan_nodes SET parent_id=? WHERE id=?", (f"run-{node}", node))
+
+
 def test_seeds_never_change_an_accepted_tasks_chain_nor_count_what_it_holds_twice(db):
     _node(db, "top")
+    _in_run(db, "top")
     _node(db, "broke", parent="top", state="failed")
     _fail(db, "broke")
     _call(db, "top", SONNET)
@@ -264,6 +273,7 @@ def test_a_seed_stops_at_another_seeds_attempts(db):
 
 def test_whether_a_task_is_a_seed_does_not_depend_on_which_tasks_are_read(db):
     _node(db, "step")
+    _in_run(db, "step")
     _node(db, "nested", parent="step", state="failed")
     _fail(db, "nested")
     _call(db, "step", SONNET)
@@ -272,14 +282,38 @@ def test_whether_a_task_is_a_seed_does_not_depend_on_which_tasks_are_read(db):
     assert _seeded(db, {"step", "nested"}) == {"step": pytest.approx(6)}
 
 
+def test_a_task_held_only_by_accepted_tasks_outside_every_run_is_a_seed_whichever_tasks_are_read(db):
+    _node(db, "handoff")  # accepted, in no run: no run's step counts what it holds
+    _node(db, "nested", parent="handoff", state="failed")
+    _fail(db, "nested")
+    _call(db, "handoff", SONNET)
+    _call(db, "nested")
+    assert _seeded(db, {"nested"}) == {"nested": pytest.approx(4)}
+    # Read together, each keeps its figure: no run holds both, so no run's price counts the call twice.
+    assert _seeded(db, {"handoff", "nested"}) == {"handoff": pytest.approx(6), "nested": pytest.approx(4)}
+    assert {key: row["dollars"] for key, row in _chains(db).items()} == {("handoff", OPUS): pytest.approx(4),
+                                                                        ("handoff", SONNET): pytest.approx(2)}
+
+
 def test_a_seed_is_reached_through_a_worker_plan_by_the_node_that_delegated_to_it(db):
     _node(db, "step", worker="w1")
+    _in_run(db, "step")
     _worker(db, "w1", "w1plan", "plan")
     _attach(db, "step", "w1plan")
     _node(db, "leaf", "w1plan", state="failed")
     _fail(db, "leaf")
     _call(db, "leaf", thread="w1")
     assert _seeded(db, {"leaf"}) == {}
+
+
+def test_a_workers_task_is_a_seed_when_the_task_that_delegated_to_it_is_in_no_run(db):
+    _node(db, "handoff", worker="w1")
+    _worker(db, "w1", "w1plan", "plan")
+    _attach(db, "handoff", "w1plan")
+    _node(db, "leaf", "w1plan", state="failed")
+    _fail(db, "leaf")
+    _call(db, "leaf", thread="w1")
+    assert _seeded(db, {"leaf"}) == {"leaf": pytest.approx(4)}
 
 
 def test_a_seed_accepted_then_accepted_with_followup_is_read_to_its_first_acceptance(db):
