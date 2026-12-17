@@ -62,7 +62,8 @@ from core.checkpoint_snapshot_render import (
 from core.continuity_render import (
     ContinuitySnapshotUnreadable, read_continuity_snapshot, render_continuity_entries,
 )
-from infra.audit_reads import TIMEOUT_SECONDS, AuditReadError, _first_order_in_window
+from infra.audit_checkpoint_health import first_order_in_window
+from infra.audit_reads import TIMEOUT_SECONDS, AuditReadError
 from infra.audit_stored_messages import STORED_MESSAGES_UNTIL_SQL
 from infra.queries import thread_available_sql
 
@@ -307,7 +308,7 @@ def read_restart_holds(db: sqlite3.Connection, user_id: str, project_id: str,
     kinds = {str(row["id"]): str(row["kind"])
              for row in db.execute(_KIND_THREADS_SQL, scope)}
     accs = {kind: _new_acc() for kind in set(kinds.values())}
-    floor = _first_order_in_window(db, since)
+    floor = first_order_in_window(db, since)
     for cp in db.execute(_WINDOW_CHECKPOINTS_SQL,
                          (*scope, floor, since, until)).fetchall():
         if time.monotonic() >= deadline:
