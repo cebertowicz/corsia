@@ -23,6 +23,7 @@ from infra.audit_set_aside import set_aside
 AUDIT_METRICS = (
     "checkpoint_health", "lease_reviews", "plan_activity", "seat_usage", "stored_message_pressure",
     "agent_hours", "agent_day_levels", "usage_by_kind", "review_rounds", "tool_results",
+    "cache_gaps",
     "limit_stops", "set_aside"
 )
 MAX_WINDOW = timedelta(days=7)
@@ -37,7 +38,8 @@ _WINDOWED_READERS = {
 #: Metrics whose rows come from a reader the caller supplies. The hours metrics take the
 #: metric name and both scopes; the rest take the caller's user alone.
 _HOURS_READER_METRICS = ("agent_hours", "agent_day_levels")
-_READER_METRICS = _HOURS_READER_METRICS + ("usage_by_kind", "review_rounds", "tool_results")
+_READER_METRICS = _HOURS_READER_METRICS + ("usage_by_kind", "review_rounds", "tool_results",
+                                           "cache_gaps")
 MAX_ROWS = 50
 TOP_PRESSURE_ROWS = 10
 MAX_BYTES = 16 * 1024
@@ -45,7 +47,7 @@ TIMEOUT_SECONDS = 1.5
 LIMIT_REFUSAL_MAX_CHARS = 1000
 #: Metrics scoped to the caller's user: neither the install nor one project.
 _CALLER_USER_METRICS = {"seat_usage", "plan_activity", "agent_hours", "agent_day_levels",
-                        "usage_by_kind", "review_rounds", "tool_results"}
+                        "usage_by_kind", "review_rounds", "tool_results", "cache_gaps"}
 
 
 class AuditReadError(Exception):

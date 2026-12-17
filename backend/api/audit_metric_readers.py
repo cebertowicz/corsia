@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from api.audit_agent_hours import read_agent_hours
+from api.audit_cache_gaps import read_cache_gaps
 from api.audit_review_rounds import read_review_rounds
 from api.audit_tool_results import read_tool_results
 from api.audit_usage_by_kind import read_usage_by_kind
@@ -20,6 +21,7 @@ READERS: dict[str, Callable[..., list]] = {
     "agent_hours": read_agent_hours,
     "agent_day_levels": read_agent_hours,
     "usage_by_kind": read_usage_by_kind,
+    "cache_gaps": read_cache_gaps,
     "review_rounds": read_review_rounds,
     "tool_results": read_tool_results,
 }

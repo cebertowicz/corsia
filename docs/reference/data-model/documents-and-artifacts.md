@@ -310,6 +310,7 @@ Source: `backend/infra/doc_feedback_schema.py`.
 | `event` | TEXT | No | No | — | — |
 | `event_at` | TEXT | No | No | — | — |
 | `event_by` | TEXT | No | No | — | — |
+| `answered_at` | TEXT | No | No | — | — |
 
 Indexes: `idx_doc_feedback_batch_items_comment` (comment_id), `sqlite_autoindex_doc_feedback_batch_items_1` (batch_id, comment_id, unique).
 
@@ -338,8 +339,12 @@ Source: `backend/infra/doc_feedback_schema.py`.
 | `author_result_notified_at` | TEXT | No | No | — | — |
 | `created_at` | TEXT | No | Yes | — | — |
 | `updated_at` | TEXT | No | Yes | — | — |
+| `edit_checked_at` | TEXT | No | No | — | — |
+| `given_run` | TEXT | No | No | — | — |
+| `given_message_id` | TEXT | No | No | — | — |
+| `check_owed` | INTEGER | No | Yes | 1 | — |
 
-Indexes: `idx_doc_feedback_batches_author` (author_kind, author_id, state, updated_at), `idx_doc_feedback_batches_due` (state, closes_at), `idx_doc_feedback_batches_open` (author_kind, author_id, artifact_id, recipient_id, delivery_policy, partial unique), `idx_doc_feedback_batches_recipient_open` (recipient_id, author_kind, author_id, delivery_policy, state), `sqlite_autoindex_doc_feedback_batches_1` (id, unique).
+Indexes: `idx_doc_feedback_batches_author` (author_kind, author_id, state, updated_at), `idx_doc_feedback_batches_delivered_node` (delivered_node_id), `idx_doc_feedback_batches_due` (state, closes_at), `idx_doc_feedback_batches_open` (author_kind, author_id, artifact_id, recipient_id, delivery_policy, partial unique), `idx_doc_feedback_batches_recipient_open` (recipient_id, author_kind, author_id, delivery_policy, state), `sqlite_autoindex_doc_feedback_batches_1` (id, unique).
 
 ### `doc_feedback_edit_items`
 
@@ -359,6 +364,37 @@ Source: `backend/infra/doc_feedback_schema.py`.
 | `last_at` | TEXT | No | Yes | — | — |
 
 Indexes: `sqlite_autoindex_doc_feedback_edit_items_1` (batch_id, unique).
+
+### `doc_page_claims`
+
+Source: `backend/infra/doc_feedback_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `node_id` | TEXT | Yes | No | — | plan_nodes.id |
+| `thread_id` | TEXT | No | Yes | — | — |
+| `holder` | TEXT | No | Yes | — | — |
+| `fork_id` | TEXT | No | No | — | — |
+| `claimed_at` | TEXT | No | Yes | — | — |
+| `blocked_by` | TEXT | No | No | — | — |
+
+Indexes: `idx_doc_page_claims_fork` (fork_id, partial unique), `idx_doc_page_claims_thread` (thread_id, holder), `sqlite_autoindex_doc_page_claims_1` (node_id, unique).
+
+### `doc_page_news`
+
+Source: `backend/infra/doc_feedback_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `id` | TEXT | Yes | No | — | — |
+| `thread_id` | TEXT | No | Yes | — | threads.id |
+| `node_id` | TEXT | No | Yes | — | plan_nodes.id |
+| `kind` | TEXT | No | Yes | — | — |
+| `batch_id` | TEXT | No | No | — | — |
+| `text` | TEXT | No | Yes | — | — |
+| `created_at` | TEXT | No | Yes | — | — |
+
+Indexes: `idx_doc_page_news_thread` (thread_id), `sqlite_autoindex_doc_page_news_1` (id, unique).
 
 ### `doc_review_requests`
 

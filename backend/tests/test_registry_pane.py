@@ -14,7 +14,7 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from infra.database import get_db  # noqa: E402
-from registry import chat_cards, models, pinning, reconcile, view  # noqa: E402
+from registry import chat_cards, models, pane_layout, pinning, reconcile, view  # noqa: E402
 from tests.registry_helpers import make_session  # noqa: E402
 
 
@@ -41,8 +41,9 @@ class TestHierarchicalPaneShape:
 
         pane = view.pane_for_thread(parent)
 
-        assert set(pane) == {"nodes", "needs_attention", "history", "removed"}
-        assert pane["removed"] == []
+        assert set(pane) == {"nodes", "needs_attention", "history"}
+        # Nothing left, so the Deleted group is absent rather than an empty group.
+        assert not [n for n in pane["nodes"] if n.get("key") == pane_layout.DELETED_GROUP_KEY]
         item = next(n for n in pane["nodes"] if n["id"] == art["id"])
         assert item["kind"] == "artifact"
         assert item["retention"] == "durable"

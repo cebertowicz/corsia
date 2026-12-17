@@ -155,6 +155,20 @@ def _merge_fork_feedback(connection, request: CommentInput, artifact_id: str | N
     )
 
 
+def _default_owner_first(request: CommentInput, db) -> None:
+    """Give a file the registry has never seen the owner its rule names, before the commenter registers it.
+
+    The commenter then joins the file as a subscriber instead of owning a file it only commented on.
+    This reads a standards file's workflow from disk, so the caller runs it before its write opens.
+    """
+    if request.registration is None:
+        return
+    from infra import config
+    from registry.instruction_owners import ensure_owner
+
+    ensure_owner(request.registration["path"], workspace=config.WORKSPACE, db=db)
+
+
 def create_in_db(request: CommentInput, anchor: Anchor | None, identifier: str, receipt: CreateReceipt):
     """The commit receipt belongs to the outer transaction that creates row and feedback."""
     db = get_db()
@@ -175,6 +189,7 @@ def create_in_db(request: CommentInput, anchor: Anchor | None, identifier: str, 
             # Creates of one live document are already serialized by its comment mutex.
             check_agent_suggestion_fits(db, artifact_id, request.path, start, end,
                                         insert_after=request.insert_after)
+        _default_owner_first(request, db)
         with write_transaction(db, scope="create_document_comment") as connection:
             receipt.bind(connection)
             _refuse_retired_target(request, connection)

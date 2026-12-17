@@ -132,21 +132,21 @@ describe('ArtifactPane — persistence marker', () => {
 			needs_attention: [],
 		});
 		const mark = host.querySelector('.pin-mark');
-		expect(mark?.getAttribute('title')).toBe('Pinned — kept after the task finishes');
+		expect(mark?.getAttribute('title')).toBe('Pinned — stays in this list after the task finishes');
 	});
 
 	it('tells an exempt unpinned row it only reorders, not persists', () => {
 		mountPane({ nodes: [docNode({ retirement_exempt: true })], needs_attention: [] });
 
 		openRowMenu();
-		expect(menuItem('Pin to pane')!.title).toBe('Pin — keep this row leading its list');
+		expect(menuItem('Pin to pane')!.title).toBe('Pin — stays at the top of this list');
 	});
 
-	it('tells a non-exempt unpinned row pinning keeps it past task end', () => {
+	it('tells a non-exempt unpinned row pinning leaves it in the list past task end', () => {
 		mountPane({ nodes: [docNode({ retirement_exempt: false })], needs_attention: [] });
 
 		openRowMenu();
-		expect(menuItem('Pin to pane')!.title).toBe('Pin — keep this after the task finishes');
+		expect(menuItem('Pin to pane')!.title).toBe('Pin — stays in this list after the task finishes');
 	});
 
 	it('offers no pin control on a subscriber-only row', () => {

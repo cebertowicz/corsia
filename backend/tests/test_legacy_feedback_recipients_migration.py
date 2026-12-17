@@ -62,7 +62,7 @@ def test_normalizes_conductor_and_absent_project_fallback_without_journal(db):
 def test_delivered_batches_items_snapshots_and_counts_untouched(db):
     _batch(db, 'delivered', 'project:p', 'delivered')
     db.execute("UPDATE doc_feedback_batches SET item_count=42,attempts=4,delivery_outcome='ui',closed_reason='send' WHERE id='delivered'")
-    db.execute("INSERT INTO doc_feedback_batch_items VALUES ('delivered','c','reopened','2','person')")
+    db.execute("INSERT INTO doc_feedback_batch_items(batch_id,comment_id,event,event_at,event_by) VALUES ('delivered','c','reopened','2','person')")
     _edit(db, 'delivered')
     original = _snapshot(db)
     migrate_202_to_203(db)
@@ -91,8 +91,8 @@ def test_conflicting_reopens_keep_first_queued_event_regardless_of_destination(d
     _batch(db, 'old', 'project:p', start='0', end='9', deadline='99')
     _batch(db, 'target', 'conductor', start='1', end='8', deadline='100')
     source_at, target_at = ('2', '7') if source_earlier else ('7', '2')
-    db.execute("INSERT INTO doc_feedback_batch_items VALUES ('old','c','reopened',?,'source')", (source_at,))
-    db.execute("INSERT INTO doc_feedback_batch_items VALUES ('target','c','reopened',?,'target')", (target_at,))
+    db.execute("INSERT INTO doc_feedback_batch_items(batch_id,comment_id,event,event_at,event_by) VALUES ('old','c','reopened',?,'source')", (source_at,))
+    db.execute("INSERT INTO doc_feedback_batch_items(batch_id,comment_id,event,event_at,event_by) VALUES ('target','c','reopened',?,'target')", (target_at,))
     migrate_202_to_203(db)
     expected_actor = 'source' if source_earlier else 'target'
     assert db.execute('SELECT event,event_at,event_by FROM doc_feedback_batch_items').fetchall() == [('reopened', '2', expected_actor)]
@@ -103,8 +103,8 @@ def test_conflicting_reopens_keep_first_queued_event_regardless_of_destination(d
 def test_initial_comment_precedes_reopen_even_in_batch_opened_later(db):
     _batch(db, 'old', 'project:p', start='0')
     _batch(db, 'target', 'conductor', start='1')
-    db.execute("INSERT INTO doc_feedback_batch_items VALUES ('old','c','reopened','2','source')")
-    db.execute("INSERT INTO doc_feedback_batch_items VALUES ('target','c',NULL,NULL,NULL)")
+    db.execute("INSERT INTO doc_feedback_batch_items(batch_id,comment_id,event,event_at,event_by) VALUES ('old','c','reopened','2','source')")
+    db.execute("INSERT INTO doc_feedback_batch_items(batch_id,comment_id,event,event_at,event_by) VALUES ('target','c',NULL,NULL,NULL)")
     migrate_202_to_203(db)
     assert db.execute('SELECT event,event_at,event_by FROM doc_feedback_batch_items').fetchone() == (None, None, None)
 

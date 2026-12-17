@@ -57,6 +57,58 @@ _USAGE_BY_KIND = (
     "price are. "
 )
 
+_CACHE_GAPS = (
+    "cache_gaps returns, per kind of thread -- top_level_agent, worker, "
+    "access_review, checkpoint_side; other_chat, chat_naming, document_review "
+    "and other are outside the question -- whether Claude calls would cost "
+    "less on Anthropic's 1-hour prompt cache than on the 5-minute one. Read "
+    "one day at a time: at today's volume a cold full-day read can pass the "
+    "1.5-second deadline and be refused, so on a timeout split the day into "
+    "shorter windows. Reads add up: the counts, tokens, P, P_unread, W0 and each "
+    "share's numerator and denominator sum across windows, and the shares "
+    "and the formula are recomputed from those sums. "
+    "Gaps run from the previous recorded Claude call in the row's own "
+    "sequence to this one's recording time, end to end, including the later "
+    "call's run time, so calls near 5 or 60 minutes can land one bin high. "
+    "A review is recorded on the requesting agent's thread, so access reviews "
+    "keep their own sequence: a review is never the agent's previous call, "
+    "review calls follow other reviews, and checkpoint rows stay in the "
+    "thread's own sequence. The first call in the window looks back 60 "
+    "minutes for a previous call in its sequence; with none there, it reads "
+    "as over 60 minutes. Each row: calls by gap (under_5_min, 5_to_60_min, "
+    "over_60_min); the 5_to_60_min bin split by whether an installed "
+    "checkpoint fell inside the gap (checkpoint_split_5_to_60, "
+    "inside/outside); fresh, cache_write and cache_read tokens per bin; "
+    "target -- the 5_to_60_min calls with no checkpoint inside the gap -- "
+    "with its P term, P_unread (each target call's P term less its cache "
+    "read, floored at zero), W0 and one_hour_minus_five_minute, "
+    "0.75*W0 - (1.25 - r)*P with r the model's read rate over input, "
+    "negative meaning the 1-hour cache pays; hit share (cache read over the "
+    "call's P term) for target "
+    "calls and the under_5_min control, as fixed share buckets plus each "
+    "share's numerator and denominator (the cache reads and the P term over "
+    "the same calls) plus the target share per vendor account; and "
+    "whole_turn_rows, Turn-total fallback rows counted apart and never as "
+    "calls. Which cache life was in force is not recorded; W0 is right under "
+    "either. Weights are relative to fresh input and come from the Anthropic "
+    "list rates; a Claude Code row records the alias it was called with, not "
+    "the model that served it, and a target call's read may be a 1-hour read "
+    "or, on the 5-minute cache, a prefix another sequence kept warm, so "
+    "one_hour_minus_five_minute is given as low and high across the listed "
+    "models' read rates and across P down to P_unread: high below zero means "
+    "the 1-hour cache pays on every listed model and either reading. The "
+    "1-hour write at 2.0 is "
+    "an assumption -- the price table has no 1-hour row. "
+    "Call run time is not reported: call start is not stored for Claude "
+    "Code, so no median or estimate is given. Only harness-side Claude calls "
+    "count: the Claude Code harness source, or a model the catalog places on "
+    "the claude-code harness, with reported token buckets; native-turn and "
+    "External-endpoint rows are not counted, because the ledger's writer "
+    "contract proves cache counts only for the harness, checkpoint and "
+    "review writers. access_review merges the two host-access review "
+    "sources; usage_by_kind keeps them separate. "
+)
+
 _REVIEW_ROUNDS = (
     "review_rounds returns, per gate kind, how many attempts tasks took before they were accepted: "
     "accepted, first_round (accepted with no send-back before it), rounds_total, the rounds_ "
@@ -126,7 +178,7 @@ _STORED_MESSAGE_PRESSURE = (
 
 _SCOPE_AND_LIMITS = (
     "The backend includes only this thread's user and project (seat_usage, plan_activity, "
-    "agent_hours, agent_day_levels, usage_by_kind, review_rounds and tool_results: user; limit_stops: the install's accounts; "
+    "agent_hours, agent_day_levels, usage_by_kind, cache_gaps, review_rounds and tool_results: user; limit_stops: the install's accounts; "
     "set_aside: the install), with no raw messages, error text, or SQL. Every metric except "
     "stored_message_pressure requires since and until as UTC ISO 8601 timestamps no more than seven "
     "days apart; agent_hours and usage_by_kind take whole hours and agent_day_levels takes 00:00:00Z. "
@@ -144,6 +196,7 @@ _DESCRIPTIONS = (
     _SEAT_USAGE,
     _AGENT_HOURS,
     _USAGE_BY_KIND,
+    _CACHE_GAPS,
     _REVIEW_ROUNDS,
     _TOOL_RESULTS,
     _PLAN_ACTIVITY,

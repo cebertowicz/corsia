@@ -233,6 +233,19 @@ def test_a_failed_default_is_logged_and_the_rest_carry_on(workspace, monkeypatch
     assert _with_db(lambda db: assign_missing_owners(workspace, db=db)) == (1, 1)
 
 
+def test_no_default_goes_to_a_file_in_a_missing_agents_folder_but_a_named_owner_does(workspace):
+    from registry.instruction_owners import ensure_owner
+
+    path = workspace / ".threads" / "gone-thread" / "context" / "NOTE.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("# nobody\n")
+
+    assert _with_db(lambda db: ensure_owner(path, workspace=workspace, db=db)) is None
+    assert _with_db(lambda db: registry_service.find_file_identity(str(path), db=db)) is None
+    assert _with_db(lambda db: ensure_owner(path, workspace=workspace, db=db, owner="ui")) == "ui"
+    assert _with_db(lambda db: recorded_owner(path, db=db)) == "ui"
+
+
 def _file_lists(owners) -> dict[str, list[str]]:
     """What each owner's file list shows, through the list's own predicate."""
     from registry.view import _artifacts_for_thread
