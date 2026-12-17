@@ -337,8 +337,7 @@ def escalate_fork(db, request_id: str, *, reason: str = "limit",
         note = "\n\n".join(part for part in (row["note"], continuation(comment_count, reason)) if part)
         joined = page_reviews.open_page_task(connection, row)
         request = hand_to_task(connection, row, note=note, state=state, reason=reason)
-        page_reviews.let_go(connection, row, at_limit=reason == page_reviews.USAGE_LIMIT, joined=(joined, request),
-                            reason=reason)
+        page_reviews.let_go(connection, row, reason=reason, joined=(joined, request))
         artifact = models.get_artifact(row["artifact_id"], db=connection)
         if artifact is not None:
             notify_change(connection, request, artifact)
@@ -358,7 +357,7 @@ def cancel(db, request_id: str, actor: ReviewActor) -> dict:
         transition(connection, request_id, "withdrawn")
         from doceditor import page_reviews
 
-        page_reviews.let_go(connection, row, at_limit=False, withdrawn=True)
+        page_reviews.let_go(connection, row, withdrawn=True)
         if row["state"] in FALLBACK_STATES:
             # On the page's one task, a cancel ends only this review while anything else there is open.
             if feedback_settlement.holds_other_open_input(connection, row["node_id"], request_id=row["id"]):
