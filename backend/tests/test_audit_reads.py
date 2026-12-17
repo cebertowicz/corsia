@@ -847,13 +847,13 @@ def test_checkpoint_health_result_limit_still_holds(isolated_db, monkeypatch):
 
 def test_checkpoint_health_starts_reading_at_the_windows_first_checkpoint(isolated_db, monkeypatch):
     """The read skips older checkpoints by generation order, not by reading each one's started_at."""
-    from infra import audit_reads
+    from infra import audit_checkpoint_health
 
     _health_rows(isolated_db, monkeypatch, [
         _installed(f"day-{day}", started=f"2026-09-{day:02d}T12:00:00") for day in range(1, 31)
     ])
     with sqlite3.connect(isolated_db) as db:
-        first = audit_reads._first_order_in_window(db, "2026-09-22T00:00:00+00:00")
+        first = audit_checkpoint_health.first_order_in_window(db, "2026-09-22T00:00:00+00:00")
         day_21 = db.execute("SELECT generation_order FROM checkpoints WHERE id='day-21'").fetchone()[0]
         day_20 = db.execute("SELECT generation_order FROM checkpoints WHERE id='day-20'").fetchone()[0]
     # One day of margin: the day before the window is still read, the one before that is not.
@@ -875,9 +875,9 @@ def test_checkpoint_health_classifies_rows_in_a_block_that_does_not_group_them(
     a timing assertion in a suite is noise, and the cost only shows on a fixture
     of gigabytes.
     """
-    from infra import audit_reads
+    from infra import audit_checkpoint_health, audit_reads
 
-    statement = audit_reads._CHECKPOINT_HEALTH_SQL
+    statement = audit_checkpoint_health._CHECKPOINT_HEALTH_SQL
     with sqlite3.connect(isolated_db) as db:
         db.row_factory = sqlite3.Row
         audit_reads._register_functions(db)
