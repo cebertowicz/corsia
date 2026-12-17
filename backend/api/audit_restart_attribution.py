@@ -3,11 +3,12 @@
 import json
 import sqlite3
 
-# VM steps, measured on disposable 1x / 10x message and turn copies, 7-day window:
-# manifest per checkpoint mean 50/108 before, 89/201 after; max 572/5594
-# before, 1069/10555 after. Receipt mean 38/32 before, 63/50 after;
-# max 1818/32 before, 4219/62 after. These are observed, not worst-case caps:
-# absent a next install, both walks can reach the thread's end.
+# VM steps per checkpoint, measured on disposable copies at the install's size
+# (1x: 3.58M messages, 1,720 turns) and 10x, 7-day window (470 checkpoints):
+# manifest mean 89 / 201, max 1,069 / 10,555; receipt mean 63 / 50, max
+# 4,219 / 62. Indexes: turns by thread, messages by (thread_id, seq). These are
+# observed, not worst-case caps: the manifest walk starts at the thread's first
+# turn, and absent a next install both walks can reach the thread's end.
 # Life ends at the first turn in insertion order started after the next install.
 # Caller-provided and future-dated started_at can cut it early; later backdated
 # turns remain outside the prefix.

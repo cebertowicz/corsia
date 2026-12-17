@@ -96,7 +96,12 @@ _WINDOW_CHECKPOINTS_SQL = (
     "ORDER BY c.thread_id, c.generation_order"
 )
 
-
+#: The thread's next installed checkpoint, which ends this one's life for the
+#: restart attribution reads. One seek on checkpoints_listing, one row.
+_NEXT_INSTALL_SQL = (
+    "SELECT installed_at FROM checkpoints WHERE thread_id=? "
+    "AND generation_order>? AND status='installed' ORDER BY generation_order LIMIT 1"
+)
 
 #: Survival counts the thread's own installed checkpoints: how many of the
 #: checkpoints a thread installed carry each entry revision between its first
@@ -250,7 +255,6 @@ def _measure_kept(part: dict, db: sqlite3.Connection, thread_id: str,
     part["approx_tokens"]["_values"].append(chars // 4)
 
 
-
 def _new_acc() -> dict:
     return {
         "checkpoints": 0,
@@ -323,10 +327,7 @@ def read_restart_holds(db: sqlite3.Connection, user_id: str, project_id: str,
         _measure_kept(parts["kept_messages"], db, cp["thread_id"], cp["through_seq"],
                       cp["installed_at"])
         next_cp = db.execute(
-            "SELECT installed_at FROM checkpoints WHERE thread_id=? "
-            "AND generation_order>? AND status='installed' ORDER BY generation_order LIMIT 1",
-            (cp["thread_id"], cp["generation_order"]),
-        ).fetchone()
+            _NEXT_INSTALL_SQL, (cp["thread_id"], cp["generation_order"])).fetchone()
         next_install = next_cp["installed_at"] if next_cp else None
         _measure_instructions(parts["instructions_tokens"], db, cp["thread_id"],
                               cp["installed_at"], next_install)
