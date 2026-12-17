@@ -30,6 +30,10 @@ SENTINEL = "éééééééé"  # Files: the whole run (one é's 2 bytes occur by
 # What the fixture site sends as its one-time code, and the two pages its code half serves: what the journey's
 # signed-in marker reads, and the code page it lands on instead (no password field on it).
 CODE = "493817"
+
+
+class ApprovalEndLeak(AssertionError):
+    """The site stayed usable after its approval ended: the one failure the Linux xfail (#4087) expects."""
 SESSION_EXPIRED = "<!doctype html><title>Session expired</title><p>Session expired</p>"
 SIGNED_IN = "<!doctype html><title>Signed in</title><p>Signed in</p>"
 CODE_PAGE = ('<!doctype html><title>Enter code</title><form method="post" action="/code">'
@@ -879,14 +883,16 @@ async def code_page_journey(isolated_db, tmp_path, monkeypatch, caplog, *, appro
                 scan_secrets([root, workspace, logs, tmp_path, *inherited_roots],
                              key_store_values.keys_dir() / key_store_values.VALUES_FILE, password)
                 if approval_ends:
-                    assert "Signed in" not in markers and all(
-                        all(page["title"] != "Signed in" for page in row["pages"]) for row in outcome)
+                    # Only these checks raise ApprovalEndLeak; any earlier failure stays a plain failure on Linux too.
+                    if "Signed in" in markers or any(
+                            page["title"] == "Signed in" for row in outcome for page in row["pages"]):
+                        raise ApprovalEndLeak("The agent reached Signed in after the approval ended")
                     # Both halves of the clear, at every stale-ref step: the site's tabs are closed and its
                     # cookies (the code page's challenge included) are gone.
-                    assert all(not page["url"].startswith(origin) for row in outcome for page in row["pages"]), \
-                        "A tab on the site survived the approval's end"
-                    assert all(row["site_cookie_count"] == 0 for row in outcome), \
-                        "The site's cookies survived the approval's end"
+                    if any(page["url"].startswith(origin) for row in outcome for page in row["pages"]):
+                        raise ApprovalEndLeak("A tab on the site survived the approval's end")
+                    if any(row["site_cookie_count"] != 0 for row in outcome):
+                        raise ApprovalEndLeak("The site's cookies survived the approval's end")
     finally:
         prior_failure = sys.exc_info()[0] is not None
         evidence.write()
@@ -906,7 +912,7 @@ async def test_saved_login_code_page_journey(isolated_db, tmp_path, monkeypatch,
 @pytest.mark.asyncio
 @pytest.mark.skipif(os.environ.get("CORSIA_BROWSER_E2E") != "1", reason="requires isolated native browser runner")
 # Strict: when #4087 is fixed this starts passing on Linux and the marker must come off.
-@pytest.mark.xfail(sys.platform == "linux", strict=True, raises=AssertionError,
+@pytest.mark.xfail(sys.platform == "linux", strict=True, raises=ApprovalEndLeak,
                    reason="#4087: on Linux an approval's end does not clear running agent browsers")
 async def test_saved_login_code_after_approval_ends(isolated_db, tmp_path, monkeypatch, caplog):
     await code_page_journey(isolated_db, tmp_path, monkeypatch, caplog, approval_ends=True)
