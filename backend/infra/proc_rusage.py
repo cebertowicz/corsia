@@ -21,7 +21,7 @@ import threading
 from typing import Callable
 
 _RUSAGE_INFO_V2 = 2  # the first flavour carrying ri_diskio_bytesread
-_RUSAGE_BYTES = 512  # more than struct rusage_info_v6, which is what the kernel writes
+_RUSAGE_BYTES = 512  # more than struct rusage_info_v2, 160 bytes (<sys/resource.h>), the flavour asked for
 _PAGEINS_OFFSET = 48  # ri_pageins: pages brought in by fault
 _DISK_READ_OFFSET = 144  # ri_diskio_bytesread: bytes read from the device
 _FIELD = ctypes.c_uint64
