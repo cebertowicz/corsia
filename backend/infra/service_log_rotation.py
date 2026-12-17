@@ -33,7 +33,6 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-
 # Basis: ~31 MB/day measured on a busy install (20 MB in 15.5 h, Dec 15), so the current file
 # plus one previous file, each capped here, keeps 2 to 4 days of raw history. Structured
 # WARNING/INFO records are kept ~14 days in the OTel log store (infra.otel_logs); service.log
