@@ -6,7 +6,7 @@ below it. Producing the line consumes the run's one turn even where a harness th
 
 This is the pure decision: the caller passes the run's start, the clock reading and the wall, and this
 returns the line only in the window that earns one. The once-a-run flag lives with the runtime's other
-per-run state (``core.comment_side_run_state``); the runtime's ``wrap_up`` checks and sets it around this
+per-run state (``core.comment_side_run_state``); the runtime's ``owed_wrap_up`` checks and sets it around this
 call, so a restart ends the run and the line is never heard twice."""
 
 from __future__ import annotations
