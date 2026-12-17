@@ -214,12 +214,6 @@ def thread_binding(thread_id: str, provider: str, *, db):
                       "WHERE thread_id=? AND provider=?", (thread_id, provider)).fetchone()
 
 
-def pending_account(thread_id: str, provider: str, *, db) -> str | None:
-    """The account a person chose while a turn was running, which the next claim moves to."""
-    row = thread_binding(thread_id, provider, db=db)
-    return str(row["pending_account_id"]) if row is not None and row["pending_account_id"] is not None else None
-
-
 def turn_account(provider: str, *, thread_id: str | None = None, project_id: str | None = None,
                  account_id: str | None = None, model: str | None = None, db) -> tuple[str | None, str | None]:
     """The one answer to which account a new turn runs on, and why it is unusable if it is.
