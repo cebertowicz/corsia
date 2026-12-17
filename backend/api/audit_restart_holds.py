@@ -54,6 +54,7 @@ import sqlite3
 import time
 
 from api.audit_agent_hours import THREAD_KIND_SQL
+from api.audit_restart_attribution import _measure_instructions, _measure_tools
 from core.checkpoint_render import CHECKPOINT_NARRATIVE_HEADER
 from core.checkpoint_snapshot_render import (
     CAPTURE_FAILED_JSON, render_artifact_snapshot, render_plan_status_snapshot,
@@ -70,9 +71,7 @@ _TOOL_CAVEAT = (
     "estimate: CORSIA MCP tool definitions only, and only for claude-code and "
     "codex receipts; the harness's own schemas are not recorded"
 )
-_NATIVE_REASON = "native_unmeasured"
-_NO_RECEIPT_REASON = "no_terminal_receipt_after_install"
-_NOT_MEASURED_REASON = "receipt_not_measured"
+
 
 _KIND_THREADS_SQL = (
     "SELECT t.id, " + THREAD_KIND_SQL + " AS kind FROM threads t "
@@ -87,7 +86,7 @@ _WINDOW_CHECKPOINTS_SQL = (
     "  SELECT t.id FROM threads t WHERE t.user_id=? AND t.project_id=? "
     f"  AND {thread_available_sql('t')}"
     ") "
-    "SELECT c.thread_id, c.source_harness, c.through_seq, c.installed_at, "
+    "SELECT c.thread_id, c.source_harness, c.through_seq, c.installed_at, c.generation_order, "
     "c.raw_result, c.continuity_snapshot_json, c.artifact_snapshot_json, "
     "c.plan_status_snapshot_json "
     "FROM checkpoints c JOIN scoped_threads t ON t.id=c.thread_id "
@@ -97,24 +96,7 @@ _WINDOW_CHECKPOINTS_SQL = (
     "ORDER BY c.thread_id, c.generation_order"
 )
 
-#: The restart Turn's manifest: the first Turn on the thread started at or
-#: after the checkpoint's install that carries one.
-_RESTART_MANIFEST_SQL = (
-    "SELECT context_manifest_id FROM active_turns "
-    "WHERE thread_id=? AND context_manifest_id IS NOT NULL "
-    "AND julianday(started_at)>=julianday(?) ORDER BY turn_order LIMIT 1"
-)
-_MANIFEST_TOKENS_SQL = (
-    "SELECT coalesce(sum(json_extract(je.value,'$.prompt_tokens')),0) AS tokens "
-    "FROM json_each((SELECT entries_json FROM context_manifests WHERE id=?)) je"
-)
 
-#: The first terminal message after the boundary carrying a context receipt.
-_TOOL_RECEIPT_SQL = (
-    "SELECT json_extract(metadata,'$.context_usage') FROM messages "
-    "WHERE thread_id=? AND seq>? AND json_type(metadata,'$.context_usage')='object' "
-    "ORDER BY seq LIMIT 1"
-)
 
 #: Survival counts the thread's own installed checkpoints: how many of the
 #: checkpoints a thread installed carry each entry revision between its first
@@ -268,40 +250,6 @@ def _measure_kept(part: dict, db: sqlite3.Connection, thread_id: str,
     part["approx_tokens"]["_values"].append(chars // 4)
 
 
-def _measure_instructions(part: dict, db: sqlite3.Connection, thread_id: str,
-                          installed_at: str | None) -> None:
-    """The restart Turn's manifest token sum; missing means unavailable."""
-    if installed_at is None:
-        part["unavailable"] += 1
-        return
-    turn = db.execute(_RESTART_MANIFEST_SQL, (thread_id, installed_at)).fetchone()
-    if turn is None or turn["context_manifest_id"] is None:
-        part["unavailable"] += 1
-        return
-    part["_values"].append(int(db.execute(
-        _MANIFEST_TOKENS_SQL, (turn["context_manifest_id"],)).fetchone()["tokens"]))
-
-
-def _measure_tools(part: dict, db: sqlite3.Connection, harness: str, thread_id: str,
-                   through_seq: int | None) -> None:
-    """The first terminal receipt's tool_def_tokens after the boundary."""
-    if harness not in ("claude-code", "codex"):
-        part["null_reasons"][_NATIVE_REASON] = part["null_reasons"].get(_NATIVE_REASON, 0) + 1
-        return
-    row = db.execute(
-        _TOOL_RECEIPT_SQL, (thread_id, through_seq if through_seq is not None else 0),
-    ).fetchone()
-    if row is None:
-        part["null_reasons"][_NO_RECEIPT_REASON] = part["null_reasons"].get(_NO_RECEIPT_REASON, 0) + 1
-        return
-    receipt = json.loads(row[0]) if isinstance(row[0], str) else row[0]
-    if (receipt.get("token_usage_available") is not True
-            or receipt.get("token_source") != "measured"
-            or not isinstance(receipt.get("tool_def_tokens"), int)):
-        part["null_reasons"][_NOT_MEASURED_REASON] = part["null_reasons"].get(_NOT_MEASURED_REASON, 0) + 1
-        return
-    part["_values"].append(receipt["tool_def_tokens"])
-
 
 def _new_acc() -> dict:
     return {
@@ -374,9 +322,16 @@ def read_restart_holds(db: sqlite3.Connection, user_id: str, project_id: str,
                           render_plan_status_snapshot)
         _measure_kept(parts["kept_messages"], db, cp["thread_id"], cp["through_seq"],
                       cp["installed_at"])
-        _measure_instructions(parts["instructions_tokens"], db, cp["thread_id"], cp["installed_at"])
+        next_cp = db.execute(
+            "SELECT installed_at FROM checkpoints WHERE thread_id=? "
+            "AND generation_order>? AND status='installed' ORDER BY generation_order LIMIT 1",
+            (cp["thread_id"], cp["generation_order"]),
+        ).fetchone()
+        next_install = next_cp["installed_at"] if next_cp else None
+        _measure_instructions(parts["instructions_tokens"], db, cp["thread_id"],
+                              cp["installed_at"], next_install)
         _measure_tools(parts["tool_definition_tokens"], db, str(cp["source_harness"]),
-                       cp["thread_id"], cp["through_seq"])
+                       cp["thread_id"], cp["through_seq"], next_install)
     lives: dict[str, list[int]] = {}
     for row in db.execute(_SURVIVAL_SQL, scope):
         lives.setdefault(str(row["kind"]), []).append(int(row["life"]))
