@@ -7,7 +7,7 @@ import pytest
 
 from core.thread_lifecycle_trims import _unit_is_stale
 from infra.database import get_db
-from registry import models
+from registry import models, pane_layout
 from registry.keep_areas import WorkAreas
 from registry.keep_removals import record_removal, removed_for_thread
 from registry.keep_state import keep_state, leave_date
@@ -502,7 +502,9 @@ def test_folder_removal_leaves_one_deleted_entry_and_drops_the_child_from_the_pa
     assert removed[0]["is_folder"] == 1
     pane = pane_for_thread(owner)
     assert child_artifact["id"] not in {node.get("id") for node in pane["nodes"] if node.get("kind") == "artifact"}
-    assert [row["path"] for row in pane["removed"]] == [str(folder)]
+    deleted = [node for node in pane["nodes"] if node.get("key") == pane_layout.DELETED_GROUP_KEY]
+    assert len(deleted) == 1
+    assert [row["path"] for row in deleted[0]["children"]] == [str(folder)]
 
 
 def test_cache_mutations_are_transactional(db, tmp_path):
