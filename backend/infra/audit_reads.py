@@ -17,7 +17,7 @@ from infra.product_events import emit_product_event
 from infra.queries import thread_available_sql
 from infra.sqlite_deadline import stop_at
 from llm.error_cause import harness_cause_kind
-from infra.audit_checkpoint_health import rows as checkpoint_health_rows
+from infra.audit_checkpoint_health import checkpoint_health
 from infra.audit_plan_activity import plan_activity
 from infra.audit_limit_stops import limit_stops
 from infra.audit_set_aside import set_aside
@@ -143,7 +143,7 @@ def _query(db: sqlite3.Connection, metric: str, user_id: str, project_id: str,
     if metric == "checkpoint_health":
         # _window requires both bounds for this metric.
         assert since is not None and until is not None
-        health = checkpoint_health_rows(db, user_id, project_id, since, until, MAX_ROWS + 1)
+        health = checkpoint_health(db, user_id, project_id, since, until, MAX_ROWS + 1)
         if len(health) > MAX_ROWS:
             raise AuditReadError("result_limit",
                                  "Audit result exceeds the fixed row limit; narrow the window.")

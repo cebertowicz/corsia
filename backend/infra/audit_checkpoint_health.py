@@ -19,7 +19,10 @@ LIMIT_REFUSAL_MAX_CHARS = 1000
 # is in checkpoints_current and checkpoints_listing, so it goes by
 # generation_order (AUTOINCREMENT: a thread's later checkpoint has a higher one)
 # and reads started_at only for rows from the window's first checkpoint on.
-# - recovered: a failed row with a later installed row on its thread.
+# - recovered: a failed row with a later installed row on its thread. The latest
+#   install is looked up only for threads with a failure in the window, once a
+#   thread (never once a row), so this read grows with the window, not with the
+#   project's whole history of threads.
 # - zero_entry: an installed row whose continuity snapshot is an empty JSON list
 #   (NULL reads as empty, as read_continuity_snapshot does); a snapshot that is
 #   not a JSON list is unreadable, never zero.
@@ -71,27 +74,27 @@ _CHECKPOINT_HEALTH_SQL = (
     "WITH scoped_threads AS ("
     "  SELECT t.id FROM threads t WHERE t.user_id=? AND t.project_id=? "
     f"  AND {thread_available_sql('t')}"
-    "), latest_installed AS ("
-    "  SELECT later.thread_id, max(later.generation_order) AS generation_order "
-    "  FROM checkpoints later JOIN scoped_threads t ON t.id=later.thread_id "
-    "  WHERE later.status='installed' GROUP BY later.thread_id"
-    f"), classified AS MATERIALIZED ("
-    "  SELECT c.trigger AS trigger, c.status AS status, c.mode AS mode, "
-    "  (c.status='failed' AND c.generation_order<latest_installed.generation_order) "
-    "  AS recovered, "
+    "), classified AS MATERIALIZED ("
+    "  SELECT c.thread_id AS thread_id, c.generation_order AS generation_order, "
+    "  c.trigger AS trigger, c.status AS status, c.mode AS mode, "
     f"  CASE WHEN c.status='installed' THEN {_ZERO_ENTRY_SQL} ELSE 0 END AS zero_entry, "
     f"  CASE WHEN c.status='installed' THEN {_LIMIT_REFUSAL_SQL} ELSE 0 END AS limit_refusal "
     "  FROM checkpoints c JOIN scoped_threads t ON t.id=c.thread_id "
-    "  LEFT JOIN latest_installed ON latest_installed.thread_id=c.thread_id "
     "  WHERE c.generation_order>=? "
     "  AND julianday(c.started_at)>=julianday(?) "
     "  AND julianday(c.started_at)<julianday(?)"
+    "), latest_installed AS ("
+    "  SELECT later.thread_id, max(later.generation_order) AS generation_order "
+    "  FROM checkpoints later WHERE later.status='installed' AND later.thread_id IN "
+    "  (SELECT thread_id FROM classified WHERE status='failed') GROUP BY later.thread_id"
     ") "
     "SELECT trigger, status, mode, count(*) AS n, "
-    "coalesce(sum(recovered),0) AS recovered, "
+    "coalesce(sum(status='failed' "
+    "AND classified.generation_order<latest_installed.generation_order),0) AS recovered, "
     "coalesce(sum(zero_entry),0) AS zero_entry, "
     "coalesce(sum(limit_refusal),0) AS limit_refusal "
-    "FROM classified "
+    "FROM classified LEFT JOIN latest_installed "
+    "ON latest_installed.thread_id=classified.thread_id "
     "GROUP BY trigger,status,mode ORDER BY trigger,status,mode LIMIT ?"
 )
 
@@ -120,8 +123,8 @@ def first_order_in_window(db: sqlite3.Connection, since: str) -> int:
     return low
 
 
-def rows(db: sqlite3.Connection, user_id: str, project_id: str, since: str, until: str,
-         max_rows: int) -> list[dict]:
+def checkpoint_health(db: sqlite3.Connection, user_id: str, project_id: str, since: str,
+                      until: str, max_rows: int) -> list[dict]:
     """The metric's rows for one caller's project over one window, one past its limit.
 
     ``max_rows`` is the caller's fixed row limit plus one, so the caller can tell a

@@ -798,6 +798,45 @@ def test_checkpoint_health_counts_limit_refusal_by_the_canonical_classifier(isol
     } for row in rows)
 
 
+def test_checkpoint_health_failure_recovered_after_the_window_counts_as_recovered(
+    isolated_db, monkeypatch
+):
+    """Recovery is looked up across the thread's history, not only inside the window."""
+    rows = _health_rows(isolated_db, monkeypatch, [
+        ("late-failure", "steve-p1", "failed", "warm", "2026-09-22T23:00:00", None, None, "claude-code"),
+        _installed("next-day-install", started="2026-09-23T01:00:00"),
+        ("still-failed", "steve-p2", "failed", "warm", "2026-09-22T23:00:00", None, None, "claude-code"),
+    ])
+    assert [(row["status"], row["n"], row["recovered"], row["unrecovered"]) for row in rows] == [
+        ("failed", 1, 1, 0),
+    ]
+
+
+def test_checkpoint_health_size_guards_decide_by_characters_not_bytes(isolated_db, monkeypatch):
+    """The byte guards in front of both tests never change which rows count.
+
+    A refusal of at most LIMIT_REFUSAL_MAX_CHARS characters can run to four bytes a
+    character, so it still counts when its bytes pass that many; a text past four
+    bytes a character is skipped unread. An empty list written with spacing is
+    still empty within the snapshot's byte bound.
+    """
+    from infra import audit_checkpoint_health
+
+    limit = audit_checkpoint_health.LIMIT_REFUSAL_MAX_CHARS
+    # Three bytes a character: under the character limit, over it in bytes.
+    multibyte_refusal = _USAGE_LIMIT_TEXT + " " + "再" * (limit - len(_USAGE_LIMIT_TEXT) - 1)
+    assert len(multibyte_refusal) == limit and len(multibyte_refusal.encode()) > 2 * limit
+    oversized = _USAGE_LIMIT_TEXT + " " + "x" * (4 * limit)
+    rows = _health_rows(isolated_db, monkeypatch, [
+        _installed("multibyte-refusal", raw=multibyte_refusal),
+        _installed("oversized-refusal", raw=oversized),
+        _installed("spaced-empty", snap="[ ]"),
+    ])
+    assert rows[0]["n"] == 3
+    assert rows[0]["limit_refusal"] == 1
+    assert rows[0]["zero_entry"] == 1
+
+
 def test_checkpoint_health_counts_only_the_window_and_caller_project(isolated_db, monkeypatch):
     rows = _health_rows(isolated_db, monkeypatch, [
         _installed("old", started="2026-08-01T00:00:00"),
@@ -870,8 +909,9 @@ def test_checkpoint_health_classifies_rows_in_a_block_that_does_not_group_them(
     narrative is read however it is guarded once the block that names it groups.
     The read therefore classifies each row in ``classified``, a block SQLite
     materializes, and groups those small results instead. This holds that shape —
-    the checkpoints are read inside the block, and the grouping reads the block
-    rather than the table. What the shape saves is measured, not asserted here:
+    checkpoint rows are read inside the block, any other read of the table uses
+    only an index that covers it (the latest install of a thread with a failure),
+    and the grouping reads the block rather than the table. What the shape saves is measured, not asserted here:
     a timing assertion in a suite is noise, and the cost only shows on a fixture
     of gigabytes.
     """
@@ -901,5 +941,8 @@ def test_checkpoint_health_classifies_rows_in_a_block_that_does_not_group_them(
 
     reading_table = [row for row in plan if "checkpoints" in row["detail"]]
     assert reading_table, details
-    assert all(inside_block(row) for row in reading_table), details
+    assert any(inside_block(row) for row in reading_table), details
+    assert all(
+        inside_block(row) or "USING COVERING INDEX" in row["detail"] for row in reading_table
+    ), details
     assert "SCAN classified" in details, details
