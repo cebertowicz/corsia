@@ -478,7 +478,6 @@ async def _dispatch(monkeypatch, data):
         get_thread_for_user_fn=lambda *_a, **_k: {"id": "t1", "reasoning_effort": None},
         touch_thread_fn=lambda *_a, **_k: None,
         send_thread_input_fn=send_thread_input,
-        handle_cc_main_message_fn=ignore, handle_codex_main_message_fn=ignore,
     )
     return sends
 
