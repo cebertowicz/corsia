@@ -243,12 +243,8 @@ async def sweep_candidate(
     """Evaluate one PR; return the reasons that now count as a delivery fault."""
     if await unfound.waiting(candidate, _now()):
         return []
-    try:
-        pr = await _get(runner, f"repos/{candidate.repo}/pulls/{candidate.number}")
-    except feed.FeedError as exc:
-        if exc.error_class != "http_404":  # only not found is remembered; the rest still fail
-            raise
-        await unfound.record_unfound_or_end(functools.partial(_get, runner), candidate, _now(), POLL_INTERVAL_S)
+    pr = await unfound.read_pull(functools.partial(_get, runner), candidate, _now(), POLL_INTERVAL_S)
+    if pr is unfound.NOT_FOUND:  # only not found is remembered; the rest still fail
         return []
     head = ((pr or {}).get("head") or {}).get("sha") if isinstance(pr, dict) else None
     if not isinstance(pr, dict) or pr.get("state") != "open" or not head:
@@ -367,6 +363,7 @@ async def sweep_once(runner: feed.GhRunner) -> None:
             log.warning("pr-quiet-watch: %s failed: %s", candidate.external_id, error)
             continue
         affected += [f"{candidate.external_id} ({fault})" for fault in faults]
+    await unfound.finish_sweep(_now(), POLL_INTERVAL_S)
     await run_in_db(_report_ingress, affected, _now())
     _status.update({
         "state": "degraded" if error else "enabled", "reason": error,
