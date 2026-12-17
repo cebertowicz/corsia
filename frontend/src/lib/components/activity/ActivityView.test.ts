@@ -172,7 +172,26 @@ describe('Activity browser steps', () => {
 		expect(fold.getAttribute('aria-expanded')).toBe('true');
 		expect(steps.hidden).toBe(false);
 		expect(steps.textContent).toContain('Enter your password.');
+		// Only the fold changes: the bar's own line stays as it was folded, so the page under it is not resized.
+		expect(bar.classList.contains('open')).toBe(false);
 		steps.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(steps.hidden).toBe(true);
+		expect(document.activeElement).toBe(fold);
+		// Escape folds it with focus still on the line, as after a press on it.
+		fold.click();
+		await settle();
+		fold.focus();
+		fold.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(steps.hidden).toBe(true);
+		// A press on the page under the bar folds it; a press inside the fold does not.
+		fold.click();
+		await settle();
+		steps.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		await settle();
+		expect(steps.hidden).toBe(false);
+		leaf.querySelector('.leaf-body')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
 		await settle();
 		expect(steps.hidden).toBe(true);
 		expect(buttonNamed('Done')).toBeDefined();
