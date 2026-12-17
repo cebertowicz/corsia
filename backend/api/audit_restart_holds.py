@@ -30,7 +30,10 @@ window:
   reason, never 0.
 
 A NULL snapshot column counts under ``not_captured`` per part, a capture that
-failed or text off its contract under ``unreadable`` -- never as 0 bytes.
+failed or text off its contract under ``unreadable`` -- never as 0 bytes. A
+part with no measured values reads ``null`` with its reason beside it (the
+``null_reasons``/``unavailable``/``not_captured``/``unreadable`` counts, or
+``checkpoints`` 0), never 0.
 Saved entries' life is counts only: buckets of how many checkpoints each entry
 revision spans (``checkpoint_entry_search`` first/last generation) and of each
 active entry's ``reviewed_at`` age, with ``never_reviewed`` its own bucket.
@@ -56,7 +59,7 @@ from core.continuity_render import (
     ContinuitySnapshotUnreadable, read_continuity_snapshot, render_continuity_entries,
 )
 from infra.audit_reads import TIMEOUT_SECONDS, AuditReadError, _first_order_in_window
-from infra.audit_stored_messages import STORED_MESSAGES_SQL
+from infra.audit_stored_messages import STORED_MESSAGES_UNTIL_SQL
 from infra.queries import thread_available_sql
 
 #: The tool-definition caveat this read states, carried on every row.
@@ -110,21 +113,54 @@ _TOOL_RECEIPT_SQL = (
     "ORDER BY seq LIMIT 1"
 )
 
-#: Survival spans generations: an entry revision's first and last checkpoint.
+#: Survival counts the thread's own installed checkpoints: how many of the
+#: checkpoints a thread installed carry each entry revision between its first
+#: and last indexed generation_order. The orders are a global AUTOINCREMENT
+#: across threads (checkpoints.generation_order), so their difference counts
+#: every thread's checkpoints between the two; the count below stays inside
+#: the thread with a range on (thread_id, generation_order), which the
+#: checkpoints_listing index serves (infra/migration_33_to_34_checkpoint_listing).
 #: Both buckets below read the scope's whole history -- all time, not the window.
+#:
+#: Bucket cutoffs, what each band separates for the reader (EAS10):
+#: * one_checkpoint (1): the revision never rode a second restart -- it lived
+#:   only in the checkpoint that froze it, so later restarts carry nothing of it.
+#: * 2_to_4 (2-4): survived a short run of restarts, then stopped being carried.
+#: * 5_to_19 (5-19): carried across a long run of the thread's checkpoints.
+#: * 20_plus (20+): carried across essentially the thread's checkpointing life.
+#: The cut points themselves are the reviewed head's round steps between those
+#: four states (1, a handful, a long run, a life); no measured distribution on
+#: a real install backs a different cut, and the bucket names are this read's
+#: output contract, so the fix keeps them rather than invent a sharper line.
 _SURVIVAL_SQL = (
     "SELECT " + THREAD_KIND_SQL + " AS kind, "
-    "CASE WHEN s.last_generation_order-s.first_generation_order=0 THEN 'one_checkpoint' "
-    "WHEN s.last_generation_order-s.first_generation_order<=3 THEN '2_to_4' "
-    "WHEN s.last_generation_order-s.first_generation_order<=18 THEN '5_to_19' "
+    "CASE WHEN s.life<=1 THEN 'one_checkpoint' "
+    "WHEN s.life<=4 THEN '2_to_4' "
+    "WHEN s.life<=19 THEN '5_to_19' "
     "ELSE '20_plus' END AS bucket, count(*) AS n "
-    "FROM checkpoint_entry_search s JOIN threads t ON t.id=s.thread_id "
+    "FROM (SELECT s.thread_id, "
+    " (SELECT count(*) FROM checkpoints c "
+    "  WHERE c.thread_id=s.thread_id AND c.status='installed' "
+    "  AND c.generation_order BETWEEN s.first_generation_order "
+    "  AND s.last_generation_order) AS life "
+    " FROM checkpoint_entry_search s) s JOIN threads t ON t.id=s.thread_id "
     "WHERE t.user_id=? AND t.project_id=? AND " + thread_available_sql("t") + " "
     "GROUP BY kind, bucket"
 )
 
 _REVIEWED_SQL = (
     "SELECT " + THREAD_KIND_SQL + " AS kind, "
+    # Bucket cutoffs, what each band separates for the reader (EAS10): the
+    # review-age bands are the repo's own time steps -- the audit reads' day
+    # granularity, the 7-day staleness line audit_plan_activity already uses
+    # for a plan's last activity, and the 30-day window analytics defaults to.
+    # * never_reviewed: no checkpoint review has ever given a verdict; the
+    #   rotating review queue's first offer.
+    # * under_1d (<1): reviewed today -- fresh enough that the next review
+    #   need not re-read it.
+    # * 1_to_7d (<7): reviewed within the week -- inside the staleness line.
+    # * 7_to_30d (<30): reviewed within the month but past the week.
+    # * over_30d (30+): last reviewed beyond the month -- review debt.
     "CASE WHEN e.reviewed_at IS NULL THEN 'never_reviewed' "
     "WHEN julianday('now')-julianday(e.reviewed_at)<1 THEN 'under_1d' "
     "WHEN julianday('now')-julianday(e.reviewed_at)<7 THEN '1_to_7d' "
@@ -137,10 +173,17 @@ _REVIEWED_SQL = (
 )
 
 
-def _stats(values: list[int]) -> dict[str, int]:
-    """Median, p90 and total of the measured values; an empty part reads zeros."""
+def _stats(values: list[int]) -> dict:
+    """Median, p90 and total of the measured values; unmeasured reads null.
+
+    A part with no measured values reads ``null``, never 0: a measured zero
+    would report an unmeasured part as if it were that size. The reason sits
+    beside it on the part -- ``null_reasons`` (tool definitions),
+    ``unavailable`` (instructions), ``not_captured``/``unreadable`` (rendered
+    parts), or ``checkpoints`` 0 when the kind had none in the window.
+    """
     if not values:
-        return {"median": 0, "p90": 0, "total": 0}
+        return {"median": None, "p90": None, "total": None}
     ordered = sorted(values)
     mid = len(ordered) // 2
     median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) // 2
@@ -150,8 +193,8 @@ def _stats(values: list[int]) -> dict[str, int]:
 
 def _new_part() -> dict:
     return {
-        "bytes": {"median": 0, "p90": 0, "total": 0},
-        "approx_tokens": {"median": 0, "p90": 0, "total": 0},
+        "bytes": {"median": None, "p90": None, "total": None},
+        "approx_tokens": {"median": None, "p90": None, "total": None},
         "not_captured": 0,
         "unreadable": 0,
     }
@@ -213,7 +256,7 @@ def _measure_kept(part: dict, db: sqlite3.Connection, thread_id: str,
         part["boundary_unavailable"] = part.get("boundary_unavailable", 0) + 1
         return
     row = db.execute(
-        STORED_MESSAGES_SQL,
+        STORED_MESSAGES_UNTIL_SQL,
         (thread_id, through_seq if through_seq is not None else 0, installed_at),
     ).fetchone()
     if not row["stored_messages"]:

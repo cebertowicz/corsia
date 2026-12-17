@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -167,10 +168,17 @@ def test_saved_entries_rendered_is_smaller_than_stored(isolated_db, monkeypatch)
         snapshot = json.dumps(entries)
         _install(db, "agent-1", cid="cp-big", continuity=entries)
         db.commit()
-    row = _read(isolated_db)["rows"][0]
+    # Select by kind, not position: rows are sorted by kind and other_chat
+    # comes first with no checkpoints of its own.
+    row = next(r for r in _read(isolated_db)["rows"] if r["kind"] == "persistent_agent")
     part = row["parts"]["saved_entries"]
     assert part["bytes"]["total"] < len(snapshot.encode("utf-8"))
-    assert part["bytes"]["total"] < 300
+    # One index line is a few hundred bytes -- the renderer's header plus its
+    # fixed-length preview, constant above ~200-character entries (323 for this
+    # seed). 400 calibrates that; the old 300 never measured it: this test read
+    # the wrong row (rows[0] is other_chat) and passed on the fake zero that
+    # finding 3's fix removes.
+    assert part["bytes"]["total"] < 400
 
 
 def test_null_snapshots_count_not_captured_and_unreadable_counts(isolated_db, monkeypatch):
@@ -197,7 +205,102 @@ def test_null_snapshots_count_not_captured_and_unreadable_counts(isolated_db, mo
     assert agent["plan_status"]["not_captured"] == 1
     worker = rows["temporary_worker"]["parts"]
     assert worker["saved_entries"]["unreadable"] == 1
-    assert worker["saved_entries"]["bytes"]["total"] == 0
+    # Unreadable leaves no measured value: null with its reason (unreadable),
+    # never a measured zero -- the same promise the finding on _stats cites.
+    assert worker["saved_entries"]["bytes"]["total"] is None
+
+
+def test_entry_survival_counts_the_threads_own_installed_checkpoints(isolated_db, monkeypatch):
+    """One entry revision, two of agent-1's own checkpoints, four of chat-1's between.
+
+    agent-1's entry rides its first and last checkpoint, at generation_order 1
+    and 6; chat-1's four checkpoints take the orders between. The revision's
+    life is the two of its own thread's installed checkpoints, never the
+    global order gap of five that other threads' checkpoints inflate it to.
+    """
+    from infra import audit_reads
+
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
+        _seed_threads(db)
+        entry = {"entry_id": 1, "field": "facts",
+                 "body": {"statement": "counts own checkpoints"}, "revision": 1}
+        _install(db, "agent-1", cid="cp-a1", continuity=[entry])
+        for i in range(4):
+            _install(db, "chat-1", cid=f"cp-c{i}", continuity=[])
+        _install(db, "agent-1", cid="cp-a2", continuity=[entry])
+        db.commit()
+    rows = {row["kind"]: row for row in _read(isolated_db)["rows"]}
+    # agent-1's own installed checkpoints in [1, 6] are its orders 1 and 6.
+    assert rows["persistent_agent"]["entry_survival"] == {"2_to_4": 1}
+    # chat-1's checkpoints indexed nothing (empty snapshots), so no buckets.
+    assert rows["other_chat"]["entry_survival"] == {}
+
+
+def test_entry_survival_and_reviewed_at_age_buckets(isolated_db, monkeypatch):
+    """Every survival and review-age bucket, seeded through the real writers.
+
+    entry_survival rows come from ``index_checkpoint_entries`` via each
+    ``_install`` (the writer install itself calls); continuity entries come
+    from ``continuity_store.add_entry`` and the review verdict's time from
+    ``placement_marks.set_mark``. Only ``set_mark`` stamps a review time and
+    it stamps now, so the older verdicts' ``reviewed_at`` is set with a direct
+    UPDATE: no writer can set a past review time.
+    """
+    from infra import audit_reads
+    from infra import continuity_store
+    from infra.placement_marks import set_mark
+
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
+        _seed_threads(db)
+        # one_checkpoint and 5_to_19 on agent-1: entry 1 rides five of the
+        # thread's own checkpoints, entry 2 only the first.
+        entry = {"entry_id": 1, "field": "facts",
+                 "body": {"statement": "long-lived"}, "revision": 1}
+        lone = {"entry_id": 2, "field": "facts",
+                "body": {"statement": "one checkpoint only"}, "revision": 1}
+        _install(db, "agent-1", cid="cp-l1", continuity=[entry, lone])
+        for i in range(2, 6):
+            _install(db, "agent-1", cid=f"cp-l{i}", continuity=[entry])
+        # 20_plus on chat-1: one revision across 20 of its own checkpoints.
+        chat_entry = {"entry_id": 1, "field": "facts",
+                      "body": {"statement": "very long-lived"}, "revision": 1}
+        for i in range(20):
+            _install(db, "chat-1", cid=f"cp-v{i}", continuity=[chat_entry])
+        # reviewed_at_age on worker-1: never reviewed, reviewed now, and three
+        # older review times.
+        refs = [{"kind": "message", "reference": "m-1"}]
+        for i in range(2):
+            continuity_store.add_entry(
+                db, thread_id="worker-1", history_epoch=0, field="facts",
+                body={"statement": f"never {i}", "source_refs": refs})
+        reviewed = continuity_store.add_entry(
+            db, thread_id="worker-1", history_epoch=0, field="facts",
+            body={"statement": "reviewed now", "source_refs": refs})
+        revision = db.execute(
+            "SELECT revision FROM continuity_entries "
+            "WHERE thread_id='worker-1' AND entry_id=?", (reviewed,),
+        ).fetchone()[0]
+        set_mark(db, thread_id="worker-1", history_epoch=0, entry_id=reviewed,
+                 state="reaffirmed", revision=revision)
+        for days, label in ((3, "1_to_7d"), (10, "7_to_30d"), (45, "over_30d")):
+            entry_id = continuity_store.add_entry(
+                db, thread_id="worker-1", history_epoch=0, field="facts",
+                body={"statement": label, "source_refs": refs})
+            db.execute(
+                "UPDATE continuity_entries SET reviewed_at=? "
+                "WHERE thread_id='worker-1' AND entry_id=?",
+                ((datetime.now(timezone.utc) - timedelta(days=days)).isoformat(),
+                 entry_id))
+        db.commit()
+    rows = {row["kind"]: row for row in _read(isolated_db)["rows"]}
+    assert rows["persistent_agent"]["entry_survival"] == {"one_checkpoint": 1, "5_to_19": 1}
+    assert rows["other_chat"]["entry_survival"] == {"20_plus": 1}
+    assert rows["temporary_worker"]["reviewed_at_age"] == {
+        "never_reviewed": 2, "under_1d": 1, "1_to_7d": 1, "7_to_30d": 1, "over_30d": 1}
 
 
 def test_other_users_and_projects_are_excluded(isolated_db, monkeypatch):
@@ -266,7 +369,9 @@ def test_native_tool_tokens_are_null_with_a_reason_never_zero(isolated_db, monke
         db.commit()
     rows = {row["kind"]: row for row in _read(isolated_db)["rows"]}
     tools = rows["persistent_agent"]["parts"]["tool_definition_tokens"]
-    assert tools["tokens"]["total"] == 0
+    # Null, never 0: the read's own promise (module docstring and metric
+    # description) that unmeasured parts read null with a reason.
+    assert tools["tokens"]["total"] is None
     assert tools["null_reasons"]["native_unmeasured"] == 1
 
 
