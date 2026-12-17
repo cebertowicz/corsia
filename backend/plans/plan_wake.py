@@ -363,6 +363,9 @@ def notify_closed(
 
     A closed task's whole content is why it closed, so its reason travels
     with the wake, bounded like a returned step's evidence.
+
+    The person's own Mark done and Won't do are named as theirs (``closure.settled_line``):
+    "closed by another actor" reads as a stranger taking the work, and hides the outcome.
     """
     from plans import closure, node_order
     from plans.close_next_bounds import bounded
@@ -385,7 +388,7 @@ def notify_closed(
         plan_id=plan_id,
         content=with_next(
             db, plan_id, executor,
-            wakes.WAKE_TASK_CLOSED.format(title=str(node["title"])),
+            closure.settled_line(db, node),
             **({"reason": bounded(reason, RETURNED_EVIDENCE_MAX_BYTES)} if reason else {}),
         ),
     )

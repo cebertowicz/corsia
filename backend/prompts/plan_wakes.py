@@ -18,6 +18,10 @@ from prompts.plan_pause_wakes import (  # noqa: F401 - re-exported: readers impo
 #: What a thread is told when a plan result it did not cause reaches it. Each
 #: line is followed by the same `next` block a close returns.
 WAKE_TASK_CLOSED = "[CORSIA plan] {title} was closed by another actor."
+#: The person settled the task themselves, through their own Mark done or Won't do: "another actor"
+#: reads as a stranger taking the work, and hides which of the person's two outcomes it was.
+WAKE_TASK_MARKED_DONE = '[CORSIA plan] The person marked "{title}" done.'
+WAKE_TASK_WONT_DO = '[CORSIA plan] The person chose Won\'t do on "{title}".'
 WAKE_WORK_SELECTED = "[CORSIA plan] {title} is now your current task."
 WAKE_ASK_RELEASED = "[CORSIA plan] {summary}"
 #: The ask-answer sentence the wake and its plan receipt share. A verdict or
