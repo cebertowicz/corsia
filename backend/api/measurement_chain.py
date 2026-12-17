@@ -56,6 +56,16 @@ def _walk(attempts: str, chain: str, attempt_roots: str, chain_roots: str, stops
     """
 
 
+# Every node inside a workflow run: each node with a ``workflow_ref`` and everything under it in its plan. One JSON
+# array, the ``:run_nodes`` bind of ``chain_ctes(seeded=True)``. The step is keyed on plan and parent so it searches
+# ``idx_plan_nodes_tree``; on parent alone every step scans the table (the parent_id index is partial).
+RUN_NODES_SQL = """WITH RECURSIVE run_nodes(id, plan_id) AS (
+      SELECT id, plan_id FROM plan_nodes WHERE workflow_ref IS NOT NULL
+      UNION
+      SELECT n.id, n.plan_id FROM run_nodes r JOIN plan_nodes n ON n.plan_id=r.plan_id AND n.parent_id=r.id
+    ) SELECT json_group_array(id) FROM run_nodes"""
+
+
 def chain_ctes(*, only_tasks: bool = False, seeded: bool = False) -> str:
     """CTEs ``chain(task_id, node_id, plan_id)`` for the accepted tasks in the grain's range.
 
@@ -76,6 +86,10 @@ def chain_ctes(*, only_tasks: bool = False, seeded: bool = False) -> str:
     its calls then, so the run it belongs to may price them. A seed's walk stops at accepted tasks and at other
     seeds' attempts; the accepted walk is unchanged, and seed chains are read only by the run pricing that asked
     for them, never added to an accepted task's figure.
+
+    ``seeded`` also needs ``:run_nodes``, the JSON array :data:`RUN_NODES_SQL` returns, read beforehand in its own
+    statement: SQLite 3.54 refuses this statement when any recursive walk is read inside ``seeds`` ("no such table"
+    or "VIEWs and/or subqueries nested too deep"), while 3.53 and earlier accept it.
     """
     seed = "AND a.task_id IN (SELECT value FROM json_each(:task_ids))" if only_tasks else ""
     accepted = _walk(
@@ -106,20 +120,11 @@ def chain_ctes(*, only_tasks: bool = False, seeded: bool = False) -> str:
           CROSS JOIN plans p ON p.id=c.plan_id
           CROSS JOIN plan_nodes d ON d.id={newest_attachment_sql('p')} AND d.spawned_thread_id IS NOT NULL
           WHERE {delegation_edge_sql('d', 'p')} AND a.node_id NOT IN (SELECT node_id FROM attempts)
-        ), holders(candidate_id, task_id) AS (
-          SELECT DISTINCT a.task_id, t.task_id FROM above a JOIN attempts t ON t.node_id=a.node_id
-          JOIN outcome_rows o ON o.id=t.task_id WHERE o.period IS NOT NULL
-        ), holder_up(task_id, node_id) AS (
-          SELECT DISTINCT task_id, task_id FROM holders
-          UNION
-          SELECT h.task_id, n.parent_id FROM holder_up h JOIN plan_nodes n ON n.id=h.node_id
-          WHERE n.parent_id IS NOT NULL
-        ), run_holders(task_id) AS (
-          SELECT DISTINCT h.task_id FROM holder_up h JOIN plan_nodes n ON n.id=h.node_id
-          WHERE n.workflow_ref IS NOT NULL
         ), seeds(task_id, settled_at) AS (
           SELECT task_id, settled_at FROM seed_candidates WHERE task_id NOT IN (
-            SELECT candidate_id FROM holders WHERE task_id IN (SELECT task_id FROM run_holders))
+            SELECT a.task_id FROM above a JOIN attempts t ON t.node_id=a.node_id
+            JOIN outcome_rows o ON o.id=t.task_id WHERE o.period IS NOT NULL
+            AND t.task_id IN (SELECT value FROM json_each(:run_nodes)))
         )""" + _walk(
         "seed_attempts", "seed_chain", "SELECT task_id, task_id FROM seeds",
         "SELECT a.task_id, a.node_id, m.plan_id FROM seed_attempts a JOIN plan_nodes m ON m.id=a.node_id",
