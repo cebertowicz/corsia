@@ -139,7 +139,8 @@ async def _session(slot: tuple[str, str], admin: str, key: str, stale: str | Non
 
 
 async def admin_request(
-    cfg: dict, method: str, path: str, *, json: Any = None, timeout: float = _TIMEOUT,
+    cfg: dict, method: str, path: str, *, json: Any = None,
+    timeout: float | httpx.Timeout = _TIMEOUT,
 ) -> httpx.Response:
     """Call one oMLX admin route as the signed-in admin; the one path for every admin call.
 

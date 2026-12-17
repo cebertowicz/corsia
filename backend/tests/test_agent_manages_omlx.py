@@ -141,3 +141,53 @@ def test_token_counts_are_not_mistaken_for_credentials(client, omlx):  # noqa: F
 
     assert response.status_code == 200
     assert omlx.writes("/global-settings") == [{"max_tokens": 4096}]
+
+
+def test_a_cache_change_says_it_unloaded_the_models(client, omlx):  # noqa: F811
+    saved = client.put(f"{BASE}/settings?token={_TOKEN}", json={"ssd_cache_dir": "/Volumes/cache"})
+
+    assert saved.status_code == 200
+    assert saved.json() == {
+        "runtime_applied": ["cache"],
+        "note": "Cache settings were applied by unloading every loaded model; each reloads on its next request.",
+    }
+
+
+def test_a_change_oMLX_took_but_did_not_answer_is_not_called_unreachable(client, omlx):  # noqa: F811
+    omlx.settings_unanswered = True
+
+    response = client.put(f"{BASE}/settings?token={_TOKEN}", json={"ssd_cache_dir": "/Volumes/cache"})
+
+    assert response.status_code == 504
+    assert response.json()["detail"] == (
+        "oMLX took the change but did not answer in time; it may have applied. "
+        "Read the settings back before sending it again."
+    )
+    read = client.get(f"{BASE}/settings?token={_TOKEN}")
+    assert read.json()["settings"]["ssd_cache_dir"] == "/Volumes/cache"
+
+
+def test_a_settings_write_waits_out_a_model_unload(monkeypatch):
+    """The 10 s read bound cut off oMLX's in-request unload (#4031); the write waits past corsia_api's cap."""
+    import asyncio
+
+    from llm.providers import omlx_settings
+    from tools.corsia_api import REQUEST_TIMEOUT_SECONDS
+
+    seen = {}
+
+    class _Saved:
+        status_code = 200
+
+        def json(self):
+            return {"runtime_applied": []}
+
+    async def admin_request(_cfg, _method, _path, *, json=None, timeout=None):
+        seen["timeout"] = timeout
+        return _Saved()
+
+    monkeypatch.setattr(omlx_settings, "admin_request", admin_request)
+    asyncio.run(omlx_settings.save_global_settings({"server_id": "ns-test"}, {"ssd_cache_dir": "/x"}))
+
+    assert seen["timeout"].read > REQUEST_TIMEOUT_SECONDS
+    assert seen["timeout"].connect <= 10

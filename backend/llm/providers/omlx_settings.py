@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
@@ -19,6 +20,26 @@ from llm.providers.omlx_endpoints import (
     admin_request,
 )
 
+
+log = logging.getLogger("llm.providers.omlx")
+
+# A cache change makes oMLX unload every loaded model before it answers (0.8.5
+# admin/routes.py, _apply_cache_settings_runtime): engine stop, Metal sync and up
+# to ten memory-settle rounds per model, with no bound of its own. A read bound
+# sized for a plain read (10 s) cut that off mid-unload and reported a saved
+# change as unreachable (#4031). Connecting stays quick; the answer gets two
+# minutes, past corsia_api's own 30 s cap, so an agent past that cap gets the
+# tool's "verify destination state before retrying a write" rather than a guess.
+_SETTINGS_WRITE_TIMEOUT = httpx.Timeout(120.0, connect=_TIMEOUT)
+# oMLX names a cache change by this group in runtime_applied, not by the fields sent.
+_CACHE_GROUP = "cache"
+CACHE_UNLOAD_NOTE = (
+    "Cache settings were applied by unloading every loaded model; each reloads on its next request."
+)
+SENT_NO_ANSWER = (
+    "oMLX took the change but did not answer in time; it may have applied. "
+    "Read the settings back before sending it again."
+)
 
 _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _AUTHORITY_END_RE = re.compile(r"[/?#]")
@@ -143,11 +164,18 @@ def refused_setting(value: Any) -> str | None:
 async def save_global_settings(cfg: dict, pairs: dict[str, Any]) -> dict[str, Any]:
     """The sole oMLX global-settings writer, returning only safe status data."""
     try:
-        response = await admin_request(cfg, "POST", "/global-settings", json=pairs)
+        response = await admin_request(
+            cfg, "POST", "/global-settings", json=pairs, timeout=_SETTINGS_WRITE_TIMEOUT,
+        )
     except OmlxAdminError as e:
         message = str(e) if str(e) == ADMIN_KEY_NEEDED else "oMLX is unreachable"
         return {"ok": False, "status": 503, "message": message}
-    except Exception:
+    except httpx.ReadTimeout:
+        # The request reached oMLX; only its answer is missing, so the change may be saved.
+        log.warning("oMLX global-settings write sent but unanswered within %.0f s", _SETTINGS_WRITE_TIMEOUT.read)
+        return {"ok": False, "status": 504, "message": SENT_NO_ANSWER}
+    except Exception as e:
+        log.warning("oMLX global-settings write failed: %s", type(e).__name__)
         return {"ok": False, "status": 503, "message": "oMLX is unreachable"}
     if response.status_code != 200:
         # CORSIA's own status: oMLX's 401 must not read as the caller's sign-in failing.
@@ -159,7 +187,13 @@ async def save_global_settings(cfg: dict, pairs: dict[str, Any]) -> dict[str, An
         payload = {}
     applied = payload.get("runtime_applied", []) if isinstance(payload, dict) else []
     applied = applied if isinstance(applied, list) else []
-    return {"ok": True, "runtime_applied": [key for key in applied if key in pairs]}
+    result: dict[str, Any] = {
+        "ok": True,
+        "runtime_applied": [key for key in applied if key in pairs or key == _CACHE_GROUP],
+    }
+    if _CACHE_GROUP in applied:
+        result["note"] = CACHE_UNLOAD_NOTE
+    return result
 
 
 async def get_model_config(cfg: dict, model_id: str) -> dict[str, Any]:
