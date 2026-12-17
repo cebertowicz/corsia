@@ -3,6 +3,7 @@
 	import HostAccessScriptRequestDrawer from './HostAccessScriptRequestDrawer.svelte';
 	import HostAccessFillRequestDrawer from './HostAccessFillRequestDrawer.svelte';
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
+	import HostAccessOwnerLine from './HostAccessOwnerLine.svelte';
 	import { text, duration, policyLabel, approvalReady, casReady, owner } from '$lib/hostAccess/leaseFormat';
 	import type { FillChoice, HostAccessItem } from '$lib/api/hostAccess';
 	let {
@@ -26,7 +27,7 @@
 		/** A fill approval passes the duration the person picked; nothing else does. */
 		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
 		onReject: (event: MouseEvent) => void;
-		/** Done, on the sheet's own head row. */
+		/** Passed to the fill sheet: it marks the sheet as opening in a drawer, whose own head carries the kind and Done. The Activity pane omits it, and the fill sheet draws its own head. */
 		onClose?: () => void;
 	} = $props();
 
@@ -84,7 +85,7 @@
 {:else}
 <div class="pending-drawer">
 	<div class="decision-body">
-		<div class="lease-heading"><div class="lease-owner">{owner(lease)}</div></div>
+		<HostAccessOwnerLine name={owner(lease)} />
 		{#if !external}
 			{@render explainer()}
 		{/if}
@@ -252,8 +253,6 @@
 		font-weight: var(--fw-semibold);
 	}
 	.decision-body .explainer { margin: 0; }
-	/* The agent heads the body, as the script drawer's name does; the sheet's own head carries the title. */
-	.lease-owner { color: var(--text-primary); font-size: var(--text-title3); font-weight: var(--fw-semibold); letter-spacing: -0.02em; overflow-wrap: anywhere; }
 	ol, .saved-items ul {
 		margin: 7px 0 0;
 		padding-left: 22px;

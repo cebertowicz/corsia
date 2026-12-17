@@ -2,8 +2,9 @@
 	import { Button, Field } from '$lib/components/ui';
 	import HostAccessBlockedLine from './HostAccessBlockedLine.svelte';
 	import HostAccessDrawerHead from './HostAccessDrawerHead.svelte';
+	import HostAccessOwnerLine from './HostAccessOwnerLine.svelte';
 	import {
-		approvalReady, casReady, duration, fillDurations, fillStartingChoice, owner, titleBreaks, UNTIL_TURNED_OFF_LABEL,
+		approvalReady, casReady, duration, fillDurations, fillKindLabel, fillStartingChoice, owner, titleBreaks, UNTIL_TURNED_OFF_LABEL,
 	} from '$lib/hostAccess/leaseFormat';
 	import type { FillChoice, HostAccessFill } from '$lib/api/hostAccess';
 
@@ -35,6 +36,12 @@
 		notice?: string | null;
 		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
 		onReject: (event: MouseEvent) => void;
+		/**
+		 * Marks the sheet as opening in a drawer, whose Done closes it; the sheet never calls it.
+		 * AdaptiveDrawer's own head then carries the kind, so the sheet draws no head and opens on the
+		 * agent's name. Absent in the Activity pane, which closes by its own list and lets the sheet
+		 * draw its own head.
+		 */
 		onClose?: () => void;
 	} = $props();
 
@@ -65,8 +72,16 @@
 {/snippet}
 
 <div class="pending-drawer">
-	<HostAccessDrawerHead label={request.fill_kind === 'item' ? 'Use a saved item' : 'Sign in with a saved login'} title={owner(request)} status="Needs approval" {onClose} />
+	<!-- In a drawer, AdaptiveDrawer's own head carries the kind and Done, and the sheet opens on the agent's
+	     name, as the host-access sheet's body does; in the Activity pane the sheet's own head carries the
+	     kind, the name and the status. -->
+	{#if !onClose}
+		<HostAccessDrawerHead label={fillKindLabel(request)} title={owner(request)} status="Needs approval" />
+	{/if}
 	<div class="decision-body fill-body">
+		{#if onClose}
+			<HostAccessOwnerLine name={owner(request)} />
+		{/if}
 		<p class="explainer">{request.fill_kind === 'item' ? 'CORSIA fills it in on this site for the agent. The agent never sees it.' : 'CORSIA fills in the password on this site for the agent. The agent never sees it.'}</p>
 		<section><span class="section-label">Site</span>{@render value(request.site)}</section>
 		{#if request.fill_kind === 'item'}

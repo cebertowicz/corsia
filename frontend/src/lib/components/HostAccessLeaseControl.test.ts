@@ -318,9 +318,10 @@ describe('HostAccessLeaseControl', () => {
 		flushSync();
 		await tick();
 		const activeDialog = host.querySelector('[role="dialog"]')!;
-		// The pending sheet's head (kind label over the agent's name) and its section-label rows.
-		expect(activeDialog.querySelector('.decision-head .head-label')?.textContent).toBe('Sign in with a saved login');
-		expect(activeDialog.querySelector('.decision-head h2')?.textContent).toBe('Bookkeeper');
+		// The drawer's own head carries the kind, and the agent heads the body, as the request sheets' do.
+		expect(activeDialog.querySelector('.drawer-head h2')?.textContent?.trim()).toBe('Sign in with a saved login');
+		expect(activeDialog.querySelector('.decision-head')).toBeNull();
+		expect(activeDialog.querySelector('.active-drawer-body > .lease-heading .lease-owner')?.textContent).toBe('Bookkeeper');
 		expect([...activeDialog.querySelectorAll('dt.section-label')].map((label) => label.textContent))
 			.toEqual(['Site', 'Username', 'Duration', 'Time remaining']);
 		expect([...activeDialog.querySelectorAll('dd')].slice(0, 2).map((value) => value.textContent))
@@ -1461,6 +1462,23 @@ describe('HostAccessLeaseControl', () => {
 		expect(dialog.querySelector('.script-name')?.textContent).toBe(waitingScript.script_name);
 	});
 
+	it('uses the standard drawer head for a saved-login request', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ leases: [fillRequest] })));
+		component = mountControl();
+		flushSync();
+		const dialog = await openDrawerFor(fillRequest);
+		const head = dialog.querySelector('.drawer-head')!;
+		expect(head.querySelector('h2')?.textContent?.trim()).toBe('Sign in with a saved login');
+		const done = head.querySelector<HTMLButtonElement>('button.drawer-done')!;
+		expect(done.textContent?.trim()).toBe('Done');
+		// The sheet draws no head of its own: the drawer's head carries the kind, the agent heads the body,
+		// and the sheet's status line stays out of the drawer, as on the script and host-access sheets.
+		expect(dialog.querySelector('.decision-head')).toBeNull();
+		expect(dialog.textContent).not.toContain('Needs approval');
+		expect(dialog.querySelector('.decision-body > .lease-heading .lease-owner')?.textContent).toBe('Bookkeeper');
+		expect(document.activeElement).toBe(done);
+	});
+
 	it('keeps the fill request and decisions available when refresh fails', async () => {
 		const fetchMock = vi.fn()
 			.mockResolvedValueOnce(response({ leases: [fillRequest] }))
@@ -1473,7 +1491,7 @@ describe('HostAccessLeaseControl', () => {
 		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 		await tick();
 		expect(host.textContent).not.toContain('Couldn’t check');
-		expect(dialog.textContent).toContain('Needs approval');
+		expect(dialog.querySelector('.decision-body > .lease-heading .lease-owner')?.textContent).toBe('Bookkeeper');
 		expect(press(dialog, 'Reject').disabled).toBe(false);
 		expect(press(dialog, 'Approve').disabled).toBe(false);
 	});
@@ -1810,6 +1828,10 @@ describe('HostAccessLeaseControl — AdaptiveDrawer routing (#1123)', () => {
 		expect(host.querySelectorAll('[data-adaptive-drawer]')).toHaveLength(1);
 		const dialog = host.querySelector('[role="dialog"]')!;
 		expect(dialog.textContent).toContain('Repair the media bridge.');
+		// The drawer's own head carries the kind, and the agent heads the body, as the request sheets' do.
+		expect(dialog.querySelector('.drawer-head h2')?.textContent?.trim()).toBe('Temporary host access');
+		expect(dialog.querySelector('.decision-head')).toBeNull();
+		expect(dialog.querySelector('.active-drawer-body > .lease-heading .lease-owner')?.textContent).toBe('Home Assistant');
 
 		dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 		flushSync();
