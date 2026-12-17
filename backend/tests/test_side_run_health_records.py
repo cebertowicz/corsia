@@ -40,7 +40,8 @@ def test_claim_end_records_one_outcome(db, how):
     assert attrs["run_id"] == fork_id
     assert attrs["task_id"] == page
     assert attrs["how"] == how
-    assert attrs["wrapped_up"] == "false"
+    # Not measured until the wrap-up line ships, so not stored as a value.
+    assert "wrapped_up" not in attrs
     assert attrs["minutes_claimed"] >= 0
     assert not ({"text", "name", "path", "tokens", "cost"} & attrs.keys())
     with write_transaction(db, scope="test_health_retry") as connection:
@@ -96,6 +97,76 @@ def test_review_with_page_claim_records_one_end(review_env):
     (row,) = events(db, "document.side_run.ended")
     assert row[1]["run_id"] == review["fork_id"]
     assert row[1]["task_id"] == page
+
+
+def _review_holding_page(review_env, monkeypatch):
+    from doceditor import page_reviews
+
+    monkeypatch.setattr(page_claims, "start_side_run", lambda _fork: None)
+    monkeypatch.setattr(page_reviews, "start_review_run", lambda _fork: None)
+    db, artifact = review_env
+    _busy(db)
+    page, _root = _page(db, artifact)
+    open_turn(db, "reviewer")
+    review = request(db, artifact)
+    assert page_claims.holder(db, page)["fork_id"] == review["fork_id"]
+    return db, page, review
+
+
+@pytest.mark.parametrize(("reason", "how"), [
+    ("interrupted", "interrupted"),
+    ("limit", "out_of_time"),
+    ("usage_limit", "usage_limit"),
+    ("missing_credentials", "not_started"),
+    ("binary_resolution", "not_started"),
+    ("provider_error:RuntimeError", "failed"),
+])
+def test_review_fork_end_records_how_it_ended(review_env, monkeypatch, reason, how):
+    from doceditor import review_requests
+
+    db, page, review = _review_holding_page(review_env, monkeypatch)
+    review_requests.escalate_fork(db, review["id"], reason=reason)
+    (row,) = events(db, "document.side_run.ended")
+    assert (row[1]["run_id"], row[1]["task_id"], row[1]["how"]) == (review["fork_id"], page, how)
+
+
+def test_review_fork_restart_records_interrupted(review_env, monkeypatch):
+    import asyncio
+
+    from core.artifact_review_capture import reconcile_startup_reviews
+
+    db, _page_id, review = _review_holding_page(review_env, monkeypatch)
+    assert asyncio.run(reconcile_startup_reviews()) == [review["id"]]
+    (row,) = events(db, "document.side_run.ended")
+    assert row[1]["how"] == "interrupted"
+
+
+def test_withdrawn_review_fork_records_withdrawn(review_env, monkeypatch):
+    from doceditor import review_requests
+
+    db, _page_id, review = _review_holding_page(review_env, monkeypatch)
+    actor = review_requests.ReviewActor("agent", "requester", "requester", "owner-token", "Requester")
+    review_requests.cancel(db, review["id"], actor)
+    (row,) = events(db, "document.side_run.ended")
+    assert row[1]["how"] == "withdrawn"
+
+
+def test_received_reads_comments_and_project_once_per_call(db):
+    from doceditor.health_records import received
+
+    artifact, root, page, _fork = side_run_page(db)
+    ids = [root["id"]] + [add_comment(db, artifact, author_id="owner", author="Owner",
+                                      parent_id=root["id"])[0]["id"] for _ in range(4)]
+    statements = []
+    db.set_trace_callback(statements.append)
+    try:
+        with write_transaction(db, scope="test_health_batched") as connection:
+            received(connection, "other-task", "owner", [{"id": i, "kind": "comment"} for i in ids])
+    finally:
+        db.set_trace_callback(None)
+    assert sum("FROM doc_comments" in s for s in statements) == 1
+    assert sum("FROM threads" in s for s in statements) == 1
+    assert len([a for _, a in events(db, "document.comment.received") if a["task_id"] == "other-task"]) == 5
 
 
 def test_bad_claim_timestamp_leaves_minutes_absent(db):

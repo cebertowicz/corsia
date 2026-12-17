@@ -86,20 +86,38 @@ def land(connection, request_id: str, page: str) -> None:
         public.wake_page_review(connection, page, request)
 
 
-def let_go(connection, row, *, at_limit: bool, withdrawn: bool = False, joined: tuple | None = None) -> None:
+# How a review fork's end reads in ``document.side_run.ended``, by the reason it was handed back:
+# a step or item limit is the run reaching a limit on its length, as a comment side run's wall time is,
+# and a fork that could not get credentials or its binary never launched.
+_ENDS = {USAGE_LIMIT: "usage_limit", "interrupted": "interrupted", "limit": "out_of_time",
+         "missing_credentials": "not_started", "binary_resolution": "not_started"}
+
+
+def end_how(reason: str | None, *, at_limit: bool, withdrawn: bool) -> str:
+    """How a review fork ended: withdrawn by a cancel, else by its hand-back reason, else failed."""
+    if withdrawn:
+        return "withdrawn"
+    if at_limit:
+        return "usage_limit"
+    return _ENDS.get(reason or "", "failed")
+
+
+def let_go(connection, row, *, at_limit: bool, withdrawn: bool = False, joined: tuple | None = None,
+           reason: str | None = None) -> None:
     """A review fork that ends unfinished lets go of its page as a failed side run does: no last read,
     and the failure starts no run; at an account usage limit the page is blocked
     until the reviewer's next break. Only a withdrawn fork (``withdrawn``, set by cancel) hands
     what is open on the page task on to be routed at this release. ``row`` is the request as it
     stood before this write; a request that was not forked holds nothing. ``joined`` is (the task,
     the request as that task now holds it) when the escalation put the review on a page task the
-    reviewer already had: a free reviewer hears it in the wake its page's release sends."""
+    reviewer already had: a free reviewer hears it in the wake its page's release sends. ``reason`` is
+    the escalation's, and decides how the end is recorded (``end_how``)."""
     from doceditor import page_claims
 
     if row["state"] != "forked" or not row["fork_id"]:
         return
     page_claims.fail_side_run(connection, str(row["fork_id"]), at_limit=at_limit, withdrawn=withdrawn,
-                              how="usage_limit" if at_limit else "failed",
+                              how=end_how(reason, at_limit=at_limit, withdrawn=withdrawn),
                               review=joined if joined is not None and joined[0] is not None else None)
 
 
