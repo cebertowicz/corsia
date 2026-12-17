@@ -150,7 +150,28 @@ describe('Activity browser steps', () => {
 		await settle();
 		const key = activityWorkspaceKey('project-1');
 		const tab = get(threadWorkspaces)[key]!.tabs.find((entry) => entry.kind === 'browser')!;
-		expect(pane().textContent).toContain('Enter your password.');
+		// Nothing of the task sits above the browser: the leaf's notice slot is empty, and the bar docks under it.
+		const leaf = pane().querySelector<HTMLElement>('.leaf')!;
+		expect(leaf.querySelector('.leaf-body')!.compareDocumentPosition(leaf.querySelector('.leaf-bottom')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		const above = [...leaf.children].filter((el) => el.compareDocumentPosition(leaf.querySelector('.leaf-body')!) & Node.DOCUMENT_POSITION_FOLLOWING);
+		expect(above.some((el) => el.textContent?.includes('Enter your password.') || el.querySelector('[data-ask-card]'))).toBe(false);
+		const bar = leaf.querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		expect(bar.getAttribute('aria-label')).toBe('Task for you');
+		expect(bar.textContent).toContain('Done');
+		// The steps are folded until the question line is pressed, then fold again.
+		const fold = bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!;
+		const steps = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		expect(fold.getAttribute('aria-controls')).toBe(steps.id);
+		expect(fold.getAttribute('aria-expanded')).toBe('false');
+		expect(steps.hidden).toBe(true);
+		fold.click();
+		await settle();
+		expect(fold.getAttribute('aria-expanded')).toBe('true');
+		expect(steps.hidden).toBe(false);
+		expect(steps.textContent).toContain('Enter your password.');
+		steps.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(steps.hidden).toBe(true);
 		expect(buttonNamed('Done')).toBeDefined();
 		closeArtifactTab(key, tab.instanceId);
 		await settle();

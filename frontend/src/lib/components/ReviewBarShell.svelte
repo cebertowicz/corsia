@@ -20,8 +20,10 @@
 	type Receipt = { icon: 'check' | 'changes' | 'dash'; label: string; segments: string[] };
 	let {
 		view, who, plus = 0, ask = '', lineLabel = '', full = '', others = [], askLabel, noting = false, busy = false,
-		status = '', suppressed = false, docked = false, emailReview = false, capsuleClearance = $bindable(0), receipt, stale, actions,
+		status = '', suppressed = false, docked = false, emailReview = false, capsuleClearance = $bindable(0), receipt, stale, actions, details,
 	}: {
+		/** Docked only: longer text the question line folds open above the bar (folded until pressed; Escape folds it). */
+		details?: Snippet;
 		/** The ask answers from a card docked to the document canvas's bottom edge: at rest the question on one line above the answers; a tap opens it to the asker and the full question. The caller docks only on a phone or a short touch screen; elsewhere the ask keeps its row. */
 		docked?: boolean;
 		emailReview?: boolean;
@@ -46,6 +48,7 @@
 		actions: Snippet;
 	} = $props();
 
+	const detailsId = $props.id();
 	const askerAtRest = getContext<boolean | undefined>(ASKER_AT_REST) === true;
 	const expandable = $derived(ask !== '');
 	let expanded = $state(false);
@@ -56,7 +59,7 @@
 	});
 	let receiptEl = $state<HTMLElement>();
 	let slotEl = $state<HTMLElement>();
-	let capsuleEl = $state<HTMLElement>();
+	let capsuleEl = $state<HTMLElement>(), askButton = $state<HTMLElement>();
 	let askedHere = false;
 	// The receipt takes focus when an answer given here replaces the ask, never when a reload opens on it.
 	$effect(() => {
@@ -122,9 +125,12 @@
 <div class="rb-dock-slot" bind:this={slotEl}>
 {#if view === 'ask' && who}
 	<section class="rb-dock" class:suppressed class:noting class:asker={askerAtRest} class:open={cardOpen || noting} data-ask-card aria-label={askLabel} aria-busy={busy} bind:this={capsuleEl} in:swap={{ leaving: false }}>
-		<button type="button" class="rb-dock-ask" title={full || ask} aria-expanded={cardOpen} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => (cardOpen = !cardOpen)}>
+		<button type="button" class="rb-dock-ask" bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => (cardOpen = !cardOpen)}>
 			<span class="rb-dock-text"><span class="rb-dock-by"><strong class="rb-dock-who">{#if cardOpen}{who.name}{:else}<MiddleName name={who.name} />{/if}</strong>{#if plus}<span class="rb-plus">+{plus}</span>{/if}</span><span class="rb-dock-sep" aria-hidden="true">·</span><span class="rb-dock-q">{full || ask}</span></span>
 		</button>
+		{#if details}
+			<div class="rb-dock-details" id={detailsId} role="region" aria-label={`${askLabel}: details`} hidden={!cardOpen} onkeydown={(event) => { if (event.key === 'Escape' && cardOpen) { event.stopPropagation(); cardOpen = false; askButton?.focus(); } }}>{@render details()}</div>
+		{/if}
 		{#if (cardOpen || noting) && others.length}
 			<ul class="rb-others">
 				{#each others as other (other.name)}<li><strong>{other.name}</strong>: {other.reason}</li>{/each}
@@ -228,6 +234,7 @@
 	.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open) .rb-dock-sep { display: inline; }
 	.rb-dock.open .rb-dock-who { display: block; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 	.rb-dock .rb-others { flex: 1 0 100%; padding-left: 0; }
+	.rb-dock-details { position: absolute; left: 0; right: 0; bottom: 100%; box-sizing: border-box; max-height: 40vh; overflow-y: auto; padding: var(--space-3) calc(var(--space-3) + var(--canvas-pad-inline, 0px)); border: 1px solid var(--border-subtle); border-bottom: 0; background: var(--bg-secondary); color: var(--text-primary); font-size: var(--text-subhead); }
 	.rb-dock .rb-status { flex: 1 0 100%; }
 	.rb-dock .rb-status:empty { display: none; }
 	/* What Approve also does: left-aligned under the question and never cut. Beside the answers while its whole text fits there, else on its own line above them. */
