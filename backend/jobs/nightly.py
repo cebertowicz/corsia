@@ -154,8 +154,33 @@ def _should_run_on_idle() -> bool:
 async def _run_job_safely() -> None:
     """Run once daily; record failures in ``finally`` to prevent repeated sweeps."""
     run_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    # The worker may complete its claim while the caller is being cancelled.
+    # Keep its result: run_in_db joins the worker before propagating cancellation.
+    claimed = []
+
+    def claim() -> bool:
+        result = _claim_today(run_date)
+        claimed.append(result)
+        return result
+
+    async def record_terminal(status: str, error: str | None) -> None:
+        try:
+            await run_in_db(_record_maintenance_terminal, run_date, status, error=error)
+        except Exception as rec_err:
+            logger.warning(
+                "nightly_job: terminal record failed for status={}: {}",
+                status,
+                rec_err,
+            )
+
     # Claim first: a failure here propagates and the sweep does not run.
-    if not _claim_today(run_date):
+    try:
+        acquired = await run_in_db(claim)
+    except asyncio.CancelledError as exc:
+        if claimed and claimed[0]:
+            await record_terminal("cancelled", str(exc) or "cancelled")
+        raise
+    if not acquired:
         logger.info("nightly_job: {} already claimed, skipping", run_date)
         return
     logger.info("nightly_job: starting maintenance for {}", run_date)
@@ -184,14 +209,7 @@ async def _run_job_safely() -> None:
         error = str(exc)
         logger.exception("nightly_job: lifecycle retention sweep failed")
     finally:
-        try:
-            _record_maintenance_terminal(run_date, status, error=error)
-        except Exception as rec_err:
-            logger.warning(
-                "nightly_job: terminal record failed for status={}: {}",
-                status,
-                rec_err,
-            )
+        await record_terminal(status, error)
     # Follow-up jobs run after the terminal record: their failures cannot change
     # the maintenance disposition already written. The model-free verdict batch shares
     # the same once-per-day claim.
