@@ -16,9 +16,10 @@ window:
 * **plan_status** / **files_list** -- ``render_plan_status_snapshot`` /
   ``render_artifact_snapshot``,
 * **kept_messages** -- the ``stored_message_pressure`` measure
-  (``infra.audit_reads``) per checkpoint's ``through_seq``: messages after the
-  boundary, characters, and characters/4 tokens. It is a proxy measured now,
-  not the text the restart carried then.
+  (``infra.audit_reads``, whose statement lives in ``infra.audit_stored_messages``)
+  per checkpoint's ``through_seq``: messages after the boundary and up to the
+  checkpoint's install -- the tail the restart actually carried, characters and
+  characters/4 tokens, never the spans later checkpoints cut.
 * **instructions_tokens** and **tool_definition_tokens** -- token estimates
   not from the checkpoint (every call carries them), labelled
   ``not_from_checkpoint`` and ``estimate``. Instructions are the restart
@@ -32,7 +33,8 @@ A NULL snapshot column counts under ``not_captured`` per part, a capture that
 failed or text off its contract under ``unreadable`` -- never as 0 bytes.
 Saved entries' life is counts only: buckets of how many checkpoints each entry
 revision spans (``checkpoint_entry_search`` first/last generation) and of each
-active entry's ``reviewed_at`` age, with ``never_reviewed`` its own bucket. No
+active entry's ``reviewed_at`` age, with ``never_reviewed`` its own bucket.
+Both buckets read the scope's whole history -- all time, not the window. No
 entry text and no entry ids leave this read.
 
 Nothing here records, stores or indexes anything.
@@ -54,6 +56,7 @@ from core.continuity_render import (
     ContinuitySnapshotUnreadable, read_continuity_snapshot, render_continuity_entries,
 )
 from infra.audit_reads import TIMEOUT_SECONDS, AuditReadError, _first_order_in_window
+from infra.audit_stored_messages import STORED_MESSAGES_SQL
 from infra.queries import thread_available_sql
 
 #: The tool-definition caveat this read states, carried on every row.
@@ -107,14 +110,8 @@ _TOOL_RECEIPT_SQL = (
     "ORDER BY seq LIMIT 1"
 )
 
-#: Kept messages after the boundary, the stored_message_pressure measure.
-_KEPT_MESSAGES_SQL = (
-    "SELECT count(*) AS n, coalesce(sum(length(content)),0) AS chars, "
-    "coalesce(sum(length(CAST(content AS BLOB))),0) AS bytes "
-    "FROM messages WHERE thread_id=? AND seq>?"
-)
-
 #: Survival spans generations: an entry revision's first and last checkpoint.
+#: Both buckets below read the scope's whole history -- all time, not the window.
 _SURVIVAL_SQL = (
     "SELECT " + THREAD_KIND_SQL + " AS kind, "
     "CASE WHEN s.last_generation_order-s.first_generation_order=0 THEN 'one_checkpoint' "
@@ -204,12 +201,22 @@ def _measure_snapshot(part: dict, raw: str | None, renderer) -> None:
 
 
 def _measure_kept(part: dict, db: sqlite3.Connection, thread_id: str,
-                  through_seq: int | None) -> None:
-    """The stored_message_pressure measure for one checkpoint's boundary."""
+                  through_seq: int | None, installed_at: str | None) -> None:
+    """The stored_message_pressure measure for one checkpoint's boundary.
+
+    Bounded by the checkpoint's install: the tail the restart actually
+    carried, never the spans later checkpoints cut.
+    """
+    if installed_at is None:
+        # install() stamps every installed row; a missing stamp is a defect
+        # to count, never a tail to guess.
+        part["boundary_unavailable"] = part.get("boundary_unavailable", 0) + 1
+        return
     row = db.execute(
-        _KEPT_MESSAGES_SQL, (thread_id, through_seq if through_seq is not None else 0),
+        STORED_MESSAGES_SQL,
+        (thread_id, through_seq if through_seq is not None else 0, installed_at),
     ).fetchone()
-    if not row["n"]:
+    if not row["stored_messages"]:
         # The boundary covered everything: a real zero, not a missing capture.
         part["no_kept_messages"] = part.get("no_kept_messages", 0) + 1
         return
@@ -326,7 +333,8 @@ def read_restart_holds(db: sqlite3.Connection, user_id: str, project_id: str,
                           render_artifact_snapshot)
         _measure_snapshot(parts["plan_status"], cp["plan_status_snapshot_json"],
                           render_plan_status_snapshot)
-        _measure_kept(parts["kept_messages"], db, cp["thread_id"], cp["through_seq"])
+        _measure_kept(parts["kept_messages"], db, cp["thread_id"], cp["through_seq"],
+                      cp["installed_at"])
         _measure_instructions(parts["instructions_tokens"], db, cp["thread_id"], cp["installed_at"])
         _measure_tools(parts["tool_definition_tokens"], db, str(cp["source_harness"]),
                        cp["thread_id"], cp["through_seq"])

@@ -15,6 +15,7 @@ from infra.checkpoint_queries import current_installed_through_seq
 from infra.config import DB_PATH
 from infra.product_events import emit_product_event
 from infra.queries import thread_available_sql
+from infra.audit_stored_messages import STORED_MESSAGES_SQL
 from infra.sqlite_deadline import stop_at
 from llm.error_cause import harness_cause_kind
 from infra.audit_plan_activity import plan_activity
@@ -252,16 +253,16 @@ def _query(db: sqlite3.Connection, metric: str, user_id: str, project_id: str,
                 raise _timeout_error(metric, since)
             through_seq = current_installed_through_seq(thread["id"], db=db)
             counts = db.execute(
-                "SELECT count(*) AS stored_messages, "
-                "coalesce(sum(length(content)),0)/4 AS approx_stored_tokens "
-                "FROM messages WHERE thread_id=? AND seq>?",
-                (thread["id"], through_seq if through_seq is not None else 0),
+                STORED_MESSAGES_SQL,
+                (thread["id"], through_seq if through_seq is not None else 0,
+                 datetime.now(timezone.utc).isoformat()),
             ).fetchone()
             if counts["stored_messages"]:
                 rows.append({
                     "thread_id": thread["id"],
                     "checkpoint_state": "installed" if through_seq is not None else "no_checkpoint",
-                    **dict(counts),
+                    "stored_messages": counts["stored_messages"],
+                    "approx_stored_tokens": counts["chars"] // 4,
                 })
                 rows.sort(key=lambda row: (-row["approx_stored_tokens"], row["thread_id"]))
                 del rows[TOP_PRESSURE_ROWS:]

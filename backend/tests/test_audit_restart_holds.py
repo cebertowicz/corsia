@@ -268,3 +268,58 @@ def test_native_tool_tokens_are_null_with_a_reason_never_zero(isolated_db, monke
     tools = rows["persistent_agent"]["parts"]["tool_definition_tokens"]
     assert tools["tokens"]["total"] == 0
     assert tools["null_reasons"]["native_unmeasured"] == 1
+
+
+def test_kept_messages_are_bounded_by_the_install(isolated_db, monkeypatch):
+    from infra import audit_reads
+
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
+        _seed_threads(db)
+        # Two checkpoints on one thread: the first installs at 00:05, the second
+        # at 02:00. Messages around the installs decide whose tail each carried.
+        _install(db, "agent-1", cid="cp-1", through_seq=100)
+        db.execute("UPDATE checkpoints SET installed_at=? WHERE id='cp-1'",
+                   ("2026-12-10T00:05:01",))
+        _install(db, "agent-1", cid="cp-2", through_seq=102)
+        db.execute("UPDATE checkpoints SET started_at=?, installed_at=? WHERE id='cp-2'",
+                   ("2026-12-10T01:30:00", "2026-12-10T02:00:00"))
+        for seq, created_at, content in (
+            (101, "2026-12-10T00:03:00", "a" * 100),   # before the first install
+            (102, "2026-12-10T01:00:00", "b" * 200),   # between the installs
+            (103, "2026-12-10T03:00:00", "c" * 300),   # after the second install
+        ):
+            db.execute(
+                "INSERT INTO messages (id,thread_id,role,content,created_at,seq) "
+                "VALUES (?,?,'user',?,?,?)",
+                (f"m-bound-{seq}", "agent-1", content, created_at, seq))
+        db.commit()
+    row = next(r for r in _read(isolated_db)["rows"] if r["kind"] == "persistent_agent")
+    kept = row["parts"]["kept_messages"]
+    # cp-1 carried only seq 101 (the tail up to its install); seqs 102 and 103
+    # were written after it and belong to later restarts. cp-2's boundary
+    # (through_seq 102, installed 02:00) carried nothing: seq 103 came after.
+    assert kept["bytes"]["total"] == 100
+    assert kept["approx_tokens"]["total"] == 25
+    assert kept["no_kept_messages"] == 1
+
+
+@pytest.mark.asyncio
+async def test_tool_execute_returns_per_kind_rows(isolated_db, monkeypatch):
+    from infra import audit_reads
+    from tools.audit_reads import AuditReadTool
+
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
+        _seed_threads(db)
+        _install(db, "agent-1", cid="cp-tool")
+        _install(db, "chat-1", cid="cp-tool-chat")
+        db.commit()
+    result = json.loads(await AuditReadTool().execute(
+        metric="restart_holds", since=SINCE, until=UNTIL, _thread_id="agent-1"))
+    assert result["metric"] == "restart_holds"
+    assert result["scope"] == "caller_user_and_project"
+    assert {row["kind"]: row["checkpoints"] for row in result["rows"]} == {
+        "persistent_agent": 1, "temporary_worker": 0, "other_chat": 1}
