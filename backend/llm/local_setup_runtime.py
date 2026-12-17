@@ -24,17 +24,6 @@ HEALTH_WAIT_SECONDS = 120.0
 LOCAL_SERVER_NAME = "CORSIA"
 
 
-async def omlx_answers(port: int) -> bool:
-    """Whether oMLX answers its health check on ``port`` right now."""
-    from llm.providers.omlx_endpoints import health_url
-
-    try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            return (await client.get(health_url(LOCAL_HOST, port))).status_code == 200
-    except httpx.HTTPError:
-        return False
-
-
 async def wait_for_health(port: int) -> None:
     """Wait for oMLX on ``port``; on timeout, say what oMLX's own log says."""
     from llm.providers.omlx_endpoints import health_url
