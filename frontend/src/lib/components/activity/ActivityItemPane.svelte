@@ -4,6 +4,7 @@
 	import { EMAIL_DRAFT_SETTLED } from '$lib/emailDraft';
 	import ActivityFallback from './ActivityFallback.svelte';
 	import UnopenableDocument from './UnopenableDocument.svelte';
+	import ActivityComment from './ActivityComment.svelte';
 	import { openActivityBrowser, openActivityDocument } from './activityDocumentOpen';
 	import { Button } from '$lib/components/ui';
 	import { keepInView } from '$lib/actions/keepInView';
@@ -14,19 +15,21 @@
 	import ActivityApprovalPanel from './ActivityApprovalPanel.svelte';
 	import ActivityDocumentBar from './ActivityDocumentBar.svelte';
 	import { isPickAny, OTHER_OPTION_ID, type DecisionDetail } from '$lib/api/attentionQueue';
-	import { markDocumentsRead, type ActivityQueueItem } from '$lib/api/activityQueue';
+	import type { ActivityQueueItem } from '$lib/api/activityQueue';
 	import { docComments, commentLoads } from '$lib/stores/docComments';
 	import { threadWorkspaces } from '$lib/stores/artifactWorkspace';
 	import { connectionState } from '$lib/stores/connection';
 	import { unreadReplyCount } from '$lib/docUnread';
 	import type { HeldVerb } from '$lib/api/heldReplies';
 	import { newMutationId, sendAnswer } from '$lib/stores/attentionAnswer.svelte';
-	import { emitProductEvent } from '$lib/product_events';
 	import {
-		agentsLabel, decisionOf, documentDetailOf, documentOf, heldOf, replyPosition, reviewOf, taskOf, taskSteps, answerIsReady,
-		type DecisionDraft, type DocumentLookup,
+		agentsLabel, answerBody, decisionOf, documentDetailOf, documentOf, heldOf, recommendedOptionId, replyLines,
+		replyPosition, reviewOf, taskOf, taskSteps, answerIsReady, type DecisionDraft, type DocumentLookup,
 	} from './activityItems';
-	import { answerPressed, decideHeldPress, markTaskDonePress, SUCCEEDED, type PressAction, type Pressed } from './activityPress';
+	import {
+		answerPressed, decideHeldPress, emitActed, markDocumentsReadPress, markTaskDonePress, wontDoTaskPress,
+		SUCCEEDED, type PressAction, type Pressed,
+	} from './activityPress';
 
 	/**
 	 * The open item, in the pane the chat uses for documents. A document opens in Activity's own workspace (never a
@@ -75,6 +78,8 @@
 	const who = $derived({ name: item.source.thread_label, id: item.source.thread_id ?? item.key });
 
 	let sending = $state(false);
+	/** What the person has typed in this item's comment field: Won't do reads it as its reason. */
+	let comment = $state('');
 	const offline = $derived($connectionState !== 'connected');
 	let failure = $state<{ text: string; reference?: string; retry: PressAction | null; final: boolean } | null>(null);
 	/** The decision answer's retry key: kept across Try again so a retry can't answer twice. */
@@ -85,9 +90,7 @@
 	let picked = $state<string[]>(untrack(() => [...(draft?.picked ?? [])]));
 	let other = $state(untrack(() => draft?.other ?? ''));
 	let fieldFocused = $state(false);
-	const rationaleOptionId = $derived(decision?.options.find((option) =>
-		Array.isArray(decision.recommendation) ? decision.recommendation.includes(option.id) : decision.recommendation === option.id,
-	)?.id ?? null);
+	const rationaleOptionId = $derived(recommendedOptionId(decision));
 	function saveDraft() { onDraft({ selected, picked: [...picked], other }); }
 	let lookup = $state<DocumentLookup | { status: 'resolving' } | null>(null);
 
@@ -122,9 +125,7 @@
 		} catch {
 			pressed = { outcome: 'failed', text: `Couldn’t ${verb}. Try again.` };
 		}
-		emitProductEvent('activity', 'acted', {
-			kind: item.kind, action, outcome: pressed.outcome, ...(pressed.outcome === 'refused' ? { reason: pressed.reason } : {}),
-		});
+		emitActed(item.kind, action, pressed.outcome, pressed.outcome === 'refused' ? pressed.reason : undefined);
 		try {
 			if (pressed.outcome === 'failed') {
 				failure = { text: pressed.text, reference: pressed.reference, retry: action, final: false };
@@ -145,11 +146,7 @@
 	function answer(d: DecisionDetail) {
 		return press('answer', 'save your answer', async () => {
 			answerMutation ??= newMutationId();
-			const outcome = await sendAnswer(d, {
-				selected: isPickAny(d) ? null : selected,
-				picked: isPickAny(d) ? [...picked] : null,
-				other,
-			}, answerMutation);
+			const outcome = await sendAnswer(d, answerBody(d, selected, picked, other), answerMutation);
 			if (outcome.status === 'ok') onClearDraft();
 			if (outcome.status === 'ok' || outcome.status === 'gone') answerMutation = null;
 			return answerPressed(outcome);
@@ -164,14 +161,15 @@
 	const decide = (verb: HeldVerb) => verb === 'approve'
 		? press('send', 'send this message', async () => (held ? decideHeldPress(held.id, verb) : SUCCEEDED))
 		: press('dont_send', 'decline this message', async () => (held ? decideHeldPress(held.id, verb) : SUCCEEDED));
-	const markTaskDone = () => press('done', 'mark this task done', async () => (task ? markTaskDonePress(task) : SUCCEEDED));
+	// Done settles the task, a comment typed with it going to the agent first; Won't do drops it, the comment as its reason.
+	const markTaskDone = () => press('done', 'mark this task done', async () => (task
+		? markTaskDonePress(task, { threadId: sourceThread, kind: 'task', title: item.title, text: comment }, () => { comment = ''; })
+		: SUCCEEDED));
+	const wontDo = () => press('wont_do', 'mark this task won’t do', async () => (task ? wontDoTaskPress(task, comment.trim() || undefined) : SUCCEEDED));
 	/** Done marks the document read up to the latest reply its row showed; one that lands after stays unread. */
 	function markDocumentRead() {
 		if (!document) return;
-		return press('done', 'mark these replies read', async () => {
-			await markDocumentsRead([{ artifact_id: document.artifact_id, through_reply_id: document.latest_reply_id }]);
-			return SUCCEEDED;
-		});
+		return press('done', 'mark these replies read', async () => markDocumentsReadPress(document));
 	}
 
 	/**
@@ -192,12 +190,9 @@
 	const liveUnread = $derived(docArtifactId && commentsReady ? unreadReplyCount($docComments[docArtifactId] ?? []) : null);
 	const position = $derived(replyPosition(total, liveUnread ?? total));
 	const repliesRead = $derived(allRead || liveUnread === 0);
-	const positionLabel = $derived(position.of === 1 ? '1 reply' : `${position.at} of ${position.of} replies`);
-	const barLabel = $derived(
-		repliesRead ? 'All replies read.' : position.of === 1 ? '1 reply to your comment' : `${positionLabel} to your comments`,
-	);
+	const bar = $derived(replyLines(position.at, position.of, repliesRead));
 	// A review with unread replies says where the person is in them beside its ask.
-	setContext(REVIEW_REPLIES, () => (total > 0 && !repliesRead && (item.kind === 'review' || item.kind === 'draft') ? positionLabel : ''));
+	setContext(REVIEW_REPLIES, () => (total > 0 && !repliesRead && (item.kind === 'review' || item.kind === 'draft') ? bar.count : ''));
 
 	/** The button whose press failed reads Try again; after a refusal or a final outcome, every button keeps its name. */
 	const labelFor = (action: PressAction, label: string) => (failure?.retry === action ? 'Try again' : label);
@@ -214,7 +209,7 @@
 {#snippet documentNotice()}
 	{@render itemNotice()}
 	{#if document}
-		<ActivityDocumentBar who={agentsLabel(document.agents)} label={barLabel} busy={sending}>
+		<ActivityDocumentBar who={agentsLabel(document.agents)} label={bar.bar} busy={sending}>
 			{#snippet action()}{#if !repliesRead}<Button size="sm" variant="primary" loading={sending} onclick={() => void markDocumentRead()}>{labelFor('done', 'Done')}</Button>{/if}{/snippet}
 			{#snippet problem()}{#if failure}<p class="act-failure" role="alert">{failure.text}</p>{/if}{/snippet}
 		</ActivityDocumentBar>
@@ -238,7 +233,9 @@
 	<ReviewBarShell view="ask" {who} full="A step only you can do" askLabel="Task for you" {docked} busy={sending}>
 		{#snippet actions()}
 			<div class="rb-actions">
-				<Button size="sm" variant="primary" loading={sending} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>
+				<ActivityComment {item} kind="task" title={item.title} bind:text={comment} disabled={sending || settled} {onOpenChat} />
+				<Button size="sm" variant="ghost" disabled={sending || settled || offline} onclick={() => void wontDo()}>{labelFor('wont_do', 'Won’t do')}</Button>
+				<Button size="sm" variant="primary" loading={sending} disabled={settled || offline} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>
 			</div>
 			{@render failureLine()}
 		{/snippet}
@@ -306,6 +303,8 @@
 			<ReviewBarShell view="ask" {who} full="Waiting for your answer" askLabel="Decision" docked busy={sending}>
 				{#snippet actions()}
 					<div class="rb-actions">
+						<!-- Comment says something to the agent that raised it; it never answers the decision. -->
+						<ActivityComment {item} kind="decision" title={decision.title} disabled={sending || settled} {onOpenChat} />
 						<Button size="sm" variant="primary" loading={sending} disabled={!answerReady || settled || offline} onclick={() => void answer(decision)}>{labelFor('answer', 'Answer')}</Button>
 					</div>
 					{@render failureLine()}

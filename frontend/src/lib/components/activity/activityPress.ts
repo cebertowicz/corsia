@@ -1,13 +1,44 @@
-import type { ActivityTaskDetail } from '$lib/api/activityQueue';
+import { markDocumentsRead, type ActivityDocumentDetail, type ActivityTaskDetail } from '$lib/api/activityQueue';
 import type { AnswerOutcome } from '$lib/api/attentionQueue';
 import { decideHeldReply, type HeldOutcome, type HeldVerb } from '$lib/api/heldReplies';
 import { decideHostAccessLease, type FillChoice, type HostAccessFill, type HostAccessLeaseDecision } from '$lib/api/hostAccess';
 import { decisionFailure } from '$lib/hostAccess/decisionFailure';
 import { mutateUserTask, type PlanLifecycleMutationOutcome } from '$lib/api/plans';
 import { clearExpiredSession } from '$lib/stores/auth';
+import { emitProductEvent } from '$lib/product_events';
+import { sendMessage } from '$lib/ws/send';
 
 /** The presses in Activity's band; a failed one's button reads Try again. */
-export type PressAction = 'answer' | 'send' | 'dont_send' | 'done' | 'approve' | 'reject';
+export type PressAction = 'answer' | 'send' | 'dont_send' | 'done' | 'wont_do' | 'comment' | 'approve' | 'reject';
+
+/** Why a press could not go: the words its own button's Try again replaces. */
+const DONE_FAILED = 'Couldn’t mark this task done. Try again.';
+const CLOSED_FAILED = 'Couldn’t mark this task won’t do. Try again.';
+const COMMENT_FAILED = 'Couldn’t send. Try again.';
+
+/**
+ * What the person said to the agent that raised an Activity item: the thread it goes to, which kind
+ * of item it is, and that item's title as the pane shows it. The kind word and the title are what
+ * lets the agent tell which of its own asks the words answer.
+ */
+export type ItemComment = { threadId: string | null; kind: 'task' | 'decision'; title: string; text: string };
+
+/**
+ * The person's comment, sent as any message they typed in that chat: the default delivery intent, the
+ * item named, then their words. The input id, or null when nothing went -- the socket is not open, or
+ * the item has no chat to send to.
+ */
+export function sendItemComment(comment: ItemComment): string | null {
+	if (comment.threadId === null) return null;
+	return sendMessage(comment.threadId, `Comment on ${comment.kind} "${comment.title}": ${comment.text.trim()}`);
+}
+
+/** What that item's band did with it. The comment button and Done-with-comment are one action here, wherever they are pressed. */
+export function emitActed(kind: string, action: PressAction, outcome: 'succeeded' | 'refused' | 'failed', reason?: string) {
+	emitProductEvent('activity', 'acted', {
+		kind, action, outcome, ...(outcome === 'refused' ? { reason } : {}),
+	});
+}
 
 /**
  * What a press came to, in Activity's terms. `refused`: the server answered and pressing again can't change it, so it
@@ -28,10 +59,37 @@ export async function decideHeldPress(id: string, verb: HeldVerb): Promise<Press
 	return heldPressed(outcome, verb === 'approve');
 }
 
-/** Done on a task, as the person's step Done in a plan settles it. */
-export async function markTaskDonePress(task: ActivityTaskDetail): Promise<Pressed> {
+/**
+ * Done on a task, as the person's step Done in a plan settles it. A comment they typed goes to the
+ * agent that raised it first, so the words arrive with the news; `onSent` lets the caller let the
+ * field go once it has, so pressing Done again after a failed settle cannot send it twice. A comment
+ * that did not go leaves the task open: settling it would hide the words from the agent for good.
+ */
+export async function markTaskDonePress(
+	task: ActivityTaskDetail, comment?: ItemComment, onSent?: () => void,
+): Promise<Pressed> {
+	// Nothing typed is nothing sent: the pane passes the field as it is, and an empty field stays empty.
+	const words = comment?.text.trim() ? comment : null;
+	if (words && sendItemComment(words) === null) return { outcome: 'failed', text: COMMENT_FAILED };
+	if (words) onSent?.();
 	const key = `mark_done:${task.node_id}:${task.revision}`;
 	return taskPressed(await mutateUserTask(task.plan_id, 'mark_done', task.node_id, task.revision, key));
+}
+
+/** Done on a document: read up to the latest reply its row showed, so one that lands after stays unread. */
+export async function markDocumentsReadPress(document: ActivityDocumentDetail): Promise<Pressed> {
+	await markDocumentsRead([{ artifact_id: document.artifact_id, through_reply_id: document.latest_reply_id }]);
+	return SUCCEEDED;
+}
+
+/**
+ * Won't do on a task the person was asked to do, in one tap: what they typed is the reason, and with
+ * nothing typed the server records its own. The task stays on its plan as closed, not done.
+ */
+export async function wontDoTaskPress(task: ActivityTaskDetail, reason?: string): Promise<Pressed> {
+	const key = `close_node:${task.node_id}:${task.revision}`;
+	const outcome = await mutateUserTask(task.plan_id, 'close_node', task.node_id, task.revision, key, reason);
+	return taskPressed(outcome, CLOSED_FAILED);
 }
 
 /** A decision's answer. */
@@ -67,8 +125,11 @@ export function heldPressed(outcome: HeldOutcome, approve: boolean): Pressed {
 	}
 }
 
-/** Done on a task only the person can do. */
-export function taskPressed(outcome: PlanLifecycleMutationOutcome): Pressed {
+/**
+ * How a task the person settles came out. `failedText` names the press that did not go, so Won't do
+ * does not report Done's failure.
+ */
+export function taskPressed(outcome: PlanLifecycleMutationOutcome, failedText = DONE_FAILED): Pressed {
 	switch (outcome.status) {
 		case 'success': return { outcome: 'succeeded' };
 		case 'conflict': return { outcome: 'refused', reason: 'changed', text: 'This task changed. Showing the latest.' };
@@ -78,7 +139,7 @@ export function taskPressed(outcome: PlanLifecycleMutationOutcome): Pressed {
 		// The server's own reason for refusing: pressing again won't change it.
 		default: return outcome.refused
 			? { outcome: 'refused', reason: 'rejected', text: outcome.message }
-			: { outcome: 'failed', text: 'Couldn’t mark this task done. Try again.' };
+			: { outcome: 'failed', text: failedText };
 	}
 }
 
