@@ -68,28 +68,45 @@ def _configured_effort_defaults() -> dict[str, str]:
 # --- Public API ---------------------------------------------------------------
 
 
+def sent_as(effort: str, runtime: str) -> str:
+    """The level ``clamp_effort`` returns for ``effort``, without logging.
+
+    Read-only: lets a caller ask whether a level runs as named before it is used.
+    """
+    valid = _VALID_BY_RUNTIME.get(runtime, frozenset())
+    if effort in valid:
+        return effort
+    return _CLAMP.get(runtime, {}).get(effort) or "high"
+
+
+def valid_levels(runtime: str) -> list[str]:
+    """The runtime's valid levels, lowest effort first (unknown names follow, sorted)."""
+    valid = _VALID_BY_RUNTIME.get(runtime, frozenset())
+    order = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+    return [*(level for level in order if level in valid), *sorted(valid.difference(order))]
+
+
 def clamp_effort(effort: str, runtime: str) -> str:
     """Return ``effort`` clamped to the runtime's valid set.
 
     If the value is already valid, returns it unchanged. Otherwise maps to
     the nearest valid value via the clamp table and logs a warning.
     """
-    valid = _VALID_BY_RUNTIME.get(runtime, frozenset())
-    if effort in valid:
+    if effort in _VALID_BY_RUNTIME.get(runtime, frozenset()):
         return effort
-    clamped = _CLAMP.get(runtime, {}).get(effort)
-    if clamped is None:
+    result = sent_as(effort, runtime)
+    if effort not in _CLAMP.get(runtime, {}):
         # Unknown value not in the clamp table — fall back to "high".
         log.warning(
             "effort: %r is not valid for %s and has no clamp rule; using 'high'",
             effort, runtime,
         )
-        return "high"
+        return result
     log.warning(
         "effort: %r is not valid for %s → clamped to %r",
-        effort, runtime, clamped,
+        effort, runtime, result,
     )
-    return clamped
+    return result
 
 
 def resolve_effort(passed: str | None, runtime: str) -> str:

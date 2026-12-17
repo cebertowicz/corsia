@@ -254,7 +254,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### git 2.53.0 (bundled tool)
+### git 2.53.1 (bundled tool)
 
 - Declared licence: GPL-2.0-only
 - Declaration source: Resources/licenses/git/COPYING

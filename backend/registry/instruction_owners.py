@@ -170,7 +170,13 @@ def is_allowed_owner(owner: str | None, file: InstructionFile, *, db) -> bool:
 
 
 def default_owner(file: InstructionFile, *, db) -> str | None:
-    """The owner a file with no owner row gets; None when the workspace has no CORSIA agent yet."""
+    """The owner the rule gives a file by default; None when there is nobody to give it to.
+
+    That is a workspace with no CORSIA agent yet, or a file in the folder of an agent with no
+    thread row: recording that missing thread as owner leaves a document no one can open.
+    """
+    if file.scope == "agent" and db.execute("SELECT 1 FROM threads WHERE id=?", (file.scope_id,)).fetchone() is None:
+        return None
     return next(iter(agent_owners(file, db=db)), None)
 
 
@@ -185,8 +191,9 @@ def recorded_owner(path: str | Path, *, db) -> str | None:
 def ensure_owner(path: str | Path, *, workspace: str | Path, db, owner: str | None = None) -> str | None:
     """Register ``owner`` (default: :func:`default_owner`) for an instruction file that has no owner.
 
-    Returns the owner registered, or None when the file already had one, is an ordinary document,
-    or has nobody to give it to yet. A registration failure raises: the caller decides how it shows.
+    Who gets a default is :func:`default_owner`'s rule. Returns the owner registered, or None when
+    the file already had one, is an ordinary document, or has nobody to give it to. A caller that
+    names ``owner`` is not judged by that rule. A registration failure raises: the caller decides.
 
     Recording who answers for a file changes no file list, the same way the shared-folder
     assignment does it (``shared_ownership_assignment.apply_shared_ownership``): a file the
@@ -236,13 +243,11 @@ def _candidates(root: Path) -> list[Path]:
     return sorted(found)
 
 
-def assign_missing_owners(workspace: str | Path, *, db) -> tuple[int, int]:
-    """Give every ownerless instruction and standards file its default owner; ``(registered, failed)``.
+def _instruction_files(workspace: str | Path, *, db) -> list[Path]:
+    """Every instruction and standards file under the workspace and its projects, once each.
 
-    Runs at every start, so files from a creation route that registers nothing, and files on an
-    install upgraded from before this rule, are owned by the time they load. A file in the folder
-    of an agent with no thread row is left alone: nobody loads it. Each failure is logged and the
-    rest carry on; the next start tries again.
+    The one list the owner passes walk: :func:`assign_missing_owners` gives these their default and
+    ``instruction_owner_corrections`` checks the owners these already have.
     """
     from core.workspace_context_sources import workspace_context_configured_files, workspace_context_path
     from core.workspace_layout import resolve_project_root
@@ -254,14 +259,21 @@ def assign_missing_owners(workspace: str | Path, *, db) -> tuple[int, int]:
         project_root = resolve_project_root(root, str(row["id"]), db=db)
         if project_root is not None:
             paths.extend(_candidates(project_root.resolve(strict=False)))
+    return list(dict.fromkeys(paths))
+
+
+def assign_missing_owners(workspace: str | Path, *, db) -> tuple[int, int]:
+    """Give every ownerless instruction and standards file its default owner; ``(registered, failed)``.
+
+    Runs at every start, so files from a creation route that registers nothing, and files on an
+    install upgraded from before this rule, are owned by the time they load. Which files may get a
+    default is :func:`ensure_owner`'s rule, and which files it looks at is :func:`_instruction_files`;
+    this only walks them. Each failure is logged and the rest carry on; the next start tries again.
+    """
+    root = Path(workspace).expanduser().resolve(strict=False)
     registered = failed = 0
-    for path in dict.fromkeys(paths):
+    for path in _instruction_files(workspace, db=db):
         try:
-            file = classify(path, workspace=root, db=db)
-            if file is None or (file.scope == "agent" and db.execute(
-                "SELECT 1 FROM threads WHERE id=?", (file.scope_id,),
-            ).fetchone() is None):
-                continue
             if ensure_owner(path, workspace=root, db=db) is not None:
                 registered += 1
         except Exception:  # noqa: BLE001 - one file's failure is logged and retried at the next start

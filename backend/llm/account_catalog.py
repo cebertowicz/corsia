@@ -167,7 +167,7 @@ def _runnable_status(row: dict) -> dict:
     """
     from llm.model_status import USAGE_LIMITED
 
-    selected = next((entry for entry in row["runs_on"] if entry["selected"]), None)
+    selected = turn_entry(row)
     if selected is None:
         return {"status": row["status"], "status_reason": row.get("status_reason")}
     if selected["status"] == "ready" or (
@@ -193,13 +193,18 @@ def _read_discovered_evidence(row, account, db) -> None:
         row["capabilities"] = _canonical_capabilities(row, own, db=db)
 
 
+def turn_entry(row: dict) -> dict | None:
+    """The ``runs_on`` entry of the account a scoped row's next turn runs on, if it has one."""
+    return next((entry for entry in row.get("runs_on") or () if entry.get("selected")), None)
+
+
 def effective_status(row: dict) -> tuple[str | None, str | None]:
     """A scoped row's ``(status, status_reason)`` on the account its next turn runs on.
 
     A row with no selected ``runs_on`` entry (not a harness model, or a scope
     that denies it) is its own status.
     """
-    entry = next((item for item in row.get("runs_on") or () if item.get("selected")), None)
+    entry = turn_entry(row)
     if entry is None:
         return row.get("status"), row.get("status_reason")
     return entry["status"], entry["status_reason"]

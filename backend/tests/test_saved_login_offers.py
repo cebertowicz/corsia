@@ -14,7 +14,6 @@ import importlib
 import logging
 import re
 import sqlite3
-from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import parse_qsl
 
@@ -98,12 +97,28 @@ def _confirmed(key: str, site: str = SITE, username: str = "me@example.com", pas
     assert offers.confirm_offer(key) is True
 
 
+def _shown_id(key: str) -> str:
+    """The held offer's id, read the way the pane reads it from GET /offer."""
+    view = offers.pending_offer(key)
+    assert view is not None
+    return view.offer_id
+
+
+def _assert_view_fields(offer: dict, site: str, domain: str, username: str, update: bool) -> None:
+    """The fields GET /offer shows. The id is fresh at every sign-in, so only its presence is checked."""
+    assert {field: offer[field] for field in ("site", "domain", "username", "update")} == {
+        "site": site, "domain": domain, "username": username, "update": update,
+    }
+    assert isinstance(offer["offer_id"], str) and offer["offer_id"]
+
+
 def test_an_unconfirmed_offer_is_not_shown_or_saved(sessions):
     key = _key(sessions)
     assert offers.offer_login(key, SITE, "me", "pw one 1") is True
     assert offers.pending_offer(key) is None
+    held_id = offers._offers[key].offer_id
     with pytest.raises(KeyStoreError, match="Saving isn’t available for this sign-in"):
-        offers.save_offer(key, saved_by=OWNER_USER)
+        offers.save_offer(key, held_id, saved_by=OWNER_USER)
     assert saved_logins.list_logins() == []
     offers.confirm_offer(key)
     assert offers.pending_offer(key) == offers.OfferView(SITE, "example.com", "me", False)
@@ -118,6 +133,21 @@ def test_a_new_offer_replaces_the_old_one(sessions):
     assert offers.pending_offer(key) == offers.OfferView(
         "https://other.example:8443", "other.example:8443", "second", False,
     )
+
+
+def test_every_offer_gets_its_own_id_and_confirming_keeps_it(sessions):
+    key = _key(sessions)
+    assert offers.offer_login(key, SITE, "me@example.com", "pw one 1") is True
+    made = offers._offers[key].offer_id
+    assert offers.confirm_offer(key) is True
+    assert _shown_id(key) == made  # confirming keeps the id the pane will be shown
+    assert offers.offer_login(key, SITE, "second@example.com", "pw two 2") is True
+    offers.confirm_offer(key)
+    again = _shown_id(key)
+    assert again != made
+    # A fresh random id per sign-in, and no part of the site, username or password in it.
+    for offer_id in (made, again):
+        assert re.fullmatch(r"[0-9a-f]{32}", offer_id)
 
 
 def test_a_call_that_makes_no_offer_still_replaces_the_old_one(sessions):
@@ -158,7 +188,7 @@ def test_confirming_or_saving_uses_up_the_noted_username(sessions):
     offers.confirm_offer(key)
     assert offers._usernames == {}
     offers.note_username(key, SITE, "me@example.com")  # noted again after the confirm
-    offers.save_offer(key, saved_by=OWNER_USER)
+    offers.save_offer(key, _shown_id(key), saved_by=OWNER_USER)
     assert offers._usernames == {}
     assert offers.offer_login(key, SITE, None, "pw two 2") is False
 
@@ -322,7 +352,9 @@ async def test_get_answers_null_until_an_offer_is_confirmed_and_has_no_side_effe
     for _ in range(2):
         shown = await client.get("/api/saved-logins/offer", params={"thread_id": "t-mine"}, headers=_person())
         assert shown.status_code == 200
-        assert shown.json() == {"offer": {"site": SITE, "domain": "example.com", "username": "me", "update": False}}
+        offer = shown.json()["offer"]
+        assert offer is not None
+        _assert_view_fields(offer, SITE, "example.com", "me", False)
 
 
 @pytest.mark.asyncio
@@ -335,20 +367,43 @@ async def test_get_answers_null_with_no_browser_open(client, sessions):
 @pytest.mark.asyncio
 async def test_save_writes_the_login_as_the_person_and_drops_the_offer(client, sessions):
     _confirmed(_key(sessions), password="pw one 1")
-    saved = await client.post("/api/saved-logins/offer/save", json={"thread_id": "t-mine"}, headers=_person())
+    body = {"thread_id": "t-mine", "offer_id": _shown_id(_key(sessions))}
+    saved = await client.post("/api/saved-logins/offer/save", json=body, headers=_person())
     assert saved.status_code == 200 and saved.json() == {"saved": True}
     [login] = saved_logins.list_logins()
     assert (login.site, login.username, login.saved_by) == (SITE, "me@example.com", OWNER_USER)
     assert saved_logins.password_matches(login.id, "pw one 1")
     assert offers.pending_offer(_key(sessions)) is None
-    again = await client.post("/api/saved-logins/offer/save", json={"thread_id": "t-mine"}, headers=_person())
+    again = await client.post("/api/saved-logins/offer/save", json=body, headers=_person())
     assert again.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_save_with_an_id_a_newer_sign_in_replaced_is_refused_and_stores_nothing(client, sessions):
+    key = _key(sessions)
+    _confirmed(key, username="shown@example.com", password="pw shown 1")
+    shown_id = _shown_id(key)
+    _confirmed(key, username="newer@example.com", password="pw newer 2")
+    refused = await client.post(
+        "/api/saved-logins/offer/save", json={"thread_id": "t-mine", "offer_id": shown_id}, headers=_person(),
+    )
+    assert refused.status_code == 409 and refused.json() == {"detail": offers.NO_OFFER}
+    assert saved_logins.list_logins() == []
+    still = offers.pending_offer(key)
+    assert still is not None and still.username == "newer@example.com"
+    saved = await client.post(
+        "/api/saved-logins/offer/save", json={"thread_id": "t-mine", "offer_id": _shown_id(key)}, headers=_person(),
+    )
+    assert saved.status_code == 200 and saved.json() == {"saved": True}
+    [login] = saved_logins.list_logins()
+    assert login.username == "newer@example.com"
 
 
 @pytest.mark.asyncio
 async def test_save_refuses_an_unconfirmed_offer_and_keeps_it(client, sessions):
     offers.offer_login(_key(sessions), SITE, "me", "pw one 1")
-    refused = await client.post("/api/saved-logins/offer/save", json={"thread_id": "t-mine"}, headers=_person())
+    held_id = offers._offers[_key(sessions)].offer_id
+    refused = await client.post("/api/saved-logins/offer/save", json={"thread_id": "t-mine", "offer_id": held_id}, headers=_person())
     assert refused.status_code == 409
     assert saved_logins.list_logins() == []
     assert offers.confirm_offer(_key(sessions)) is True
@@ -372,6 +427,23 @@ async def test_a_malformed_body_is_a_fixed_refusal(client, sessions, body):
     assert refused.json() == {"detail": "Couldn’t do that: the request didn’t name a valid chat. Send it again with the chat’s id."}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [
+    {"thread_id": "t-mine"},
+    {"thread_id": "t-mine", "offer_id": None},
+    {"thread_id": "t-mine", "offer_id": 3},
+    {"thread_id": "t-mine", "offer_id": ""},
+    {"thread_id": "t-mine", "offer_id": []},
+])
+async def test_save_without_a_string_offer_id_is_a_fixed_refusal(client, sessions, body):
+    _confirmed(_key(sessions))
+    refused = await client.post("/api/saved-logins/offer/save", json=body, headers=_person())
+    assert refused.status_code == 400
+    assert refused.json() == {"detail": "Couldn’t save the login: the request didn’t name the offer. Read the chat’s offer again, then send its offer_id."}
+    assert offers.pending_offer(_key(sessions)) is not None  # the shown offer is untouched
+    assert saved_logins.list_logins() == []
+
+
 _UNREADABLE = "The key store file could not be read."
 
 
@@ -381,15 +453,15 @@ def _unreadable_store(*_args, **_kwargs):
 
 @pytest.mark.asyncio
 async def test_save_with_no_offer_answers_409_with_its_text(client, sessions):
-    refused = await client.post("/api/saved-logins/offer/save", json={"thread_id": "t-mine"}, headers=_person())
+    refused = await client.post("/api/saved-logins/offer/save", json={"thread_id": "t-mine", "offer_id": "0" * 32}, headers=_person())
     assert refused.status_code == 409
     assert refused.json() == {"detail": offers.NO_OFFER}
 
 
 @pytest.mark.asyncio
 async def test_a_failed_save_answers_500_keeps_the_offer_and_can_be_pressed_again(client, sessions, monkeypatch, caplog):
-    body = {"thread_id": "t-mine"}
     _confirmed(_key(sessions))
+    body = {"thread_id": "t-mine", "offer_id": _shown_id(_key(sessions))}
     with monkeypatch.context() as failing, caplog.at_level(logging.ERROR, logger=saved_logins_api.__name__):
         failing.setattr(saved_logins.key_store_values, "put", _unreadable_store)
         failed = await client.post("/api/saved-logins/offer/save", json=body, headers=_person())
@@ -400,7 +472,9 @@ async def test_a_failed_save_answers_500_keeps_the_offer_and_can_be_pressed_agai
     assert record.getMessage() == f"Saving a login for thread t-mine failed: {_UNREADABLE}"
     assert saved_logins.list_logins() == []
     shown = await client.get("/api/saved-logins/offer", params=body, headers=_person())
-    assert shown.json() == {"offer": asdict(offers.OfferView(SITE, "example.com", "me@example.com", False))}
+    offer = shown.json()["offer"]
+    assert offer is not None
+    _assert_view_fields(offer, SITE, "example.com", "me@example.com", False)
     saved = await client.post("/api/saved-logins/offer/save", json=body, headers=_person())
     assert saved.status_code == 200 and saved.json() == {"saved": True}
     [login] = saved_logins.list_logins()
@@ -411,20 +485,23 @@ async def test_a_failed_save_answers_500_keeps_the_offer_and_can_be_pressed_agai
 def test_a_save_that_raises_anything_else_keeps_the_offer_and_raises_it(sessions, monkeypatch):
     key = _key(sessions)
     _confirmed(key)
+    shown_id = _shown_id(key)
 
     def locked(*_args, **_kwargs):
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(saved_logins.key_store_values, "put", locked)
     with pytest.raises(sqlite3.OperationalError):
-        offers.save_offer(key, saved_by=OWNER_USER)
+        offers.save_offer(key, shown_id, saved_by=OWNER_USER)
     assert offers.pending_offer(key) == offers.OfferView(SITE, "example.com", "me@example.com", False)
+    assert _shown_id(key) == shown_id  # the put-back keeps the id, so Save can be pressed again
     assert offers._claims == {}
 
 
 def test_a_newer_offer_during_a_failing_save_is_not_overwritten(sessions, monkeypatch):
     key = _key(sessions)
     _confirmed(key)
+    shown_id = _shown_id(key)
 
     def newer_then_fail(*_args, **_kwargs):
         _confirmed(key, username="newer@example.com", password="pw two 2")
@@ -432,15 +509,33 @@ def test_a_newer_offer_during_a_failing_save_is_not_overwritten(sessions, monkey
 
     monkeypatch.setattr(saved_logins.key_store_values, "put", newer_then_fail)
     with pytest.raises(KeyStoreError):
-        offers.save_offer(key, saved_by=OWNER_USER)
+        offers.save_offer(key, shown_id, saved_by=OWNER_USER)
     assert offers.pending_offer(key) == offers.OfferView(SITE, "example.com", "newer@example.com", False)
     assert offers._claims == {}
+
+
+def test_a_newer_sign_in_cant_replace_the_offered_one(sessions):
+    key = _key(sessions)
+    _confirmed(key, username="shown@example.com", password="pw shown 1")
+    shown_id = _shown_id(key)
+    assert offers.offer_login(key, SITE, "newer@example.com", "pw newer 2") is True
+    offers.confirm_offer(key)
+    newer_id = _shown_id(key)
+    assert shown_id != newer_id
+    with pytest.raises(KeyStoreError, match="Saving isn’t available for this sign-in"):
+        offers.save_offer(key, shown_id, saved_by=OWNER_USER)
+    assert saved_logins.logins_for_site(SITE) == []
+    assert _shown_id(key) == newer_id  # the stale refusal leaves the newer offer untouched
+    login_id = offers.save_offer(key, newer_id, saved_by=OWNER_USER)
+    [login] = saved_logins.list_logins()
+    assert (login.id, login.username) == (login_id, "newer@example.com")
 
 
 @pytest.mark.parametrize("drop", ["not now", "browser closed"])
 def test_a_drop_during_a_failing_save_is_not_undone(sessions, monkeypatch, drop):
     key = _key(sessions)
     _confirmed(key)
+    shown_id = _shown_id(key)
 
     def dropped_then_fail(*_args, **_kwargs):
         if drop == "not now":
@@ -451,7 +546,7 @@ def test_a_drop_during_a_failing_save_is_not_undone(sessions, monkeypatch, drop)
 
     monkeypatch.setattr(saved_logins.key_store_values, "put", dropped_then_fail)
     with pytest.raises(KeyStoreError):
-        offers.save_offer(key, saved_by=OWNER_USER)
+        offers.save_offer(key, shown_id, saved_by=OWNER_USER)
     assert offers._offers == {} and offers._claims == {}
 
 
@@ -460,7 +555,7 @@ async def test_another_persons_thread_is_not_found(client, sessions):
     sessions["t-other"] = "s9"
     _confirmed(_key(sessions, "t-other"))
     shown = await client.get("/api/saved-logins/offer", params={"thread_id": "t-other"}, headers=_person())
-    saved = await client.post("/api/saved-logins/offer/save", json={"thread_id": "t-other"}, headers=_person())
+    saved = await client.post("/api/saved-logins/offer/save", json={"thread_id": "t-other", "offer_id": "0" * 32}, headers=_person())
     dropped = await client.post("/api/saved-logins/offer/not-now", json={"thread_id": "t-other"}, headers=_person())
     assert [shown.status_code, saved.status_code, dropped.status_code] == [404, 404, 404]
     assert offers.pending_offer(_key(sessions, "t-other")) is not None

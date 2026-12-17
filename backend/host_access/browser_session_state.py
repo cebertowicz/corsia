@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import time
 from typing import Literal
 
-from host_access import browser_cli, browser_identity as identity, browser_reporting
+from host_access import browser_cli, browser_identity as identity
 from host_access.browser_chrome import ChromeProcess
 
 BrowserTerminalState = Literal["running", "resetting", "closed", "death_unverified"]
@@ -53,8 +53,8 @@ class BrowserRuntime:
     attempt_started_at: float | None = None
     attempt: browser_cli.CommandResult | None = None
     close_task: asyncio.Task[None] | None = None
-    report: browser_reporting.CleanupNotice | None = None
-    report_task: asyncio.Task[browser_reporting.CleanupNotice] | None = None
+    # Set when a failed close's leftovers were not all confirmed gone; the site-clear fence then stays up.
+    leftover: bool = False
 
 
 class BrowserSessionError(RuntimeError):
@@ -71,10 +71,18 @@ class BrowserSetupError(BrowserSessionError):
                 "needs cleanup. Tell the user this setup step; browser tools work once it is fixed.")
 
 
+def error_name(exc: BaseException) -> str:
+    """For logs: the type of ``exc`` and of the error it wraps, never their text (it can name runtime identity)."""
+    cause = exc.__cause__
+    return f"{type(exc).__name__} from {type(cause).__name__}" if cause is not None else type(exc).__name__
+
+
 class BrowserSessionCleanupError(BrowserSessionError):
     """Unresolved ownership with an explicit next action, never closure evidence."""
 
-    def __init__(self, message: str, *, recovery: Literal["pending", "operator_required"] = "operator_required") -> None:
+    # "pending": a close is still draining. "restart": the thread's next browser action stops what is left of it
+    # and starts a fresh browser; nobody has to act.
+    def __init__(self, message: str, *, recovery: Literal["pending", "restart"] = "restart") -> None:
         super().__init__(message)
         self.recovery = recovery
 
@@ -83,7 +91,6 @@ class BrowserSessionCleanupError(BrowserSessionError):
         """Give the agent a safe action without exposing runtime identity."""
         if self.recovery == "pending":
             return "Error: browser cleanup is still pending. Allow the retained client or acknowledged daemon cleanup to finish before a later browser_close; do not repeatedly retry."
-        return ("Error: browser cleanup could not be verified, so browser tools are blocked in this conversation. "
-                "Stop retrying browser tools and inform the user: close any leftover agent-browser process or "
-                "the Chrome window it opened, then restart CORSIA to clear the block. One later browser_close "
-                "also clears it if the browser can still confirm closure. Do not kill processes yourself.")
+        return ("Error: the browser stopped responding. CORSIA stops what is left of it at the next browser command. "
+                "Run the browser command again; a fresh browser starts once nothing is left holding its profile, "
+                "and you may need to sign in again.")

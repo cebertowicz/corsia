@@ -36,7 +36,7 @@ def cold(monkeypatch):
     def build(request_id):
         built.append(request_id)
         row = {"fork_id": f"fork-{request_id}"}
-        return row, SimpleNamespace(fork_id=row["fork_id"], thread_id="reviewer")
+        return row, SimpleNamespace(fork_id=row["fork_id"], thread_id="reviewer"), ""
 
     async def idle(*_args):
         return None

@@ -17,6 +17,7 @@ from infra.send_broadcast import announce_successor_turn, broadcast_claimed_batc
 from infra.send_types import InboxQueuedInput, InputReceipt, SendResult
 from infra.thread_input_types import ClaimedBatch, batch_option
 from infra.time import utc_now_iso
+from infra.turn_effort import turn_effort as _turn_effort
 from infra.turn_admission_driver import drive_turn_admission
 
 
@@ -70,7 +71,7 @@ def _dispatch_context(
         ws=ws,
         attachments=prepared.attachments,
         media_projection=prepared.media_projection,
-        reasoning_effort=batch_option(batch, "reasoning_effort"),
+        reasoning_effort=_turn_effort(batch, prepared),
         persist_input_once=_noop,
         settle_delivery=settle,
         bind_input_turn=lambda turn_id, previous: _bind_exact_turn(
@@ -154,6 +155,10 @@ async def _dispatch_prepared(
         settle=settle,
         settle_terminal=settle_terminal,
     )
+    if prepared.provider != "native":
+        from core.native_last_send import forget_last_send
+
+        forget_last_send(batch.thread_id)  # Native's held send stops being the agent's last send
     return await send_dispatch.dispatch(prepared.provider, context)
 
 

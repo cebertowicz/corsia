@@ -272,6 +272,50 @@ def test_unload_model_prefers_public_path(monkeypatch):
     assert all("/admin/" not in url for _, url, _ in router.calls)
 
 
+# oMLX 0.8.5's answer when the model is serving a request (omlx/server.py, unload_model).
+_UNLOAD_ACCEPTED = {
+    "status": "unloading",
+    "model_id": "qwen3-7b",
+    "message": "Aborting active requests before unloading qwen3-7b",
+}
+
+
+def test_unload_model_serving_a_request_succeeds_once_omlx_has_unloaded_it(monkeypatch):
+    from llm.providers import omlx_lifecycle
+
+    monkeypatch.setattr(omlx_lifecycle, "_UNLOAD_POLL_SECONDS", 0)
+    reads = iter([True, True, False])
+    seen = []
+
+    async def status(cfg):
+        seen.append(next(reads))
+        return [{"id": "qwen3-7b", "loaded": seen[-1]}]
+
+    monkeypatch.setattr(omlx_lifecycle, "read_models_status", status)
+    _patch_httpx(monkeypatch, _Router({
+        ("POST", "/v1/models/qwen3-7b/unload"): _resp(202, _UNLOAD_ACCEPTED),
+    }))
+    out = asyncio.run(omlx.unload_model(CFG_PUBLIC, "qwen3-7b"))
+    assert out == {"ok": True, "message": "Unloaded qwen3-7b"}
+    assert seen == [True, True, False]
+
+
+def test_unload_model_still_draining_is_accepted_but_not_called_unloaded(monkeypatch):
+    from llm.providers import omlx_lifecycle
+
+    monkeypatch.setattr(omlx_lifecycle, "_UNLOAD_DRAIN_SECONDS", 0)
+    for status in (
+        _resp(200, {"models": [{"id": "qwen3-7b", "loaded": True}]}),
+        _resp(503),
+    ):
+        _patch_httpx(monkeypatch, _Router({
+            ("POST", "/v1/models/qwen3-7b/unload"): _resp(202, _UNLOAD_ACCEPTED),
+            ("GET", "/v1/models/status"): status,
+        }))
+        out = asyncio.run(omlx.unload_model(CFG_PUBLIC, "qwen3-7b"))
+        assert out == {"ok": True, "message": "Unloading qwen3-7b"}
+
+
 def test_unload_model_refused_reports_the_public_answer_and_never_signs_in(monkeypatch):
     router = _Router({
         ("POST", "/v1/models/qwen3-7b/unload"): _resp(401),

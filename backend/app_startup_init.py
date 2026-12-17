@@ -49,6 +49,17 @@ def initialize_startup(logger) -> None:
     # first default-owner code showed must be taken out before that hand-over or it stays shown.
     _retire_instruction_owner_rows(WORKSPACE, logger)
     _own_instruction_files(WORKSPACE, logger)
+    _correct_instruction_owners(WORKSPACE, logger)
+
+
+def _correct_instruction_owners(workspace, logger) -> None:
+    """Move the owners earlier comment builds recorded; on error, log it and retry next start."""
+    from registry.instruction_owner_corrections import run_startup_backfill
+
+    try:
+        run_startup_backfill(workspace, logger)
+    except Exception:
+        logger.exception("instruction owner corrections failed; it runs again at the next start")
 
 
 def _retire_instruction_owner_rows(workspace, logger) -> None:

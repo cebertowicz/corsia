@@ -163,8 +163,8 @@ async def fresh_after_history(owner: Any, runtime: Any, thread_id: str, command:
             # A cancel while blanking still closes the session; the cancel itself then propagates.
             logging.getLogger(__name__).warning("browser page could not be blanked after history", exc_info=True)
             if (close_error := await owner._close_one(runtime)) is not None:
-                # The close already recorded its failure (browser_sessions._close_runtime): the session stays
-                # blocked and a notice is filed. The restored page may still be open, so it is logged as an error.
+                # A close that can't be confirmed stops its own leftovers and returns None (browser_sessions._fail);
+                # an error here is a close still draining, so the restored page may still be open.
                 logging.getLogger(__name__).error("browser session could not be closed after history; its page may "
                                                   "still be open", exc_info=close_error)
             if isinstance(blank_error, asyncio.CancelledError):
