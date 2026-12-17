@@ -59,15 +59,6 @@ class LimitProbe:
     source: str
 
 
-@dataclass(frozen=True, slots=True)
-class ExpiredScopeSettlement:
-    """What a terminal settlement derived for one expired scope: release or chain."""
-
-    subject: LimitSubject
-    resets_at: str
-    action: str
-
-
 def model_connection(model: str, db) -> str | None:
     """The harness connection (account key) that serves ``model``, if any."""
     from llm.model_status import harness_connection_for_model
