@@ -5,7 +5,7 @@ import asyncio
 import logging
 from typing import Any
 
-from host_access import browser_grant_copy, browser_grant_records as records, browser_site_clear
+from host_access import browser_grant_copy, browser_grant_effects, browser_grant_records as records, browser_site_clear
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 from infra.product_events import emit_product_event
 
@@ -130,9 +130,12 @@ async def lift_stranded_fence(owner: Any, runtime: Any, *, pane: bool = False) -
     command (recover_launch), and a copy can't start without a running holder. A runtime a failed close left
     unverified is reaped first, so it no longer holds the profile. Lowered only for a domain still PENDING,
     whose clear is still owed to that launch, and never for the person's own pane commands, which no fence stops.
+    Where no browser launches on the saved profile (Linux), every browser is a fresh throwaway that holds no site
+    yet, so any of them may lower it the same way.
     """
-    profile = runtime.record.profile
-    if (pane or not profile or runtime.record.site_profile != profile or runtime.chrome is not None
+    profile = runtime.record.site_profile
+    fresh = runtime.record.profile == profile or not (browser_grant_effects.saved_profile_used() or runtime.record.copy_of)
+    if (pane or not profile or not fresh or runtime.chrome is not None
             or runtime.attempt is not None or not records.fenced(profile)):
         return
     from host_access.browser_session_reap import reap_unverified
@@ -186,9 +189,10 @@ async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> b
                 return False
     if not confirmed:
         return True  # The record stays for the next launch; every failed browser was closed.
-    if not holder_cleared:
+    if not holder_cleared and browser_grant_effects.saved_profile_used():
         await _emit("deferred", cause)  # No saved-profile browser is running; its next launch clears.
         return True
+    # Every browser that held the site is cleared, and no saved profile keeps it unrun (or its browser was cleared).
     completed = await asyncio.to_thread(records.complete, profile, domain, generation)
     await _emit("cleared" if completed else "superseded", cause)
     return True

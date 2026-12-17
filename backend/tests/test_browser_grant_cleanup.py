@@ -1,6 +1,7 @@
 """A site clear fences agents on its holders, retains incomplete work, and fails closed on any error."""
 import asyncio
 import contextlib
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -218,6 +219,7 @@ async def test_cancel_inside_close_keeps_fence_and_pending_record(tmp_path, monk
 
 @pytest.mark.asyncio
 async def test_no_running_holder_defers_and_a_newer_end_supersedes(tmp_path, monkeypatch, reset_records):
+    monkeypatch.setattr(sys, "platform", "darwin")
     profile = str(tmp_path / "profile")
     records.end(profile, "https://example.com")
     copy = runtime(profile)
@@ -235,6 +237,79 @@ async def test_no_running_holder_defers_and_a_newer_end_supersedes(tmp_path, mon
     await cleanup.clear_running(parent, profile, "example.com", "revoked")
     assert "example.com" in records.pending(profile)
     assert outcomes(reset_records) == ["deferred", "superseded"]
+
+
+def _throwaway(profile):
+    """A browser on a throwaway profile whose owner's grants are recorded under ``profile`` (Linux)."""
+    item = runtime(profile)
+    item.record.profile = None
+    return item
+
+
+@pytest.mark.asyncio
+async def test_where_no_browser_uses_the_saved_profile_a_grant_end_fences_and_clears_each_throwaway(
+        tmp_path, monkeypatch, reset_records):
+    """#4087: on Linux every agent browser is a throwaway, so the clear covers them all and nothing is left owed."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    first, second = _throwaway(profile), _throwaway(profile)
+    second.record.thread_id, second.chrome = "second", SimpleNamespace(endpoint="ws://second", closed=False)
+    parent = owner(first)
+    parent._sessions["second"] = second
+    cleared = []
+
+    async def clear(endpoint, site):
+        for item in (first, second):  # Agent commands on every holder are refused while the site is cleared.
+            with pytest.raises(cleanup.BrowserSessionError):
+                cleanup.require_unfenced(item)
+        cleared.append((endpoint, site))
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
+    await cleanup.clear_running(parent, profile, "example.com", "revoked")
+    assert sorted(cleared) == [("ws://second", "https://example.com"), ("ws://test", "https://example.com")]
+    assert not records.pending(profile) and not records.fenced(profile)
+    assert outcomes(reset_records) == ["cleared"]
+
+
+@pytest.mark.asyncio
+async def test_where_no_browser_uses_the_saved_profile_an_end_with_no_browser_open_is_cleared(
+        tmp_path, monkeypatch, reset_records):
+    monkeypatch.setattr(sys, "platform", "linux")
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    parent = owner(_throwaway(profile))
+    parent._sessions.clear()
+    await cleanup.clear_running(parent, profile, "example.com", "expired")
+    assert not records.pending(profile) and not records.fenced(profile)
+    assert outcomes(reset_records) == ["cleared"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copy_of", [None, "other"])
+async def test_where_no_browser_uses_the_saved_profile_a_fresh_throwaway_lowers_a_stranded_fence(
+        tmp_path, monkeypatch, reset_records, copy_of):
+    """A fence a failed clear left with no browser holding the site: the next fresh throwaway lowers it, as a
+    saved-profile launch does; a copy, which only starts from a running holder, never does."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    item = _throwaway(profile)
+    item.chrome, item.record.copy_of = None, copy_of
+    await cleanup.lift_stranded_fence(owner(item), item)
+    assert records.fenced(profile) is (copy_of is not None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [True, False])
+async def test_a_session_records_grants_under_its_owners_profile_on_every_platform(tmp_path, monkeypatch, saved):
+    monkeypatch.setattr(sys, "platform", "darwin" if saved else "linux")
+    monkeypatch.setattr(launch.browser_launch, "profile_dir", lambda _thread: tmp_path / "owner")
+    from host_access import browser_grant_effects
+    profile, _notice = await launch.resolve_profile("thread")
+    assert profile == (str(tmp_path / "owner") if saved else None)
+    assert await browser_grant_effects.session_profile("thread", profile) == str(tmp_path / "owner")
+    monkeypatch.setattr(launch.browser_launch, "profile_dir", lambda _thread: None)  # An owner that can't be resolved.
+    assert await browser_grant_effects.session_profile("thread", None) is None
 
 
 @pytest.mark.asyncio
