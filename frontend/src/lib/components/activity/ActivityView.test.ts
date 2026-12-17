@@ -164,8 +164,11 @@ describe('Activity browser steps', () => {
 		expect(fold.getAttribute('aria-controls')).toBe(steps.id);
 		expect(fold.getAttribute('aria-expanded')).toBe('false');
 		expect(steps.hidden).toBe(true);
+		const chevron = fold.querySelector('.rb-dock-chev')!;
+		expect(chevron.classList.contains('open')).toBe(false);
 		fold.click();
 		await settle();
+		expect(chevron.classList.contains('open')).toBe(true);
 		expect(fold.getAttribute('aria-expanded')).toBe('true');
 		expect(steps.hidden).toBe(false);
 		expect(steps.textContent).toContain('Enter your password.');
@@ -178,6 +181,17 @@ describe('Activity browser steps', () => {
 		expect(get(threadWorkspaces)[key]?.tabs.some((entry) => entry.kind === 'browser')).not.toBe(true);
 		expect(pane().textContent).toContain('Enter your password.');
 		expect(buttonNamed('Done')).toBeDefined();
+	});
+
+	it('shows no fold chevron on a task bar that has no steps to open', async () => {
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [ordinary];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		expect(pane().querySelector('[data-ask-card]')).not.toBeNull();
+		expect(pane().querySelector('.rb-dock-chev')).toBeNull();
 	});
 
 	it('stays on the shared browser when its thread has no browser page yet, as a chat does', async () => {

@@ -48,8 +48,7 @@
 		actions: Snippet;
 	} = $props();
 
-	const detailsId = $props.id();
-	const askerAtRest = getContext<boolean | undefined>(ASKER_AT_REST) === true;
+	const detailsId = $props.id(), askerAtRest = getContext<boolean | undefined>(ASKER_AT_REST) === true;
 	const expandable = $derived(ask !== '');
 	let expanded = $state(false);
 	/** The docked card, opened by a tap on its question. A new ask starts it closed. */
@@ -125,8 +124,8 @@
 <div class="rb-dock-slot" bind:this={slotEl}>
 {#if view === 'ask' && who}
 	<section class="rb-dock" class:suppressed class:noting class:asker={askerAtRest} class:open={cardOpen || noting} data-ask-card aria-label={askLabel} aria-busy={busy} bind:this={capsuleEl} in:swap={{ leaving: false }}>
-		<button type="button" class="rb-dock-ask" bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => (cardOpen = !cardOpen)}>
-			<span class="rb-dock-text"><span class="rb-dock-by"><strong class="rb-dock-who">{#if cardOpen}{who.name}{:else}<MiddleName name={who.name} />{/if}</strong>{#if plus}<span class="rb-plus">+{plus}</span>{/if}</span><span class="rb-dock-sep" aria-hidden="true">·</span><span class="rb-dock-q">{full || ask}</span></span>
+		<button type="button" class="rb-dock-ask" class:fold={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => (cardOpen = !cardOpen)}>
+			<span class="rb-dock-text"><span class="rb-dock-by"><strong class="rb-dock-who">{#if cardOpen}{who.name}{:else}<MiddleName name={who.name} />{/if}</strong>{#if plus}<span class="rb-plus">+{plus}</span>{/if}</span><span class="rb-dock-sep" aria-hidden="true">·</span><span class="rb-dock-q">{full || ask}</span></span>{#if details}<svg class="rb-dock-chev" class:open={cardOpen} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>{/if}
 		</button>
 		{#if details}
 			<div class="rb-dock-details" id={detailsId} role="region" aria-label={`${askLabel}: details`} hidden={!cardOpen} onkeydown={(event) => { if (event.key === 'Escape' && cardOpen) { event.stopPropagation(); cardOpen = false; askButton?.focus(); } }}>{@render details()}</div>
@@ -234,6 +233,7 @@
 	.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open) .rb-dock-sep { display: inline; }
 	.rb-dock.open .rb-dock-who { display: block; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 	.rb-dock .rb-others { flex: 1 0 100%; padding-left: 0; }
+	.rb-dock-ask.fold { display: flex; align-items: center; gap: var(--space-2); } .rb-dock-ask.fold .rb-dock-text { flex: 1; min-width: 0; } .rb-dock-chev { flex: none; color: var(--text-tertiary); transition: transform var(--dur-tight); } .rb-dock-chev.open { transform: rotate(180deg); }
 	.rb-dock-details { position: absolute; left: 0; right: 0; bottom: 100%; box-sizing: border-box; max-height: 40vh; overflow-y: auto; padding: var(--space-3) calc(var(--space-3) + var(--canvas-pad-inline, 0px)); border: 1px solid var(--border-subtle); border-bottom: 0; background: var(--bg-secondary); color: var(--text-primary); font-size: var(--text-subhead); }
 	.rb-dock .rb-status { flex: 1 0 100%; }
 	.rb-dock .rb-status:empty { display: none; }
