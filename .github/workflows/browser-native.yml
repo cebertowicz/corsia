@@ -118,7 +118,8 @@ jobs:
             -vv --tb=short --show-capture=no -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-journey-logs/run.log"
           # All three integration journeys must run; a skip is not a pass. On this Linux runner the approval-ended
           # journey is a strict xfail until #4087 is fixed; then it XPASSes, fails, and this goes back to " 3 passed".
-          grep -q " 2 passed, 1 xfailed" "$RUNNER_TEMP/login-journey-logs/run.log"
+          # pytest puts "N deselected" between passed and xfailed in its summary line.
+          grep -Eq " 2 passed, ([0-9]+ deselected, )?1 xfailed" "$RUNNER_TEMP/login-journey-logs/run.log"
       - name: Upload saved-login journey evidence
         if: always()
         continue-on-error: true
