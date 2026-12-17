@@ -175,9 +175,9 @@ def test_saved_entries_rendered_is_smaller_than_stored(isolated_db, monkeypatch)
     # comes first with no checkpoints of its own.
     row = next(r for r in _read(isolated_db)["rows"] if r["kind"] == "persistent_agent")
     part = row["parts"]["saved_entries"]
-    # The part is the restart's rendered text, measured from what install
-    # stored -- not a fixed byte count, which this test never measured before
-    # (it read rows[0], other_chat, and passed on the fake zero finding 3 removes).
+    # The part is the restart's rendered text measured from what install
+    # stored: exactly the renderer's output of the stored snapshot, and
+    # smaller than that snapshot itself.
     rendered = render_continuity_entries(snapshot)
     assert part["bytes"]["total"] == len(rendered.encode("utf-8"))
     assert part["bytes"]["total"] < len(snapshot.encode("utf-8"))
@@ -207,8 +207,8 @@ def test_null_snapshots_count_not_captured_and_unreadable_counts(isolated_db, mo
     assert agent["plan_status"]["not_captured"] == 1
     worker = rows["temporary_worker"]["parts"]
     assert worker["saved_entries"]["unreadable"] == 1
-    # Unreadable leaves no measured value: null with its reason (unreadable),
-    # never a measured zero -- the same promise the finding on _stats cites.
+    # Unreadable leaves no measured value: null with its reason (unreadable)
+    # beside it, never a measured zero.
     assert worker["saved_entries"]["bytes"]["total"] is None
 
 
@@ -234,14 +234,16 @@ def test_entry_survival_counts_the_threads_own_installed_checkpoints(isolated_db
         _install(db, "agent-1", cid="cp-a2", continuity=[entry])
         db.commit()
     rows = {row["kind"]: row for row in _read(isolated_db)["rows"]}
-    # agent-1's own installed checkpoints in [1, 6] are its orders 1 and 6.
-    assert rows["persistent_agent"]["entry_survival"] == {"2_to_4": 1}
-    # chat-1's checkpoints indexed nothing (empty snapshots), so no buckets.
-    assert rows["other_chat"]["entry_survival"] == {}
+    # agent-1's entry rode exactly two checkpoints: its own orders 1 and 6.
+    assert rows["persistent_agent"]["entry_survival"] == {
+        "count": 1, "median": 2, "p90": 2, "max": 2}
+    # chat-1's checkpoints indexed no entries: no measured lives at all.
+    assert rows["other_chat"]["entry_survival"] == {
+        "count": 0, "median": None, "p90": None, "max": None}
 
 
-def test_entry_survival_and_reviewed_at_age_buckets(isolated_db, monkeypatch):
-    """Every survival and review-age bucket, seeded through the real writers.
+def test_entry_survival_stats_and_reviewed_at_age_buckets(isolated_db, monkeypatch):
+    """entry_survival's distribution stats and every review-age bucket.
 
     entry_survival rows come from ``index_checkpoint_entries`` via each
     ``_install`` (the writer install itself calls); continuity entries come
@@ -258,8 +260,8 @@ def test_entry_survival_and_reviewed_at_age_buckets(isolated_db, monkeypatch):
     with sqlite3.connect(isolated_db) as db:
         db.row_factory = sqlite3.Row
         _seed_threads(db)
-        # one_checkpoint and 5_to_19 on agent-1: entry 1 rides five of the
-        # thread's own checkpoints, entry 2 only the first.
+        # Lives of 5 and 1 on agent-1: entry 1 rides five of the thread's own
+        # checkpoints, entry 2 only the first.
         entry = {"entry_id": 1, "field": "facts",
                  "body": {"statement": "long-lived"}, "revision": 1}
         lone = {"entry_id": 2, "field": "facts",
@@ -267,7 +269,7 @@ def test_entry_survival_and_reviewed_at_age_buckets(isolated_db, monkeypatch):
         _install(db, "agent-1", cid="cp-l1", continuity=[entry, lone])
         for i in range(2, 6):
             _install(db, "agent-1", cid=f"cp-l{i}", continuity=[entry])
-        # 20_plus on chat-1: one revision across 20 of its own checkpoints.
+        # A life of 20 on chat-1: one revision across 20 of its own checkpoints.
         chat_entry = {"entry_id": 1, "field": "facts",
                       "body": {"statement": "very long-lived"}, "revision": 1}
         for i in range(20):
@@ -299,8 +301,11 @@ def test_entry_survival_and_reviewed_at_age_buckets(isolated_db, monkeypatch):
                  entry_id))
         db.commit()
     rows = {row["kind"]: row for row in _read(isolated_db)["rows"]}
-    assert rows["persistent_agent"]["entry_survival"] == {"one_checkpoint": 1, "5_to_19": 1}
-    assert rows["other_chat"]["entry_survival"] == {"20_plus": 1}
+    # Lives [1, 5]: median (1+5)//2 = 3, p90 the larger, max 5.
+    assert rows["persistent_agent"]["entry_survival"] == {
+        "count": 2, "median": 3, "p90": 5, "max": 5}
+    assert rows["other_chat"]["entry_survival"] == {
+        "count": 1, "median": 20, "p90": 20, "max": 20}
     assert rows["temporary_worker"]["reviewed_at_age"] == {
         "never_reviewed": 2, "under_1d": 1, "1_to_7d": 1, "7_to_30d": 1, "over_30d": 1}
 
@@ -371,8 +376,7 @@ def test_native_tool_tokens_are_null_with_a_reason_never_zero(isolated_db, monke
         db.commit()
     rows = {row["kind"]: row for row in _read(isolated_db)["rows"]}
     tools = rows["persistent_agent"]["parts"]["tool_definition_tokens"]
-    # Null, never 0: the read's own promise (module docstring and metric
-    # description) that unmeasured parts read null with a reason.
+    # An unmeasured part reads null with its reason beside it, never 0.
     assert tools["tokens"]["total"] is None
     assert tools["null_reasons"]["native_unmeasured"] == 1
 
@@ -409,6 +413,31 @@ def test_kept_messages_are_bounded_by_the_install(isolated_db, monkeypatch):
     # (through_seq 102, installed 02:00) carried nothing: seq 103 came after.
     assert kept["bytes"]["total"] == 100
     assert kept["approx_tokens"]["total"] == 25
+    assert kept["no_kept_messages"] == 1
+
+
+def test_kept_messages_with_nothing_past_the_boundary_are_measured_zeros(
+        isolated_db, monkeypatch):
+    """A checkpoint whose boundary covered every stored message measures 0.
+
+    Those zeros are measured values: median, p90 and total read 0 beside the
+    ``no_kept_messages`` count. Null is for values never measured, which this
+    is not.
+    """
+    from infra import audit_reads
+
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
+        _seed_threads(db)
+        _install(db, "agent-1", cid="cp-quiet", through_seq=100)
+        db.commit()
+    row = next(r for r in _read(isolated_db)["rows"] if r["kind"] == "persistent_agent")
+    kept = row["parts"]["kept_messages"]
+    assert kept["bytes"]["total"] == 0
+    assert kept["bytes"]["median"] == 0
+    assert kept["bytes"]["p90"] == 0
+    assert kept["approx_tokens"]["total"] == 0
     assert kept["no_kept_messages"] == 1
 
 

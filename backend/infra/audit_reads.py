@@ -252,7 +252,6 @@ def _query(db: sqlite3.Connection, metric: str, user_id: str, project_id: str,
             if time.monotonic() >= deadline:
                 raise _timeout_error(metric, since)
             through_seq = current_installed_through_seq(thread["id"], db=db)
-            # Unbounded: a now-bound excludes nothing real (#4038 round-1).
             counts = db.execute(
                 STORED_MESSAGES_SQL,
                 (thread["id"], through_seq if through_seq is not None else 0),

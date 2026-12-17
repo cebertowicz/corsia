@@ -193,10 +193,11 @@ _RESTART_HOLDS = (
     "instructions sum the restart Turn's guidance manifest; tool definitions are the first "
     "terminal receipt's tool_def_tokens after the boundary, which for claude-code and codex "
     "counts only the CORSIA MCP tools, and native threads return null with a reason, never 0. "
-    "Saved entries' life is counts only, over the scope's whole history -- all time, not the "
-    "window: entry_survival buckets how many checkpoints each entry "
-    "revision spans, and reviewed_at_age buckets each active entry's last-review age with "
-    "never_reviewed its own bucket. No entry text or ids leave the read. "
+    "Saved entries' life, over the scope's whole history -- all time, not the "
+    "window: entry_survival gives the count, median, p90 and max of how many of the thread's "
+    "own installed checkpoints each entry revision rode, and reviewed_at_age buckets each "
+    "active entry's last-review age with never_reviewed its own bucket. No entry text or ids "
+    "leave the read. "
 )
 
 _SCOPE_AND_LIMITS = (

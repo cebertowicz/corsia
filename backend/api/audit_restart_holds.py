@@ -33,11 +33,14 @@ A NULL snapshot column counts under ``not_captured`` per part, a capture that
 failed or text off its contract under ``unreadable`` -- never as 0 bytes. A
 part with no measured values reads ``null`` with its reason beside it (the
 ``null_reasons``/``unavailable``/``not_captured``/``unreadable`` counts, or
-``checkpoints`` 0), never 0.
-Saved entries' life is counts only: buckets of how many checkpoints each entry
-revision spans (``checkpoint_entry_search`` first/last generation) and of each
-active entry's ``reviewed_at`` age, with ``never_reviewed`` its own bucket.
-Both buckets read the scope's whole history -- all time, not the window. No
+``checkpoints`` 0), never 0; a measured zero -- a checkpoint that kept nothing
+past its boundary -- reads 0.
+Saved entries' life: per kind, the count, median, p90 and max of how many of
+the thread's own installed checkpoints each entry revision rode
+(``checkpoint_entry_search`` first/last generation) -- distribution stats,
+never buckets, so no cut point of theirs is stated anywhere -- and buckets of
+each active entry's ``reviewed_at`` age, with ``never_reviewed`` its own
+bucket. Both read the scope's whole history -- all time, not the window. No
 entry text and no entry ids leave this read.
 
 Nothing here records, stores or indexes anything.
@@ -117,35 +120,21 @@ _TOOL_RECEIPT_SQL = (
 #: checkpoints a thread installed carry each entry revision between its first
 #: and last indexed generation_order. The orders are a global AUTOINCREMENT
 #: across threads (checkpoints.generation_order), so their difference counts
-#: every thread's checkpoints between the two; the count below stays inside
-#: the thread with a range on (thread_id, generation_order), which the
+#: every thread's checkpoints between the two; the count stays inside the
+#: thread with a range on (thread_id, generation_order), which the
 #: checkpoints_listing index serves (infra/migration_33_to_34_checkpoint_listing).
-#: Both buckets below read the scope's whole history -- all time, not the window.
-#:
-#: Bucket cutoffs, what each band separates for the reader (EAS10):
-#: * one_checkpoint (1): the revision never rode a second restart -- it lived
-#:   only in the checkpoint that froze it, so later restarts carry nothing of it.
-#: * 2_to_4 (2-4): survived a short run of restarts, then stopped being carried.
-#: * 5_to_19 (5-19): carried across a long run of the thread's checkpoints.
-#: * 20_plus (20+): carried across essentially the thread's checkpointing life.
-#: The cut points themselves are the reviewed head's round steps between those
-#: four states (1, a handful, a long run, a life); no measured distribution on
-#: a real install backs a different cut, and the bucket names are this read's
-#: output contract, so the fix keeps them rather than invent a sharper line.
+#: The lives leave as one value per entry revision; ``_life_stats`` reports
+#: them per kind as distribution stats, never as buckets, so no cut point of
+#: theirs is stated anywhere. Reads the scope's whole history -- all time, not
+#: the window.
 _SURVIVAL_SQL = (
     "SELECT " + THREAD_KIND_SQL + " AS kind, "
-    "CASE WHEN s.life<=1 THEN 'one_checkpoint' "
-    "WHEN s.life<=4 THEN '2_to_4' "
-    "WHEN s.life<=19 THEN '5_to_19' "
-    "ELSE '20_plus' END AS bucket, count(*) AS n "
-    "FROM (SELECT s.thread_id, "
-    " (SELECT count(*) FROM checkpoints c "
-    "  WHERE c.thread_id=s.thread_id AND c.status='installed' "
-    "  AND c.generation_order BETWEEN s.first_generation_order "
-    "  AND s.last_generation_order) AS life "
-    " FROM checkpoint_entry_search s) s JOIN threads t ON t.id=s.thread_id "
-    "WHERE t.user_id=? AND t.project_id=? AND " + thread_available_sql("t") + " "
-    "GROUP BY kind, bucket"
+    "(SELECT count(*) FROM checkpoints c "
+    " WHERE c.thread_id=s.thread_id AND c.status='installed' "
+    " AND c.generation_order BETWEEN s.first_generation_order "
+    " AND s.last_generation_order) AS life "
+    "FROM checkpoint_entry_search s JOIN threads t ON t.id=s.thread_id "
+    "WHERE t.user_id=? AND t.project_id=? AND " + thread_available_sql("t")
 )
 
 _REVIEWED_SQL = (
@@ -171,6 +160,17 @@ _REVIEWED_SQL = (
     "AND " + thread_available_sql("t") + " "
     "GROUP BY kind, bucket"
 )
+
+
+def _life_stats(values: list[int]) -> dict:
+    """Count, median, p90 and max of the measured checkpoint lives.
+
+    A kind with no indexed entry rows has no measured lives: count 0 with
+    null median, p90 and max, the null-not-zero rule of ``_stats``.
+    """
+    stats = _stats(values)
+    return {"count": len(values), "median": stats["median"],
+            "p90": stats["p90"], "max": max(values) if values else None}
 
 
 def _stats(values: list[int]) -> dict:
@@ -205,12 +205,6 @@ def _measure(part: dict, text: str) -> None:
     part["approx_tokens"]["_values"] = part["approx_tokens"].get("_values", [])
     part["bytes"]["_values"].append(len(text.encode("utf-8")))
     part["approx_tokens"]["_values"].append(len(text) // 4)
-
-
-def _finalize(part: dict) -> dict:
-    for key in ("bytes", "approx_tokens"):
-        part[key] = _stats(part[key].pop("_values", []))
-    return part
 
 
 def _measure_continuity(part: dict, snapshot_json: str | None) -> None:
@@ -260,9 +254,9 @@ def _measure_kept(part: dict, db: sqlite3.Connection, thread_id: str,
         (thread_id, through_seq if through_seq is not None else 0, installed_at),
     ).fetchone()
     if not row["stored_messages"]:
-        # The boundary covered everything: a real zero, not a missing capture.
+        # The boundary covered everything: the zeros below are measured
+        # values and record like any other value, beside the count.
         part["no_kept_messages"] = part.get("no_kept_messages", 0) + 1
-        return
     part["bytes"]["_values"] = part["bytes"].get("_values", [])
     part["approx_tokens"]["_values"] = part["approx_tokens"].get("_values", [])
     part["bytes"]["_values"].append(row["bytes"])
@@ -326,12 +320,9 @@ def _new_acc() -> dict:
 
 def _finish_acc(acc: dict) -> dict:
     for part in acc["parts"].values():
-        if "_values" in part:
-            if "approx_tokens" in part:  # a rendered-size part
-                _finalize(part)
-            else:  # a token-estimate part
-                part["tokens"] = _stats(part.pop("_values"))
-        else:
+        if "_values" in part:  # a token-estimate part
+            part["tokens"] = _stats(part.pop("_values"))
+        else:  # a rendered-size part
             for key in ("bytes", "approx_tokens"):
                 part[key] = _stats(part[key].pop("_values", []))
     return acc
@@ -381,11 +372,13 @@ def read_restart_holds(db: sqlite3.Connection, user_id: str, project_id: str,
         _measure_instructions(parts["instructions_tokens"], db, cp["thread_id"], cp["installed_at"])
         _measure_tools(parts["tool_definition_tokens"], db, str(cp["source_harness"]),
                        cp["thread_id"], cp["through_seq"])
-    accs_survival = _bucket_rows(db, _SURVIVAL_SQL, scope)
+    lives: dict[str, list[int]] = {}
+    for row in db.execute(_SURVIVAL_SQL, scope):
+        lives.setdefault(str(row["kind"]), []).append(int(row["life"]))
     accs_reviewed = _bucket_rows(db, _REVIEWED_SQL, scope)
     rows = []
     for kind, acc in sorted(accs.items()):
-        acc["entry_survival"] = accs_survival.get(kind, {})
+        acc["entry_survival"] = _life_stats(lives.get(kind, []))
         acc["reviewed_at_age"] = accs_reviewed.get(kind, {})
         rows.append({"kind": kind, **_finish_acc(acc)})
     return rows
