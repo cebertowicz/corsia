@@ -25,7 +25,8 @@ EVAL_REFUSAL = ("browser_eval is unavailable in a browser session with a saved s
                 "gives each tab's title and URL) or browser_screenshot (what the page shows, a canvas or chart included). "
                 "To act on it, use browser_click, browser_fill or browser_input.")
 # With launch scripts set up, every command in a session with a saved sign-in or saved login is refused, so this names
-# that cause and says to stop: pointing at other browser tools would only send the agent to the next refusal.
+# that cause and says to stop: pointing at other browser tools would only send the agent to the next refusal. Only an
+# agent's command gets it; the pane shows its own refusal to the person, who keeps the text it had.
 LAUNCH_SCRIPTS_REFUSAL = (
     "No browser command can run in this session. The browser is set up to load scripts, extensions, plugins or extra "
     "launch arguments when it starts (in an agent-browser config file or AGENT_BROWSER_ settings on the CORSIA server), "
