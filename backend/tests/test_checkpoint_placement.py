@@ -570,6 +570,19 @@ def test_a_null_placeholder_is_no_skill_name(tmp_path, placeholder) -> None:
     assert not (place.tray / "skills").exists()
 
 
+def test_a_skill_filed_under_a_null_placeholder_is_not_offered_as_a_destination(tmp_path) -> None:
+    """The model is never shown a skill name it would be refused for choosing."""
+    from core.placement_decide import destination_texts
+
+    place = _place_for(tmp_path)
+    for name in ("none", "null", "pr-checks"):
+        (place.tray / "skills" / name).mkdir(parents=True)
+        (place.tray / "skills" / name / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Use when checking a PR.\n---\n\n# {name}\n"
+        )
+    assert [skill["name"] for skill in destination_texts(place)["skills"]] == ["pr-checks"]
+
+
 def test_append_lesson_counts_lessons_in_its_own_section() -> None:
     from core.placement_decide import append_lesson
 
