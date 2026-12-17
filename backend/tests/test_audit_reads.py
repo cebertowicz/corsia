@@ -858,3 +858,48 @@ def test_checkpoint_health_starts_reading_at_the_windows_first_checkpoint(isolat
         day_20 = db.execute("SELECT generation_order FROM checkpoints WHERE id='day-20'").fetchone()[0]
     # One day of margin: the day before the window is still read, the one before that is not.
     assert day_20 < first <= day_21
+
+
+def test_checkpoint_health_classifies_rows_in_a_block_that_does_not_group_them(
+    isolated_db, monkeypatch
+):
+    """Reading a long text inside a grouping costs the text's whole contents.
+
+    SQLite answers a column's length from the row's stored size only in a query
+    block without a GROUP BY: grouping drops that decode, so a checkpoint's
+    narrative is read however it is guarded once the block that names it groups.
+    The read therefore classifies each row in ``classified``, a block SQLite
+    materializes, and groups those small results instead. This holds that shape —
+    the checkpoints are read inside the block, and the grouping reads the block
+    rather than the table. What the shape saves is measured, not asserted here:
+    a timing assertion in a suite is noise, and the cost only shows on a fixture
+    of gigabytes.
+    """
+    from infra import audit_reads
+
+    statement = audit_reads._CHECKPOINT_HEALTH_SQL
+    with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
+        audit_reads._register_functions(db)
+        # The plan's shape does not depend on the values, so the statement is
+        # planned with unbound parameters rather than a second copy of its own.
+        plan = db.execute(
+            "EXPLAIN QUERY PLAN " + statement, (None,) * statement.count("?")
+        ).fetchall()
+    details = [row["detail"] for row in plan]
+    blocks = [row["id"] for row in plan if row["detail"] == "MATERIALIZE classified"]
+    assert len(blocks) == 1, details
+    by_id = {row["id"]: row for row in plan}
+
+    def inside_block(row) -> bool:
+        parent = row["parent"]
+        while parent in by_id:
+            if parent == blocks[0]:
+                return True
+            parent = by_id[parent]["parent"]
+        return False
+
+    reading_table = [row for row in plan if "checkpoints" in row["detail"]]
+    assert reading_table, details
+    assert all(inside_block(row) for row in reading_table), details
+    assert "SCAN classified" in details, details
