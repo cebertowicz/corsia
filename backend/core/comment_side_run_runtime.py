@@ -174,12 +174,13 @@ async def _invoke(fork_id: str, request: Any, cancel_event: asyncio.Event):
     from core import fork_last_send
     from core.fork_types import WarmForkUnusable
     from doceditor import side_run_notes
+    from infra.db_async import run_in_db
 
-    def started(mode: str, case: str = "") -> None:
+    def started(mode: str, case: str = ""):
         _start_mode[fork_id] = mode
         _start_case[fork_id] = case
         if mode == "warm":
-            side_run_notes.start_comment_note(fork_id)
+            return run_in_db(side_run_notes.start_comment_note, fork_id)
 
     try:
         return await fork_last_send.invoke(request, cancel_event, COMMENT_SIDE_RUN_KIND, started=started)

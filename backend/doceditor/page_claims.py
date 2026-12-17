@@ -298,7 +298,8 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
     (``side_run_progress.add_news``). A run whose thread is archived only lets go, at a limit too
     (``_thread_gone``).
     A comment run's end note (``side_run_notes``) is written here under the one rule: its start note
-    is in the journal and main didn't hear the end live — at a usage limit too, where no line is told.
+    is in the journal and main didn't hear the end live — at a usage limit too, where no line is told,
+    and at ``no_copy`` too, where a refused ``'warm'`` launch already wrote the start note.
     A review copy's end note is written where its request leaves the running state
     (``review_lifecycle.transition``), not here."""
     from doceditor import feedback_answered, side_run_not_started, side_run_notes, side_run_progress
@@ -314,6 +315,10 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
         db.execute("DELETE FROM doc_page_claims WHERE node_id=? AND fork_id=?", (node_id, fork_id))
         return True
     if no_copy:
+        # A launch refused after 'warm' already wrote its start note: the one rule ends it here, so
+        # main never reads a stale "is working on" for a run that could not start. No start note, no note.
+        side_run_notes.write_comment_end_note(db, fork_id, thread_id=thread_id, node_id=node_id,
+                                              page=side_run_progress.page_name(db, node_id), told=False)
         side_run_not_started.fail(db, thread_id, node_id, fork_id)
         return True
     still_open = "" if withdrawn or at_limit else side_run_progress.open_lines(db, node_id)

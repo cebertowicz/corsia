@@ -83,12 +83,13 @@ OVER_ROOM_TEXT = (
 # The two passive notes the main run reads before its next input while a side run has a page, and the
 # wrap-up line a side run near its wall hears once. Sections 1 and 2 of the side-runs follow-up design;
 # the wording is the design's. ``{why}`` is "commented there" or "asked you for a review"; ``{n}`` is
-# the whole minutes really left, at least 1.
+# the whole minutes really left, at least 1, and ``{plural}`` is "" at one minute and "s" otherwise
+# (the design text's grammar at one, a fix recorded for the PR body).
 SIDE_RUN_STARTED = ("A side run of yours (you, copied from where you were) is working on {page}, because {who} "
                     "{why}. Don't change that page or its comments until it ends.")
 SIDE_RUN_ENDED = "Your side run on {page} has ended."
 WRAP_UP_LINE = (
-    "This side run stops in about {n} minutes. Finish the comment you're on if you can. If you can't, "
+    "This side run stops in about {n} minute{plural}. Finish the comment you're on if you can. If you can't, "
     "first add what's left as a follow-up to this page's task, then reply with what's done and what's "
     "left: once you reply, that comment counts as answered. Don't start another comment; your main run "
     'takes the ones you leave. Then end with your "For the agent:" note.'

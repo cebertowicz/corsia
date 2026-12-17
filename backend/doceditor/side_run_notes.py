@@ -152,9 +152,9 @@ def _details(fork_id: str, path: str, node_id: str | None) -> dict:
 
 
 def batch_author(db, fork_id: str) -> str:
-    """Who started a comment run: the display name of the author of the oldest batch it was given,
-    "someone" while that author can no longer be named."""
-    from infra.accounts import get_user
+    """Who started a comment run: the author of the oldest batch it was given — the reserved person
+    principal reads as its owner label, an agent as its thread's title — "someone" otherwise."""
+    from registry import shared_principals
 
     row = db.execute(
         "SELECT author_kind, author_id FROM doc_feedback_batches WHERE given_run=? ORDER BY created_at, id LIMIT 1",
@@ -165,5 +165,6 @@ def batch_author(db, fork_id: str) -> str:
     if row["author_kind"] == "agent":
         thread = db.execute("SELECT title FROM threads WHERE id=?", (row["author_id"],)).fetchone()
         return (thread["title"] if thread else None) or "someone"
-    user = get_user(str(row["author_id"]), db=db)
-    return (user["name"] if user else None) or "someone"
+    if str(row["author_id"]) == shared_principals.UI_PRINCIPAL:
+        return shared_principals.owner_label(shared_principals.UI_PRINCIPAL, db=db)
+    return "someone"

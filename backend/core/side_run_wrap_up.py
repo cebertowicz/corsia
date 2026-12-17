@@ -34,7 +34,8 @@ def wrap_up_line(fork_id: str) -> str | None:
     _done.add(fork_id)
     from prompts.comment_side_run import WRAP_UP_LINE
 
-    return WRAP_UP_LINE.format(n=max(1, round((runtime.SIDE_RUN_WALL_SECONDS - elapsed) / 60)))
+    left = max(1, round((runtime.SIDE_RUN_WALL_SECONDS - elapsed) / 60))
+    return WRAP_UP_LINE.format(n=left, plural="" if left == 1 else "s")
 
 
 def is_done(fork_id: str) -> bool:

@@ -11,6 +11,7 @@ import asyncio
 import json
 import time
 import uuid
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +24,7 @@ from plan_execution_helpers import open_turn
 from plans import public, service
 from plans.boundary import PlanActor, mutate
 from prompts import comment_side_run as text
+from test_checkpoint_provider_adapters import _target
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")
 OWNER = PlanActor("owner", "owner-token", None)
@@ -200,6 +202,34 @@ def test_a_run_that_could_not_start_leaves_no_note(db, digest):
     assert content is None
 
 
+def test_a_run_refused_after_its_warm_launch_leaves_no_unread_start_note(db, digest):
+    """Warm signalled the launch point — the start note was written — then the copy was refused at
+    launch and the run ended as no_copy. The same one rule ends the note here: the end note replaces
+    the start note, so main never reads a stale "is working on" for a run that could not start."""
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    digest(db)  # flush the fixture's plan status row so the notes stand alone
+    side_run_notes.start_comment_note(fork_id)  # the launch point's own write
+    _fail(db, fork_id, no_copy=True)  # the launch is then refused: a side run has no cold source
+    content, _, _ = digest(db)
+    assert content == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_ENDED.format(
+        page=public.artifact_name(db, artifact_id))
+
+
+def test_a_review_refused_after_its_warm_launch_leaves_no_unread_start_note(db, digest):
+    """The review copy's refusal: warm signalled at the fork's real launch, then the request fails back
+    out of 'forked'. Its end note is written where the request leaves the running state, under the same
+    one rule, so no unread start note is left."""
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    _review_request(db, artifact_id, fork_id, page)
+    digest(db)  # flush the fixture's plan status row so the notes stand alone
+    side_run_notes.start_review_note("review-1")  # warm signalled at the fork's real launch
+    with write_transaction(db, scope="test_side_run_notes") as connection:
+        review_lifecycle.transition(connection, "review-1", "handed_back", reason="no_cold")
+    content, _, _ = digest(db)
+    assert content == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_ENDED.format(
+        page=public.artifact_name(db, artifact_id))
+
+
 def test_a_run_restarted_after_a_crash_is_still_ended(db, digest):
     """Rule 2's restart case: the start note may still be unread when the process dies, and the end
     arrives when the restarted run lets the page go."""
@@ -270,6 +300,118 @@ def test_a_review_copy_leaves_both_notes_whether_or_not_its_page_has_a_task(db, 
     assert content2 == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_ENDED.format(page=public.artifact_name(db, artifact_id))
 
 
+# --- the launch point's write, off the loop ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _WarmRequest:
+    """A side run's request as ``runtime._request`` builds it: the instruction, and no cold source."""
+
+    fork_id: str
+    thread_id: str
+    target: object
+    instruction: str
+    cold_source: object = None
+    binary: str | None = "harness-binary"
+    reasoning_effort: str | None = None
+    vendor_account_id: str | None = None
+    warm_source: object = None
+
+
+def _warm_launch(db, monkeypatch):
+    """Drive ``runtime._invoke`` through a recorded warm launch: the copy and the fork launch stand in,
+    and every ``run_in_db`` call is recorded (and run inline, so the test reads the journal it wrote).
+    Returns the recorded note writers and whether the run's start note was committed at the launch."""
+    from core import comment_side_run_runtime as runtime
+    from core import fork_last_send, fork_runtime
+
+    _artifact, _root, page, fork_id = side_run_page(db)
+    writers: list[str] = []
+    committed_at_launch: list[bool] = []
+
+    async def last_send(thread_id, *, target, binary):
+        return SimpleNamespace(name="copy")
+
+    async def invoke_fork(request, cancel_event, *, kind):
+        committed_at_launch.append(db.execute(
+            "SELECT 1 FROM context_change_journal WHERE object_kind='thread_context' AND json_valid(details_json) "
+            "AND json_extract(details_json,'$.run')=?", (fork_id,)).fetchone() is not None)
+        return SimpleNamespace(raw_body="done")
+
+    def spy(fn, *args, **kwargs):
+        writers.append(fn.__name__)
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(fork_last_send, "last_send", last_send)
+    monkeypatch.setattr(fork_runtime, "invoke_fork", invoke_fork)
+    monkeypatch.setattr("infra.db_async.run_in_db", spy)
+
+    request = _WarmRequest(fork_id, "owner", _target("claude-code"), "Answer the comments.", None)
+    asyncio.run(runtime._invoke(fork_id, request, asyncio.Event()))
+    runtime._forget(fork_id)
+    return fork_id, writers, committed_at_launch
+
+
+def test_the_comment_start_note_is_written_off_the_loop_and_before_the_fork_launches(db, monkeypatch):
+    """The launch callback's note write goes through run_in_db — off the event loop — and is committed
+    before the fork launches, so the end note's lookup can never run before the start note."""
+    _fork_id, writers, committed_at_launch = _warm_launch(db, monkeypatch)
+    assert writers == ["start_comment_note"]
+    assert committed_at_launch == [True]
+
+
+def test_a_start_note_that_raises_still_launches_the_run(db, monkeypatch):
+    """The note write's error handling is unchanged: logged, never raised into the run. A write that
+    raises leaves the run launched, and the page without a note."""
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("note write failed")
+    monkeypatch.setattr(side_run_notes, "write_start_note", boom)
+    fork_id, _writers, committed_at_launch = _warm_launch(db, monkeypatch)
+    assert committed_at_launch == [False]  # the run launched; its note write failed and was logged
+    assert db.execute("SELECT 1 FROM context_change_journal WHERE object_kind='thread_context' "
+                      "AND json_valid(details_json) AND json_extract(details_json,'$.run')=?",
+                      (fork_id,)).fetchone() is None
+
+
+def test_the_review_start_note_is_written_off_the_loop(db, monkeypatch):
+    """The review copy's launch callback writes its note through run_in_db too, off the event loop."""
+    import inspect
+    from dataclasses import replace
+
+    from core import artifact_review_runtime as review_runtime
+    from core import fork_last_send
+    from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND
+
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    _review_request(db, artifact_id, fork_id, page)
+    writers: list[tuple] = []
+
+    def spy(fn, *args, **kwargs):
+        writers.append((fn.__name__, args))
+        return fn(*args, **kwargs)
+    monkeypatch.setattr("infra.db_async.run_in_db", spy)
+
+    async def bound(request):
+        return request
+
+    async def noop_end(request_id, result=None):
+        return None
+
+    monkeypatch.setattr(review_runtime, "ARTIFACT_REVIEW_KIND",
+                        replace(ARTIFACT_REVIEW_KIND, usage_binder=bound, end_handler=noop_end))
+
+    async def fake_invoke(cold, cancel_event, kind, *, started=lambda mode, case="": None):
+        result = started("warm")
+        if inspect.isawaitable(result):
+            await result
+        return SimpleNamespace(raw_body="done")
+    monkeypatch.setattr(fork_last_send, "invoke", fake_invoke)
+
+    asyncio.run(review_runtime._review("review-1", SimpleNamespace(), asyncio.Event(), "no_cold"))
+
+    assert ("start_review_note", ("review-1",)) in writers
+
+
 # --- the one rule's lookup, its author, and its index ------------------------------------------------------
 
 
@@ -285,14 +427,21 @@ def test_the_end_note_lookup_reads_the_journal_object_index(db):
 
 
 def test_batch_author_names_the_batches_author_and_falls_back_to_someone(db):
+    seed_thread(db, "agent-thread", title="Priya's analyst")
     artifact_id, _root, page, fork_id = side_run_page(db)
     # The run's oldest given batch is the fixture's person comment, whose author is the reserved UI
-    # principal: an author that can no longer be named reads "someone".
-    assert side_run_notes.batch_author(db, fork_id) == "someone"
-    db.execute("UPDATE doc_feedback_batches SET author_id='steve' WHERE delivered_node_id=? AND given_run=?",
-               (page, fork_id))
+    # principal: the existing owner label reads "the user".
+    assert side_run_notes.batch_author(db, fork_id) == "the user"
+    # An agent author reads as the agent's thread title.
+    db.execute("UPDATE doc_feedback_batches SET author_kind='agent', author_id='agent-thread' "
+               "WHERE delivered_node_id=? AND given_run=?", (page, fork_id))
     db.commit()
-    assert side_run_notes.batch_author(db, fork_id) == "steve"
+    assert side_run_notes.batch_author(db, fork_id) == "Priya's analyst"
+    # A person author who is not the reserved principal reads "someone".
+    db.execute("UPDATE doc_feedback_batches SET author_kind='user', author_id='steve' "
+               "WHERE delivered_node_id=? AND given_run=?", (page, fork_id))
+    db.commit()
+    assert side_run_notes.batch_author(db, fork_id) == "someone"
 
 
 # --- the wrap-up line -------------------------------------------------------------------------------------
@@ -326,7 +475,16 @@ def test_the_wrap_up_line_is_exactly_the_designs(db, monkeypatch):
 def test_the_wrap_up_never_names_zero_minutes(db, monkeypatch):
     _artifact, _root, page, fork_id = side_run_page(db)
     _started_at(fork_id, 29 * 60 + 50)
-    assert "in about 1 minutes" in _run_executor(fork_id, monkeypatch=monkeypatch)
+    assert "in about 1 minute" in _run_executor(fork_id, monkeypatch=monkeypatch)
+
+
+def test_the_wrap_up_line_says_one_minute_when_one_is_left(db, monkeypatch):
+    """The design text's grammar at one minute left: "about 1 minute", never "1 minutes"."""
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _started_at(fork_id, 29 * 60 + 10)  # 50 seconds left: one minute, and never zero
+    result = _run_executor(fork_id, monkeypatch=monkeypatch)
+    assert "in about 1 minute." in result
+    assert "1 minutes" not in result
 
 
 def test_no_wrap_up_before_25_minutes_or_at_the_wall(db, monkeypatch):
