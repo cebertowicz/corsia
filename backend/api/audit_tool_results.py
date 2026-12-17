@@ -41,6 +41,7 @@ from datetime import datetime
 
 from api.measurement_updates import nearest_rank
 from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
+from core.tool_row_metadata import readable_json_sql
 from infra.audit_reads import MAX_ROWS
 from tools.catalog import normalize_tool_name
 
@@ -56,10 +57,11 @@ UNNAMED = "unnamed"
 OTHER = "other"
 #: The counters every tool row and the totals carry.
 _COUNTED = ("calls", "bytes", "errors", "over_view_est", "size_unknown", "unreadable")
-#: Metadata ``json_extract`` can read: JSON5 text (2, which takes NaN) or JSONB (4). A row
-#: outside it would raise ``malformed JSON`` and refuse the whole read, so it is counted
-#: instead: a call, unnamed, of unknown size, and ``unreadable``. NULL metadata stays readable.
-_READABLE = "(messages.metadata IS NULL OR json_valid(messages.metadata,6))"
+#: Metadata ``json_extract`` can read, by the guard every tool-row reader shares
+#: (``core.tool_row_metadata``). A row outside it would raise ``malformed JSON`` and refuse the
+#: whole read, so it is counted instead: a call, unnamed, of unknown size, and ``unreadable``.
+#: NULL metadata stays readable.
+_READABLE = f"(messages.metadata IS NULL OR {readable_json_sql('messages.metadata')})"
 
 #: The window over a stored message time: the text bound the index can use, and
 #: ``julianday()`` for a row stored in another ISO form (``infra.audit_plan_activity``).
@@ -69,8 +71,8 @@ _WINDOW = (
     "AND julianday(messages.created_at)<julianday(:until)"
 )
 
-#: One stored tool row's three facts, read the way ``jobs.machinery_cost.TOOL_ROWS_SQL``
-#: reads them, over the caller's threads. Archived threads stay in scope, as
+#: One stored tool row's three facts, read behind the same guard as
+#: ``jobs.machinery_cost.TOOL_ROWS_SQL``, over the caller's threads. Archived threads stay in scope, as
 #: ``api.audit_usage_by_kind`` and ``api.audit_review_rounds`` scope them.
 _ROWS_SQL = (
     f"SELECT NOT {_READABLE} AS unreadable, "

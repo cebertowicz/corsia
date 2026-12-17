@@ -146,12 +146,13 @@ def test_a_row_whose_metadata_is_not_json_is_counted_not_refused(tool_audit):
 
     Each such row is a call, unnamed, of unknown size and unreadable; a good row beside it
     reads exactly as before. NaN, which json_extract reads as JSON5, stays readable, and NULL
-    metadata reads as it always did: unnamed and of unknown size, but not unreadable.
+    metadata reads as it always did: unnamed and of unknown size, but not unreadable. The BLOB
+    has a JSONB header that json_valid(X, 4) accepts while json_extract raises on its body.
     """
     connection = tool_audit
     with connection:
         tool_row(connection, "agent-a", name="bash", size=50)
-        for bad in ("", "not json", '{"tool_name":"bash"'):
+        for bad in ("", "not json", '{"tool_name":"bash"', bytes.fromhex("3c616263")):
             connection.execute(
                 "INSERT INTO messages (id,thread_id,role,content,metadata,created_at,seq) "
                 "VALUES (?,'agent-a','tool','x',?,?,?)",
@@ -167,12 +168,12 @@ def test_a_row_whose_metadata_is_not_json_is_counted_not_refused(tool_audit):
 
     result = read(connection)
     rows = by_name(result)
-    assert rows["unnamed"]["calls"] == 4 and rows["unnamed"]["unreadable"] == 3
-    assert rows["unnamed"]["size_unknown"] == 4 and rows["unnamed"]["total_bytes"] == 0
+    assert rows["unnamed"]["calls"] == 5 and rows["unnamed"]["unreadable"] == 4
+    assert rows["unnamed"]["size_unknown"] == 5 and rows["unnamed"]["total_bytes"] == 0
     assert rows["bash"]["calls"] == 1 and rows["bash"]["total_bytes"] == 50
     assert rows["bash"]["unreadable"] == 0
     assert rows["read_file"]["total_bytes"] == 7 and rows["read_file"]["unreadable"] == 0
-    assert result["totals"]["calls"] == 6 and result["totals"]["unreadable"] == 3
+    assert result["totals"]["calls"] == 7 and result["totals"]["unreadable"] == 4
     for counter in ("calls", "unreadable", "size_unknown", "errors"):
         assert result["totals"][counter] == sum(row[counter] for row in rows.values())
 
