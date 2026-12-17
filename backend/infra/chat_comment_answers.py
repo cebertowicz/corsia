@@ -233,10 +233,10 @@ def place_flipped_answers(db: sqlite3.Connection, thread_id: str, message_id: st
     """Place the answers in a message just made ``for_user``, in the transaction that flipped it.
 
     It is also the one step where a row becomes a message to the person after it was
-    written, so the files those words link are kept here too (``message_link_keep``),
-    in the same transaction as the flip.
+    written, so the files those words link are kept here too (``message_link_keep``):
+    decided in the same transaction as the flip, marked once it commits.
     """
-    from infra.message_link_keep import keep_linked_documents
+    from infra.message_link_keep import keep_linked_files
 
     row = db.execute(
         "SELECT role,content,seq,created_at,metadata FROM messages WHERE id=? AND thread_id=?",
@@ -249,7 +249,7 @@ def place_flipped_answers(db: sqlite3.Connection, thread_id: str, message_id: st
     except ValueError:
         metadata = {}
     place_answers(db, message_id, thread_id, row[0], row[1] or "", row[2], row[3], metadata)
-    keep_linked_documents(db, thread_id, message_id)
+    keep_linked_files(db, thread_id, message_id)
 
 
 def save_visible_content(db: sqlite3.Connection, message_id: str, thread_id: str, content: str) -> None:

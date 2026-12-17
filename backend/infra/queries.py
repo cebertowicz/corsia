@@ -237,7 +237,7 @@ def _insert_delivered_message(
     metadata: dict | None,
     created_at: str | None,
 ) -> None:
-    from infra.message_link_keep import keep_linked_documents
+    from infra.message_link_keep import keep_linked_files
     from thread.transcript_order import draw_transcript_position
 
     sequence = draw_transcript_position(db, thread_id)
@@ -261,7 +261,7 @@ def _insert_delivered_message(
 
         record_assistant(db, message_id, thread_id, created_at)
     place_answers(db, message_id, thread_id, role, content, sequence, created_at, metadata)
-    keep_linked_documents(db, thread_id, message_id)
+    keep_linked_files(db, thread_id, message_id)
 
 
 def _require_turn_provenance(message_id: str, role: str, metadata: dict | None) -> None:

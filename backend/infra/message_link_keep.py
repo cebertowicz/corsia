@@ -20,7 +20,7 @@ from registry.path_cards import targets
 log = logging.getLogger(__name__)
 
 
-def keep_linked_documents(db: sqlite3.Connection, thread_id: str, message_id: str) -> None:
+def keep_linked_files(db: sqlite3.Connection, thread_id: str, message_id: str) -> None:
     """Keep every file ``message_id`` links, once the caller's transaction commits.
 
     Call it where a row becomes a message to the person, after ``place_answers``
@@ -70,23 +70,19 @@ def _keep_after_commit(message_id: str, text: str, user_id: str, project_id: str
     """Find the files chat shows as cards under ``text`` and keep each one.
 
     The cards are the ones ``api.thread_cards.attach_cards`` draws, of every file
-    type. Finding them reads the disk with no transaction open; the marks are
+    type, found from the same roots (``card_roots``). Finding them reads the disk with no transaction open; the marks are
     then written in one short transaction of their own. One mark that fails is
     logged and does not drop the others.
     """
-    from doceditor.document_scope import scope_roots
-    from infra import config
+    from doceditor.document_scope import card_roots
     from infra.database import get_db, write_transaction
     from registry.keep_store import keep_artifact, write_keep
     from registry.path_cards import reference_cards
 
     db = get_db()
     try:
-        origin, bases = scope_roots(project_id, db)
-        cards = reference_cards(
-            db, text, bases, user_id, origin=origin,
-            fallback_origin=config.WORKSPACE.resolve() if project_id else None,
-        )
+        origin, bases, fallback = card_roots(project_id, db)
+        cards = reference_cards(db, text, bases, user_id, origin=origin, fallback_origin=fallback)
         shown = [card for card in cards if card.get("available")]
         if not shown:
             return
