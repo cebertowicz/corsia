@@ -24,7 +24,7 @@ from infra.audit_set_aside import set_aside
 AUDIT_METRICS = (
     "checkpoint_health", "lease_reviews", "plan_activity", "seat_usage", "stored_message_pressure",
     "agent_hours", "agent_day_levels", "usage_by_kind", "review_rounds", "tool_results",
-    "cache_gaps",
+    "cache_gaps", "restart_holds",
     "limit_stops", "set_aside"
 )
 MAX_WINDOW = timedelta(days=7)
@@ -40,7 +40,7 @@ _WINDOWED_READERS = {
 #: metric name and both scopes; the rest take the caller's user alone.
 _HOURS_READER_METRICS = ("agent_hours", "agent_day_levels")
 _READER_METRICS = _HOURS_READER_METRICS + ("usage_by_kind", "review_rounds", "tool_results",
-                                           "cache_gaps")
+                                           "cache_gaps", "restart_holds")
 MAX_ROWS = 50
 TOP_PRESSURE_ROWS = 10
 MAX_BYTES = 16 * 1024
@@ -335,10 +335,11 @@ def _read_audit_metric(
                 if reader is None:
                     raise AuditReadError("unavailable", "This metric's reader was not supplied by the "
                                           "caller; report it as a defect. A host lease will not fix it.")
-                # The hours metrics also take the metric name and the project scope.
+                # Hours metrics also take the metric name; restart_holds takes the project scope.
                 rows = (reader(db, metric, actor["user_id"], actor["project_id"], start, end,
                                MAX_ROWS + 1) if hours_metric else
-                        reader(db, actor["user_id"], start, end, MAX_ROWS + 1))
+                        reader(db, actor["user_id"], *((actor["project_id"],)
+                               if metric == "restart_holds" else ()), start, end, MAX_ROWS + 1))
                 if len(rows) > MAX_ROWS:
                     raise AuditReadError("result_limit", "Audit result exceeds the fixed row limit; narrow the window.")
             elif metric in _WINDOWED_READERS:
