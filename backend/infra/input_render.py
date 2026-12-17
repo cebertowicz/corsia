@@ -239,18 +239,6 @@ def project_claimed_input(
     )
 
 
-def _load_input_projection(batch, thread_row, target):
-    from infra.database import get_db
-
-    connection = get_db()
-    try:
-        return project_claimed_input(
-            connection, batch, thread_row=thread_row, target=target,
-        )
-    finally:
-        connection.close()
-
-
 async def _load_input_projection_async(batch, thread_row, target):
     """Render input without holding a DB worker through image normalization."""
     attachments, media_projection = await _project_attachments_async(

@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Literal
 
-from loguru import logger
-
 from infra import db_async
 from infra.send_types import DeliveryFailureSide
 from llm import resolution as model_resolution
@@ -216,20 +214,3 @@ def boundary_account_lifted_ids(db, thread_id: str, turn, rows) -> frozenset[str
     except AccountAdmissionError:
         return frozenset()
     return held
-
-
-async def window_proved_target(target: ExecutionTarget) -> ExecutionTarget:
-    """Run discovery once for a target whose catalog row lacks a window."""
-    if target.context_window:
-        return target
-    from llm.context_window_discovery import ensure_context_window
-
-    if await ensure_context_window(target.catalog_id):
-        return await resolve_target(target.catalog_id)
-    logger.error(
-        "DISCOVERY DEFECT: no context-window evidence for {} after "
-        "rediscovery; this send is rendered against the portability window "
-        "and only the provider may reject it",
-        target.catalog_id,
-    )
-    return target
