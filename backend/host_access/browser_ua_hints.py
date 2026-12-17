@@ -48,9 +48,12 @@ def metadata(brands: list[dict], full_version: str) -> dict:
                  for item in brands]
     system = platform.system()
     release = platform.mac_ver()[0] if system == "Darwin" else platform.release()
-    return {"brands": brands, "fullVersionList": full_list, "platform": _PLATFORMS.get(system, system),
-            "platformVersion": os_version(release), "architecture": architecture(platform.machine()),
-            "model": "", "mobile": False, "bitness": "64", "wow64": False}
+    # The override replaces every field, so one left out reads blank: fullVersion and formFactors are set as a desktop
+    # Chrome with its window shown reports them.
+    return {"brands": brands, "fullVersionList": full_list, "fullVersion": full_version,
+            "platform": _PLATFORMS.get(system, system), "platformVersion": os_version(release),
+            "architecture": architecture(platform.machine()), "model": "", "mobile": False, "bitness": "64",
+            "wow64": False, "formFactors": ["Desktop"]}
 
 
 class HintKeeper:
@@ -110,8 +113,15 @@ class HintKeeper:
                     # Id and numeric code only: an error's message can quote the request's params.
                     log.debug("browser version details: CDP request %s failed (%s)", message.get("id"), error.get("code"))
                 del message, frame
-        except (websockets.WebSocketException, OSError, ValueError):
-            return  # The browser closed.
+        except (websockets.WebSocketException, OSError):
+            log.info("browser version details: connection closed")  # The browser closed, or the socket dropped.
+        except Exception as exc:  # noqa: BLE001 - logged by type; the finally below releases what was held
+            log.warning("browser version details stopped (%s)", type(exc).__name__)
+        finally:
+            # Pages opened from now on aren't filled. Closing the connection releases any frame still held for it,
+            # so a keeper that stopped reading never leaves a frame waiting.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self._cdp.__aexit__())
 
 
 async def _read_details(cdp: CdpClient) -> dict:
@@ -126,7 +136,8 @@ async def _read_details(cdp: CdpClient) -> dict:
         session = (await cdp.call("Target.attachToTarget", targetId=target, flatten=True))["sessionId"]
         value = (await cdp.call_in(session, "Runtime.evaluate", expression=_BRANDS, returnByValue=True))["result"]["value"]
     finally:
-        await cdp.call("Target.disposeBrowserContext", browserContextId=context)
+        # Bounded on its own: after a timeout cancels the reads above, the caller's limit no longer covers this call.
+        await asyncio.wait_for(cdp.call("Target.disposeBrowserContext", browserContextId=context), BROWSER_CALL_TIMEOUT)
     brands = json.loads(value)
     if not isinstance(brands, list) or not brands:
         raise ValueError("no brands")

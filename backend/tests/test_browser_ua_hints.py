@@ -93,6 +93,7 @@ def test_metadata_gives_the_full_version_to_brands_at_the_major(chrome):
                                           {"brand": "Chromium", "version": "159.0.8154.59"}]
     assert (details["platform"], details["platformVersion"], details["architecture"]) == ("macOS", "26.1.0", "arm")
     assert details["brands"] == BRANDS and details["mobile"] is False
+    assert details["fullVersion"] == "159.0.8154.59" and details["formFactors"] == ["Desktop"]
 
 
 def test_metadata_names_the_system_it_runs_on(monkeypatch):
@@ -139,6 +140,39 @@ async def test_start_fails_open_with_one_warning(chrome, caplog):
         assert await HintKeeper.start("ws://browser", "UA") is None
     assert [r.getMessage() for r in caplog.records] == ["browser version details not filled (RuntimeError)"]
     assert socket.closed
+
+
+class _Silent(_Chrome):
+    """A browser that stops answering once the throwaway page is open: no reply to the read or to the clean-up."""
+
+    async def send(self, raw: str) -> None:
+        if json.loads(raw)["method"] in ("Runtime.evaluate", "Target.disposeBrowserContext"):
+            self.sent.append(json.loads(raw))
+            return
+        await super().send(raw)
+
+
+async def test_a_browser_that_stops_answering_cannot_hold_the_start(chrome, monkeypatch, caplog):
+    monkeypatch.setattr(browser_ua_hints, "BROWSER_CALL_TIMEOUT", 0.05)
+    socket = chrome["socket"] = _Silent()
+    with caplog.at_level(logging.WARNING, logger=browser_ua_hints.__name__):
+        assert await asyncio.wait_for(HintKeeper.start("ws://browser", "UA"), 2) is None
+    assert "Target.disposeBrowserContext" in [m["method"] for m in socket.sent]  # tried, then given up on
+    assert [r.getMessage() for r in caplog.records] == ["browser version details not filled (TimeoutError)"]
+    assert socket.closed
+
+
+async def test_a_reader_that_stops_closes_the_connection_and_says_so(chrome, caplog):
+    socket = chrome["socket"] = _Chrome()
+    keeper = await HintKeeper.start("ws://browser", "UA")
+    assert keeper is not None and not socket.closed
+    with caplog.at_level(logging.WARNING, logger=browser_ua_hints.__name__):
+        socket.inbox.put_nowait("not json")
+        await asyncio.wait_for(asyncio.shield(keeper._reader), 1)  # type: ignore[arg-type]
+    # Closing releases anything still held for this connection; the stop is in the log, by type only.
+    assert socket.closed
+    assert [r.getMessage() for r in caplog.records] == ["browser version details stopped (JSONDecodeError)"]
+    await keeper.stop()
 
 
 async def test_closing_the_browser_stops_its_keeper(monkeypatch):

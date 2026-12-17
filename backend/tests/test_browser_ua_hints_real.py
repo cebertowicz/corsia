@@ -25,7 +25,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.skipif(
 
 REPORT = """<script>(async () => {
   const d = navigator.userAgentData;
-  const high = d ? await d.getHighEntropyValues(['fullVersionList', 'platformVersion', 'architecture']) : null;
+  const high = d ? await d.getHighEntropyValues(['fullVersionList', 'platformVersion', 'architecture', 'uaFullVersion', 'formFactors', 'bitness']) : null;
   await fetch('/report?' + new URLSearchParams({where: WHERE, v: JSON.stringify(high)}));
 })()</script>"""
 
@@ -98,6 +98,7 @@ async def test_every_tab_popup_and_cross_site_frame_sees_the_full_details(tmp_pa
             seen = reports[where]
             assert full in [brand['version'] for brand in seen['fullVersionList']], (where, seen)
             assert seen['platformVersion'].count('.') == 2 and seen['architecture'] in {'arm', 'x86'}, (where, seen)
+            assert seen['uaFullVersion'] == full and seen['formFactors'] == ['Desktop'] and seen['bitness'] == '64', (where, seen)
         # Sent with requests too, once the site asks for them (the popup loads after the page's Accept-CH).
         assert full in headers['popup'].get('sec-ch-ua-full-version-list', ''), headers
     finally:
