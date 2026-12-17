@@ -46,23 +46,35 @@ document.getElementById('claim').addEventListener('submit', event => { event.pre
 
 
 # Shaped like lightning-input type=number: its own value is the parse of what was typed, reported in its own change
-# event from the shadow host ('' when the text isn't a number). And like a lookup: its value is the chosen item, empty
-# while a search is typed, and typing reports only the search text.
+# event from the component ('' when the text isn't a number). c-number keeps its input in a shadow root; c-light-number
+# keeps it in its own light DOM, as a shadow polyfill (Lightning's synthetic shadow) renders it. And like a lookup: its
+# value is the chosen item, empty while a search is typed, and typing reports only the search text.
 COMPONENTS = """<!doctype html><title>Component fixture</title>
-<c-number id=amount></c-number> <c-lookup id=account></c-lookup> <label>Note <input id=note></label>
+<c-number id=amount></c-number> <c-light-number id=total></c-light-number> <c-lookup id=account></c-lookup>
+<form id=notes><input type=hidden name=parentNode><input type=hidden name=localName><label>Note <input id=note></label></form>
 <script>
 window.reports = [];
+const parsed = (component, input) => input.addEventListener('input', () => {
+  const n = input.value.split(',').join('');
+  component._value = n === '' || isNaN(n) ? '' : String(Number(n));
+  window.reports.push(component._value);
+  component.dispatchEvent(new CustomEvent('change', {bubbles: true, composed: true, detail: {value: component._value}}));
+});
 customElements.define('c-number', class extends HTMLElement {
   connectedCallback() {
     const input = this.attachShadow({mode: 'open'}).appendChild(document.createElement('input'));
     input.setAttribute('aria-label', 'Amount');
     this._value = '';
-    input.addEventListener('input', () => {
-      const n = input.value.split(',').join('');
-      this._value = n === '' || isNaN(n) ? '' : String(Number(n));
-      window.reports.push(this._value);
-      this.dispatchEvent(new CustomEvent('change', {bubbles: true, composed: true, detail: {value: this._value}}));
-    });
+    parsed(this, input);
+  }
+  get value() { return this._value; }
+});
+customElements.define('c-light-number', class extends HTMLElement {
+  connectedCallback() {
+    const input = this.appendChild(document.createElement('div')).appendChild(document.createElement('input'));
+    input.setAttribute('aria-label', 'Total');
+    this._value = '';
+    parsed(this, input);
   }
   get value() { return this._value; }
 });
@@ -149,21 +161,24 @@ async def test_with_the_pane_open_a_fill_a_number_component_cannot_parse_is_refu
             opened = await owner.run(thread_id, ("open", f"{origin}/components.html"), show_window=True, session="new")
             assert not opened.startswith("Error:"), opened
             snapshot = await owner.run(thread_id, ("snapshot", "-i"), session="existing")
-            refs = {label: re.search(rf'textbox "{label}" \[ref=(e\d+)\]', snapshot) for label in ("Amount", "Account", "Note")}
+            labels = ("Amount", "Total", "Account", "Note")
+            refs = {label: re.search(rf'textbox "{label}" \[ref=(e\d+)\]', snapshot) for label in labels}
             assert all(refs.values()), snapshot
-            amount, account, note = (f"@{refs[label][1]}" for label in ("Amount", "Account", "Note"))
+            amount, total, account, note = (f"@{refs[label][1]}" for label in labels)
             # The input shows what was typed, but the component's own value is empty: the claim would go without it.
-            with pytest.raises(browser_dom_write.DomWriteRefused, match="the field didn't keep the value"):
-                await owner.run(thread_id, ("fill", amount, "$325"), session="existing")
-            assert await owner.run(thread_id, ("fill", amount, "325"), session="existing") == "ok"
+            # The same holds whether the component keeps its input in a shadow root or in its light DOM.
+            for field in (amount, total):
+                with pytest.raises(browser_dom_write.DomWriteRefused, match="the field didn't keep the value"):
+                    await owner.run(thread_id, ("fill", field, "$325"), session="existing")
+                assert await owner.run(thread_id, ("fill", field, "325"), session="existing") == "ok"
             # A lookup's value stays empty while its search is typed, and it reports no value; that is not a refusal.
             assert await owner.run(thread_id, ("fill", account, "Acme"), session="existing") == "ok"
             assert await owner.run(thread_id, ("fill", note, "receipt attached"), session="existing") == "ok"
             page = await cdp_value(owner, thread_id, (
-                "({ amount: document.getElementById('amount').value, reports: window.reports,"
-                " note: document.getElementById('note').value })"))
-            assert page == {"amount": "325", "reports": ["", "325"], "note": "receipt attached"}
-            assert outcomes == [("agent_write_refused", "rejected_value")]
+                "({ amount: document.getElementById('amount').value, total: document.getElementById('total').value,"
+                " reports: window.reports, note: document.getElementById('note').value })"))
+            assert page == {"amount": "325", "total": "325", "reports": ["", "325", "", "325"], "note": "receipt attached"}
+            assert outcomes == [("agent_write_refused", "rejected_value")] * 2
     finally:
         browser_control.pane_disconnected(thread_id, "pane")
         await owner.close_thread(thread_id)

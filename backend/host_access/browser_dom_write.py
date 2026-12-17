@@ -337,9 +337,17 @@ _WRITE = """function(command, values, append) {
     : this instanceof HTMLInputElement ? HTMLInputElement.prototype : null;
   if (proto === null) return this.isContentEditable ? 'rich_text' : 'not_field';
   const value = append ? this.value + values[0] : values[0];
-  // A component that holds its own value (a number field parsing what was typed) reports it in its own change event
-  // from the field's shadow host. Only an empty report after a non-empty write is used; nothing else is read from it.
-  const root = Node.prototype.getRootNode.call(this), host = root !== document && root.host instanceof Element ? root.host : null;
+  // A component that holds its own value (a number field parsing what was typed) reports it in its own change event.
+  // The component is the field's shadow host, or its nearest custom-element ancestor when a shadow polyfill keeps the
+  // field in the component's light DOM. Only an empty report after a non-empty write is used; nothing else is read.
+  // The prototype getters are read because a form's named fields shadow its own properties (an input named parentNode).
+  const parentOf = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get;
+  const nameOf = Object.getOwnPropertyDescriptor(Element.prototype, 'localName').get;
+  let host = null;
+  for (let node = parentOf.call(this); node && node !== document; node = parentOf.call(node)) {
+    if (node instanceof ShadowRoot) { host = node.host; break; }
+    if (node instanceof Element && nameOf.call(node).includes('-')) { host = node; break; }
+  }
   let reportedEmpty = false;
   const heard = event => {
     const detail = event.detail;
