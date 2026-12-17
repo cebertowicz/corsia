@@ -299,7 +299,7 @@ async def test_ref_hit_walks_to_the_matching_ancestor(monkeypatch):
                 return {"backendNodeId": 8}
             if method == "DOM.getBoxModel" and params.get("backendNodeId") == 8:
                 return {"model": {"border": [70, 65, 120, 65, 120, 85, 70, 85]}}
-            if method == "Runtime.callFunctionOn" and "getRootNode" in params.get("functionDeclaration", ""):
+            if method == "Runtime.callFunctionOn" and "this.parentElement || this.getRootNode().host" in params.get("functionDeclaration", ""):
                 return {"result": {"objectId": "parent"}}
             return await super().call(method, **params)
 

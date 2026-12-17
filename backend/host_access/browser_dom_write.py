@@ -337,8 +337,18 @@ _WRITE = """function(command, values, append) {
     : this instanceof HTMLInputElement ? HTMLInputElement.prototype : null;
   if (proto === null) return this.isContentEditable ? 'rich_text' : 'not_field';
   const value = append ? this.value + values[0] : values[0];
+  // A component that holds its own value (a number field parsing what was typed) reports it in its own change event
+  // from the field's shadow host. Only an empty report after a non-empty write is used; nothing else is read from it.
+  const root = Node.prototype.getRootNode.call(this), host = root !== document && root.host instanceof Element ? root.host : null;
+  let reportedEmpty = false;
+  const heard = event => {
+    const detail = event.detail;
+    if (detail && typeof detail === 'object' && 'value' in detail) reportedEmpty = detail.value === '';
+  };
+  if (host) host.addEventListener('change', heard);
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(this, value);
-  changed();
+  try { changed(); } finally { if (host) host.removeEventListener('change', heard); }
+  if (value !== '' && reportedEmpty) return 'rejected_value';
   if (this.value === value) return 'ok';
   // The page's own input or change handler replaced what was sent (a currency or date field reformatting it).
   // An emptied field didn't keep the value; another value is reported apart from success, never returned.
