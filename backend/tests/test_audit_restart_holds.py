@@ -154,6 +154,7 @@ def test_each_part_per_kind(isolated_db, monkeypatch):
 
 
 def test_saved_entries_rendered_is_smaller_than_stored(isolated_db, monkeypatch):
+    from core.continuity_render import render_continuity_entries
     from infra import audit_reads
 
     monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
@@ -165,20 +166,21 @@ def test_saved_entries_rendered_is_smaller_than_stored(isolated_db, monkeypatch)
             {"entry_id": 7, "field": "facts",
              "body": {"statement": "z" * 900, "evidence": "e" * 900}, "revision": 1},
         ]
-        snapshot = json.dumps(entries)
         _install(db, "agent-1", cid="cp-big", continuity=entries)
         db.commit()
+        snapshot = db.execute(
+            "SELECT continuity_snapshot_json FROM checkpoints WHERE id='cp-big'"
+        ).fetchone()[0]
     # Select by kind, not position: rows are sorted by kind and other_chat
     # comes first with no checkpoints of its own.
     row = next(r for r in _read(isolated_db)["rows"] if r["kind"] == "persistent_agent")
     part = row["parts"]["saved_entries"]
+    # The part is the restart's rendered text, measured from what install
+    # stored -- not a fixed byte count, which this test never measured before
+    # (it read rows[0], other_chat, and passed on the fake zero finding 3 removes).
+    rendered = render_continuity_entries(snapshot)
+    assert part["bytes"]["total"] == len(rendered.encode("utf-8"))
     assert part["bytes"]["total"] < len(snapshot.encode("utf-8"))
-    # One index line is a few hundred bytes -- the renderer's header plus its
-    # fixed-length preview, constant above ~200-character entries (323 for this
-    # seed). 400 calibrates that; the old 300 never measured it: this test read
-    # the wrong row (rows[0] is other_chat) and passed on the fake zero that
-    # finding 3's fix removes.
-    assert part["bytes"]["total"] < 400
 
 
 def test_null_snapshots_count_not_captured_and_unreadable_counts(isolated_db, monkeypatch):
