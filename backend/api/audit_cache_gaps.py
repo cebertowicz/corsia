@@ -139,7 +139,9 @@ _TURN_IDS_SQL = (
 #: Whole-turn rows counted apart: the ledger's primary key turns each derived
 #: identity into at most one row lookup, so this reads only the fallback rows
 #: that exist, never the whole candidate set again. The join is driven FROM the
-#: identity set so the planner seeks the primary key per identity; written as a
+#: identity set so the planner seeks the primary key per identity, and it is a
+#: CROSS JOIN because SQLite never reorders one: as a plain JOIN, SQLite 3.53
+#: and later still put the window scan first. Written as a
 #: filter on ``u`` (``u.id IN (SELECT value FROM json_each(...))``), the planner
 #: keeps the window's source+created_at scan and only bloom-filters its rows,
 #: re-reading the whole window (measured on a census-sized copy: the 7-day
@@ -148,7 +150,7 @@ _TURN_IDS_SQL = (
 _WHOLE_TURN_SQL = (
     "SELECT " + KIND_CASE + " AS kind, count(*) AS whole_turn_rows "
     "FROM json_each(:terminal_ids) AS j "
-    "JOIN llm_usage u ON u.id=j.value "
+    "CROSS JOIN llm_usage u ON u.id=j.value "
     "JOIN threads t ON t.id=u.thread_id AND t.user_id=:user_id "
     "WHERE u.created_at>=:start AND u.created_at<:until AND " + _CANDIDATE_FILTER + " "
     "GROUP BY kind"
