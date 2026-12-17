@@ -97,6 +97,7 @@ def test_review_with_page_claim_records_one_end(review_env):
     (row,) = events(db, "document.side_run.ended")
     assert row[1]["run_id"] == review["fork_id"]
     assert row[1]["task_id"] == page
+    assert row[1]["started_by"] == "agent"
 
 
 def _review_holding_page(review_env, monkeypatch):
@@ -128,6 +129,7 @@ def test_review_fork_end_records_how_it_ended(review_env, monkeypatch, reason, h
     review_requests.escalate_fork(db, review["id"], reason=reason)
     (row,) = events(db, "document.side_run.ended")
     assert (row[1]["run_id"], row[1]["task_id"], row[1]["how"]) == (review["fork_id"], page, how)
+    assert row[1]["started_by"] == "agent"
 
 
 def test_review_fork_restart_records_interrupted(review_env, monkeypatch):
@@ -138,7 +140,7 @@ def test_review_fork_restart_records_interrupted(review_env, monkeypatch):
     db, _page_id, review = _review_holding_page(review_env, monkeypatch)
     assert asyncio.run(reconcile_startup_reviews()) == [review["id"]]
     (row,) = events(db, "document.side_run.ended")
-    assert row[1]["how"] == "interrupted"
+    assert (row[1]["how"], row[1]["started_by"]) == ("interrupted", "agent")
 
 
 def test_withdrawn_review_fork_records_withdrawn(review_env, monkeypatch):
@@ -148,7 +150,7 @@ def test_withdrawn_review_fork_records_withdrawn(review_env, monkeypatch):
     actor = review_requests.ReviewActor("agent", "requester", "requester", "owner-token", "Requester")
     review_requests.cancel(db, review["id"], actor)
     (row,) = events(db, "document.side_run.ended")
-    assert row[1]["how"] == "withdrawn"
+    assert (row[1]["how"], row[1]["started_by"]) == ("withdrawn", "agent")
 
 
 def test_received_reads_comments_and_project_once_per_call(db):

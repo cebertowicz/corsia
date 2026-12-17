@@ -109,12 +109,13 @@ def let_go(connection, row, *, reason: str | None = None, withdrawn: bool = Fals
     reviewer already had: a free reviewer hears it in the wake its page's release sends. ``reason`` is
     the escalation's: it decides how the end is recorded (``end_how``), and ``USAGE_LIMIT`` is the
     account usage limit."""
-    from doceditor import page_claims
+    from doceditor import health_records, page_claims
 
     if row["state"] != "forked" or not row["fork_id"]:
         return
     page_claims.fail_side_run(connection, str(row["fork_id"]), at_limit=reason == USAGE_LIMIT,
                               withdrawn=withdrawn, how=end_how(reason, withdrawn=withdrawn),
+                              starter=health_records.started_by(row["requester_kind"]),
                               review=joined if joined is not None and joined[0] is not None else None)
 
 

@@ -34,16 +34,26 @@ def _time(value):
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def end(db, claim, how):
+def started_by(requester_kind):
+    return "person" if requester_kind == "user" else "agent"
+
+
+def end(db, claim, how, starter=None):
+    """``starter`` is who asked for a review fork, from a caller that has already let go of the request's
+    fork id; otherwise a review still holding that fork id is looked up."""
     now = datetime.now(timezone.utc)
     run_id, task_id, thread_id = str(claim["fork_id"]), str(claim["node_id"]), str(claim["thread_id"])
     attrs = {"run_id": run_id, "task_id": task_id, "how": how}
     claimed = _time(claim["claimed_at"])
     if claimed is not None:
         attrs["minutes_claimed"] = round(max(0, (now - claimed).total_seconds()) / 60, 6)
-    review = db.execute("SELECT requester_kind FROM doc_review_requests WHERE fork_id=?", (run_id,)).fetchone()
-    if review:
-        attrs["started_by"] = "person" if review[0] in ("user", "person") else "agent"
+    if starter is None:
+        # The page's holder is the reviewer, so the reviewer index bounds this to that agent's requests.
+        review = db.execute("SELECT requester_kind FROM doc_review_requests WHERE reviewer_thread_id=? AND fork_id=?",
+                            (thread_id, run_id)).fetchone()
+        starter = started_by(review[0]) if review else None
+    if starter is not None:
+        attrs["started_by"] = starter
     _stamp(db, "document.side_run.ended", f"document.side_run.ended:{run_id}",
            thread_id, _project(db, thread_id), now.isoformat(), attrs)
 

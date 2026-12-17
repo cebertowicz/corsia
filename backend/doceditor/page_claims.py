@@ -252,17 +252,18 @@ def reroute(db, thread_id: str, node_id: str, fork_id: str) -> str | None:
     return take_free(db, thread_id, node_id, landed, wake=True)
 
 
-def _record_side_run_end(db, claim, how: str) -> None:
+def _record_side_run_end(db, claim, how: str, starter: str | None = None) -> None:
     """not_started means never launched; a launch that fails before its first model call is recorded as failed,
-    because no harness reports a first call.
+    because no harness reports a first call. ``starter`` is who asked for a review fork (``health_records.end``).
     """
     from doceditor.health_records import end
 
-    end(db, claim, how)
+    end(db, claim, how, starter)
 
 
 def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", withdrawn: bool = False, no_copy: bool = False,
-                  follow_ups: list[tuple[str, str]] | tuple = (), review: tuple | None = None) -> bool:
+                  follow_ups: list[tuple[str, str]] | tuple = (), review: tuple | None = None,
+                  starter: str | None = None) -> bool:
     """A side run that failed: no re-read. At an account usage limit the page is blocked
     until the thread's next break. A run that couldn't start (``no_copy``) ends in
     ``side_run_not_started.fail``. Otherwise main free takes the page and is woken once with every
@@ -288,7 +289,7 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
     claim = db.execute("SELECT * FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,)).fetchone()
     if claim is None:
         return False
-    _record_side_run_end(db, claim, how)
+    _record_side_run_end(db, claim, how, starter)
     node_id, thread_id = str(claim["node_id"]), str(claim["thread_id"])
     feedback_answered.return_edits(db, node_id, fork_id)
     if _thread_gone(db, thread_id):
