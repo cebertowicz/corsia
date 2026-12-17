@@ -10,6 +10,9 @@
 	import { prefersReducedMotion } from '$lib/stores/viewport';
 	import { Avatar } from '$lib/components/ui';
 	import MiddleName from './MiddleName.svelte';
+	import { measureClearance } from './reviewBarClearance';
+	import ReviewBarChevron from './ReviewBarChevron.svelte';
+	import ReviewBarDetails from './ReviewBarDetails.svelte';
 	import { agentColor } from '$lib/docPresence';
 
 	/**
@@ -20,10 +23,12 @@
 	type Receipt = { icon: 'check' | 'changes' | 'dash'; label: string; segments: string[] };
 	let {
 		view, who, plus = 0, ask = '', lineLabel = '', full = '', others = [], askLabel, noting = false, busy = false,
-		status = '', suppressed = false, docked = false, emailReview = false, capsuleClearance = $bindable(0), receipt, stale, actions, details,
+		status = '', suppressed = false, docked = false, placement = 'dock', emailReview = false, capsuleClearance = $bindable(0), receipt, stale, actions, details,
 	}: {
-		/** Docked only: longer text the question line folds open above the bar (folded until pressed; Escape folds it). */
+		/** Docked only: longer text the question line collapses and opens above the bar (hidden until pressed; Escape closes it). */
 		details?: Snippet;
+		/** Docked only. 'dock' (default): against the canvas's bottom edge, over its content. 'inline': in the flow of the host's own bottom row, covering nothing. */
+		placement?: 'dock' | 'inline';
 		/** The ask answers from a card docked to the document canvas's bottom edge: at rest the question on one line above the answers; a tap opens it to the asker and the full question. The caller docks only on a phone or a short touch screen; elsewhere the ask keeps its row. */
 		docked?: boolean;
 		emailReview?: boolean;
@@ -48,16 +53,21 @@
 		actions: Snippet;
 	} = $props();
 
-	const detailsId = $props.id(), askerAtRest = getContext<boolean | undefined>(ASKER_AT_REST) === true;
+	const detailsId = $props.id();
+	const askerAtRest = getContext<boolean | undefined>(ASKER_AT_REST) === true;
 	const expandable = $derived(ask !== '');
 	let expanded = $state(false);
 	/** The docked card, opened by a tap on its question. A new ask starts it closed. */
 	let cardOpen = $state(false);
-	$effect(() => { if (view !== 'ask') cardOpen = false; });
-	const lineOpen = $derived((cardOpen && !details) || noting); // With a fold only the fold opens: the bar keeps its height, so the page it docks under is never resized.
-	$effect(() => { const bar = capsuleEl; if (!details || !cardOpen || !bar) return; const close = (event: PointerEvent) => { if (!bar.contains(event.target as Node)) cardOpen = false; }; document.addEventListener('pointerdown', close, true); return () => document.removeEventListener('pointerdown', close, true); }); // A press outside the bar (the page, to type) folds it, so nothing it covers stays hidden.
-	let receiptEl = $state<HTMLElement>(), slotEl = $state<HTMLElement>();
-	let capsuleEl = $state<HTMLElement>(), askButton = $state<HTMLElement>();
+	$effect(() => {
+		if (view !== 'ask') cardOpen = false;
+	});
+	// With a collapsible `details` only it opens; the line keeps its height, so the page the bar sits under is never resized.
+	const lineOpen = $derived((cardOpen && !details) || noting);
+	let receiptEl = $state<HTMLElement>();
+	let slotEl = $state<HTMLElement>();
+	let capsuleEl = $state<HTMLElement>();
+	let askButton = $state<HTMLElement>();
 	let askedHere = false;
 	// The receipt takes focus when an answer given here replaces the ask, never when a reload opens on it.
 	$effect(() => {
@@ -79,33 +89,11 @@
 		const distance = window.innerHeight - capsule.getBoundingClientRect().top;
 		return { duration: token('--dur-standard') * 0.7, easing: cubicIn, css: (_t: number, u: number) => `transform: translateY(${u * distance}px)` };
 	}
-	/**
-	 * How far the floating capsule (a phone-width touch screen at a narrow canvas) reaches up into the bar's container (its offset
-	 * parent, else the window), plus the capsule's side inset as the gap above it. Zero while the capsule sits in the
-	 * bar's own row, is tucked away, or is not there.
-	 */
-	function measureClearance(): number {
-		const capsule = capsuleEl;
-		if (!capsule || suppressed) return 0;
-		// The docked card reaches up from the canvas's bottom edge into the box it is placed against; the document keeps its last lines clear of it.
-		if (docked) {
-			const box = capsule.offsetParent?.getBoundingClientRect();
-			const reach = box ? box.bottom - capsule.getBoundingClientRect().top : 0;
-			return reach > 0 ? Math.round(reach) : 0;
-		}
-		const style = getComputedStyle(capsule);
-		if (style.position !== 'fixed') return 0;
-		// From its layout box, not its rect: the capsule slides in by a transform, which would move the measured top.
-		const top = window.innerHeight - (Number.parseFloat(style.bottom) || 0) - capsule.offsetHeight;
-		const container = slotEl?.offsetParent;
-		const reach = (container ? container.getBoundingClientRect().bottom : window.innerHeight) - top;
-		return reach > 0 ? Math.round(reach + (Number.parseFloat(style.left) || 0)) : 0;
-	}
 	// The capsule's own size (it grows with a status or the note) and the window's decide whether and how far it
 	// floats over the container; its tucked-away state is the `suppressed` prop, read by the measure.
 	$effect(() => {
 		const capsule = capsuleEl;
-		const update = () => { capsuleClearance = measureClearance(); };
+		const update = () => { capsuleClearance = measureClearance(capsuleEl, slotEl, { docked, suppressed: suppressed || placement === 'inline' }); };
 		update();
 		if (!capsule) return;
 		const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null;
@@ -119,17 +107,15 @@
 </script>
 
 {#if docked}
-<!-- Docked to the document canvas's left, right and bottom edges. A review ask cuts one thing per line: at rest the question alone, then the answers; opened, the asker takes its own line above the full question. With a fold, Escape anywhere in the bar (the line included) folds it; never wider, so Escape in the page still reaches the site. -->
+<!-- Docked to the document canvas's left, right and bottom edges. A review ask cuts one thing per line: at rest the question alone, then the answers; opened, the asker takes its own line above the full question. With `details`, Escape in the bar or its details closes them; never wider, so Escape in the page still reaches the site. -->
 <div class="rb-dock-slot" bind:this={slotEl}>
 {#if view === 'ask' && who}
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-	<section class="rb-dock" class:suppressed class:noting class:asker={askerAtRest} class:open={lineOpen} data-ask-card aria-label={askLabel} aria-busy={busy} bind:this={capsuleEl} in:swap={{ leaving: false }} onkeydown={(event) => { if (event.key === 'Escape' && details && cardOpen) { event.stopPropagation(); cardOpen = false; askButton?.focus(); } }}>
-		<button type="button" class="rb-dock-ask" class:fold={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => (cardOpen = !cardOpen)}>
-			<span class="rb-dock-text"><span class="rb-dock-by"><strong class="rb-dock-who">{#if lineOpen}{who.name}{:else}<MiddleName name={who.name} />{/if}</strong>{#if plus}<span class="rb-plus">+{plus}</span>{/if}</span><span class="rb-dock-sep" aria-hidden="true">·</span><span class="rb-dock-q">{full || ask}</span></span>{#if details}<svg class="rb-dock-chev" class:open={cardOpen} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>{/if}
+	<section class="rb-dock" class:suppressed class:noting class:asker={askerAtRest} class:inline={placement === 'inline'} class:open={lineOpen} data-ask-card aria-label={askLabel} aria-busy={busy} bind:this={capsuleEl} in:swap={{ leaving: false }} onkeydown={(event) => { if (event.key === 'Escape' && details && cardOpen) { event.stopPropagation(); cardOpen = false; askButton?.focus(); } }}>
+		<button type="button" class="rb-dock-ask" class:collapsible={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => (cardOpen = !cardOpen)}>
+			<span class="rb-dock-text"><span class="rb-dock-by"><strong class="rb-dock-who">{#if lineOpen}{who.name}{:else}<MiddleName name={who.name} />{/if}</strong>{#if plus}<span class="rb-plus">+{plus}</span>{/if}</span><span class="rb-dock-sep" aria-hidden="true">·</span><span class="rb-dock-q">{full || ask}</span></span>{#if details}<ReviewBarChevron open={cardOpen} />{/if}
 		</button>
-		{#if details}
-			<div class="rb-dock-details" id={detailsId} role="region" aria-label={`${askLabel}: details`} hidden={!cardOpen}>{@render details()}</div>
-		{/if}
+		{#if details}<ReviewBarDetails id={detailsId} label={`${askLabel}: details`} open={cardOpen}>{@render details()}</ReviewBarDetails>{/if}
 		{#if lineOpen && others.length}
 			<ul class="rb-others">
 				{#each others as other (other.name)}<li><strong>{other.name}</strong>: {other.reason}</li>{/each}
@@ -233,8 +219,9 @@
 	.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open) .rb-dock-sep { display: inline; }
 	.rb-dock.open .rb-dock-who { display: block; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 	.rb-dock .rb-others { flex: 1 0 100%; padding-left: 0; }
-	.rb-dock-ask.fold { display: flex; align-items: center; gap: var(--space-2); } .rb-dock-ask.fold .rb-dock-text { flex: 1; min-width: 0; } .rb-dock-chev { flex: none; color: var(--text-tertiary); transition: transform var(--dur-tight); } .rb-dock-chev.open { transform: rotate(180deg); }
-	.rb-dock-details { position: absolute; left: 0; right: 0; bottom: 100%; box-sizing: border-box; max-height: 40vh; overflow-y: auto; padding: var(--space-3) calc(var(--space-3) + var(--canvas-pad-inline, 0px)); border: 1px solid var(--border-subtle); border-bottom: 0; background: var(--bg-secondary); color: var(--text-primary); font-size: var(--text-subhead); }
+	.rb-dock.inline { position: relative; inset: auto; }
+	.rb-dock-ask.collapsible { display: flex; align-items: center; gap: var(--space-2); }
+	.rb-dock-ask.collapsible .rb-dock-text { flex: 1; min-width: 0; }
 	.rb-dock .rb-status { flex: 1 0 100%; }
 	.rb-dock .rb-status:empty { display: none; }
 	/* What Approve also does: left-aligned under the question and never cut. Beside the answers while its whole text fits there, else on its own line above them. */

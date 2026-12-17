@@ -234,8 +234,9 @@
 	{:else}<svelte:element this={steps.kind === 'numbered' ? 'ol' : 'ul'} class="body steps" start={steps.kind === 'numbered' ? steps.start : undefined}>{#each steps.items as step, i (i)}<li>{step}</li>{/each}</svelte:element>{/if}
 {/snippet}
 
-{#snippet taskBand(docked: boolean, steps?: string)}
-	<ReviewBarShell view="ask" {who} full="A step only you can do" askLabel="Task for you" {docked} busy={sending} details={steps ? stepsFold : undefined}>
+<!-- With a browser the bar sits in the flow under it, its steps collapsed into the bar; alone, it docks to the canvas's bottom edge. -->
+{#snippet taskBand(browser: boolean)}
+	<ReviewBarShell view="ask" {who} full="A step only you can do" askLabel="Task for you" docked placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
 		{#snippet actions()}
 			<div class="rb-actions">
 				<Button size="sm" variant="primary" loading={sending} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>
@@ -245,13 +246,11 @@
 	</ReviewBarShell>
 {/snippet}
 
-<!-- Beside the browser the steps fold open from the bar's question line; nothing of the task sits above the browser. -->
-{#snippet stepsFold()}{#if task?.description}{@render taskInstructions(task.description)}{/if}{/snippet}
-
-<!-- Under the browser, in the leaf's bottom slot: the same docked band the task has alone, with its steps folded into it. -->
-{#snippet taskBottom()}
-	{@render taskBand(true, task?.description || undefined)}
+<!-- Beside the browser the steps collapse into the bar under it, so nothing of the task sits above the browser. -->
+{#snippet stepsDetails()}
+	{#if task?.description}{@render taskInstructions(task.description)}{/if}
 {/snippet}
+{#snippet taskBottom()}{@render taskBand(true)}{/snippet}
 
 {#if browserShown}
 	<div class="doc-pane"><ArtifactLeaf threadId={workspaceKey} notice={noLonger || stale ? itemNotice : undefined} bottom={task ? taskBottom : undefined} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
@@ -323,7 +322,7 @@
 			{#if task.description}{@render taskInstructions(task.description)}{/if}
 		{/snippet}
 		{#snippet band()}
-			{@render taskBand(true)}
+			{@render taskBand(false)}
 		{/snippet}
 	</ActivityKindPanel>
 {:else if item.kind === 'approval'}

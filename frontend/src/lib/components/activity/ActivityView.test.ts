@@ -158,40 +158,48 @@ describe('Activity browser steps', () => {
 		const bar = leaf.querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
 		expect(bar.getAttribute('aria-label')).toBe('Task for you');
 		expect(bar.textContent).toContain('Done');
-		// The steps are folded until the question line is pressed, then fold again.
-		const fold = bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!;
+		// The steps are collapsed until the question line is pressed; the bar sits in the flow, not over the page.
+		expect(bar.classList.contains('inline')).toBe(true);
+		const line = bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!;
 		const steps = bar.querySelector<HTMLElement>('.rb-dock-details')!;
-		expect(fold.getAttribute('aria-controls')).toBe(steps.id);
-		expect(fold.getAttribute('aria-expanded')).toBe('false');
+		expect(line.getAttribute('aria-controls')).toBe(steps.id);
+		expect(line.getAttribute('aria-expanded')).toBe('false');
 		expect(steps.hidden).toBe(true);
-		const chevron = fold.querySelector('.rb-dock-chev')!;
+		const chevron = line.querySelector('.rb-dock-chev')!;
 		expect(chevron.classList.contains('open')).toBe(false);
-		fold.click();
+		line.click();
 		await settle();
 		expect(chevron.classList.contains('open')).toBe(true);
-		expect(fold.getAttribute('aria-expanded')).toBe('true');
+		expect(line.getAttribute('aria-expanded')).toBe('true');
 		expect(steps.hidden).toBe(false);
 		expect(steps.textContent).toContain('Enter your password.');
-		// Only the fold changes: the bar's own line stays as it was folded, so the page under it is not resized.
+		// Only the steps open: the bar's own line keeps its height, so the page under it is not resized.
 		expect(bar.classList.contains('open')).toBe(false);
+		// The person works in the page: a press there leaves the steps open, so the next step stays readable.
+		const page = leaf.querySelector('.leaf-body')!;
+		page.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		page.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+		await settle();
+		expect(steps.hidden).toBe(false);
+		// Escape inside the steps closes them and puts focus back on the line.
 		steps.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 		await settle();
 		expect(steps.hidden).toBe(true);
-		expect(document.activeElement).toBe(fold);
-		// Escape folds it with focus still on the line, as after a press on it.
-		fold.click();
+		expect(document.activeElement).toBe(line);
+		// Escape with focus in the bar closes them too; Escape in the page does not reach the bar.
+		line.click();
 		await settle();
-		fold.focus();
-		fold.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-		await settle();
-		expect(steps.hidden).toBe(true);
-		// A press on the page under the bar folds it; a press inside the fold does not.
-		fold.click();
-		await settle();
-		steps.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 		await settle();
 		expect(steps.hidden).toBe(false);
-		leaf.querySelector('.leaf-body')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		bar.querySelector('button')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(steps.hidden).toBe(true);
+		// The chevron closes them as well.
+		line.click();
+		await settle();
+		expect(steps.hidden).toBe(false);
+		line.click();
 		await settle();
 		expect(steps.hidden).toBe(true);
 		expect(buttonNamed('Done')).toBeDefined();
@@ -202,14 +210,34 @@ describe('Activity browser steps', () => {
 		expect(buttonNamed('Done')).toBeDefined();
 	});
 
-	it('shows no fold chevron on a task bar that has no steps to open', async () => {
+	it('shows no chevron or steps on a browser task whose description is empty, and keeps Done', async () => {
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: 'Continue in browser',
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: '', browser_thread_id: 'browser-owner' },
+		}];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const bar = pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		expect(bar.textContent).toContain('Done');
+		expect(bar.querySelector('.rb-dock-chev')).toBeNull();
+		expect(bar.querySelector('.rb-dock-details')).toBeNull();
+		expect(bar.querySelector('.rb-dock-ask')!.hasAttribute('aria-controls')).toBe(false);
+	});
+
+	it('keeps the task bar docked to the canvas edge, with no chevron, when the task has no browser', async () => {
 		const ordinary = served.find((item) => item.kind === 'task')!;
 		served = [ordinary];
 		render();
 		await settle();
 		rows()[0].click();
 		await settle();
-		expect(pane().querySelector('[data-ask-card]')).not.toBeNull();
+		const bar = pane().querySelector<HTMLElement>('[data-ask-card]')!;
+		expect(bar.closest('.leaf-bottom')).toBeNull();
+		expect(bar.classList.contains('inline')).toBe(false);
 		expect(pane().querySelector('.rb-dock-chev')).toBeNull();
 	});
 
