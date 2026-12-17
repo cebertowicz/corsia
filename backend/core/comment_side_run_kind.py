@@ -73,8 +73,7 @@ async def execute_side_run_tool(
     """Run a permitted tool as the agent, refused once the claim is gone or off the page. One place for
     all three harnesses: the first non-refused result at or after 25 minutes carries the run's one
     wrap-up line below it, and a refusal — which never reaches a result here — waits for the next."""
-    from core.comment_side_run_runtime import record_step
-    from core.side_run_wrap_up import wrap_up_line
+    from core.comment_side_run_runtime import record_step, owed_wrap_up
     from core.fork_native_tools import await_or_cancel
     from doceditor.side_run_scope import authorize_tool
     from infra.db_async import run_in_db
@@ -101,7 +100,7 @@ async def execute_side_run_tool(
             await record_step(request.fork_id, target, target_arguments)
     # The wrap-up is recorded against the raw result above, then carried below it: the run's one turn,
     # consumed here even where a harness replaces an over-room result with its own finish-now text.
-    wrap_up = wrap_up_line(request.fork_id)
+    wrap_up = owed_wrap_up(request.fork_id)
     return f"{result}\n\n{wrap_up}" if wrap_up is not None else result
 
 

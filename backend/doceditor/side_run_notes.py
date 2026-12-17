@@ -17,6 +17,7 @@ note acted by the reading thread is the one change that thread never reads.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 
@@ -38,7 +39,7 @@ def start_comment_note(fork_id: str) -> None:
         thread_id = str(page["thread_id"])
         working_dir = working_dir_of(db, thread_id)
         with write_transaction(db, scope="comment_side_run_note") as connection:
-            if start_note_exists(connection, thread_id, fork_id):
+            if start_note_exists(connection, thread_id, fork_id, str(page["claimed_at"])):
                 return  # a warm retry can fire the launch point twice; the run's one note stays one
             write_start_note(
                 connection, thread_id=thread_id, fork_id=fork_id,
@@ -62,7 +63,7 @@ def start_review_note(request_id: str) -> None:
     db = get_db()
     try:
         row = db.execute(
-            "SELECT state, fork_id, reviewer_thread_id, artifact_id, requester_kind, requester_id "
+            "SELECT state, fork_id, reviewer_thread_id, artifact_id, requester_kind, requester_id, created_at "
             "FROM doc_review_requests WHERE id=?", (request_id,),
         ).fetchone()
         if row is None or row["state"] != "forked" or not row["fork_id"]:
@@ -70,7 +71,7 @@ def start_review_note(request_id: str) -> None:
         thread_id = str(row["reviewer_thread_id"])
         artifact_id = str(row["artifact_id"])
         with write_transaction(db, scope="artifact_review_note") as connection:
-            if start_note_exists(connection, thread_id, str(row["fork_id"])):
+            if start_note_exists(connection, thread_id, str(row["fork_id"]), str(row["created_at"])):
                 return  # a warm retry can fire the launch point twice; the run's one note stays one
             write_start_note(
                 connection, thread_id=thread_id, fork_id=str(row["fork_id"]), path=artifact_id,
@@ -83,17 +84,34 @@ def start_review_note(request_id: str) -> None:
         db.close()
 
 
-def start_note_exists(db: sqlite3.Connection, thread_id: str, run_id: str) -> bool:
+def start_note_exists(db: sqlite3.Connection, thread_id: str, run_id: str, since: str) -> bool:
     """Whether this run's start note is in the journal — the end note's condition that survives a restart.
 
-    The lookup reads the journal's object index (``object_kind``, ``object_id``), never the whole
-    journal; the run's id is read from the note's details, which the digest's collapse key ignores.
+    Bounded by the run's own start (``since``), the walk reads the thread's rows newest-first by seq
+    and stops at the first row older than it; the run's id is read from the note's details, which the digest's collapse key ignores.
     """
-    return db.execute(
-        "SELECT 1 FROM context_change_journal WHERE object_kind='thread_context' AND object_id=? "
-        "AND json_valid(details_json) AND json_extract(details_json,'$.run')=? LIMIT 1",
-        (thread_id, run_id),
-    ).fetchone() is not None
+    for row in db.execute(
+        "SELECT created_at, details_json FROM context_change_journal "
+        "WHERE object_kind='thread_context' AND object_id=? ORDER BY seq DESC",
+        (thread_id,),
+    ):
+        if row["created_at"] < since:
+            break  # older than the run's start: no note of this run lies below it
+        details = _details_of(row["details_json"])
+        if details is not None and details.get("run") == run_id:
+            return True
+    return False
+
+
+def _details_of(details_json: str | None) -> dict | None:
+    """A journal note's details as a dict, or None when absent or not valid JSON."""
+    if not details_json:
+        return None
+    try:
+        parsed = json.loads(details_json)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def write_start_note(db, *, thread_id: str, fork_id: str, path: str, page: str, who: str, why: str,
@@ -114,12 +132,12 @@ def write_start_note(db, *, thread_id: str, fork_id: str, path: str, page: str, 
 
 
 def write_end_note(db, *, thread_id: str, fork_id: str, path: str, page: str, node_id: str | None = None,
-                   told: bool = False) -> None:
+                   told: bool = False, since: str) -> None:
     """The end note, under the one rule: only when this run's start note is in the journal and main did
     not hear the end live (``told``). Called inside the write that lets the page go, or the review's
     exit write, so it is one insert in a write that already happens. A run that never started has no
     start note, so it leaves no end note either."""
-    if told or not start_note_exists(db, thread_id, fork_id):
+    if told or not start_note_exists(db, thread_id, fork_id, since):
         return
     from infra.passive_changes import append_thread_context_note
     from prompts.comment_side_run import SIDE_RUN_ENDED
@@ -131,7 +149,7 @@ def write_end_note(db, *, thread_id: str, fork_id: str, path: str, page: str, no
     )
 
 
-def write_comment_end_note(db, fork_id: str, *, thread_id: str, node_id: str, page: str, told: bool) -> None:
+def write_comment_end_note(db, fork_id: str, *, thread_id: str, node_id: str, page: str, told: bool, since: str) -> None:
     """A comment run's end note in the write that lets the page go, keyed by the page exactly as its
     start note was: the same page key, the page task, and the run's id."""
     from doceditor.side_run_scope import page_key, page_of, working_dir_of
@@ -141,7 +159,7 @@ def write_comment_end_note(db, fork_id: str, *, thread_id: str, node_id: str, pa
         return  # the claim is gone between the release's read and here: nothing to key the note by
     write_end_note(db, thread_id=thread_id, fork_id=fork_id,
                    path=page_key(page_row, working_dir_of(db, thread_id))[1],
-                   page=page, node_id=node_id, told=told)
+                   page=page, node_id=node_id, told=told, since=since)
 
 
 def _details(fork_id: str, path: str, node_id: str | None) -> dict:

@@ -231,7 +231,8 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
         finished=True, open_lines="", settled_page=doc if settled else None), related=state == RELATED)
     if not _review_fork(db, fork_id):
         side_run_notes.write_comment_end_note(db, fork_id, thread_id=thread_id, node_id=node_id,
-                                              page=doc, told=told is not None)
+                                              page=doc, told=told is not None,
+                                              since=str(claim["claimed_at"]))
 
     def end(listed: str) -> str:
         news = None if told is not None else side_run_progress.ended_news(
@@ -318,7 +319,8 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
         # A launch refused after 'warm' already wrote its start note: the one rule ends it here, so
         # main never reads a stale "is working on" for a run that could not start. No start note, no note.
         side_run_notes.write_comment_end_note(db, fork_id, thread_id=thread_id, node_id=node_id,
-                                              page=side_run_progress.page_name(db, node_id), told=False)
+                                              page=side_run_progress.page_name(db, node_id), told=False,
+                                              since=str(claim["claimed_at"]))
         side_run_not_started.fail(db, thread_id, node_id, fork_id)
         return True
     still_open = "" if withdrawn or at_limit else side_run_progress.open_lines(db, node_id)
@@ -328,7 +330,8 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
     doc = side_run_progress.page_name(db, node_id)
     if not _review_fork(db, fork_id):
         side_run_notes.write_comment_end_note(db, fork_id, thread_id=thread_id, node_id=node_id,
-                                              page=doc, told=live is not None)
+                                              page=doc, told=live is not None,
+                                              since=str(claim["claimed_at"]))
 
     def end(listed: str) -> str:
         return side_run_progress.news_text(None if told else side_run_stopped(

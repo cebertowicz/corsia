@@ -19,6 +19,7 @@ import pytest
 from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import page_claims, review_lifecycle, side_run_notes
 from infra.database import get_db, write_transaction
+from infra.time import utc_now_iso
 from page_claim_helpers import person_reply, side_run_page
 from plan_execution_helpers import open_turn
 from plans import public, service
@@ -116,10 +117,10 @@ def _add_follow_up(db, page: str, title: str) -> str:
 
 def _started_at(fork_id: str, elapsed: float) -> None:
     """The run started ``elapsed`` seconds ago, with no wrap-up heard yet."""
-    from core import comment_side_run_runtime as runtime, side_run_wrap_up
+    from core import comment_side_run_runtime as runtime
 
     runtime._started[fork_id] = time.monotonic() - elapsed
-    side_run_wrap_up.clear(fork_id)
+    runtime._done.discard(fork_id)
 
 
 def _run_executor(fork_id: str, *, result: str = "done", monkeypatch, authorize=None) -> str:
@@ -280,8 +281,8 @@ def test_neither_note_wakes_main(db, digest):
 
 def _review_request(db, artifact_id: str, fork_id: str, node_id: str | None) -> None:
     db.execute("INSERT INTO doc_review_requests(id,artifact_id,requester_kind,requester_id,reviewer_thread_id,"
-               "client_ids,state,node_id,fork_id,created_at) VALUES ('review-1',?,'user','steve','owner','[]','forked',?,?,'t')",
-               (artifact_id, node_id, fork_id))
+               "client_ids,state,node_id,fork_id,created_at) VALUES ('review-1',?,'user','steve','owner','[]','forked',?,?,?)",
+               (artifact_id, node_id, fork_id, utc_now_iso()))
     db.commit()
 
 
@@ -298,6 +299,47 @@ def test_a_review_copy_leaves_both_notes_whether_or_not_its_page_has_a_task(db, 
         review_lifecycle.transition(connection, "review-1", "submitted")
     content2, _, _ = digest(db)
     assert content2 == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_ENDED.format(page=public.artifact_name(db, artifact_id))
+
+
+@pytest.mark.parametrize("holds_claim", [True, False])
+def test_escalate_fork_leaves_one_artifact_keyed_end_note_with_or_without_a_claim(db, holds_claim):
+    """M1, through the real escalation path: a review fork leaves its one artifact-keyed end note whether
+    or not it held the page's claim. The fork id survives transition() and let_go(), so _end_note keys the
+    note by the artifact and the release adds no comment-path note of its own; a copy whose fork held no
+    claim is ended the same way. Both cases are red before the fix: the id was cleared inside the write
+    before transition read it, so the note was missing, or (a claim held) written by the release under the
+    comment run's key instead."""
+    from doceditor import review_requests
+
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    if not holds_claim:
+        db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (page,))
+        db.commit()
+    _review_request(db, artifact_id, fork_id, page)
+    side_run_notes.start_review_note("review-1")
+    review_requests.escalate_fork(db, "review-1", reason="limit")
+
+    ended = text.SIDE_RUN_ENDED.format(page=public.artifact_name(db, artifact_id))
+    (count,) = db.execute(
+        "SELECT COUNT(*) FROM context_change_journal "
+        "WHERE object_kind='thread_context' AND object_id='owner' AND summary=? "
+        "AND json_valid(details_json) AND json_extract(details_json,'$.path')=? "
+        "AND json_extract(details_json,'$.node_id') IS NULL",
+        (ended, artifact_id)).fetchone()
+    assert count == 1
+
+
+def test_a_cancelled_review_fork_keeps_its_fork_id(db):
+    """M1's guard: only an escalation clears the fork id (in let_go, after the release). A cancel is a
+    withdrawn let_go and leaves the id on the request exactly as before the change."""
+    from doceditor import review_requests
+
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    _review_request(db, artifact_id, fork_id, page)
+    actor = review_requests.ReviewActor("user", "steve", "owner", "owner-token", "Steve")
+    review_requests.cancel(db, "review-1", actor)
+    row = db.execute("SELECT state, fork_id FROM doc_review_requests WHERE id='review-1'").fetchone()
+    assert (row["state"], row["fork_id"]) == ("withdrawn", fork_id)
 
 
 # --- the launch point's write, off the loop ------------------------------------------------------------------
@@ -418,12 +460,55 @@ def test_the_review_start_note_is_written_off_the_loop(db, monkeypatch):
 def test_the_end_note_lookup_reads_the_journal_object_index(db):
     """The query ``side_run_notes.start_note_exists`` runs, pinned here so the plan stays an index
     search on the journal's object columns, never a full scan."""
-    query = ("SELECT 1 FROM context_change_journal WHERE object_kind='thread_context' AND object_id=? "
-             "AND json_valid(details_json) AND json_extract(details_json,'$.run')=? LIMIT 1")
+    query = ("SELECT created_at, details_json FROM context_change_journal "
+             "WHERE object_kind='thread_context' AND object_id=? ORDER BY seq DESC")
     plan = [str(row["detail"]) for row in
-            db.execute("EXPLAIN QUERY PLAN " + query, ("owner", "run-1")).fetchall()]
+            db.execute("EXPLAIN QUERY PLAN " + query, ("owner",)).fetchall()]
     assert any("idx_context_changes_object" in detail for detail in plan)
     assert not any(detail.startswith("SCAN context_change_journal") for detail in plan)
+
+
+class _CountingConnection:
+    """A connection stand-in that counts the journal rows a lookup draws from its cursor, so a test can
+    assert a read bound by rows read rather than by timing."""
+
+    def __init__(self, db, counter: list):
+        self._db = db
+        self._counter = counter
+
+    def execute(self, sql, params=()):
+        return _CountingCursor(self._db.execute(sql, params), self._counter)
+
+
+class _CountingCursor:
+    def __init__(self, cursor, counter: list):
+        self._cursor = cursor
+        self._counter = counter
+
+    def __iter__(self):
+        for row in self._cursor:
+            self._counter[0] += 1
+            yield row
+
+
+def test_the_end_note_lookup_reads_only_the_rows_since_the_start(db):
+    """M3: the lookup is bounded by the run's own start. A thread carrying many older notes and no start
+    note for this run draws only the rows at or after the start before concluding the run never started —
+    counted here through a connection that counts the rows the lookup reads, so the bound is asserted by
+    rows read, not by timing. Before the fix the lookup had no bound and drew every older row."""
+    seed_thread(db, "m3-lookup")
+    since = "2026-12-17T00:00:00+00:00"
+    for _ in range(50):
+        db.execute(
+            "INSERT INTO context_change_journal(object_kind,object_id,change_kind,summary,details_json,created_at) "
+            "VALUES ('thread_context','m3-lookup','updated',?,?,?)",
+            ("an older note", json.dumps({"path": "doc", "run": "older-run"}), "2026-12-15T00:00:00+00:00"))
+    db.commit()
+
+    counter = [0]
+    found = side_run_notes.start_note_exists(_CountingConnection(db, counter), "m3-lookup", "this-run", since)
+    assert found is False
+    assert counter[0] <= 2  # the newest row predates the start: the walk stops at once, not 50 rows deep
 
 
 def test_batch_author_names_the_batches_author_and_falls_back_to_someone(db):
@@ -451,6 +536,23 @@ def test_the_hard_stop_wording_names_the_real_wall():
     from core import comment_side_run_runtime as runtime
 
     assert 30 == runtime.SIDE_RUN_WALL_SECONDS // 60
+
+
+def test_the_out_of_time_close_derives_its_wall_and_is_byte_identical_at_thirty(monkeypatch):
+    """S2: the hard-stop end line and the progress close name the wall through _wall_minutes, which reads
+    SIDE_RUN_WALL_SECONDS rather than a second hardcoded 30. At the current wall the rendered text is
+    byte-identical to the design's rows; moving the wall moves the text, which is what proves the fix."""
+    from core import comment_side_run_runtime as runtime
+    from prompts import comment_side_run as prompts
+
+    assert prompts.side_run_stopped(doc="the brief", task="t", at_limit=False, open_lines="",
+                                    out_of_time=True) == (
+        "A side run of yours on the brief ran out of its 30 minutes. What it wrote stays.")
+    assert prompts.progress_end(finished=False, open_lines="", out_of_time=True) == (
+        "- ran out of its 30 minutes. What it wrote stays, and the page is yours now.")
+    monkeypatch.setattr(runtime, "SIDE_RUN_WALL_SECONDS", 45 * 60)
+    assert "ran out of its 45 minutes" in prompts.side_run_stopped(
+        doc="the brief", task="t", at_limit=False, open_lines="", out_of_time=True)
 
 
 def test_the_wrap_up_line_rides_the_first_result_at_25_minutes_and_once(db, monkeypatch):
@@ -680,16 +782,16 @@ def test_a_run_without_the_wrap_up_records_false(db):
 
 
 def test_the_runtime_records_a_heard_wrap_up(db, monkeypatch):
-    from core import comment_side_run_runtime as runtime, side_run_wrap_up
+    from core import comment_side_run_runtime as runtime
 
     async def drive(threads):
         return None
     monkeypatch.setattr(runtime, "_drive", drive)
     _artifact, _root, page, fork_id = side_run_page(db)
-    side_run_wrap_up._done.add(fork_id)
+    runtime._done.add(fork_id)
     try:
         asyncio.run(runtime.ended(fork_id))
     finally:
-        side_run_wrap_up.clear(fork_id)
+        runtime._done.discard(fork_id)
     (_, attrs), = _events(db, "document.side_run.ended")
     assert attrs["wrapped_up"] == "true"

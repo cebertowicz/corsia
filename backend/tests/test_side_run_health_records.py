@@ -116,7 +116,8 @@ def _review_holding_page(review_env, monkeypatch):
 
 @pytest.mark.parametrize(("reason", "how"), [
     ("interrupted", "interrupted"),
-    ("limit", "out_of_time"),
+    ("time_limit", "out_of_time"),
+    ("limit", "failed"),
     ("usage_limit", "usage_limit"),
     ("missing_credentials", "not_started"),
     ("binary_resolution", "not_started"),

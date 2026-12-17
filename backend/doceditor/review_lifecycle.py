@@ -40,7 +40,7 @@ def transition(db, request_id: str, state: str, *, reason: str | None = None) ->
     if state in FALLBACK_STATES and not reason:
         raise ValueError("a review hand-back requires a reason")
     prior = db.execute(
-        "SELECT state, fork_id, reviewer_thread_id, artifact_id, node_id FROM doc_review_requests WHERE id=?",
+        "SELECT state, fork_id, reviewer_thread_id, artifact_id, node_id, created_at FROM doc_review_requests WHERE id=?",
         (request_id,),
     ).fetchone()
     source = "state='forked'" if state in FALLBACK_STATES else "state IN ('forked','handed_back','failed')"
@@ -85,6 +85,7 @@ def _end_note(db, prior, *, reason: str | None) -> None:
     side_run_notes.write_end_note(
         db, thread_id=thread_id, fork_id=str(fork_id), path=str(prior["artifact_id"]),
         page=public.artifact_name(db, str(prior["artifact_id"])), node_id=None, told=told,
+        since=str(prior["created_at"]),
     )
 
 

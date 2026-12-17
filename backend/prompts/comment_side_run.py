@@ -181,6 +181,13 @@ def follow_ups_added(page: str, added: list[tuple[str, str]]) -> str:
     return FOLLOW_UPS_ADDED.format(page=page, list=lines)
 
 
+def _wall_minutes() -> int:
+    """The side run's wall in whole minutes, derived from the wall the runtime enforces, so the text
+    never hardcodes a number the runtime owns."""
+    from core.comment_side_run_runtime import SIDE_RUN_WALL_SECONDS
+    return SIDE_RUN_WALL_SECONDS // 60
+
+
 def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, taken: bool = False,
                      not_started: bool = False, out_of_time: bool = False) -> str:
     """What a failed side run's end tells the main run.
@@ -197,7 +204,7 @@ def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, ta
                 f"A side run of yours on {doc} stopped at an account usage limit. What it wrote stays.")
         text += " The page is yours now." if taken else " The page isn't yours; carry on with your task."
     elif out_of_time:
-        text = f"A side run of yours on {doc} ran out of its 30 minutes. What it wrote stays."
+        text = f"A side run of yours on {doc} ran out of its {_wall_minutes()} minutes. What it wrote stays."
     else:
         text = f"A side run of yours on {doc} stopped before it finished. What it wrote stays."
     if open_lines:
@@ -247,7 +254,7 @@ SIDE_RUN_SETTLED = ("Your side run on {page} answered everything there and marke
                     "A new comment there starts a new task.")
 PROGRESS_STOPPED = "- stopped before it finished. What it wrote stays, and the page is yours now."
 # A run cut off at its wall: the same close, naming the wall the design's hard-stop row gives.
-PROGRESS_OUT_OF_TIME = "- ran out of its 30 minutes. What it wrote stays, and the page is yours now."
+PROGRESS_OUT_OF_TIME = "- ran out of its {minutes} minutes. What it wrote stays, and the page is yours now."
 _TIMES_PREFIX = STEP_PAGE_CHANGED + " ("
 
 
@@ -273,5 +280,5 @@ def progress_end(*, finished: bool, open_lines: str, settled_page: str | None = 
     (``out_of_time``) names the wall; every other failure keeps ``PROGRESS_STOPPED``."""
     if finished:
         return f"- finished.\n{SIDE_RUN_SETTLED.format(page=settled_page)}" if settled_page else PROGRESS_FINISHED
-    closing = PROGRESS_OUT_OF_TIME if out_of_time else PROGRESS_STOPPED
+    closing = PROGRESS_OUT_OF_TIME.format(minutes=_wall_minutes()) if out_of_time else PROGRESS_STOPPED
     return closing + (f"\n{open_lines}" if open_lines else "")
