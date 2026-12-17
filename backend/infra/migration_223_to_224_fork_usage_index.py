@@ -1,6 +1,7 @@
-"""Schema 223 -> 224: the priceable-usage index counts document-review calls.
+"""Schema 223 -> 224: the priceable-usage index counts document-review and comment side-run calls.
 
-``core.measurement_token_contract`` now treats source ``artifact_review`` as a
+``core.measurement_token_contract`` now treats sources ``artifact_review`` and
+``comment_side_run`` (both written by ``infra.fork_usage.record_fork_call``) as a
 proven bucket contract, so the Measurement start lookup's WHERE text changed.
 SQLite uses a partial index only when the query's WHERE matches the index's,
 and ``CREATE INDEX IF NOT EXISTS`` leaves the old definition in place, so an
@@ -21,10 +22,10 @@ _CREATE_INDEX = (
     "typeof(cache_read_tokens)='integer' AND cache_read_tokens>=0 AND "
     "(total_tokens IS NULL OR total_tokens=prompt_tokens+completion_tokens+"
     "cache_creation_tokens+cache_read_tokens) AND (CASE WHEN COALESCE(source,'') IN "
-    "('external_harness:claude-code','checkpoint','artifact_review',"
+    "('external_harness:claude-code','checkpoint','artifact_review','comment_side_run',"
     "'host_access_action_review','host_access_application_review','thread_title') "
     "AND COALESCE(model,'') LIKE 'claude-code/%' THEN 1 WHEN COALESCE(source,'') IN "
-    "('external_harness:codex','checkpoint','artifact_review') AND COALESCE(model,'') LIKE "
+    "('external_harness:codex','checkpoint','artifact_review','comment_side_run') AND COALESCE(model,'') LIKE "
     "'codex/%' AND length(id)=24 AND id NOT GLOB '*[^0-9a-f]*' THEN 1 WHEN "
     "COALESCE(source,'') IN ('host_access_action_review',"
     "'host_access_application_review','thread_title') AND COALESCE(model,'') LIKE "

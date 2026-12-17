@@ -422,6 +422,9 @@ RECEIPT_ID = "0123456789abcdef01234567"  # the 24-hex shape of turn-usage and ch
         (RECEIPT_ID, "claude-code/claude-sonnet-5-5", "artifact_review", 5, "ok"),  # document reviews are proven beside checkpoint
         (RECEIPT_ID, "codex/gpt-6.1-sol", "artifact_review", 5, "ok"),  # the review-fork writer gives every call a 24-hex id
         ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "artifact_review", 5, "contract_unproven"),  # an id the writer never makes proves nothing
+        (RECEIPT_ID, "claude-code/claude-sonnet-5-5", "comment_side_run", 5, "ok"),  # comment side runs share that writer
+        (RECEIPT_ID, "codex/gpt-6.1-sol", "comment_side_run", 5, "ok"),
+        ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "comment_side_run", 5, "contract_unproven"),
         ("8f3a9c1e-b2d", "claude-code/claude-sonnet-5-5", "conversation", 5, "contract_unproven"),
         ("0123456789ABCDEF01234567", "codex/gpt-6.1-sol", CODEX, 0, "contract_unproven"),  # not a lowercase hex digest
         ("0123456789ABCDEF01234567", "codex/gpt-6.1-sol", "checkpoint", 0, "contract_unproven"),
