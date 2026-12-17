@@ -1,0 +1,537 @@
+"""The two passive notes a side run leaves its main run, the one rule that decides the end note, and the
+wrap-up line a side run near its wall hears once. Sections 1 and 2 of the side-runs follow-up design:
+both notes are journal notes read before the main run's next input and never a wake; the end note is
+written only when this run's start note is in the journal and main didn't hear the end live, so a run
+that never started leaves nothing and a restarted run is still ended; the wrap-up line rides the first
+non-refused result at or after 25 minutes, once, on all three harnesses."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from types import SimpleNamespace
+
+import pytest
+
+from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
+from doceditor import page_claims, review_lifecycle, side_run_notes
+from infra.database import get_db, write_transaction
+from page_claim_helpers import person_reply, side_run_page
+from plan_execution_helpers import open_turn
+from plans import public, service
+from plans.boundary import PlanActor, mutate
+from prompts import comment_side_run as text
+
+pytestmark = pytest.mark.usefixtures("signed_in_defaults")
+OWNER = PlanActor("owner", "owner-token", None)
+
+
+@pytest.fixture
+def db(isolated_db, monkeypatch):
+    started: list[str] = []
+    monkeypatch.setattr(page_claims, "start_side_run", started.append)
+    connection = get_db()
+    yield connection
+    connection.close()
+
+
+@pytest.fixture
+def started(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(page_claims, "start_side_run", calls.append)
+    return calls
+
+
+@pytest.fixture
+def digest(monkeypatch):
+    """Materialize the pending digest with the clock suppressed: (content, metadata, message_id)."""
+    from infra.passive_changes import materialize_pending_digest
+
+    monkeypatch.setattr("infra.passive_changes.clock_event", lambda *_args: None)
+
+    def materialize(connection, thread_id="owner"):
+        accepted = materialize_pending_digest(connection, thread_id)
+        # materialize leaves its cursor update uncommitted; commit it so the caller's next write on this
+        # connection is its own, never a savepoint nobody commits.
+        connection.commit()
+        if accepted is None:
+            return None, None, None
+        row = connection.execute(
+            "SELECT content,metadata FROM messages WHERE id=?", (accepted.message_id,)).fetchone()
+        return row["content"], json.loads(row["metadata"]), accepted.message_id
+    return materialize
+
+
+def _release(db, fork_id: str, *, settle: bool = False, wrapped_up: bool = False) -> None:
+    with write_transaction(db, scope="test_side_run_notes") as connection:
+        page_claims.release_side_run(connection, fork_id, note=None, writes=1, settle=settle,
+                                     wrapped_up=wrapped_up)
+
+
+def _fail(db, fork_id: str, *, how: str = "failed", at_limit: bool = False, no_copy: bool = False,
+          follow_ups=()) -> None:
+    with write_transaction(db, scope="test_side_run_notes") as connection:
+        page_claims.fail_side_run(connection, fork_id, at_limit=at_limit, no_copy=no_copy, how=how,
+                                  follow_ups=follow_ups)
+
+
+def _answer_all(db, page: str) -> None:
+    db.execute("UPDATE doc_feedback_batch_items SET answered_at='t' WHERE batch_id IN "
+               "(SELECT id FROM doc_feedback_batches WHERE delivered_node_id=?)", (page,))
+    db.commit()
+
+
+def _state(db, node_id: str) -> str:
+    return public.get_node(node_id, db=db).state
+
+
+def _news(db, page: str) -> list[str]:
+    return [str(row[0]) for row in db.execute(
+        "SELECT text FROM doc_page_news WHERE node_id=? AND kind='side_run'", (page,))]
+
+
+def _events(db, name: str):
+    rows = db.execute("SELECT ts, attributes FROM outcome_events WHERE event_name=?", (name,)).fetchall()
+    return [(row[0], json.loads(row[1])) for row in rows]
+
+
+def _mutate(db, node_id: str, operation: str, actor: PlanActor, **params) -> dict:
+    """A plan call as the agent's tools make it: in a write transaction, so its break runs after commit."""
+    node = service._node_row(db, node_id)
+    with write_transaction(db, scope="test_side_run_notes_plan") as connection:
+        return mutate(str(node["plan_id"]), operation,
+                      {"node_id": node_id, "expected_revision": node["revision"], **params}, actor=actor,
+                      provenance="test.side_run_notes", mutation_id=uuid.uuid4().hex, db=connection).result
+
+
+def _add_follow_up(db, page: str, title: str) -> str:
+    created = _mutate(db, page, "add_follow_up", OWNER, title=title,
+                      acceptance_criteria="What is left is done.", size="S")
+    return str(created["follow_up"]["id"])
+
+
+def _started_at(fork_id: str, elapsed: float) -> None:
+    """The run started ``elapsed`` seconds ago, with no wrap-up heard yet."""
+    from core import comment_side_run_runtime as runtime, side_run_wrap_up
+
+    runtime._started[fork_id] = time.monotonic() - elapsed
+    side_run_wrap_up.clear(fork_id)
+
+
+def _run_executor(fork_id: str, *, result: str = "done", monkeypatch, authorize=None) -> str:
+    """One tool call through the side run's executor, the one place all three harnesses reach."""
+    from core import comment_side_run_runtime as runtime
+    from core.comment_side_run_kind import execute_side_run_tool
+
+    async def _no_record(_fork, _tool, _args):
+        return None
+    monkeypatch.setattr(runtime, "record_step", _no_record)
+    monkeypatch.setattr("doceditor.side_run_scope.authorize_tool", authorize or (lambda *a, **k: None))
+
+    class Registry:
+        async def execute(self, name, arguments):
+            return result
+
+    request = SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir="/workspace", turn_identity=None)
+    return asyncio.run(execute_side_run_tool(SimpleNamespace(tools=Registry()), "email_search",
+                                             {"query": "x"}, asyncio.Event(), request))
+
+
+# --- the two notes, read as main reads them ---------------------------------------------------------------
+
+
+def test_the_start_note_is_read_before_the_next_input_and_carries_nothing_but_its_sentence(db, digest):
+    from core import comment_side_run_runtime as runtime
+
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    wakes = db.execute("SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:%'").fetchone()[0]
+    digest(db)  # flush whatever else the fixture journaled (the plan's owed status) so the note stands alone
+    side_run_notes.start_comment_note(fork_id)  # the launch point's own write
+    content, metadata, message_id = digest(db)
+    sentence = text.SIDE_RUN_STARTED.format(
+        page=public.artifact_name(db, artifact_id), who=side_run_notes.batch_author(db, fork_id),
+        why="commented there")
+    assert content == "[PASSIVE CONTEXT DIGEST]\n" + sentence
+    assert [event["summary"] for event in metadata["context_events"]] == [sentence]
+    # The note's keys (path, node_id, run) ride in the metadata, never in the delivered text.
+    details = metadata["context_events"][0].get("details") or {}
+    assert details["run"] == fork_id and details["node_id"] == page
+    assert str(fork_id) not in content
+    # A note is not a wake: the input is queued passive and no wake row is written.
+    assert metadata["event_disposition"] == "passive"
+    row = db.execute("SELECT delivery_state FROM messages WHERE id=?", (message_id,)).fetchone()
+    assert row["delivery_state"] == "queued"
+    assert db.execute("SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:%'").fetchone()[0] == wakes
+
+
+def test_a_start_and_end_before_any_input_show_only_the_end(db, digest):
+    from core import comment_side_run_runtime as runtime
+
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    digest(db)  # flush the fixture's plan status row so the notes stand alone
+    side_run_notes.start_comment_note(fork_id)
+    _release(db, fork_id)
+    content, metadata, _ = digest(db)
+    ended = text.SIDE_RUN_ENDED.format(page=public.artifact_name(db, artifact_id))
+    assert content == "[PASSIVE CONTEXT DIGEST]\n" + ended
+    assert text.SIDE_RUN_STARTED.split("{")[0] not in content
+
+
+def test_the_end_replaces_the_start_once_main_has_read_it(db, digest):
+    from core import comment_side_run_runtime as runtime
+
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    digest(db)  # flush the fixture's plan status row so the notes stand alone
+    side_run_notes.start_comment_note(fork_id)
+    first, _, _ = digest(db)
+    assert text.SIDE_RUN_STARTED.split("{")[0] in first
+    _release(db, fork_id)
+    second, _, _ = digest(db)
+    assert second == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_ENDED.format(page=public.artifact_name(db, artifact_id))
+
+
+def test_a_run_that_could_not_start_leaves_no_note(db, digest):
+    _artifact, _root, page, fork_id = side_run_page(db)
+    digest(db)  # flush the fixture's plan status row
+    _fail(db, fork_id, no_copy=True)
+    content, _, _ = digest(db)
+    assert content is None
+
+
+def test_a_run_restarted_after_a_crash_is_still_ended(db, digest):
+    """Rule 2's restart case: the start note may still be unread when the process dies, and the end
+    arrives when the restarted run lets the page go."""
+    from core import comment_side_run_runtime as runtime
+
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    digest(db)  # flush the fixture's plan status row so the notes stand alone
+    side_run_notes.start_comment_note(fork_id)
+    _fail(db, fork_id, how="interrupted")
+    content, _, _ = digest(db)
+    assert content == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_ENDED.format(page=public.artifact_name(db, artifact_id))
+
+
+def test_main_that_hears_the_end_live_gets_no_end_note(db, digest):
+    """Rule 2's other branch: main on related work hears the end in its progress note, so no note is
+    written — at the wall too, where the end is the out-of-time line."""
+    from core import comment_side_run_runtime as runtime
+
+    seed_thread(db, "owner")
+    artifact_id = seed_document(db, "owner")
+    add_person_comment(db, artifact_id)
+    (node,) = feedback_nodes(db, "owner")
+    page, fork_id = str(node["id"]), "fork-notes"
+    db.execute("UPDATE doc_page_claims SET holder='fork', fork_id=? WHERE node_id=?", (fork_id, page))
+    db.commit()
+    open_turn(db, "owner")
+    assert page_claims.main_state(db, "owner", page) == page_claims.RELATED
+    digest(db)  # flush whatever the setup journaled
+    side_run_notes.start_comment_note(fork_id)
+    _fail(db, fork_id, how="out_of_time")
+    content, _, _ = digest(db)
+    assert content is None or text.SIDE_RUN_ENDED.split("{")[0] not in content
+
+
+def test_neither_note_wakes_main(db, digest):
+    from core import comment_side_run_runtime as runtime
+
+    _artifact, _root, page, fork_id = side_run_page(db)
+    wakes = db.execute("SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:%'").fetchone()[0]
+    side_run_notes.start_comment_note(fork_id)
+    _, metadata, _ = digest(db)
+    assert metadata["event_disposition"] == "passive"
+    _release(db, fork_id)
+    _, metadata2, _ = digest(db)
+    assert metadata2["event_disposition"] == "passive"
+    assert db.execute("SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:%'").fetchone()[0] == wakes
+
+
+def _review_request(db, artifact_id: str, fork_id: str, node_id: str | None) -> None:
+    db.execute("INSERT INTO doc_review_requests(id,artifact_id,requester_kind,requester_id,reviewer_thread_id,"
+               "client_ids,state,node_id,fork_id,created_at) VALUES ('review-1',?,'user','steve','owner','[]','forked',?,?,'t')",
+               (artifact_id, node_id, fork_id))
+    db.commit()
+
+
+@pytest.mark.parametrize("with_task", [True, False])
+def test_a_review_copy_leaves_both_notes_whether_or_not_its_page_has_a_task(db, digest, with_task):
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    _review_request(db, artifact_id, fork_id, page if with_task else None)
+    digest(db)  # flush the fixture's plan status row so the notes stand alone
+    side_run_notes.start_review_note("review-1")
+    content, _, _ = digest(db)
+    assert content == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_STARTED.format(
+        page=public.artifact_name(db, artifact_id), who="steve", why="asked you for a review")
+    with write_transaction(db, scope="test_side_run_notes") as connection:
+        review_lifecycle.transition(connection, "review-1", "submitted")
+    content2, _, _ = digest(db)
+    assert content2 == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_ENDED.format(page=public.artifact_name(db, artifact_id))
+
+
+# --- the one rule's lookup, its author, and its index ------------------------------------------------------
+
+
+def test_the_end_note_lookup_reads_the_journal_object_index(db):
+    """The query ``side_run_notes.start_note_exists`` runs, pinned here so the plan stays an index
+    search on the journal's object columns, never a full scan."""
+    query = ("SELECT 1 FROM context_change_journal WHERE object_kind='thread_context' AND object_id=? "
+             "AND json_valid(details_json) AND json_extract(details_json,'$.run')=? LIMIT 1")
+    plan = [str(row["detail"]) for row in
+            db.execute("EXPLAIN QUERY PLAN " + query, ("owner", "run-1")).fetchall()]
+    assert any("idx_context_changes_object" in detail for detail in plan)
+    assert not any(detail.startswith("SCAN context_change_journal") for detail in plan)
+
+
+def test_batch_author_names_the_batches_author_and_falls_back_to_someone(db):
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    # The run's oldest given batch is the fixture's person comment, whose author is the reserved UI
+    # principal: an author that can no longer be named reads "someone".
+    assert side_run_notes.batch_author(db, fork_id) == "someone"
+    db.execute("UPDATE doc_feedback_batches SET author_id='steve' WHERE delivered_node_id=? AND given_run=?",
+               (page, fork_id))
+    db.commit()
+    assert side_run_notes.batch_author(db, fork_id) == "steve"
+
+
+# --- the wrap-up line -------------------------------------------------------------------------------------
+
+
+def test_the_hard_stop_wording_names_the_real_wall():
+    from core import comment_side_run_runtime as runtime
+
+    assert 30 == runtime.SIDE_RUN_WALL_SECONDS // 60
+
+
+def test_the_wrap_up_line_rides_the_first_result_at_25_minutes_and_once(db, monkeypatch):
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _started_at(fork_id, 25 * 60 + 1)
+    first = _run_executor(fork_id, monkeypatch=monkeypatch)
+    assert first.startswith("done\n\nThis side run stops in about 5 minutes.")
+    assert _run_executor(fork_id, monkeypatch=monkeypatch) == "done"  # the once-flag is consumed
+
+
+def test_the_wrap_up_line_is_exactly_the_designs(db, monkeypatch):
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _started_at(fork_id, 25 * 60)
+    result = _run_executor(fork_id, monkeypatch=monkeypatch)
+    assert result.split("\n\n", 1)[1] == (
+        "This side run stops in about 5 minutes. Finish the comment you're on if you can. If you can't, "
+        "first add what's left as a follow-up to this page's task, then reply with what's done and what's "
+        "left: once you reply, that comment counts as answered. Don't start another comment; your main run "
+        'takes the ones you leave. Then end with your "For the agent:" note.')
+
+
+def test_the_wrap_up_never_names_zero_minutes(db, monkeypatch):
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _started_at(fork_id, 29 * 60 + 50)
+    assert "in about 1 minutes" in _run_executor(fork_id, monkeypatch=monkeypatch)
+
+
+def test_no_wrap_up_before_25_minutes_or_at_the_wall(db, monkeypatch):
+    from core import comment_side_run_runtime as runtime
+
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _started_at(fork_id, 24 * 60)
+    assert _run_executor(fork_id, monkeypatch=monkeypatch) == "done"
+    _started_at(fork_id, runtime.SIDE_RUN_WALL_SECONDS)
+    assert _run_executor(fork_id, monkeypatch=monkeypatch) == "done"
+
+
+def test_the_wrap_up_rides_an_error_result_too(db, monkeypatch):
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _started_at(fork_id, 25 * 60 + 1)
+    result = _run_executor(fork_id, result="Error: the tool broke", monkeypatch=monkeypatch)
+    assert result.startswith("Error: the tool broke\n\nThis side run stops in about 5 minutes.")
+
+
+def test_a_refusal_does_not_consume_the_wrap_up(db, monkeypatch):
+    from core import comment_side_run_runtime as runtime
+    from core.comment_side_run_kind import execute_side_run_tool
+    from core.fork_runtime import ForkToolRefused
+
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _started_at(fork_id, 25 * 60 + 1)
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("This side run can change only the page.")
+    monkeypatch.setattr("doceditor.side_run_scope.authorize_tool", refuse)
+
+    async def _no_record(_fork, _tool, _args):
+        return None
+    monkeypatch.setattr(runtime, "record_step", _no_record)
+    request = SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir="/workspace", turn_identity=None)
+    with pytest.raises(ForkToolRefused):
+        asyncio.run(execute_side_run_tool(SimpleNamespace(tools=SimpleNamespace(execute=None)),
+                                          "email_search", {"query": "x"}, asyncio.Event(), request))
+    # The refusal left the once-flag untouched: the next non-refused result still carries the line.
+    monkeypatch.setattr("doceditor.side_run_scope.authorize_tool", lambda *a, **k: None)
+    assert "This side run stops in about 5 minutes" in _run_executor(fork_id, monkeypatch=monkeypatch)
+
+
+def test_the_wrap_up_rides_the_native_harness_path(db, monkeypatch):
+    from core import comment_side_run_runtime as runtime
+    from core import fork_native_tools as native
+    from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
+
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _started_at(fork_id, 25 * 60 + 1)
+
+    async def _no_record(_fork, _tool, _args):
+        return None
+    monkeypatch.setattr(runtime, "record_step", _no_record)
+    monkeypatch.setattr("doceditor.side_run_scope.authorize_tool", lambda *a, **k: None)
+
+    async def _fits(*_args, **_kwargs):
+        return True
+    monkeypatch.setattr(native, "input_fits_off_loop", _fits)
+
+    class Registry:
+        async def execute(self, name, arguments):
+            return "done"
+
+    call = SimpleNamespace(name="email_search", arguments={"query": "x"}, id="call-1")
+    response = SimpleNamespace(content=None, tool_calls=[call], reasoning_content=None)
+    request = SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir="/workspace", turn_identity=None)
+    messages: list = []
+    assert asyncio.run(native.run_tool_calls(SimpleNamespace(tools=Registry()), response, messages,
+                                             asyncio.Event(), request, [], kind=COMMENT_SIDE_RUN_KIND))
+    assert messages[-1]["content"].startswith("done\n\nThis side run stops in about 5 minutes.")
+
+
+def test_the_wrap_up_rides_the_codex_harness_path(db, monkeypatch):
+    from core import comment_side_run_runtime as runtime
+    from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
+    from core.fork_tools import execute_fork_tool
+
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _started_at(fork_id, 25 * 60 + 1)
+
+    async def _no_record(_fork, _tool, _args):
+        return None
+    monkeypatch.setattr(runtime, "record_step", _no_record)
+    monkeypatch.setattr("doceditor.side_run_scope.authorize_tool", lambda *a, **k: None)
+
+    class Registry:
+        async def execute(self, name, arguments):
+            return "done"
+
+    request = SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir="/workspace", turn_identity=None)
+    result = asyncio.run(execute_fork_tool(COMMENT_SIDE_RUN_KIND, request, Registry(), asyncio.Event(),
+                                           "email_search", {"query": "x"}))
+    assert result.startswith("done\n\nThis side run stops in about 5 minutes.")
+
+
+@pytest.mark.asyncio
+async def test_the_wrap_up_rides_the_claude_code_harness_path(db, monkeypatch):
+    from core import comment_side_run_runtime as runtime
+    from core import fork_cc_bridge
+    from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
+    from core.fork_runtime import ForkHandle
+    from subagents import harness_tool_bridge
+
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _started_at(fork_id, 25 * 60 + 1)
+
+    async def _no_record(_fork, _tool, _args):
+        return None
+    monkeypatch.setattr(runtime, "record_step", _no_record)
+    monkeypatch.setattr("doceditor.side_run_scope.authorize_tool", lambda *a, **k: None)
+
+    async def _execute(_registry, *, fork_policy, name, arguments, **_kwargs):
+        return await fork_policy.execute(name, arguments)
+    monkeypatch.setattr(harness_tool_bridge, "execute_tool", _execute)
+
+    class Registry:
+        async def execute(self, name, arguments):
+            return "done"
+
+    async def run(operation, call_id, name, arguments):
+        return await operation()
+
+    task = asyncio.create_task(asyncio.Event().wait())
+    request = SimpleNamespace(fork_id=fork_id, thread_id="owner", target=SimpleNamespace(catalog_id="test-model"))
+    handle = ForkHandle(task, asyncio.Event(), "owner", kind=COMMENT_SIDE_RUN_KIND,
+                        tool_executor=run, request=request, tool_registry=Registry())
+    try:
+        result = await fork_cc_bridge.execute(
+            handle, {"name": "email_search", "arguments": {"query": "x"}, "provider_tool_call_id": "call-1"})
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert result.startswith("done\n\nThis side run stops in about 5 minutes.")
+
+
+# --- the scenarios the wrap-up instructs, which the change must not move ----------------------------------
+
+
+def test_a_half_done_reply_plus_a_follow_up_leaves_the_task_done_and_the_follow_up_open(db, started):
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _answer_all(db, page)
+    follow = _add_follow_up(db, page, "Finish the remaining comments")
+    _release(db, fork_id, settle=True)
+    assert _state(db, page) in public.TERMINAL_STATES
+    assert _state(db, follow) not in public.TERMINAL_STATES
+
+
+def test_comments_a_run_never_started_keep_the_task_open_and_start_no_run(db, started):
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _release(db, fork_id)  # the run was given the comment and never answered it
+    assert _state(db, page) not in public.TERMINAL_STATES
+    assert started == [fork_id]  # no run started again
+
+
+def test_a_comment_during_the_wrap_up_gets_one_new_run_afterwards_holding_everything_open(db, started):
+    artifact_id, root, page, fork_id = side_run_page(db)
+    person_reply(db, artifact_id, root["id"])  # lands while the run holds the page, never given to it
+    _release(db, fork_id)
+    assert len(started) == 2  # exactly one new run started
+    claim = page_claims.holder(db, page)
+    assert (claim["holder"], claim["fork_id"]) == ("fork", started[1])
+
+
+def test_a_run_stopped_after_the_follow_up_and_before_the_reply_leaves_the_comment_open(db, started):
+    from core import comment_side_run_runtime as runtime
+
+    _artifact, _root, page, fork_id = side_run_page(db)
+    follow = _add_follow_up(db, page, "Finish the remaining comments")
+    asyncio.run(runtime.record_step(fork_id, "add_follow_up", {"id": follow, "title": "Finish the remaining comments"}))
+    _fail(db, fork_id, how="failed", follow_ups=runtime._follow_ups.get(fork_id, ()))
+    assert _state(db, follow) not in public.TERMINAL_STATES  # the follow-up exists
+    assert _state(db, page) not in public.TERMINAL_STATES  # the comment is still open
+    news = "\n".join(_news(db, page))
+    assert "Finish the remaining comments" in news
+
+
+# --- wrapped_up on the run's end record --------------------------------------------------------------------
+
+
+def test_a_run_that_heard_its_wrap_up_records_it(db):
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _release(db, fork_id, settle=True, wrapped_up=True)
+    (_, attrs), = _events(db, "document.side_run.ended")
+    assert attrs["wrapped_up"] == "true"
+
+
+def test_a_run_without_the_wrap_up_records_false(db):
+    _artifact, _root, page, fork_id = side_run_page(db)
+    _release(db, fork_id, settle=True)
+    (_, attrs), = _events(db, "document.side_run.ended")
+    assert attrs["wrapped_up"] == "false"
+
+
+def test_the_runtime_records_a_heard_wrap_up(db, monkeypatch):
+    from core import comment_side_run_runtime as runtime, side_run_wrap_up
+
+    async def drive(threads):
+        return None
+    monkeypatch.setattr(runtime, "_drive", drive)
+    _artifact, _root, page, fork_id = side_run_page(db)
+    side_run_wrap_up._done.add(fork_id)
+    try:
+        asyncio.run(runtime.ended(fork_id))
+    finally:
+        side_run_wrap_up.clear(fork_id)
+    (_, attrs), = _events(db, "document.side_run.ended")
+    assert attrs["wrapped_up"] == "true"

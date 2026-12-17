@@ -21,6 +21,7 @@ from core.artifact_review_runtime import REVIEW_WALL_SECONDS
 from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
 from core.fork_failures import at_usage_limit
 from core.fork_runtime import ForkHandle, forget, handles
+from core import side_run_wrap_up
 
 logger = logging.getLogger(__name__)
 _starting: set[str] = set()
@@ -172,10 +173,13 @@ async def _invoke(fork_id: str, request: Any, cancel_event: asyncio.Event):
     """Run from the agent's last send, never cold: no exact copy, or one refused at launch, is ``NoColdStart``."""
     from core import fork_last_send
     from core.fork_types import WarmForkUnusable
+    from doceditor import side_run_notes
 
     def started(mode: str, case: str = "") -> None:
         _start_mode[fork_id] = mode
         _start_case[fork_id] = case
+        if mode == "warm":
+            side_run_notes.start_comment_note(fork_id)
 
     try:
         return await fork_last_send.invoke(request, cancel_event, COMMENT_SIDE_RUN_KIND, started=started)
@@ -260,6 +264,7 @@ async def failed(fork_id: str, error=None) -> None:
 def _forget(fork_id: str) -> None:
     for kept in (_steps, _follow_ups, _started, _spend, _start_mode, _start_case):
         kept.pop(fork_id, None)
+    side_run_wrap_up.clear(fork_id)
 
 
 def _log_end(db, fork_id: str, outcome: str) -> None:
@@ -310,7 +315,8 @@ def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
         with write_transaction(db, scope="comment_side_run_release") as connection:
             with public.collect_wake_recipients(connection, woken):
                 page_claims.release_side_run(connection, fork_id, note=note, writes=writes,
-                                             follow_ups=_follow_ups.get(fork_id, []), settle=True)
+                                             follow_ups=_follow_ups.get(fork_id, []), settle=True,
+                                             wrapped_up=side_run_wrap_up.is_done(fork_id))
         return woken
     finally:
         db.close()
@@ -328,7 +334,8 @@ def _fail(fork_id: str, at_limit: bool, outcome: str, *, no_copy: bool = False, 
         with write_transaction(db, scope="comment_side_run_fail") as connection:
             with public.collect_wake_recipients(connection, woken):
                 page_claims.fail_side_run(connection, fork_id, at_limit=at_limit, no_copy=no_copy,
-                                          how=how or outcome, follow_ups=_follow_ups.get(fork_id, []))
+                                          how=how or outcome, follow_ups=_follow_ups.get(fork_id, []),
+                                          wrapped_up=side_run_wrap_up.is_done(fork_id))
         return woken
     finally:
         db.close()

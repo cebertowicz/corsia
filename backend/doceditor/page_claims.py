@@ -180,7 +180,8 @@ def page_artifact(db, node_id: str) -> str | None:
 
 
 def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
-                     follow_ups: list[tuple[str, str]] | tuple = (), settle: bool = False) -> str | None:
+                     follow_ups: list[tuple[str, str]] | tuple = (), settle: bool = False,
+                     wrapped_up: bool = False) -> str | None:
     """A side run's clean end, in one write transaction.
 
     Marks checked the edits it was given, appends its note for the agent to the page task, leaves a
@@ -195,8 +196,11 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
     run's clean end) a task left owing nothing is marked done first, and its row or progress note says so. A review
     fork lets go here too, with no note, no writes counted and no settling: its submit settles the task. A run whose
     thread is archived only lets go (``_thread_gone``). Returns the new holder, or None when the page is free.
+    A comment run's end note (``side_run_notes``) is written here under the one rule: its start note is
+    in the journal and main didn't hear the end live. A review copy's end note is written where its
+    request leaves the running state (``review_lifecycle.transition``), not here.
     """
-    from doceditor import feedback_answered, side_run_progress
+    from doceditor import feedback_answered, side_run_notes, side_run_progress
     from plans import public
     from doceditor.feedback_settlement import open_review
     from prompts.comment_side_run import SIDE_RUN_SETTLED, progress_end
@@ -204,7 +208,7 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
     claim = db.execute("SELECT * FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,)).fetchone()
     if claim is None:
         return None
-    _record_side_run_end(db, claim, "clean")
+    _record_side_run_end(db, claim, "clean", wrapped_up=wrapped_up)
     node_id, thread_id = str(claim["node_id"]), str(claim["thread_id"])
     doc = side_run_progress.page_name(db, node_id)
     feedback_answered.mark_edits_checked(db, node_id, fork_id)
@@ -225,6 +229,9 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
     # Main on related work hears the end in its progress note; otherwise, or if it can't be told, a row waits.
     told = side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(
         finished=True, open_lines="", settled_page=doc if settled else None), related=state == RELATED)
+    if not _review_fork(db, fork_id):
+        side_run_notes.write_comment_end_note(db, fork_id, thread_id=thread_id, node_id=node_id,
+                                              page=doc, told=told is not None)
 
     def end(listed: str) -> str:
         news = None if told is not None else side_run_progress.ended_news(
@@ -252,18 +259,25 @@ def reroute(db, thread_id: str, node_id: str, fork_id: str) -> str | None:
     return take_free(db, thread_id, node_id, landed, wake=True)
 
 
-def _record_side_run_end(db, claim, how: str, starter: str | None = None) -> None:
+def _record_side_run_end(db, claim, how: str, starter: str | None = None, *, wrapped_up: bool = False) -> None:
     """not_started means never launched; a launch that fails before its first model call is recorded as failed,
     because no harness reports a first call. ``starter`` is who asked for a review fork (``health_records.end``).
+    ``wrapped_up`` is whether the run heard its wrap-up line, which only a comment side run's runtime knows.
     """
     from doceditor.health_records import end
 
-    end(db, claim, how, starter)
+    end(db, claim, how, starter, wrapped_up=wrapped_up)
+
+
+def _review_fork(db, fork_id: str) -> bool:
+    """Whether this fork is a review copy's: its end note is written where the request leaves its running
+    state (``review_lifecycle.transition``), not in the release that lets its page go."""
+    return db.execute("SELECT 1 FROM doc_review_requests WHERE fork_id=? LIMIT 1", (fork_id,)).fetchone() is not None
 
 
 def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", withdrawn: bool = False, no_copy: bool = False,
                   follow_ups: list[tuple[str, str]] | tuple = (), review: tuple | None = None,
-                  starter: str | None = None) -> bool:
+                  starter: str | None = None, wrapped_up: bool = False) -> bool:
     """A side run that failed: no re-read. At an account usage limit the page is blocked
     until the thread's next break. A run that couldn't start (``no_copy``) ends in
     ``side_run_not_started.fail``. Otherwise main free takes the page and is woken once with every
@@ -282,14 +296,18 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
     page, so a stop at a limit leaves no row and no progress line here. The follow-ups the run added
     before it stopped are still listed for main's next break, at a limit too
     (``side_run_progress.add_news``). A run whose thread is archived only lets go, at a limit too
-    (``_thread_gone``)."""
-    from doceditor import feedback_answered, side_run_not_started, side_run_progress
+    (``_thread_gone``).
+    A comment run's end note (``side_run_notes``) is written here under the one rule: its start note
+    is in the journal and main didn't hear the end live — at a usage limit too, where no line is told.
+    A review copy's end note is written where its request leaves the running state
+    (``review_lifecycle.transition``), not here."""
+    from doceditor import feedback_answered, side_run_not_started, side_run_notes, side_run_progress
     from prompts.comment_side_run import progress_end, side_run_stopped
 
     claim = db.execute("SELECT * FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,)).fetchone()
     if claim is None:
         return False
-    _record_side_run_end(db, claim, how, starter)
+    _record_side_run_end(db, claim, how, starter, wrapped_up=wrapped_up)
     node_id, thread_id = str(claim["node_id"]), str(claim["thread_id"])
     feedback_answered.return_edits(db, node_id, fork_id)
     if _thread_gone(db, thread_id):
@@ -299,9 +317,13 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
         side_run_not_started.fail(db, thread_id, node_id, fork_id)
         return True
     still_open = "" if withdrawn or at_limit else side_run_progress.open_lines(db, node_id)
-    told = at_limit or side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(
-        finished=False, open_lines=still_open)) is not None
+    live = None if at_limit else side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(
+        finished=False, open_lines=still_open, out_of_time=how == "out_of_time"))
+    told = at_limit or live is not None
     doc = side_run_progress.page_name(db, node_id)
+    if not _review_fork(db, fork_id):
+        side_run_notes.write_comment_end_note(db, fork_id, thread_id=thread_id, node_id=node_id,
+                                              page=doc, told=live is not None)
 
     def end(listed: str) -> str:
         return side_run_progress.news_text(None if told else side_run_stopped(
