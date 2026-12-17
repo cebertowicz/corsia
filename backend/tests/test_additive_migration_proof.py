@@ -111,9 +111,10 @@ _PINNED_BODIES = {
     ''',
     224: '''
     def step(conn):
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(threads)")}
-        if {"user_id", "updated_at"} <= columns:
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_threads_user ON threads(user_id, updated_at DESC)")
+        for table, columns, statement in _DECLARED_INDEXES:
+            present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            if columns <= present:
+                conn.execute(statement)
     ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the

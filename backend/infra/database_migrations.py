@@ -283,7 +283,7 @@ from infra.migration_220_to_221_draft_discarded_by import migrate_220_to_221
 from infra.migration_221_to_222_thread_title_usage_index import migrate_221_to_222
 from infra.migration_222_to_223_page_claims import migrate_222_to_223
 from infra.migration_223_to_224_fork_usage_index import migrate_223_to_224
-from infra.migration_224_to_225_threads_user_index import migrate_224_to_225
+from infra.migration_224_to_225_declared_indexes import migrate_224_to_225
 from infra.migration_mcp_secrets import FROM_VERSION as MCP_SECRETS_FROM_VERSION
 from infra.migration_mcp_secrets import migrate_mcp_secrets
 
