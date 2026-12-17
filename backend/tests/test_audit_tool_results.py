@@ -113,10 +113,11 @@ def test_counts_mean_p95_and_max_per_tool_across_threads(tool_audit):
     assert list(rows) == ["read_file", "bash"]  # biggest result total first
     assert rows["read_file"] == {"name": "read_file", "calls": 4, "total_bytes": 1600,
                                  "mean_bytes": 400, "p95_bytes": 1000, "max_bytes": 1000,
-                                 "over_view_est": 0, "errors": 0, "size_unknown": 0}
+                                 "over_view_est": 0, "errors": 0, "size_unknown": 0,
+                                 "unreadable": 0}
     assert rows["bash"]["calls"] == 1 and rows["bash"]["total_bytes"] == 50
     assert result["totals"] == {"calls": 5, "bytes": 1650, "errors": 0,
-                                "over_view_est": 0, "size_unknown": 0}
+                                "over_view_est": 0, "size_unknown": 0, "unreadable": 0}
 
 
 def test_a_window_over_seven_days_is_refused(tool_audit):
@@ -137,7 +138,60 @@ def test_another_users_threads_are_out_of_scope(tool_audit):
     result = read(connection)
     assert result["tools"] == []
     assert result["totals"] == {"calls": 0, "bytes": 0, "errors": 0,
-                                "over_view_est": 0, "size_unknown": 0}
+                                "over_view_est": 0, "size_unknown": 0, "unreadable": 0}
+
+
+def test_a_row_whose_metadata_is_not_json_is_counted_not_refused(tool_audit):
+    """json_extract raises on text that isn't JSON, which refused the whole read; now it counts.
+
+    Each such row is a call, unnamed, of unknown size and unreadable; a good row beside it
+    reads exactly as before. NaN, which json_extract reads as JSON5, stays readable, and NULL
+    metadata reads as it always did: unnamed and of unknown size, but not unreadable.
+    """
+    connection = tool_audit
+    with connection:
+        tool_row(connection, "agent-a", name="bash", size=50)
+        for bad in ("", "not json", '{"tool_name":"bash"'):
+            connection.execute(
+                "INSERT INTO messages (id,thread_id,role,content,metadata,created_at,seq) "
+                "VALUES (?,'agent-a','tool','x',?,?,?)",
+                (f"m{next(_ids)}", bad, CREATED, next(_ids)))
+        connection.execute(
+            "INSERT INTO messages (id,thread_id,role,content,metadata,created_at,seq) "
+            "VALUES (?,'agent-a','tool','x',?,?,?)",
+            (f"m{next(_ids)}", '{"tool_name":"read_file","tool_result_byte_count":7,"w":NaN}',
+             CREATED, next(_ids)))
+        connection.execute(
+            "INSERT INTO messages (id,thread_id,role,content,metadata,created_at,seq) "
+            "VALUES (?,'agent-a','tool','x',NULL,?,?)", (f"m{next(_ids)}", CREATED, next(_ids)))
+
+    result = read(connection)
+    rows = by_name(result)
+    assert rows["unnamed"]["calls"] == 4 and rows["unnamed"]["unreadable"] == 3
+    assert rows["unnamed"]["size_unknown"] == 4 and rows["unnamed"]["total_bytes"] == 0
+    assert rows["bash"]["calls"] == 1 and rows["bash"]["total_bytes"] == 50
+    assert rows["bash"]["unreadable"] == 0
+    assert rows["read_file"]["total_bytes"] == 7 and rows["read_file"]["unreadable"] == 0
+    assert result["totals"]["calls"] == 6 and result["totals"]["unreadable"] == 3
+    for counter in ("calls", "unreadable", "size_unknown", "errors"):
+        assert result["totals"][counter] == sum(row[counter] for row in rows.values())
+
+
+def test_a_refusal_logs_the_sqlite_error_class_and_message(tool_audit, caplog):
+    """An unavailable refusal names its cause in the log, so it can be read without a guess."""
+    import logging
+
+    from infra import audit_reads
+
+    def failing(*_args):
+        raise sqlite3.OperationalError("malformed JSON")
+
+    with caplog.at_level(logging.WARNING, logger="infra.audit_reads"):
+        with pytest.raises(audit_reads.AuditReadError) as refused:
+            audit_reads.read_audit_metric("caller", "user-1", "tool_results", since=START,
+                                          until=END, readers={"tool_results": failing})
+    assert refused.value.category == "unavailable"
+    assert "audit read tool_results refused: OperationalError: malformed JSON" in caplog.text
 
 
 def test_a_row_retention_trimmed_is_size_unknown_not_zero(tool_audit):

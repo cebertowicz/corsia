@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
@@ -351,6 +352,9 @@ def _read_audit_metric(
     except sqlite3.Error as exc:
         if "interrupted" in str(exc).lower() or time.monotonic() >= deadline:
             raise _timeout_error(metric, start) from exc
+        # SQLite's own message names its error class (malformed JSON, locked), never a row.
+        logging.getLogger(__name__).warning(
+            "audit read %s refused: %s: %s", metric, type(exc).__name__, exc)
         raise AuditReadError("unavailable", "Audit store is unavailable; use a reviewed lease if authorized.") from exc
     result: dict[str, object] = {
         "metric": metric,

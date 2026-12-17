@@ -55,7 +55,11 @@ UNNAMED = "unnamed"
 #: The row that sums every tool past ``MAX_ROWS``, the row limit every audit read shares.
 OTHER = "other"
 #: The counters every tool row and the totals carry.
-_COUNTED = ("calls", "bytes", "errors", "over_view_est", "size_unknown")
+_COUNTED = ("calls", "bytes", "errors", "over_view_est", "size_unknown", "unreadable")
+#: Metadata ``json_extract`` can read: JSON5 text (2, which takes NaN) or JSONB (4). A row
+#: outside it would raise ``malformed JSON`` and refuse the whole read, so it is counted
+#: instead: a call, unnamed, of unknown size, and ``unreadable``. NULL metadata stays readable.
+_READABLE = "(messages.metadata IS NULL OR json_valid(messages.metadata,6))"
 
 #: The window over a stored message time: the text bound the index can use, and
 #: ``julianday()`` for a row stored in another ISO form (``infra.audit_plan_activity``).
@@ -69,10 +73,13 @@ _WINDOW = (
 #: reads them, over the caller's threads. Archived threads stay in scope, as
 #: ``api.audit_usage_by_kind`` and ``api.audit_review_rounds`` scope them.
 _ROWS_SQL = (
-    "SELECT COALESCE(json_extract(messages.metadata,'$.tool_name'), "
-    "json_extract(messages.metadata,'$.name')) AS name, "
-    "json_extract(messages.metadata,'$.tool_result_byte_count') AS recorded_bytes, "
-    "CASE WHEN json_type(messages.metadata,'$.is_error')='true' THEN 1 ELSE 0 END AS failed "
+    f"SELECT NOT {_READABLE} AS unreadable, "
+    f"CASE WHEN {_READABLE} THEN COALESCE(json_extract(messages.metadata,'$.tool_name'), "
+    "json_extract(messages.metadata,'$.name')) END AS name, "
+    f"CASE WHEN {_READABLE} THEN json_extract(messages.metadata,'$.tool_result_byte_count') "
+    "END AS recorded_bytes, "
+    f"CASE WHEN {_READABLE} THEN CASE WHEN json_type(messages.metadata,'$.is_error')='true' "
+    "THEN 1 ELSE 0 END ELSE 0 END AS failed "
     "FROM threads t INDEXED BY idx_threads_user "
     "CROSS JOIN messages INDEXED BY idx_messages_session ON messages.thread_id=t.id "
     "WHERE t.user_id=:user_id AND messages.role='tool' AND " + _WINDOW
@@ -103,6 +110,7 @@ def read_tool_results(db: sqlite3.Connection, user_id: str, since: str, until: s
         counted = tools.setdefault(name, dict.fromkeys(_COUNTED, 0))
         counted["calls"] += 1
         counted["errors"] += int(row["failed"])
+        counted["unreadable"] += int(row["unreadable"])
         recorded = row["recorded_bytes"]
         # A recorded count is an integer or absent; anything else is not a size.
         if isinstance(recorded, int) and not isinstance(recorded, bool):
@@ -147,6 +155,7 @@ def _row(name: str, counted: dict[str, int], known: Iterable[int]) -> dict[str, 
         "over_view_est": counted["over_view_est"],
         "errors": counted["errors"],
         "size_unknown": counted["size_unknown"],
+        "unreadable": counted["unreadable"],
     }
 
 
