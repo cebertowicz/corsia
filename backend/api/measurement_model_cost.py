@@ -19,7 +19,7 @@ import json
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
-from api.measurement_chain import chain_ctes
+from api.measurement_chain import RUN_NODES_SQL, chain_ctes
 from api.measurement_prepared import CHAIN_DDL, CHAIN_TABLE
 from api.measurement_queries import outcome_ctes
 from api.measurement_scope import query_params, scope_cte
@@ -98,6 +98,8 @@ def materialize_chain(db, params: dict[str, Any], task_ids: Collection[str] | No
     creating or dropping a table changes the connection's schema, which expires every statement it has prepared, so
     each would be planned again on its next run, whichever job sends it."""
     prefix, source, bound = _chain_source(params, task_ids, None, seeded)
+    if seeded:
+        bound = {**bound, "run_nodes": db.execute(RUN_NODES_SQL, {"task_ids": bound["task_ids"]}).fetchone()[0]}
     db.execute(CHAIN_DDL)
     db.execute(f"DELETE FROM {CHAIN_TABLE}")
     db.execute(f"INSERT INTO {CHAIN_TABLE} {prefix} SELECT task_id,period,settled_at,node_id FROM {source}", bound)

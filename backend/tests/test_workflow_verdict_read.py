@@ -392,6 +392,49 @@ def test_a_run_nested_under_an_accepted_step_is_unknown_whether_or_not_the_outer
     assert costs["inner"] is None  # the accepted step's chain holds the inner run's calls
 
 
+def helper(db, delegating: str, nodes: tuple[str, ...]) -> None:
+    """Move ``nodes`` into a helper agent's plan that ``delegating`` handed work to, as delegation records it."""
+    with raw_plan_seed(db):
+        db.execute("UPDATE plan_nodes SET spawned_thread_id='helper' WHERE id=?", (delegating,))
+        db.execute("INSERT INTO threads (id,user_id,title,agent_enabled,agent_status,spawned_by,created_at,updated_at) "
+                   "VALUES ('helper','steve','helper',1,'active','root','t','t')")
+        db.execute("INSERT INTO plans (id,owner_kind,owner_id,parent_plan_id,state,revision,created_at,updated_at) "
+                   "VALUES ('helper-plan','thread','helper','plan','active',1,'t','t')")
+        db.execute("INSERT INTO plan_node_events (id,node_id,provenance,event,payload_json,created_at) "
+                   "VALUES ('attach',?,'test','spawned_thread_attached','{\"child_plan_id\":\"helper-plan\"}',"
+                   "'2026-10-01T00:00:00Z')", (delegating,))
+        marks = ",".join("?" * len(nodes))
+        db.execute(f"UPDATE plan_nodes SET plan_id='helper-plan' WHERE id IN ({marks})", nodes)
+        db.execute(f"UPDATE llm_usage SET plan_id='helper-plan', thread_id='helper' WHERE plan_node_id IN ({marks})",
+                   nodes)
+
+
+def test_a_helpers_run_is_priced_when_the_task_that_handed_it_off_is_in_no_run(db) -> None:
+    node(db, "ref", kind="phase")
+    step(db, "unit", "ref", 1)
+    node(db, "handoff", workflow=None)  # an accepted task outside any workflow run
+    node(db, "run", kind="phase")
+    step(db, "build", "run", 1)
+    step(db, "review", "run", 2)
+    step(db, "skipped", "run", 0, state="closed")
+    helper(db, "handoff", ("run", "build", "review", "skipped"))
+    costs, figures = run_costs(db)
+    # The helper's calls are the handing-off task's figure, and no run counts them, so the run is priced at them.
+    assert figures["handoff"] == pytest.approx(3 * figures["unit"])
+    assert costs["run"] == pytest.approx(3 * figures["unit"])
+
+
+def test_a_helpers_run_stays_unknown_when_a_step_of_another_run_handed_it_off(db) -> None:
+    node(db, "outer", kind="phase")
+    step(db, "o1", "outer", 1)
+    node(db, "run", kind="phase", workflow="decision-brief")
+    step(db, "build", "run", 2)
+    helper(db, "o1", ("run", "build"))
+    costs, figures = run_costs(db)
+    # The outer run's step holds the helper's calls; pricing the helper's run too would count them twice.
+    assert costs["outer"] == pytest.approx(figures["o1"]) and costs["run"] is None
+
+
 def test_phase_runs_price_late_calls_gaps_unpriceable_calls_and_empty_runs(db) -> None:
     node(db, "late", kind="phase", state="failed")
     step(db, "late1", "late", 1, state="failed")
