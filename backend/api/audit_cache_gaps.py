@@ -138,12 +138,19 @@ _TURN_IDS_SQL = (
 
 #: Whole-turn rows counted apart: the ledger's primary key turns each derived
 #: identity into at most one row lookup, so this reads only the fallback rows
-#: that exist, never the whole candidate set again.
+#: that exist, never the whole candidate set again. The join is driven FROM the
+#: identity set so the planner seeks the primary key per identity; written as a
+#: filter on ``u`` (``u.id IN (SELECT value FROM json_each(...))``), the planner
+#: keeps the window's source+created_at scan and only bloom-filters its rows,
+#: re-reading the whole window (measured on a census-sized copy: the 7-day
+#: whole-turn read 0.33-0.89 s that way against 0.09 s driven from the set,
+#: 2026-12-17). Identical rows either way: same predicates, same joins.
 _WHOLE_TURN_SQL = (
     "SELECT " + KIND_CASE + " AS kind, count(*) AS whole_turn_rows "
-    "FROM llm_usage u JOIN threads t ON t.id=u.thread_id AND t.user_id=:user_id "
-    "WHERE u.id IN (SELECT value FROM json_each(:terminal_ids)) "
-    "AND u.created_at>=:start AND u.created_at<:until AND " + _CANDIDATE_FILTER + " "
+    "FROM json_each(:terminal_ids) AS j "
+    "JOIN llm_usage u ON u.id=j.value "
+    "JOIN threads t ON t.id=u.thread_id AND t.user_id=:user_id "
+    "WHERE u.created_at>=:start AND u.created_at<:until AND " + _CANDIDATE_FILTER + " "
     "GROUP BY kind"
 )
 
