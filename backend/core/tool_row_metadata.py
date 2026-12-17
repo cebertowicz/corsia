@@ -4,10 +4,9 @@
 whole statement, not just the row. ``json_valid(X, 2)`` is true for JSON5 text, which takes
 RFC 8259 JSON and the NaN a Python writer can emit; it never raises, and the JSON functions
 read every text it accepts. Tool-row metadata is written as text, so a BLOB is not admitted.
-``core.lesson_report_sql`` guards its JSON with the same flag. Every reader of ``messages``
-rows with ``role='tool'`` that extracts from ``metadata`` guards with this one predicate, so
-they agree on which rows are readable: ``api.audit_tool_results`` and
-``jobs.machinery_cost``.
+``core.lesson_report_sql`` guards its JSON with the same flag. Measurement's two readers of
+``messages`` rows with ``role='tool'`` (``api.audit_tool_results`` and ``jobs.machinery_cost``)
+share this one predicate, so they agree on which rows are readable and counted.
 """
 
 from __future__ import annotations
