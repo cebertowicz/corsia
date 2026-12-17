@@ -134,7 +134,12 @@ def reference_cards(
             tried.add(path)
             found = lookups.get(path)
             if found is None:
-                found = lookup_file(path, list(bases), db=db)
+                try:
+                    found = lookup_file(path, list(bases), db=db)
+                except OSError:
+                    # A path the server may not read (an unreadable folder on the way)
+                    # is no card; it must not cost the other files the text names.
+                    found = FileLookup(None, False, False, None)
                 lookups[path] = found
             if found.is_file:
                 break
