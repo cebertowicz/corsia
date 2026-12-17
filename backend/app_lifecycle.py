@@ -15,12 +15,13 @@ from app_shutdown_refreshes import shutdown_refresh_owners
 from app_startup_runtime import (
     _start_runtime_services, _startup_harness_discovery as _startup_harness_discovery,
     _startup_cloud_discovery as _startup_cloud_discovery,
-    configure_sqlite_fetch_switch_interval, log_darwin_resource_policy, resume_local_setup, stop_runtime_logs,
+    configure_sqlite_fetch_switch_interval, resume_local_setup, stop_runtime_logs,
 )
 from app_shutdown_native import remaining_native_owners, shutdown_native_turns
 import infra.app_loop as app_loop
 import infra.startup_progress as startup_progress
 from infra import state
+from infra.darwin_resource_policy import log_darwin_resource_policy
 from infra.db_async import run_in_db
 from infra.database import shutdown_pool
 from infra.otel_logs.lifecycle import start_corsia_logs

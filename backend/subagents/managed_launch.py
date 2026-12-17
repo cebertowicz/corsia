@@ -129,13 +129,6 @@ def codex_governance_config_args() -> list[str]:
     return _codex_config_args(_CODEX_APP_SERVER_CONTROLS)
 
 
-def codex_project_discovery_args() -> list[str]:
-    """Disable Codex project docs and provider-native skill discovery."""
-    return _codex_config_args(
-        (_CODEX_PROJECT_DOC_CONTROL, *_CODEX_NATIVE_SKILL_CONTROLS)
-    )
-
-
 def codex_app_server_config_override_args(values: tuple[str, ...]) -> list[str]:
     """Render caller overrides without permitting governance controls to weaken."""
     conflicts = sorted(
