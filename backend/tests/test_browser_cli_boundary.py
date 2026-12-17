@@ -191,7 +191,10 @@ async def test_timeout_reaps_actual_client(monkeypatch, tmp_path):
         return client
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', started)
     try:
-        result = await cli.invoke(('agent-browser',), socket_dir=tmp_path, timeout=1.0)
+        # The test's original 0.05 s. With the client already started, only its exit could end the run
+        # first, and it sleeps 30 s, so any timeout under 30 s reaches the timed-out path; the smallest
+        # keeps the suite's cost where it was.
+        result = await cli.invoke(('agent-browser',), socket_dir=tmp_path, timeout=0.05)
         reaped = client.returncode is not None
     finally:
         if client.returncode is None:
