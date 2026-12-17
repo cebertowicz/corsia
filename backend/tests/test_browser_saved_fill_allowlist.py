@@ -163,6 +163,19 @@ async def test_a_new_document_in_the_tab_hands_over_from_the_page_rule_to_the_se
 
 
 @pytest.mark.asyncio
+async def test_with_launch_scripts_a_listed_command_gets_the_launch_scripts_refusal(monkeypatch):
+    """Not the session's list of commands that run: with launch scripts set up, none of them does."""
+    from host_access import browser_agent_verbs
+    browser_saved_fills.mark_saved_fill(THREAD, "session-1", FILLED)
+    monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
+    ran: list[tuple[str, ...]] = []
+    with pytest.raises(BrowserSessionError) as refused:
+        await _run(monkeypatch, ("click", "@e1"), visit=OTHER, ran=ran)
+    assert str(refused.value) == browser_agent_verbs.LAUNCH_SCRIPTS_REFUSAL
+    assert ran == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("marked", "seen"), [("", OTHER), (FILLED, "")])
 async def test_a_document_id_that_wasnt_read_counts_as_the_filled_page(marked, seen):
     browser_saved_fills.mark_saved_fill(THREAD, "session-1", marked)
