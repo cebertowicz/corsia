@@ -327,3 +327,65 @@ def test_a_seed_accepted_then_accepted_with_followup_is_read_to_its_first_accept
     _call(db, "kept", at="2026-09-29T06:00:00Z")
     _call(db, "kept", at="2026-09-29T18:00:00Z")  # after the first acceptance, before the later transition
     assert _seeded(db, {"kept"}) == {"kept": pytest.approx(4)}
+
+
+PROV = "test.measurement_model_chain"
+
+
+def _rejected_run_round(db, monkeypatch):
+    """A real rejection under a run phase: task ``T1`` under phase ``R`` is rejected through the
+    plans API, its revision ``T2`` lands under ``R`` and is accepted, and task ``X`` sits under ``T1``.
+
+    Every plan row and event here is written by the real writers (``add_node``, ``activate``,
+    ``fail_node``, ``request_review``/``review_evidence.submit``, ``reject_submission``,
+    ``transition_node``); only the writers' clock is frozen, inside the served range, so the
+    reject and acceptance events land in the grain. Returns ``(phase, sent_back, revision, held)``.
+    """
+    from plans import admission, mutations, rejection, review_evidence, service
+
+    monkeypatch.setattr("plans.service._now", lambda: SETTLED)
+    assert service.ensure_plan("thread", "root", db=db).id == "plan"
+    phase = service.add_node("plan", kind="phase", title="run", acceptance_criteria="the run is proven",
+                             workflow_ref="decision-brief", actor_id="steve", provenance=PROV, db=db)
+    sent_back = service.add_node("plan", kind="task", title="first", acceptance_criteria="first is proven",
+                                 parent_id=phase.id, workflow_step="first-step", difficulty="routine",
+                                 actor_id="steve", provenance=PROV, db=db)
+    held = service.add_node("plan", kind="task", title="held", acceptance_criteria="held is proven",
+                            parent_id=sent_back.id, actor_id="steve", provenance=PROV, db=db)
+    with service._write(db):
+        admission.activate(sent_back.id, expected_revision=sent_back.revision,
+                           actor_id="steve", provenance=PROV, db=db)
+        admission.activate(held.id, expected_revision=held.revision, actor_id="steve", provenance=PROV, db=db)
+        mutations.fail_node(held.id, actor_id="steve", provenance=PROV, db=db)
+        admission.release(held.id, "failed", db=db)
+    current = service.get_node(sent_back.id, db=db)
+    review_evidence.submit(current.id, evidence="first is done", expected_revision=current.revision,
+                           actor_id="steve", provenance=PROV, db=db)
+    _rejected, revision, _replayed = rejection.reject_submission(
+        sent_back.id, feedback="Not yet", actor_id="steve", provenance=PROV, db=db)
+    with service._write(db):
+        admission.release(sent_back.id, "review_rejected", db=db)
+    service.transition_node(revision.id, "active", actor_id="steve", provenance=PROV, db=db)
+    mutations.request_review(revision.id, evidence="first is done", actor_id="steve", provenance=PROV, db=db)
+    service.transition_node(revision.id, "accepted", verification_result="passed",
+                            verified_by="steve", actor_id="steve", provenance=PROV, db=db)
+    assert revision.follow_up_of == sent_back.id
+    return phase, sent_back, revision, held
+
+
+def test_a_rejected_task_under_a_run_phase_is_not_a_seed_once_its_revision_is_accepted(db, monkeypatch):
+    """The calls under a sent-back task belong to the accepted revision's chain, so no run
+    prices them again as seeds -- and the seeds read must see that even when the accepted
+    revision itself is not among the read task ids (its id reaches the test only through
+    the sent-back task's forward revision link)."""
+    _phase, sent_back, revision, held = _rejected_run_round(db, monkeypatch)
+    _call(db, held.id)
+    assert (revision.id, OPUS) in _chains(db)  # the real round made an in-range outcome holding the call
+    assert _seeded(db, {sent_back.id}) == {}
+    assert _seeded(db, {held.id, sent_back.id}) == {}
+
+
+def test_the_seeds_of_a_round_under_a_run_never_depend_on_which_tasks_are_read(db, monkeypatch):
+    _phase, sent_back, revision, held = _rejected_run_round(db, monkeypatch)
+    _call(db, held.id)
+    assert _seeded(db, {held.id}) == _seeded(db, {held.id, sent_back.id}) == {}

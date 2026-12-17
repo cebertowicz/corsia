@@ -58,32 +58,41 @@ def _walk(attempts: str, chain: str, attempt_roots: str, chain_roots: str, stops
 
 # The nodes inside a workflow run that this read's tasks can be tested against: one JSON array, the
 # ``:run_nodes`` bind of ``chain_ctes(seeded=True)``, bound with the same ``:task_ids`` the chain statement uses.
-# It walks UP from each task id -- parents within its plan, then the plan hierarchy's own delegation edge to the
-# step that attached the plan above (the same edge the chain walk crosses) -- and keeps a node when a
-# ``workflow_ref`` sits on that node's own chain at or above it, which is exactly "inside a run" read from the
-# node up. So the cost and the bind scale with the tasks the read asks about, not with every run in the table:
-# the whole-table down-walk this replaced grew with total run history on every seeded read. The statement is a
-# walk of its own because SQLite 3.54 refuses a recursive walk read inside the seeds CTE; the main statement
-# keeps the non-recursive ``json_each(:run_nodes)`` test. Every node the chain statement tests (an accepted
-# task above a seed candidate) lies on a candidate's up-chain, and a node's run membership is decided by its
-# own plan's chain alone, so the tested values and their membership are unchanged.
-RUN_NODES_SQL = f"""WITH RECURSIVE up(task_id, node_id, plan_id, depth) AS (
-      SELECT value, value, (SELECT plan_id FROM plan_nodes WHERE id=value), 0 FROM json_each(:task_ids)
+# ``reach`` is every node the seeds statement can test a task id against, from the read's own ids: it walks
+# UP from each (parents within its plan, then the plan hierarchy's own delegation edge to the step that
+# attached the plan above -- the same edge the chain walk crosses), and follows FORWARD from every node it
+# reaches to its ``revision_created`` successors, because a candidate's up-chain stops at an attempts node
+# and the id tested there is that attempts' accepted task, which sits at the end of the forward revision
+# chain, not on the up-chain. Each reached node is then kept when a ``workflow_ref`` sits on its own
+# in-plan ancestor chain (``up`` walks parents only), which is exactly the old whole-table rule -- a node
+# is in a run when it sits under a run's phase in its own plan. So the cost and the bind scale with the
+# tasks the read asks about and their chains, not with every run in the table. Both walks end by
+# construction: their rows carry no counter, so ``UNION``'s own deduplication stops any cycle in
+# ``parent_id`` or ``parent_plan_id``. The statement is a walk of its own because SQLite 3.54 refuses a
+# recursive walk read inside the seeds CTE; the main statement keeps the non-recursive
+# ``json_each(:run_nodes)`` test.
+RUN_NODES_SQL = f"""WITH RECURSIVE reach(node_id) AS (
+      SELECT value FROM json_each(:task_ids)
       UNION
-      SELECT u.task_id, n.parent_id, u.plan_id, u.depth + 1 FROM up u JOIN plan_nodes n ON n.id=u.node_id
+      SELECT n.parent_id FROM reach r JOIN plan_nodes n ON n.id=r.node_id
       WHERE n.parent_id IS NOT NULL
       UNION
-      SELECT u.task_id, d.id, d.plan_id, u.depth + 1 FROM up u
-        JOIN plan_nodes c ON c.id=u.node_id AND c.parent_id IS NULL
+      SELECT d.id FROM reach r JOIN plan_nodes c ON c.id=r.node_id AND c.parent_id IS NULL
         CROSS JOIN plans p ON p.id=c.plan_id
         CROSS JOIN plan_nodes d ON d.id={newest_attachment_sql('p')} AND d.spawned_thread_id IS NOT NULL
       WHERE {delegation_edge_sql('d', 'p')}
+      UNION
+      SELECT f.id FROM reach r JOIN plan_nodes f ON f.follow_up_of=r.node_id
+      WHERE EXISTS (SELECT 1 FROM plan_node_events e WHERE e.node_id=f.id AND e.event='revision_created')
+    ), up(root_id, node_id) AS (
+      SELECT node_id, node_id FROM reach
+      UNION
+      SELECT u.root_id, n.parent_id FROM up u JOIN plan_nodes n ON n.id=u.node_id
+      WHERE n.parent_id IS NOT NULL
     )
-    SELECT json_group_array(node_id) FROM (
-      SELECT DISTINCT x.node_id FROM up x
-      WHERE EXISTS (SELECT 1 FROM up r JOIN plan_nodes n ON n.id=r.node_id
-        WHERE r.task_id=x.task_id AND r.plan_id=x.plan_id AND r.depth>=x.depth
-          AND n.workflow_ref IS NOT NULL))"""
+    SELECT json_group_array(root_id) FROM (
+      SELECT DISTINCT u.root_id FROM up u JOIN plan_nodes n ON n.id=u.node_id
+      WHERE n.workflow_ref IS NOT NULL)"""
 
 
 def chain_ctes(*, only_tasks: bool = False, seeded: bool = False) -> str:
