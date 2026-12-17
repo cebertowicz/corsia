@@ -56,14 +56,34 @@ def _walk(attempts: str, chain: str, attempt_roots: str, chain_roots: str, stops
     """
 
 
-# Every node inside a workflow run: each node with a ``workflow_ref`` and everything under it in its plan. One JSON
-# array, the ``:run_nodes`` bind of ``chain_ctes(seeded=True)``. The step is keyed on plan and parent so it searches
-# ``idx_plan_nodes_tree``; on parent alone every step scans the table (the parent_id index is partial).
-RUN_NODES_SQL = """WITH RECURSIVE run_nodes(id, plan_id) AS (
-      SELECT id, plan_id FROM plan_nodes WHERE workflow_ref IS NOT NULL
+# The nodes inside a workflow run that this read's tasks can be tested against: one JSON array, the
+# ``:run_nodes`` bind of ``chain_ctes(seeded=True)``, bound with the same ``:task_ids`` the chain statement uses.
+# It walks UP from each task id -- parents within its plan, then the plan hierarchy's own delegation edge to the
+# step that attached the plan above (the same edge the chain walk crosses) -- and keeps a node when a
+# ``workflow_ref`` sits on that node's own chain at or above it, which is exactly "inside a run" read from the
+# node up. So the cost and the bind scale with the tasks the read asks about, not with every run in the table:
+# the whole-table down-walk this replaced grew with total run history on every seeded read. The statement is a
+# walk of its own because SQLite 3.54 refuses a recursive walk read inside the seeds CTE; the main statement
+# keeps the non-recursive ``json_each(:run_nodes)`` test. Every node the chain statement tests (an accepted
+# task above a seed candidate) lies on a candidate's up-chain, and a node's run membership is decided by its
+# own plan's chain alone, so the tested values and their membership are unchanged.
+RUN_NODES_SQL = f"""WITH RECURSIVE up(task_id, node_id, plan_id, depth) AS (
+      SELECT value, value, (SELECT plan_id FROM plan_nodes WHERE id=value), 0 FROM json_each(:task_ids)
       UNION
-      SELECT n.id, n.plan_id FROM run_nodes r JOIN plan_nodes n ON n.plan_id=r.plan_id AND n.parent_id=r.id
-    ) SELECT json_group_array(id) FROM run_nodes"""
+      SELECT u.task_id, n.parent_id, u.plan_id, u.depth + 1 FROM up u JOIN plan_nodes n ON n.id=u.node_id
+      WHERE n.parent_id IS NOT NULL
+      UNION
+      SELECT u.task_id, d.id, d.plan_id, u.depth + 1 FROM up u
+        JOIN plan_nodes c ON c.id=u.node_id AND c.parent_id IS NULL
+        CROSS JOIN plans p ON p.id=c.plan_id
+        CROSS JOIN plan_nodes d ON d.id={newest_attachment_sql('p')} AND d.spawned_thread_id IS NOT NULL
+      WHERE {delegation_edge_sql('d', 'p')}
+    )
+    SELECT json_group_array(node_id) FROM (
+      SELECT DISTINCT x.node_id FROM up x
+      WHERE EXISTS (SELECT 1 FROM up r JOIN plan_nodes n ON n.id=r.node_id
+        WHERE r.task_id=x.task_id AND r.plan_id=x.plan_id AND r.depth>=x.depth
+          AND n.workflow_ref IS NOT NULL))"""
 
 
 def chain_ctes(*, only_tasks: bool = False, seeded: bool = False) -> str:
@@ -87,9 +107,10 @@ def chain_ctes(*, only_tasks: bool = False, seeded: bool = False) -> str:
     seeds' attempts; the accepted walk is unchanged, and seed chains are read only by the run pricing that asked
     for them, never added to an accepted task's figure.
 
-    ``seeded`` also needs ``:run_nodes``, the JSON array :data:`RUN_NODES_SQL` returns, read beforehand in its own
-    statement: SQLite 3.54 refuses this statement when any recursive walk is read inside ``seeds`` ("no such table"
-    or "VIEWs and/or subqueries nested too deep"), while 3.53 and earlier accept it.
+    ``seeded`` also needs ``:run_nodes``, the JSON array :data:`RUN_NODES_SQL` returns for the same ``:task_ids``,
+    read beforehand in its own statement: SQLite 3.54 refuses this statement when any recursive walk is read
+    inside ``seeds`` ("no such table" or "VIEWs and/or subqueries nested too deep"), while 3.53 and earlier
+    accept it.
     """
     seed = "AND a.task_id IN (SELECT value FROM json_each(:task_ids))" if only_tasks else ""
     accepted = _walk(

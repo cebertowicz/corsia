@@ -99,7 +99,7 @@ def materialize_chain(db, params: dict[str, Any], task_ids: Collection[str] | No
     each would be planned again on its next run, whichever job sends it."""
     prefix, source, bound = _chain_source(params, task_ids, None, seeded)
     if seeded:
-        bound = {**bound, "run_nodes": db.execute(RUN_NODES_SQL).fetchone()[0]}
+        bound = {**bound, "run_nodes": db.execute(RUN_NODES_SQL, {"task_ids": bound["task_ids"]}).fetchone()[0]}
     db.execute(CHAIN_DDL)
     db.execute(f"DELETE FROM {CHAIN_TABLE}")
     db.execute(f"INSERT INTO {CHAIN_TABLE} {prefix} SELECT task_id,period,settled_at,node_id FROM {source}", bound)
