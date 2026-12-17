@@ -49,6 +49,13 @@ FRAME = """<!doctype html><title>Frame</title><input type=file id=inner aria-lab
 <script>document.querySelector('#inner').addEventListener('change', () => { parent.postMessage('frame-picked', '*'); });
 </script>"""
 
+# A popup's upload field that tells the page that opened it what it received, then closes, as a site's picker might.
+CLOSING = """<!doctype html><title>Closing</title><input type=file id=top aria-label="Top upload">
+<script>document.querySelector('#top').addEventListener('change', event => {
+  window.opener.postMessage('popup-got:' + event.target.files.length, '*');
+  window.close();
+});</script>"""
+
 
 @contextmanager
 def _site():
@@ -56,7 +63,8 @@ def _site():
         def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler protocol name
             port = self.server.server_port
             body = {"/upload.html": PAGE.replace("__FRAME__", f"http://localhost:{port}/frame.html"),
-                    "/frame.html": FRAME, "/component.html": COMPONENT}.get(self.path)
+                    "/frame.html": FRAME, "/component.html": COMPONENT,
+                    "/closing.html": CLOSING}.get(self.path)
             if body is None:
                 self.send_error(404)
                 return
@@ -246,11 +254,56 @@ async def test_a_popup_opened_after_the_check_is_never_named_as_the_checked_site
         print(f"\npopup proof: reply={reply!r} checked_got={checked_got} popup_got={popup_got} titles={titles}")
         # A page received the file, so the race was really run; otherwise the test proves nothing.
         assert checked_got or popup_got, (reply, titles)
-        if reply.startswith("Attached to 127.0.0.1"):
-            # Naming the checked site is true only if its page, and no other, received the files.
-            assert checked_got and not popup_got, (reply, titles)
-        else:
-            assert "the page changed around the upload" in reply, reply
+        # A page opened after the check, so the reply names no site, whichever page received the files.
+        assert "the page changed around the upload (127.0.0.1 when checked; another page opened during it)" in reply, reply
+
+
+async def test_a_popup_that_took_the_files_and_closed_is_never_named_as_the_checked_site(agent, monkeypatch):
+    workspace, upload, run, _socket_dir = agent
+    (workspace / "proof.pdf").write_bytes(b"%PDF-1.4 proof")
+    checked, confirm = browser_upload.require_top_document_field, browser_upload.landed
+    with _site() as origin:
+        elsewhere = origin.replace("127.0.0.1", "localhost") + "/closing.html"
+        browser = ""
+
+        async def check_then_popup(run_command, endpoint, selector, timeout, thread_id):
+            # The check passes on the page, then it opens a popup on another site whose field the selector matches.
+            nonlocal browser
+            browser = endpoint
+            landing = await checked(run_command, endpoint, selector, timeout, thread_id)
+            async with CdpClient(endpoint) as cdp:
+                await cdp.call("Runtime.evaluate", expression=f"window.open({elsewhere!r}, '_blank'); 'ok'",
+                               userGesture=True, returnByValue=True)
+            for _ in range(100):
+                if any(page.get("url") == elsewhere for page in page_targets(endpoint)):
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                raise AssertionError("the page never opened the popup")
+            await asyncio.sleep(0.5)  # the popup's document and field load
+            return landing
+
+        async def once_closed(*args):
+            # The popup closes before the reply is read, so the checked page shows again with its own document.
+            for _ in range(100):
+                if not any(page.get("url") == elsewhere for page in page_targets(browser)):
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                raise AssertionError("the popup never closed")
+            return await confirm(*args)
+
+        assert not (await run("open", f"{origin}/upload.html")).startswith("Error")
+        await run("eval", "window.addEventListener('message', e => { document.title = e.data; }); 'ok'")
+        monkeypatch.setattr(browser_upload, "require_top_document_field", check_then_popup)
+        monkeypatch.setattr(browser_upload, "landed", once_closed)
+        reply = await upload("#top", "proof.pdf")
+        await asyncio.sleep(0.3)
+        # The popup received the file and the checked page did not, so naming the checked site would be wrong.
+        title = await _title(run)
+        assert "popup-got:1" in title and "picked:" not in title, (title, reply)
+        assert not reply.startswith("Attached to"), reply
+        assert "another page opened during it" in reply, reply
 
 
 async def test_a_page_with_no_website_is_refused(agent):

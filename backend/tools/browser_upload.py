@@ -114,7 +114,8 @@ def _reply(result: str, attached: str) -> str:
     if site is not None and "now" not in landing:
         return f"Attached to {site}: {attached}.{note}"
     now = url_domain(landing.get("now"))
-    after = f"it now shows {now}" if now else "what it shows now couldn't be read"
+    after = ("another page opened during it" if landing.get("opened") else f"it now shows {now}" if now
+             else "what it shows now couldn't be read")
     return (f"Attached {attached}, but the page changed around the upload ({site or 'unknown site'} when checked; "
             f"{after}), so it isn't known which site received the files. Check the page before going on.{note}")
 

@@ -224,9 +224,9 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         note, filled_field_visit, saved_fill = access.note, access.filled_field_visit, access.saved_fill
         # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
         await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
-    # A command the guard let through marks against a saved-login fill; capture marks each document typing passes through.
+    # Marks against a saved-login fill, capture marks per document typed in, and an upload's watch for a page opening.
     async with (browser_fill_marks.agent_command(thread_id, runtime.record.session, endpoint, () if pane else args, navigation=open_url is not None and args[0] == "eval", profile=runtime.record.site_profile) as finished,
-                await browser_login_capture.agent_writes(thread_id, endpoint, () if pane else args, runtime.record.site_profile) as writes):
+                await browser_login_capture.agent_writes(thread_id, endpoint, () if pane else args, runtime.record.site_profile) as writes, browser_upload.watch_pages(command, active=guarded and args[0] == "upload") as pages):
         if not pane:
             browser_pane_state.agent_acted(thread_id)
         if shared_write:
@@ -270,7 +270,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         rendered = browser_agent_verbs.saved_result(args, rendered, unfinished)
     if landing is not None and not unfinished and not rendered.startswith("Error:"):
         # The site the reply names comes from the document the check marked, confirmed still showing after the upload.
-        rendered = await browser_upload.landed(command, landing)
+        rendered = await browser_upload.landed(landing, pages)
     if args[0] == "tab" and len(args) == 2 and args[1] != "list" and not unfinished and not rendered.startswith("Error:"):
         browser_pane_state.target_changed(thread_id)
     # Only the open that starts a session reveals the pane tab, so a tab the person closed stays shut until

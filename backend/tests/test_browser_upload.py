@@ -103,6 +103,7 @@ async def test_the_site_is_the_one_the_upload_itself_checked_with_no_address_rea
 @pytest.mark.parametrize(("landed", "after"), [
     ({"url": PAGE, "now": "https://other.test/next"}, "it now shows other.test"),
     ({"url": PAGE, "now": None}, "what it shows now couldn't be read"),
+    ({"url": PAGE, "now": None, "opened": True}, "another page opened during it"),
 ])
 async def test_a_page_that_changed_around_the_upload_names_no_site_as_the_receiver(setup, monkeypatch, landed, after):
     workspace, _other, staging, calls = setup
@@ -386,16 +387,28 @@ async def test_the_upload_names_the_checked_document_only_while_it_is_still_show
         opened.append(endpoint)
         return page
 
-    async def shown_now(run):
-        assert run is _runs_nothing
-        return "ws://shown-now"
-
     monkeypatch.setattr(browser_upload, "CdpClient", client)
-    monkeypatch.setattr(browser_upload, "page_endpoint", shown_now)
-    landed = await browser_upload.landed(_runs_nothing, browser_upload.Landing("L1", PAGE))
+    landed = await browser_upload.landed(browser_upload.Landing("L1", PAGE, "ws://checked"),
+                                         browser_upload.PagesOpened(False))
     assert json.loads(landed) == expected
-    # Read on the page agent-browser shows after the upload (a popup can have become it), not the one checked.
-    assert opened == ["ws://shown-now"]
+    # Read on the checked page's own target, never a page resolved from agent-browser's address, which can guess.
+    assert opened == ["ws://checked"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("opened", "expected"), [
+    (True, {"url": PAGE, "now": None, "opened": True}),
+    (None, {"url": PAGE, "now": None}),
+])
+async def test_a_page_opened_during_the_upload_or_an_unwatched_upload_confirms_nothing(monkeypatch, opened, expected):
+    def never_read(_endpoint):
+        raise AssertionError("the checked page can't confirm an upload another page may have taken")
+
+    monkeypatch.setattr(browser_upload, "CdpClient", never_read)
+    # The checked page's own document is unchanged, as when a popup took the files and closed again (#3849).
+    landed = await browser_upload.landed(browser_upload.Landing("L1", PAGE, "ws://checked"),
+                                         browser_upload.PagesOpened(opened))
+    assert json.loads(landed) == expected
 
 
 @pytest.mark.asyncio
@@ -403,28 +416,82 @@ async def test_a_page_that_cant_be_read_after_the_upload_confirms_nothing(monkey
     def unreachable(_endpoint):
         raise OSError("connection refused")
 
-    async def shown_now(_run):
-        return "ws://shown-now"
-
     monkeypatch.setattr(browser_upload, "CdpClient", unreachable)
-    monkeypatch.setattr(browser_upload, "page_endpoint", shown_now)
-    landed = await browser_upload.landed(_runs_nothing, browser_upload.Landing("L1", PAGE))
+    landed = await browser_upload.landed(browser_upload.Landing("L1", PAGE, "ws://checked"),
+                                         browser_upload.PagesOpened(False))
     assert json.loads(landed) == {"url": PAGE, "now": None}
+
+
+class _Browser:
+    """A stand-in browser connection: Chrome's replies to target discovery, then to the closing getTargets."""
+
+    def __init__(self, replayed: list[str], created: list[str], *, fail_at: str | None = None):
+        self.replayed, self.created, self.fail_at = replayed, created, fail_at
+        self.queue: list[str] = []
+        self.sent: list[str] = []
+        self.closed = False
+        self.socket = self
+
+    def __call__(self, endpoint):
+        assert endpoint == "ws://browser"
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        self.closed = True
+
+    async def send(self, method, **_params):
+        self.sent.append(method)
+        if method == self.fail_at:
+            raise OSError("connection reset")
+        request = len(self.sent)
+        targets = self.replayed if method == "Target.setDiscoverTargets" else self.created
+        self.queue += [json.dumps({"method": "Target.targetCreated",
+                                   "params": {"targetInfo": {"targetId": target, "type": kind}}})
+                       for target, kind in (item.split(":") for item in targets)]
+        self.queue.append(json.dumps({"id": request, "result": {}}))
+        return request
+
+    async def recv(self):
+        return self.queue.pop(0)
 
 
 @pytest.mark.asyncio
-async def test_a_page_that_cant_be_resolved_after_the_upload_confirms_nothing(monkeypatch):
-    async def unresolved(_run):
-        raise browser_upload.BrowserSessionError("This page couldn't be checked")
+@pytest.mark.parametrize(("created", "fail_at", "expected"), [
+    (["popup:page"], None, True),
+    (["frame:iframe", "worker:service_worker"], None, False),
+    ([], None, False),
+    ([], "Target.setDiscoverTargets", None),
+    (["popup:page"], "Target.getTargets", None),
+])
+async def test_the_watch_counts_only_a_page_opened_after_it_started(monkeypatch, created, fail_at, expected):
+    browser = _Browser(["checked:page", "other:page"], created, fail_at=fail_at)
 
+    async def endpoint(run, _refusal):
+        assert run is _runs_nothing
+        return "ws://browser"
+
+    monkeypatch.setattr(browser_upload, "CdpClient", browser)
+    monkeypatch.setattr(browser_upload, "browser_endpoint", endpoint)
+    async with browser_upload.watch_pages(_runs_nothing, active=True) as pages:
+        assert pages.opened is None
+    # Pages already open when it started are replayed before discovery answers and never count as opened.
+    assert pages.opened is expected
+    assert browser.closed
+
+
+@pytest.mark.asyncio
+async def test_no_watch_runs_for_another_command(monkeypatch):
     def never_opened(_endpoint):
-        raise AssertionError("no page is read when none could be resolved")
+        raise AssertionError("only an upload watches for pages")
 
-    monkeypatch.setattr(browser_upload, "page_endpoint", unresolved)
     monkeypatch.setattr(browser_upload, "CdpClient", never_opened)
-    landed = await browser_upload.landed(_runs_nothing, browser_upload.Landing("L1", PAGE))
-    assert json.loads(landed) == {"url": PAGE, "now": None}
+    async with browser_upload.watch_pages(_runs_nothing, active=False) as pages:
+        pass
+    assert pages.opened is None
 
 
-async def _runs_nothing(*_args):  # the session's command runner; landed() only hands it to the page resolver
-    raise AssertionError("landed() runs no command itself")
+async def _runs_nothing(*_args):  # the session's command runner; only the watch hands it to the endpoint read
+    raise AssertionError("no command runs here")

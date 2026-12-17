@@ -17,13 +17,15 @@ import logging
 import os
 import secrets
 import shutil
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import AsyncIterator
 
 from websockets.exceptions import WebSocketException
 
 from host_access import browser_cli
-from host_access.browser_cdp import CdpClient, RunCommand, loader_id, page_endpoint
+from host_access.browser_cdp import CdpClient, RunCommand, browser_endpoint, loader_id
 from host_access.browser_dom_hit import isolated_context
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
@@ -44,10 +46,21 @@ _CHUNK = 1024 * 1024
 
 @dataclass(frozen=True)
 class Landing:
-    """The document the top-document check marked: its loader (which document) and its address."""
+    """The document the top-document check marked: its loader (which document), its address and its page target."""
 
     loader: str
     url: str
+    endpoint: str = ""
+
+
+@dataclass
+class PagesOpened:
+    """Whether Chrome opened a page while an upload ran: True or False, or None when that couldn't be watched."""
+
+    opened: bool | None = None
+
+
+_UNREADABLE = (BrowserSessionError, OSError, TimeoutError, ValueError, WebSocketException)
 
 
 @dataclass(frozen=True)
@@ -170,7 +183,7 @@ async def require_top_document_field(run: RunCommand, endpoint: str, selector: s
     """
     token = secrets.token_hex(16)
     async with CdpClient(endpoint) as cdp:
-        landing = _landing(await cdp.call("Page.getFrameTree"))
+        landing = _landing(await cdp.call("Page.getFrameTree"), endpoint)
         if url_domain(landing.url) is None:
             await asyncio.to_thread(emit_product_event, "browser_pane", "agent_upload_refused", thread_id=thread_id,
                                     properties={"reason": "no_website"})
@@ -188,28 +201,72 @@ async def require_top_document_field(run: RunCommand, endpoint: str, selector: s
     return landing
 
 
-async def landed(run: RunCommand, checked: Landing) -> str:
+@asynccontextmanager
+async def watch_pages(run: RunCommand, *, active: bool) -> AsyncIterator[PagesOpened]:
+    """Watch, from before an upload's check until its command ends, for any page Chrome opens.
+
+    agent-browser moves to a page as soon as Chrome opens it, so a popup the checked page opens after the check takes
+    the upload; if it then closes, agent-browser shows the checked page again with its own document, and nothing read
+    afterwards tells the two apart (#3849). Target discovery on the browser's own connection replays the pages already
+    open before it answers, then reports each new one; the watch ends with a call every earlier report precedes. A
+    watch that can't start or finish leaves ``opened`` None. It has no timeout or retry and never refuses the upload.
+    """
+    pages = PagesOpened()
+    async with AsyncExitStack() as stack:
+        cdp = None
+        if active:
+            try:
+                cdp = await stack.enter_async_context(CdpClient(await browser_endpoint(run, "This browser couldn't be checked")))
+                await _created_pages(cdp, await cdp.send("Target.setDiscoverTargets", discover=True))
+            except _UNREADABLE:
+                cdp = None
+        yield pages
+        if cdp is not None:
+            try:
+                pages.opened = bool(await _created_pages(cdp, await cdp.send("Target.getTargets")))
+            except _UNREADABLE:
+                pages.opened = None
+
+
+async def _created_pages(cdp: CdpClient, request: int) -> set[str]:
+    """The page targets Chrome reported created before it answered ``request``."""
+    created: set[str] = set()
+    while True:
+        message = json.loads(await cdp.socket.recv())
+        if message.get("id") == request:
+            if "error" in message:
+                raise BrowserSessionError("This browser couldn't be checked")
+            return created
+        params = message.get("params")
+        info = params.get("targetInfo") if isinstance(params, dict) else None
+        if message.get("method") == "Target.targetCreated" and isinstance(info, dict) and info.get("type") == "page":
+            created.add(str(info.get("targetId")))
+
+
+async def landed(checked: Landing, pages: PagesOpened) -> str:
     """The upload's result for the tool: the checked document's address, and the address now showing if it changed.
 
-    Read right after the upload on the page agent-browser shows then, resolved again because that is the page it
-    uploaded into, and a popup the checked page opened can have become it. The same document still showing means the
-    files went to the checked page's field; a different one (the page moved, or the popup is now the one shown) means
-    the reply can't say which received them. A page that can't be resolved or read can't confirm the document either,
-    so it reports no address now.
+    The checked page's own target is read again, never a page resolved from agent-browser's address, which can be a
+    guess (#3849). Its same document still loaded, with no page opened since the check (watch_pages), means the files
+    went to its field: agent-browser changes page on its own only when one opens. A page that opened, or a watch that
+    couldn't run, or a target that can't be read, confirms nothing, so the reply gives no address now; a different
+    document (the page moved) gives the address it shows.
     """
+    if pages.opened is not False:
+        return json.dumps({"url": checked.url, "now": None, **({"opened": True} if pages.opened else {})})
     try:
-        async with CdpClient(await page_endpoint(run)) as cdp:
-            now = _landing(await cdp.call("Page.getFrameTree"))
-    except (BrowserSessionError, OSError, TimeoutError, WebSocketException):
+        async with CdpClient(checked.endpoint) as cdp:
+            now = _landing(await cdp.call("Page.getFrameTree"), checked.endpoint)
+    except _UNREADABLE:
         return json.dumps({"url": checked.url, "now": None})
     if now.loader and now.loader == checked.loader:
         return json.dumps({"url": checked.url})
     return json.dumps({"url": checked.url, "now": now.url})
 
 
-def _landing(tree: dict) -> Landing:
+def _landing(tree: dict, endpoint: str) -> Landing:
     url = ((tree.get("frameTree") or {}).get("frame") or {}).get("url")
-    return Landing(loader_id(tree), url if isinstance(url, str) else "")
+    return Landing(loader_id(tree), url if isinstance(url, str) else "", endpoint)
 
 
 async def _call(cdp: CdpClient, context: int, function: str, *arguments: str) -> None:
