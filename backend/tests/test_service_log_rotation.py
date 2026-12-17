@@ -7,6 +7,7 @@ Every test runs on tmp paths only and restores fd 1 and fd 2 afterwards; nothing
 from __future__ import annotations
 
 import faulthandler
+import io
 import os
 import sys
 from pathlib import Path
@@ -83,12 +84,24 @@ def test_rotates_at_cap(restore_fds, tmp_path: Path) -> None:
     # Writes on every channel land in the new file.
     os.write(2, b"after-rotate-stderr\n")
     print("after-rotate-stdout", flush=True)
-    _stderr_sink("after-rotate-sink\n")
+    _stderr_sink(sys.stderr)("after-rotate-sink\n")
     sys.stderr.flush()
     assert "after-rotate-stderr" in log.read_text()
     assert "after-rotate-stdout" in log.read_text()
     assert "after-rotate-sink" in log.read_text()
     os.close(source)
+
+
+def test_sink_writes_to_the_stream_bound_when_added(restore_fds, monkeypatch) -> None:
+    """A later swap of sys.stderr (pytest's capsys, a CLI capturing its output) gets no log lines."""
+    bound, swapped = io.StringIO(), io.StringIO()
+    sink = _stderr_sink(bound)
+    monkeypatch.setattr(sys, "stderr", swapped)
+
+    sink("a log line\n")
+
+    assert bound.getvalue() == "a log line\n"
+    assert swapped.getvalue() == ""
 
 
 def test_faulthandler_dump_lands_in_new_file(restore_fds, tmp_path: Path) -> None:

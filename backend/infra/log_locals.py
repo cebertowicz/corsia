@@ -9,6 +9,8 @@ failing frame would land there. The traceback itself is kept; only the values go
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
+from typing import TextIO
 
 from loguru import logger
 
@@ -18,17 +20,26 @@ from infra.log_format import LOGURU_FORMAT
 _DEFAULT_HANDLER_ID = 0
 
 
-def _stderr_sink(message: str) -> None:
-    """Write to stderr like the plain stream sink, and drive the service log rotation check.
+def _stderr_sink(stream: TextIO) -> Callable[[str], None]:
+    """A sink that writes to ``stream`` like the plain stream sink, and drives the rotation check.
+
+    The stream is bound when the handler is added, as ``logger.add(sys.stderr)`` binds it: a
+    later swap of ``sys.stderr`` (pytest's capsys, a CLI capturing its own output) does not
+    pull log lines into the swapped stream. A rotation re-points fd 2 itself, so the bound
+    stream follows it.
 
     Loguru calls handler sinks under the handler's own lock (loguru 0.7.3 ``_handler.emit``),
     so the rotation the check may run cannot interleave with another loguru write in this
     process. Between checks the rotation call costs one ``time.monotonic`` read, and nothing
     at all unless the process adopted the service log at startup (infra.service_log_rotation).
     """
-    sys.stderr.write(message)
-    sys.stderr.flush()
-    service_log_rotation.check()
+
+    def sink(message: str) -> None:
+        stream.write(message)
+        stream.flush()
+        service_log_rotation.check()
+
+    return sink
 
 
 def drop_traceback_locals() -> None:
@@ -39,4 +50,6 @@ def drop_traceback_locals() -> None:
         return  # already replaced, or removed by an entrypoint that set its own sinks
     # colorize keeps the plain stderr sink's tty-only coloring: a callable sink has no stream
     # for loguru to test, so the decision is made here. service.log is never a tty.
-    logger.add(_stderr_sink, diagnose=False, format=LOGURU_FORMAT, colorize=sys.stderr.isatty())
+    logger.add(
+        _stderr_sink(sys.stderr), diagnose=False, format=LOGURU_FORMAT, colorize=sys.stderr.isatty()
+    )
