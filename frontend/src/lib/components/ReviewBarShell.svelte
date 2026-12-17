@@ -125,7 +125,7 @@
 		{@render actions()}
 	</section>
 {:else if view === 'receipt' && receipt}
-	<section class="rb-dock receipt" class:changes={receipt.icon === 'changes'} data-ask-card aria-label={receipt.label} bind:this={capsuleEl} in:swap={{ leaving: false }}>
+	<section class="rb-dock receipt" class:changes={receipt.icon === 'changes'} class:inline={placement === 'inline'} data-ask-card aria-label={receipt.label} bind:this={capsuleEl} in:swap={{ leaving: false }}>
 		<svg class="rb-icon" aria-hidden="true" viewBox="0 0 16 16">
 			{#if receipt.icon === 'changes'}<g transform="scale(0.666667)"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></g>
 			{:else if receipt.icon === 'dash'}<circle cx="8" cy="8" r="6" /><path d="M5 8h6" />
@@ -134,7 +134,7 @@
 		<span class="rb-receipt" role="status" tabindex="-1" bind:this={receiptEl}><span class="rb-text">{receipt.segments[0] ?? ''}</span>{#each receipt.segments.slice(1) as segment (segment)}<span class="rb-seg"> · {segment}</span>{/each}</span>
 	</section>
 {:else if view === 'stale' && stale}
-	<section class="rb-dock stale" role="status" aria-label={stale.label} bind:this={capsuleEl} in:swap={{ leaving: false }}>
+	<section class="rb-dock stale" class:inline={placement === 'inline'} role="status" aria-label={stale.label} bind:this={capsuleEl} in:swap={{ leaving: false }}>
 		<svg class="rb-icon" aria-hidden="true" viewBox="0 0 16 16"><path d="M13 8a5 5 0 11-1.5-3.6M13 2.5v3h-3" /></svg>
 		<span class="rb-text">{stale.text}</span><span class="rb-sub">{stale.sub}</span>
 	</section>
