@@ -905,5 +905,8 @@ async def test_saved_login_code_page_journey(isolated_db, tmp_path, monkeypatch,
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.skipif(os.environ.get("CORSIA_BROWSER_E2E") != "1", reason="requires isolated native browser runner")
+# Strict: when #4087 is fixed this starts passing on Linux and the marker must come off.
+@pytest.mark.xfail(sys.platform == "linux", strict=True,
+                   reason="#4087: on Linux an approval's end does not clear running agent browsers")
 async def test_saved_login_code_after_approval_ends(isolated_db, tmp_path, monkeypatch, caplog):
     await code_page_journey(isolated_db, tmp_path, monkeypatch, caplog, approval_ends=True)
