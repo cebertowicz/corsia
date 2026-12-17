@@ -166,28 +166,3 @@ def test_a_change_oMLX_took_but_did_not_answer_is_not_called_unreachable(client,
     read = client.get(f"{BASE}/settings?token={_TOKEN}")
     assert read.json()["settings"]["ssd_cache_dir"] == "/Volumes/cache"
 
-
-def test_a_settings_write_waits_out_a_model_unload(monkeypatch):
-    """The 10 s read bound cut off oMLX's in-request unload (#4031); the write waits past corsia_api's cap."""
-    import asyncio
-
-    from llm.providers import omlx_settings
-    from tools.corsia_api import REQUEST_TIMEOUT_SECONDS
-
-    seen = {}
-
-    class _Saved:
-        status_code = 200
-
-        def json(self):
-            return {"runtime_applied": []}
-
-    async def admin_request(_cfg, _method, _path, *, json=None, timeout=None):
-        seen["timeout"] = timeout
-        return _Saved()
-
-    monkeypatch.setattr(omlx_settings, "admin_request", admin_request)
-    asyncio.run(omlx_settings.save_global_settings({"server_id": "ns-test"}, {"ssd_cache_dir": "/x"}))
-
-    assert seen["timeout"].read > REQUEST_TIMEOUT_SECONDS
-    assert seen["timeout"].connect <= 10

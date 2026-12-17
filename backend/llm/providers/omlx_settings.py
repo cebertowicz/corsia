@@ -23,19 +23,16 @@ from llm.providers.omlx_endpoints import (
 
 log = logging.getLogger("llm.providers.omlx")
 
-# A cache change makes oMLX unload every loaded model before it answers (0.8.5
-# admin/routes.py, _apply_cache_settings_runtime): engine stop, Metal sync and up
-# to ten memory-settle rounds per model, with no bound of its own. A read bound
-# sized for a plain read (10 s) cut that off mid-unload and reported a saved
-# change as unreachable (#4031). Connecting stays quick; the answer gets two
-# minutes, past corsia_api's own 30 s cap, so an agent past that cap gets the
-# tool's "verify destination state before retrying a write" rather than a guess.
-_SETTINGS_WRITE_TIMEOUT = httpx.Timeout(120.0, connect=_TIMEOUT)
 # oMLX names a cache change by this group in runtime_applied, not by the fields sent.
 _CACHE_GROUP = "cache"
 CACHE_UNLOAD_NOTE = (
     "Cache settings were applied by unloading every loaded model; each reloads on its next request."
 )
+# A cache change makes oMLX unload every loaded model before it answers (0.8.5
+# admin/routes.py, _apply_cache_settings_runtime), so the admin call's existing
+# 10 s answer wait can end before oMLX replies. That ends only CORSIA's wait: oMLX
+# has already saved the change and finishes the unload on its own (#4031). Such a
+# write is reported as sent and possibly applied, never as unreachable.
 SENT_NO_ANSWER = (
     "oMLX took the change but did not answer in time; it may have applied. "
     "Read the settings back before sending it again."
@@ -164,15 +161,13 @@ def refused_setting(value: Any) -> str | None:
 async def save_global_settings(cfg: dict, pairs: dict[str, Any]) -> dict[str, Any]:
     """The sole oMLX global-settings writer, returning only safe status data."""
     try:
-        response = await admin_request(
-            cfg, "POST", "/global-settings", json=pairs, timeout=_SETTINGS_WRITE_TIMEOUT,
-        )
+        response = await admin_request(cfg, "POST", "/global-settings", json=pairs)
     except OmlxAdminError as e:
         message = str(e) if str(e) == ADMIN_KEY_NEEDED else "oMLX is unreachable"
         return {"ok": False, "status": 503, "message": message}
     except httpx.ReadTimeout:
         # The request reached oMLX; only its answer is missing, so the change may be saved.
-        log.warning("oMLX global-settings write sent but unanswered within %.0f s", _SETTINGS_WRITE_TIMEOUT.read)
+        log.warning("oMLX global-settings write sent but unanswered within %.0f s", _TIMEOUT)
         return {"ok": False, "status": 504, "message": SENT_NO_ANSWER}
     except Exception as e:
         log.warning("oMLX global-settings write failed: %s", type(e).__name__)
