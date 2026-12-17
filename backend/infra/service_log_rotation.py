@@ -1,16 +1,17 @@
 """Keep the installed service's ``service.log`` bounded: current file plus one previous, each capped.
 
 The packaged launcher appends the server's stdout and stderr to ``service.log`` in
-``infra.config.LOGS_DIR`` (``desktop/scripts/corsia-service``), and nothing bounded the file: a
-person's log reached ~1 GB over five weeks. This module keeps the current ``service.log`` and one
-previous ``service.log.1``, each capped at ``MAX_SERVICE_LOG_BYTES``:
+``infra.config.LOGS_DIR`` (``desktop/scripts/corsia-service``). This module keeps the current
+``service.log`` and one previous ``service.log.1``, each about ``MAX_SERVICE_LOG_BYTES``:
 
 - ``startup``, called from ``main`` before the server begins serving, rotates once if the log is
-  already at or over the cap, so an existing oversized log comes inside the cap on the first
-  launch after an Update. It runs synchronously at boot and touches at most the cap once.
+  already at or over the cap and cuts that previous file to its last ``MAX_SERVICE_LOG_BYTES``.
+  This is the only whole-file copy, and it runs synchronously at boot, before any request.
 - While running, the loguru stderr sink wrapper in ``infra.log_locals`` calls ``check`` at most
   every ``CHECK_INTERVAL_SECONDS``: it rotates when the log reaches the cap, or follows another
-  process's rotation by re-pointing this process's descriptors at the new file.
+  process's rotation by re-pointing this process's descriptors at the new file. A rotation while
+  running is a rename, an open and two ``dup2`` calls, never a copy: the previous file keeps the
+  bytes written past the cap since the last check, so it can sit slightly over the cap.
 
 The module acts only when fd 1 or fd 2 is a regular file that is the same file (st_dev, st_ino)
 as the service log; a tty, pipe, test run or dev terminal is a no-op. Only the process that ran
@@ -32,7 +33,6 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from infra.default_port import DEFAULT_BACKEND_PORT
 
 # Basis: ~31 MB/day measured on a busy install (20 MB in 15.5 h, Dec 15), so the current file
 # plus one previous file, each capped here, keeps 2 to 4 days of raw history. Structured
@@ -42,10 +42,13 @@ from infra.default_port import DEFAULT_BACKEND_PORT
 MAX_SERVICE_LOG_BYTES = 64 * 1024 * 1024
 
 # The sink-driven check costs one monotonic read per log write between checks. 10 s bounds the
-# overshoot past the cap: at the measured ~31 MB/day growth that is a few KB.
+# overshoot past the cap, which the previous file keeps: at the measured ~31 MB/day growth that
+# is a few KB, plus any stack dump written since the last loguru line.
 CHECK_INTERVAL_SECONDS = 10.0
 
-# Trimming an oversized service.log.1 copies its tail in chunks of this size.
+# The boot-time trim of an oversized service.log.1 copies its tail in chunks of this size. Basis:
+# it bounds that one copy's memory and limits no work (every chunk size writes the same file);
+# 1 MiB makes the 64 MB tail 64 reads.
 _TRIM_CHUNK_BYTES = 1024 * 1024
 
 _DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -85,13 +88,18 @@ class _Rotation:
         stderr_id = (stderr_st.st_dev, stderr_st.st_ino)
         if stderr_id == (path_st.st_dev, path_st.st_ino):
             if path_st.st_size >= self.cap and os.getpid() == self.owner_pid:
-                self._rotate()
+                self._rotate(trim=False)
         else:
             # fd 2 pointed at the service log at startup and nothing in this process moved it,
             # so a different inode at the path means another process rotated: follow it.
             self._follow()
 
-    def _rotate(self) -> None:
+    def _rotate(self, *, trim: bool) -> None:
+        """Rename the log to ``.1`` and re-point fd 1/2 at a fresh file.
+
+        ``trim`` cuts an oversized previous file to the cap. Only ``startup`` passes it: a copy
+        of up to the cap must never run inside the sink, on whatever thread is logging.
+        """
         try:
             sys.stdout.flush()
             sys.stderr.flush()
@@ -104,7 +112,8 @@ class _Rotation:
                     os.dup2(fd, target)
             finally:
                 os.close(fd)
-            self._trim_oversized_previous(previous)
+            if trim:
+                self._trim_oversized_previous(previous)
         except OSError as exc:
             self._fail(exc)
             return
@@ -125,8 +134,8 @@ class _Rotation:
     def _trim_oversized_previous(self, previous: Path) -> None:
         """Rewrite an oversized ``service.log.1`` to its last ``cap`` bytes at a line boundary.
 
-        Only the one-time case of an existing oversized log needs this; a log rotated at the
-        cap is never oversized.
+        Boot only (see ``_rotate``): it brings a log that grew while nothing bounded it inside
+        the cap, once.
         """
         size = previous.stat().st_size
         if size <= self.cap:
@@ -164,8 +173,8 @@ class _Rotation:
         message = (
             f"service log rotated at {old_size} bytes; previous lines are in {previous.name}; "
             f"service started {self.started_at}; pid {os.getpid()}; "
-            f"version {os.environ.get('CORSIA_SERVICE_GENERATION') or 'unset'}; "
-            f"port {os.environ.get('BACKEND_PORT') or DEFAULT_BACKEND_PORT}; "
+            f"generation {os.environ.get('CORSIA_SERVICE_GENERATION') or 'unset'}; "
+            f"port {os.environ.get('BACKEND_PORT') or 'unset'}; "
             f"python {sys.version.split()[0]}; GIL {gil}"
         )
         self._write_line("INFO", message)
@@ -210,7 +219,7 @@ def startup(path: Path, cap: int = MAX_SERVICE_LOG_BYTES) -> _Rotation | None:
     state = _Rotation(path, cap, tuple(fds))
     _state = state
     if path_st.st_size >= cap:
-        state._rotate()
+        state._rotate(trim=True)
     return state
 
 

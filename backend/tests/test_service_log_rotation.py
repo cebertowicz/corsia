@@ -144,6 +144,27 @@ def test_oversized_old_log_is_trimmed_at_startup(restore_fds, tmp_path: Path) ->
     assert "previous lines are in service.log.1" in log.read_text()
 
 
+def test_rotation_while_running_renames_and_never_copies(restore_fds, tmp_path: Path) -> None:
+    """Past the cap at a running check, the file is renamed as it is: no copy inside the sink."""
+    log = tmp_path / "service.log"
+    log.write_text("start\n")
+    source = _point_fds_at(log)
+    state = service_log_rotation.startup(log, cap=CAP)
+    assert state is not None
+    original_inode = log.stat().st_ino
+    os.write(2, b"z" * (CAP + 500))  # over the cap, as a check between loguru writes finds it
+    size_before = log.stat().st_size
+
+    _force_check(state)
+
+    previous = tmp_path / "service.log.1"
+    assert previous.stat().st_ino == original_inode  # renamed, not rewritten
+    assert previous.stat().st_size == size_before
+    assert not (tmp_path / "service.log.1.trim").exists()
+    assert "previous lines are in service.log.1" in log.read_text()
+    os.close(source)
+
+
 def test_follows_a_rotation_by_another_process(restore_fds, tmp_path: Path) -> None:
     log = tmp_path / "service.log"
     log.write_text("old content\n")

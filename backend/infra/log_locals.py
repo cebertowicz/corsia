@@ -48,8 +48,9 @@ def drop_traceback_locals() -> None:
         logger.remove(_DEFAULT_HANDLER_ID)
     except ValueError:
         return  # already replaced, or removed by an entrypoint that set its own sinks
-    # colorize keeps the plain stderr sink's tty-only coloring: a callable sink has no stream
-    # for loguru to test, so the decision is made here. service.log is never a tty.
+    # A callable sink is never colored unless told, so color a terminal here. Loguru's stream
+    # sink also colors sys.__stderr__ under CI (CI plus GITHUB_ACTIONS, loguru 0.7.3
+    # _colorama.should_colorize); this sink does not. service.log is neither a tty nor CI.
     logger.add(
         _stderr_sink(sys.stderr), diagnose=False, format=LOGURU_FORMAT, colorize=sys.stderr.isatty()
     )
