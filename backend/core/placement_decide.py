@@ -109,6 +109,12 @@ class Decision:
     originating_subjects: tuple[str, ...] = ()
 
 
+#: Strings a model writes in place of JSON null. They mean "no value": kept as a
+#: value, "none" passes the skill-name pattern and files the lesson in a skill
+#: literally named none, where its agent never looks for it.
+_NULL_PLACEHOLDERS = frozenset({"none", "null"})
+
+
 def _optional(raw: dict[str, Any], key: str) -> str | None:
     value = raw.get(key)
     if value is None:
@@ -116,6 +122,8 @@ def _optional(raw: dict[str, Any], key: str) -> str | None:
     if not isinstance(value, str):
         raise InvalidDecision(f"{key} must be a string or null")
     value = value.strip()
+    if value.lower() in _NULL_PLACEHOLDERS:
+        return None
     return value or None
 
 
