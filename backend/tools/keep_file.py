@@ -9,13 +9,16 @@ table or reader.
 It adds no permission of its own. Whose files these are comes from the thread that
 owns the folder and the parent test delegation already uses, and whether the caller
 may reach the path comes from the ordinary write boundary every file tool applies.
-What stays and when it leaves is read back from the one reader the Files list uses
-(``registry.keep_state``), never computed a second way.
+The work areas are read from the root every scope resolves from, so a project
+agent's own files are its own, and what stays and when it leaves is read back from
+the one reader the Files list uses (``registry.keep_state``), never computed a
+second way.
 
 Checks run in this order, each refusing with nothing written:
 
 1. the path exists;
-2. it is an entry cleanup can remove (``registry.keep_areas.WorkAreas.entry_for``);
+2. the work areas are readable, and the path is an entry cleanup can remove
+   (``registry.keep_areas.WorkAreas.entry_for``);
 3. it is the caller's own folder, or a direct child's — a peer's files are refused;
 4. the caller could write it (skipped only when 3 passed on a child's folder);
 5. the cleanup rollout date is readable, so the leave date can be answered.
@@ -32,11 +35,13 @@ from tools.base import Tool
 
 #: 1. Nothing to keep: the path names no file or folder.
 MISSING = "Error: {path} does not exist."
-#: 2. Cleanup never removes this path, so there is no Keep period to restart.
-NOT_AN_ENTRY = (
-    "Error: {path} is not in an agent work area, so cleanup never removes it "
-    "and Keep does not apply."
+#: 2a. The work areas could not be read, so cleanup status is unknown rather than "no".
+INVENTORY_UNAVAILABLE = (
+    "Error: Could not check cleanup status for {path}. No Keep was added. "
+    "Check again when the work areas are available."
 )
+#: 2b. Cleanup never reaches this path, so there is no Keep period to restart.
+NOT_AN_ENTRY = "Error: Keep does not apply to {path}. No mark was added."
 #: 3. Another thread's files. Only the thread that spawned it may keep them.
 NOT_YOURS = (
     "Error: {path} is in another thread's work area. Only the thread that "
@@ -126,8 +131,15 @@ def keep_file(
         if not target.exists():
             return MISSING.format(path=path)
 
-        areas = WorkAreas(db, workspace=workspace)
+        # The work areas every scope resolves from, not the caller's own folder:
+        # the Files list reads them this way, so a project agent's own files are
+        # entries here exactly as they are in the pane.
+        areas = WorkAreas(db)
+        if not areas.valid:
+            return INVENTORY_UNAVAILABLE.format(path=path)
         location = areas.entry_for(str(target))
+        if not areas.valid:  # The ownership lookup failed on the way here.
+            return INVENTORY_UNAVAILABLE.format(path=path)
         if location is None:
             return NOT_AN_ENTRY.format(path=path)
 
