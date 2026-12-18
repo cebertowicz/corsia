@@ -6,9 +6,9 @@ import {
 	openSubagentTab, type OpenSubagentInput, type RevisionCheck, type TabLoadSignal,
 	type ThreadArtifactWorkspace,
 } from '$lib/artifactTabs';
-import { openBrowserTab } from '$lib/artifactAuxiliaryTabs';
+import { openBrowserTab, openDecisionTab as openAuxiliaryDecisionTab } from '$lib/artifactAuxiliaryTabs';
 import { openLinkTab, settleLinkTab } from '$lib/artifactLinkTabs';
-import type { ArtifactLink } from '$lib/artifactTabTypes';
+import type { ArtifactLink, OpenDecisionInput } from '$lib/artifactTabTypes';
 import { clearDraft, existingDraft, relocateDraftTarget } from '$lib/stores/docSaveQueue';
 import { closeLiveDocument } from '$lib/stores/liveDocuments';
 import { token } from '$lib/stores/auth';
@@ -214,6 +214,14 @@ export function setBrowserPaneLabel(threadId: string, title: string): void {
 /** Opens a canonical child conversation beside its still-mounted parent. */
 export function openSubagentConversationTab(threadId: string, input: OpenSubagentInput): void {
 	mutate(threadId, (ws) => openSubagentTab(ws, input));
+}
+
+/**
+ * Opens one of the person's own decisions in the lane that raised it, as its own leaf. One tab per
+ * decision: pressing its row again focuses the tab already open.
+ */
+export function openDecisionTab(threadId: string, input: OpenDecisionInput): void {
+	mutate(threadId, (ws) => openAuxiliaryDecisionTab(ws, input, newInstanceId));
 }
 
 /** Preserves read-only access to a pre-existing plan discussion artifact. */

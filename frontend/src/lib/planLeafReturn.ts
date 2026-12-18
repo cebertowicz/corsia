@@ -2,7 +2,8 @@ import { get } from 'svelte/store';
 import { isPaneDrawer, paneOpen } from '$lib/stores/paneOpen';
 import { activeThreadId } from '$lib/stores/threads';
 import { focusPlanNode } from '$lib/planNodeFocus';
-import { openArtifactTab, openBrowserPane, openLegacyDiscussionArchiveTab, openSubagentConversationTab } from '$lib/stores/artifactWorkspace';
+import { requestDecisionOpen } from '$lib/decisionLeafFocus';
+import { openArtifactTab, openBrowserPane, openDecisionTab, openLegacyDiscussionArchiveTab, openSubagentConversationTab } from '$lib/stores/artifactWorkspace';
 import type { OperatorArtifactLink } from '$lib/api/plans';
 import type { ArtifactTab } from '$lib/artifactTabTypes';
 
@@ -38,6 +39,23 @@ export function openPlanSubagentLeaf(
 	openSubagentConversationTab(threadId, {
 		threadId: childThreadId, title, sourceNodeId: nodeId, sourceStepId: stepId,
 	});
+	if (isPaneDrawer()) paneOpen.set(false);
+}
+
+/**
+ * Opens one of the lane's own decisions as an artifact tab, so answering it happens where the person
+ * asked. A docked pane stays as it is; an overlay pane (`isPaneDrawer`) closes to show the tab, as
+ * every other artifact opener does. The decision's leaf takes focus once it shows, whether the press
+ * opened it or found it already open.
+ */
+export function openPlanDecisionLeaf(
+	threadId: string | null,
+	externalId: string,
+	title: string,
+): void {
+	if (!threadId) return;
+	requestDecisionOpen(threadId, externalId);
+	openDecisionTab(threadId, { externalId, title });
 	if (isPaneDrawer()) paneOpen.set(false);
 }
 
