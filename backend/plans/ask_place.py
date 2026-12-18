@@ -163,7 +163,7 @@ def person_restore(db, user_id: str, ask_key: str, side: Mapping[str, Any], *, a
         raise PlanInputError("person_place must be 'later', 'today' or null")
     if restored["person_until"] is not None:
         if restored["person_place"] != "later":
-            raise PlanInputError("a day goes only with place 'later'")
+            raise PlanInputError("person_until goes only with person_place 'later'")
         valid_date(restored["person_until"], "person_until")
     ask = _open(db, user_id, ask_key)
     row = _current(db, user_id, ask_key, ask.instance)
