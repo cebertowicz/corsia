@@ -13,7 +13,7 @@ import pytest
 
 radon = pytest.importorskip(
     "radon",
-    reason="install scripts/complexity/requirements.txt; CI wiring is a separate change",
+    reason="install scripts/complexity/requirements.txt to run these tests",
 )
 
 
@@ -119,16 +119,24 @@ def test_new_function_over_standard_fails(complexity, capsys):
 
     err = capsys.readouterr().err
     assert rc == 1
-    assert "backend/core/thing.py::big complexity 25 > standard 20" in err
+    assert "backend/core/thing.py::big complexity 25 > standard 14" in err
     assert "Split the function" in err
 
 
 def test_function_at_the_standard_passes_without_an_entry(complexity):
-    """Complexity 20 (radon C) is under the D-F line and needs no entry."""
-    complexity.write_function("backend/core/thing.py", "big", 19)
+    """Complexity 14 meets EAS24's 'under 15' budget and needs no entry."""
+    complexity.write_function("backend/core/thing.py", "big", 13)
     complexity.write_baseline()
 
     assert complexity.run([]) == 0
+
+
+def test_function_one_over_the_standard_fails(complexity):
+    """Complexity 15 is over EAS24's budget."""
+    complexity.write_function("backend/core/thing.py", "big", 14)
+    complexity.write_baseline()
+
+    assert complexity.run([]) == 1
 
 
 def test_shrink_fails_until_write_then_passes(complexity, capsys):
@@ -196,6 +204,32 @@ def test_adopt_raises_a_grown_limit_deliberately(complexity):
     assert complexity.read_baseline()["limits"] == {"backend/core/thing.py::big": 25}
 
 
+def test_adopt_refuses_new_and_grown_entries_in_one_run(complexity, capsys):
+    """Adopting a new entry must not also raise a grown one by accident.
+
+    The size ratchet's guard, applied here through resolve_dimension.
+    """
+    complexity.write_source(
+        "backend/core/thing.py", _branchy("big", 24) + _branchy("fresh", 20)
+    )
+    complexity.write_baseline(limits={"backend/core/thing.py::big": 23})
+
+    assert complexity.run(["--write", "--adopt"]) == 1
+    err = capsys.readouterr().err
+    assert "both brand-new over-standard function(s)" in err
+    assert complexity.read_baseline()["limits"] == {"backend/core/thing.py::big": 23}
+
+
+def test_write_refuses_when_a_file_cannot_be_measured(complexity, capsys):
+    """An unparseable file blocks --write instead of looking deleted."""
+    complexity.write_source("backend/core/broken.py", "def nope(:\n")
+    complexity.write_baseline(limits={"backend/core/broken.py::nope": 30})
+
+    assert complexity.run(["--write"]) == 1
+    assert "real complexity is unknown" in capsys.readouterr().err
+    assert complexity.read_baseline()["limits"] == {"backend/core/broken.py::nope": 30}
+
+
 # --- scope -----------------------------------------------------------------
 
 
@@ -232,11 +266,11 @@ def test_unparseable_file_does_not_report_its_functions_as_deleted(complexity, c
 
 
 def test_keys_match_size_limit_scan_naming(complexity):
-    """Methods, closures and repeated names get exactly size_limit_scan's keys.
+    """Methods, closures and repeated names get exactly the size ratchet's keys.
 
-    The two ratchets must agree on what a function IS: one file, one set of
-    identities, `path::Class.method`, closures under their enclosing function,
-    and a repeated name in the same scope as `name#2`.
+    Both ratchets measure through size_limit_scan's one walk, so they agree
+    on what a function IS: `path::Class.method`, closures under their
+    enclosing function, and a repeated name in the same scope as `name#2`.
     """
     import size_limit_scan
 
@@ -248,19 +282,12 @@ def test_keys_match_size_limit_scan_naming(complexity):
     )
     complexity.write_source("backend/core/scopes.py", text)
 
-    import complexity_scan
-
-    measured, error = complexity_scan.function_complexities(
-        "backend/core/scopes.py", text
-    )
-    assert error is None
-    sizes, sizes_error = size_limit_scan.python_functions(
-        "backend/core/scopes.py", text
-    )
-    assert sizes_error is None
+    measured, _files, _unreadable, errors = complexity.module.measure(complexity.root)
+    assert errors == []
+    _sizes, spans, _unreadable, _errors = size_limit_scan.measure(complexity.root)
     assert (
         set(measured)
-        == set(sizes)
+        == set(spans)
         == {
             "backend/core/scopes.py::First.dup",
             "backend/core/scopes.py::Second.dup",
@@ -279,8 +306,6 @@ def test_class_in_function_methods_are_measured_and_keyed(complexity):
     bodies; the per-node measurement path does. If this ever regresses, a
     blind spot returns silently -- this test is the guard.
     """
-    import complexity_scan
-
     text = (
         "def factory(a):\n"
         "    class Helper:\n"
@@ -292,11 +317,9 @@ def test_class_in_function_methods_are_measured_and_keyed(complexity):
     )
     complexity.write_source("backend/core/factory.py", text)
 
-    measured, error = complexity_scan.function_complexities(
-        "backend/core/factory.py", text
-    )
+    measured, _files, _unreadable, errors = complexity.module.measure(complexity.root)
 
-    assert error is None
+    assert errors == []
     assert measured == {
         "backend/core/factory.py::factory": 1,
         "backend/core/factory.py::factory.Helper.get": 3,
@@ -318,7 +341,7 @@ def test_per_node_measurement_equals_cc_visit_blocks():
 
     from radon.complexity import cc_visit
 
-    from complexity_scan import _node_complexity
+    from complexity_limits import node_complexity
 
     text = (
         "import functools\n"
@@ -361,7 +384,7 @@ def test_per_node_measurement_equals_cc_visit_blocks():
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             seen += 1
             if node.lineno in cc_blocks:
-                assert _node_complexity(node) == cc_blocks[node.lineno], (
+                assert node_complexity(node) == cc_blocks[node.lineno], (
                     f"radon diverged at line {node.lineno} "
                     f"({node.name}): per-node vs cc_visit"
                 )

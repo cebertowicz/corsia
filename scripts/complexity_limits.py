@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
 """Fail when a tracked function's complexity grows past its committed limit.
 
-The repository carries a backlog of complex functions. Requiring it to reach
-the standard before enforcement would leave the check advisory indefinitely,
-so this freezes the current complexities instead (``complexity_scan.STANDARD``,
-radon's D-F line): existing entries stay tolerated at their recorded number,
-growth fails the build, and a NEW function over the standard fails immediately
-because nothing entitles it to a legacy exemption.
+The complexity counterpart of ``file_size_limits.py``, built on its machinery
+rather than beside it. ``size_limit_scan`` walks the tracked tree, decides
+what is governed, keys each function (``path::Class.method``, nested
+functions under their enclosing function's name, repeated names as ``#2``)
+and owns the standard (``COMPLEXITY_STANDARD``, EAS24's budget).
+``size_limit_baseline`` owns the adopt guard. This file adds the measure --
+radon's cyclomatic complexity of one function node -- and its own baseline,
+``quality/complexity-limits.json``. It is a separate command so the size
+check keeps running without radon installed.
 
-Modelled on ``file_size_limits.py``: same freeze-then-tighten shape, same
-``quality/`` home, same CLI. The way through a failure is to split the
-function. If the complexity is genuinely needed, record it deliberately:
-``--write --adopt`` and give the reason in the PR. A shrunk or removed entry
-fails until ``--write`` lowers or drops it, so a decomposition cannot leave
-slack for the complexity to grow back.
+Same freeze-then-tighten shape as the size ratchet: existing entries stay
+tolerated at their recorded number, growth fails the check, and a NEW
+function over the standard fails immediately. The way through a failure is
+to split the function. If the complexity is genuinely needed, record it
+deliberately with ``--write --adopt`` and give the reason in the PR. A
+shrunk or removed entry fails until ``--write`` lowers or drops it, so a
+decomposition cannot leave slack for the complexity to grow back.
+
+Each function is measured by visiting its own node with a fresh
+``radon.visitors.ComplexityVisitor(off=False)``, the code path ``cc_visit``
+uses per function. ``cc_visit`` itself is not used because it drops the
+methods of classes nested inside function bodies, and a ratchet that cannot
+see a function cannot ratchet it. ``scripts/tests/test_complexity_limits.py``
+pins the two to the same numbers wherever both report a function.
 
 Usage:
     complexity_limits.py                  # check the tree
@@ -27,23 +38,29 @@ import json
 import pathlib
 import sys
 
+from radon.visitors import ComplexityVisitor
+
 _SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from complexity_scan import STANDARD, measure
-from size_limit_scan import owning_file
+# Imported as a module so the tests' stub of Git tracking (monkeypatching
+# size_limit_scan.tracked_paths) reaches size_limit_scan.measure.
+import size_limit_scan
+from file_size_limits import unmeasurable_failures
+from size_limit_baseline import report_blind, report_unsafe, resolve_dimension
+from size_limit_scan import COMPLEXITY_STANDARD, FunctionNode, owning_file
 
 _ROOT = _SCRIPT_DIR.parent
 _LIMITS = _ROOT / "quality" / "complexity-limits.json"
 
 DEFAULT_COMMENT = [
-    "Maximum cyclomatic complexity (radon, the audits' measure) per function,",
-    "across every tracked non-test Python file. CI fails when an entry grows",
-    "past its limit, so the complex-function backlog cannot get worse while",
-    "it is worked down.",
-    f"An entry NOT listed here must meet the standard of {STANDARD}",
-    "(radon grades D-F start at 21). New code gets no exemption.",
+    "Maximum cyclomatic complexity (radon) per function, across every",
+    "tracked non-test Python file. The check fails when an entry grows past",
+    "its limit, so the complex-function backlog cannot get worse while it is",
+    "worked down.",
+    f"A function NOT listed here must meet the standard of {COMPLEXITY_STANDARD}",
+    "(EAS24: complexity under 15). New code gets no exemption.",
     "The usual way through a failure is to split the function. If the",
     "complexity is genuinely needed, record it with --write --adopt and give",
     "the reason in the PR.",
@@ -58,6 +75,41 @@ _WAY_THROUGH = (
     "Split the function, or if this complexity is needed, record it with "
     "--write --adopt and give the reason in the PR."
 )
+
+
+def node_complexity(node: FunctionNode) -> int:
+    """Return radon's cyclomatic complexity of one function's own body.
+
+    A function node yields exactly one block: nested functions hang off its
+    ``closures`` and the shared walk records them under their own keys.
+    """
+    visitor = ComplexityVisitor(off=False)
+    visitor.visit(node)
+    assert len(visitor.functions) == 1, (
+        f"radon returned {len(visitor.functions)} blocks for the node at "
+        f"line {node.lineno}, expected exactly 1"
+    )
+    return visitor.functions[0].complexity
+
+
+def measure(
+    root: pathlib.Path,
+) -> tuple[dict[str, int], set[str], list[str], list[tuple[str, str]]]:
+    """Return (complexities, measured Python files, unreadable, parse failures).
+
+    Python only: the size check owns read failures of the other kinds.
+    ``measured`` tells "this function is gone" apart from "this file could
+    not be measured right now".
+    """
+    sizes, complexities, unreadable, parse_errors = size_limit_scan.measure(
+        root, node_complexity
+    )
+    return (
+        complexities,
+        {name for name in sizes if name.endswith(".py")},
+        [name for name in unreadable if name.endswith(".py")],
+        parse_errors,
+    )
 
 
 def _load(limits_path: pathlib.Path) -> dict[str, int]:
@@ -75,14 +127,15 @@ def _check(
     failures: list[str] = []
     drops: list[str] = []
     for key, complexity in sorted(complexities.items()):
-        limit = int(limits.get(key, STANDARD))
+        limit = int(limits.get(key, COMPLEXITY_STANDARD))
         if complexity > limit and key in limits:
             failures.append(
                 f"{key} complexity {complexity} > limit {limit}. {_WAY_THROUGH}"
             )
         elif complexity > limit:
             failures.append(
-                f"{key} complexity {complexity} > standard {STANDARD}. {_WAY_THROUGH}"
+                f"{key} complexity {complexity} > standard "
+                f"{COMPLEXITY_STANDARD}. {_WAY_THROUGH}"
             )
         elif key in limits and complexity < limit:
             drops.append(f'    "{key}": {complexity},   (was {limit})')
@@ -111,103 +164,24 @@ def _stale_entries(
     )
 
 
-def _unmeasurable_failures(
-    unreadable: list[str], parse_errors: list[tuple[str, str]]
-) -> list[str]:
-    """Describe every file whose real complexities could not be established."""
-    failures = [
-        f"{name}: could not be measured (unreadable, or not valid UTF-8). "
-        "An unmeasurable file cannot be silently skipped -- fix its "
-        "encoding/permissions, or exclude it explicitly."
-        for name in unreadable
-    ]
-    failures += [
-        f"{detail}. An unparseable file cannot be silently skipped -- fix its "
-        "syntax, or exclude it explicitly."
-        for _name, detail in parse_errors
-    ]
-    return failures
-
-
-def _report_blind(blind: list[str]) -> None:
-    print(
-        "refusing to write: the following file(s) could not be measured, "
-        "so their real complexity is unknown and the baseline cannot be "
-        "trusted:",
-        file=sys.stderr,
-    )
-    for detail in blind:
-        print(f"    {detail}", file=sys.stderr)
-
-
-def _report_raises(
-    adopted: list[str],
-    grown: list[str],
-    recorded: dict[str, int],
-    known: dict[str, int],
-) -> None:
-    print(
-        "refusing to raise limits without --adopt. Split the function(s) "
-        "instead, or re-run with --write --adopt once you mean to accept "
-        "the new ceiling:",
-        file=sys.stderr,
-    )
-    if adopted:
-        print(
-            f"  {len(adopted)} function(s) over the standard and not yet tracked:",
-            file=sys.stderr,
-        )
-        for key in adopted:
-            print(f"    {key}: {recorded[key]}", file=sys.stderr)
-    if grown:
-        print(
-            f"  {len(grown)} tracked function(s) grew past their recorded limit:",
-            file=sys.stderr,
-        )
-        for key in grown:
-            print(f"    {key}: {known[key]} -> {recorded[key]}", file=sys.stderr)
-
-
-def _next_limits(
-    recorded: dict[str, int], known: dict[str, int], grown: list[str], adopt: bool
-) -> dict[str, int]:
-    """The baseline to write: shrinks always land, raises and new entries only with adopt."""
-    limits: dict[str, int] = {}
-    for key in sorted(recorded):
-        if key in known:
-            if key in grown and not adopt:
-                limits[key] = known[key]  # old ceiling kept; growth not laundered
-            else:
-                limits[key] = recorded[key]  # kept or lowered
-        elif adopt:
-            limits[key] = recorded[key]
-    return limits
-
-
 def _write(
     limits_path: pathlib.Path,
     argv: list[str],
     complexities: dict[str, int],
     blind: list[str],
 ) -> int:
-    """Rewrite the baseline. A shrink is always recordable; a raise never is
-    without ``--adopt``, and new entries need ``--adopt`` too.
-    """
+    """Rewrite the baseline under the size ratchet's adopt guard."""
     if blind:
-        _report_blind(blind)
+        report_blind(blind, "complexity")
         return 1
 
-    adopt = "--adopt" in argv
     known = _load(limits_path)
-    recorded = {key: cc for key, cc in complexities.items() if cc > STANDARD}
-    adopted = sorted(set(recorded) - set(known))
-    grown = sorted(
-        key for key in recorded if key in known and recorded[key] > known[key]
+    recorded = size_limit_scan.over_standard(
+        complexities, lambda _key: COMPLEXITY_STANDARD
     )
-    refused = bool(adopted or grown) and not adopt
-    if refused:
-        _report_raises(adopted, grown, recorded, known)
-    limits = _next_limits(recorded, known, grown, adopt)
+    limits, unsafe = resolve_dimension(argv, recorded, known)
+    if unsafe:
+        report_unsafe("function", unsafe, known, recorded)
 
     payload = {
         "_comment": DEFAULT_COMMENT,
@@ -216,13 +190,13 @@ def _write(
     limits_path.parent.mkdir(parents=True, exist_ok=True)
     limits_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {len(limits)} function limits to {limits_path.name}")
-    return 1 if refused else 0
+    return 1 if unsafe else 0
 
 
 def main(argv: list[str]) -> int:
     """Compare every tracked function against its committed complexity limit."""
     try:
-        complexities, unreadable, parse_errors, measured = measure(_ROOT)
+        complexities, measured, unreadable, parse_errors = measure(_ROOT)
     except RuntimeError as exc:
         print(f"complexity ratchet failed: {exc}", file=sys.stderr)
         return 1
@@ -238,7 +212,7 @@ def main(argv: list[str]) -> int:
         )
     limits = _load(_LIMITS)
 
-    failures = _unmeasurable_failures(unreadable, parse_errors)
+    failures = unmeasurable_failures(unreadable, parse_errors)
     check_failures, drops = _check(complexities, limits)
     failures += check_failures
     for key in _stale_entries(
