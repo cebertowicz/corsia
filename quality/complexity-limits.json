@@ -109,7 +109,7 @@
     "backend/connections/account_readiness.py::_targets": 16,
     "backend/connections/account_resolver.py::resolve": 22,
     "backend/connections/account_rollover.py::_scan": 15,
-    "backend/connections/account_rollover.py::plan_rollover": 22,
+    "backend/connections/account_rollover.py::plan_rollover": 17,
     "backend/connections/account_runtime.py::validate_launch": 17,
     "backend/connections/account_selection.py::_bind_model_account": 17,
     "backend/connections/account_selection.py::rebind_idle_account": 19,

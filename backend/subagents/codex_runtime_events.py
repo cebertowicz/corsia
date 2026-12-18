@@ -21,7 +21,7 @@ from infra.plan_limit_continue import rerun_queued
 from infra.queries import insert_message
 from infra.send_broadcast import broadcast_message_rows, broadcast_stored_message
 from llm.error_cause import codex_failure_meta
-from registry.observer import observe_settled_tool_result
+from registry.observation_result import observe_settled_tool_result
 from registry.registration_writer import RegistrationOrigin
 from registry.service import notify_changed, register_codex_thread
 from subagents.assistant_step_display import assistant_step_payload

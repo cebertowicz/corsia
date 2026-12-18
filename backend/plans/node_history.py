@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from plans import operator_node_state
+from plans import operator_display_state
 
 #: Newest events an exact read returns. Detail is a deliberate additional read,
 #: but a long-lived node's history is still bounded.
@@ -55,7 +55,7 @@ def retired_detail(db, durable, *, clock: str) -> dict[str, Any]:
     return {
         **dict(durable),
         **intent_creation.detail(db, durable),
-        "display": operator_node_state.retired_display(str(durable["state"])),
+        "display": operator_display_state.retired_display(str(durable["state"])),
         "events": events(db, str(durable["id"])),
         "as_of": clock,
     }

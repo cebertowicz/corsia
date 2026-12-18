@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from infra.database import get_db, write_transaction
-from llm.catalog_cloud import discover_cloud_models
-from llm.catalog_network_models import discover_network_models
+from llm.catalog_cloud import discover_cloud_models as discover_cloud_models
+from llm.catalog_network_models import discover_network_models as discover_network_models
 
 
 def _now() -> str:

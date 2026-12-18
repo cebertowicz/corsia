@@ -116,7 +116,7 @@ def managed_write(
     runs this off the loop (where the broadcast layer cannot schedule) needs it."""
     from infra.config import WORKSPACE
     from registry.durable_writes import write_text
-    from registry.registration_writer import origin_from_tool_context
+    from registry.registration_origin import origin_from_tool_context
     from tools.filesystem_effects import write_bound_bytes
 
     thread_id = kwargs.get("_thread_id")

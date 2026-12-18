@@ -295,7 +295,7 @@ async def observe_tool_result(
     origin: RegistrationOrigin | None = None,
 ) -> None:
     """Observe one committed CC result without gating its primary delivery."""
-    from registry.observer import observe_settled_tool_result
+    from registry.observation_result import observe_settled_tool_result
 
     await observe_settled_tool_result(
         thread_id, content, metadata, origin=origin, db=db,
