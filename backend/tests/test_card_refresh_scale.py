@@ -79,7 +79,9 @@ class StatementTally:
 
         monkeypatch.setattr(database, "_make_connection", opening)
         for obj in gc.get_objects():
-            if isinstance(obj, sqlite3.Connection):
+            # type(), not isinstance(): isinstance() falls back to __class__, which
+            # raises ReferenceError on a weakref.proxy whose referent is gone.
+            if issubclass(type(obj), sqlite3.Connection):
                 try:
                     obj.set_trace_callback(self._record)
                 except sqlite3.ProgrammingError:
