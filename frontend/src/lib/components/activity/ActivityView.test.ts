@@ -843,12 +843,13 @@ describe('what a press comes to, reported in Activity', () => {
 	 * jsdom neither drops focus from a disabled button nor blurs one, so focus goes to the page the way removing a
 	 * focused element sends it there.
 	 */
-	async function keyboardPress(name: string) {
+	async function keyboardPress(name: string, browser: 'drops focus' | 'keeps focus' = 'drops focus') {
 		const button = buttonNamed(name)!;
 		button.focus();
 		button.click();
 		await Promise.resolve();
 		expect(button.disabled).toBe(true);
+		if (browser === 'keeps focus') return settle();
 		const sink = document.createElement('input');
 		document.body.append(sink);
 		sink.focus();
@@ -870,7 +871,25 @@ describe('what a press comes to, reported in Activity', () => {
 		expect(document.activeElement).toBe(buttonNamed('Try again'));
 	});
 
-	it('moves focus to the reason when a refused press leaves its button disabled', async () => {
+	it.each(['drops focus', 'keeps focus'] as const)(
+		'returns focus to the button after a refusal that leaves it usable, when the browser %s', async (browser) => {
+			alsoServe('/api/plans/decisions/decision-docs/answer', () => respond(409, {}));
+			render();
+			await settle();
+			rows()[1].click();
+			await settle();
+			pane().querySelector<HTMLInputElement>('input[value="ship"]')!.click();
+			await settle();
+			await keyboardPress('Answer', browser);
+			// A refusal re-reads the list before the press ends.
+			await vi.waitFor(() => expect(buttonNamed('Answer')!.getAttribute('aria-busy')).toBeNull());
+			expect(alert()).toBe('This decision changed. Showing the latest.');
+			expect(buttonNamed('Answer')!.disabled).toBe(false);
+			expect(document.activeElement).toBe(buttonNamed('Answer'));
+		},
+	);
+
+	it('leaves focus alone when a refusal lets the item go, and the reason takes no focus', async () => {
 		alsoServe('/api/plans/decisions/decision-docs/answer', () => {
 			dropServed('decision:docs-review');
 			return respond(410, { detail: 'This decision was answered in another chat.' });
@@ -882,10 +901,10 @@ describe('what a press comes to, reported in Activity', () => {
 		pane().querySelector<HTMLInputElement>('input[value="ship"]')!.click();
 		await settle();
 		await keyboardPress('Answer');
-		// A refusal re-reads the list before the press ends.
 		await vi.waitFor(() => expect(buttonNamed('Answer')!.getAttribute('aria-busy')).toBeNull());
 		expect(buttonNamed('Answer')!.disabled).toBe(true);
-		expect(document.activeElement).toBe(pane().querySelector('[role="alert"]'));
+		expect(document.activeElement).toBe(document.body);
+		expect(pane().querySelector('[role="alert"]')!.hasAttribute('tabindex')).toBe(false);
 	});
 
 	it('leaves focus the person moved elsewhere during a press', async () => {

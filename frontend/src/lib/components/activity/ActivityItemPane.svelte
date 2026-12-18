@@ -216,14 +216,14 @@
 	{#if document}
 		<ActivityDocumentBar who={agentsLabel(document.agents)} label={barLabel} busy={sending}>
 			{#snippet action()}{#if !repliesRead}<Button size="sm" variant="primary" loading={sending} onclick={() => void markDocumentRead()}>{labelFor('done', 'Done')}</Button>{/if}{/snippet}
-			{#snippet problem()}{#if failure}<p class="act-failure" role="alert" tabindex="-1">{failure.text}</p>{/if}{/snippet}
+			{#snippet problem()}{#if failure}<p class="act-failure" role="alert">{failure.text}</p>{/if}{/snippet}
 		</ActivityDocumentBar>
 	{/if}
 {/snippet}
 
 {#snippet failureLine()}
 	<!-- One flex item, so the reference sits under its line on the band's wrapping row, not beside the buttons. -->
-	{#if failure}<div class="act-failure-row"><p class="act-failure" role="alert" tabindex="-1">{failure.text}</p>{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</div>
+	{#if failure}<div class="act-failure-row"><p class="act-failure" role="alert">{failure.text}</p>{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</div>
 	{:else if held?.error}<!-- Why the last Send didn't go, shown here until the next press. --><div class="act-failure-row"><p class="act-failure">{held.error}</p>{#if held.error_ref}<ErrorReference reference={held.error_ref} />{/if}</div>{/if}
 {/snippet}
 

@@ -26,14 +26,15 @@ type Press = (action: PressAction, verb: string, run: () => Promise<Pressed>) =>
 
 /**
  * A press that doesn't succeed leaves the person where they were working. The pressed button is disabled while the
- * press runs, so the browser drops its focus to the page. Once the press ends, focus goes back to that button, or,
- * while it stays disabled (the item was let go), to the failure line near it (`role="alert"`, `tabindex="-1"`).
- * Focus the person moved elsewhere meanwhile is left alone; a press that succeeds is untouched.
+ * press runs; browsers then drop its focus to the page, or leave it on the disabled button. Once the press ends and
+ * the button is usable again (Try again after a failure, its own name after a refusal), focus goes back to it. Focus
+ * the person moved elsewhere meanwhile is left alone, and so is a button that stays disabled (the item was let go):
+ * where focus goes then is still open in #4159. A press that succeeds is untouched.
  */
 export function keepingFocus(press: Press): Press {
 	return async (action, verb, run) => {
 		const active = document.activeElement;
-		const opener = active instanceof HTMLElement && active !== document.body ? active : null;
+		const opener = active instanceof HTMLButtonElement ? active : null;
 		let succeeded = false;
 		await press(action, verb, async () => {
 			const pressed = await run();
@@ -42,12 +43,9 @@ export function keepingFocus(press: Press): Press {
 		});
 		if (succeeded || !opener) return;
 		await tick();
-		if (!opener.isConnected || (document.activeElement && document.activeElement !== document.body)) return;
-		if (!(opener as HTMLButtonElement).disabled) return opener.focus();
-		for (let at = opener.parentElement; at; at = at.parentElement) {
-			const line = at.querySelector<HTMLElement>('[role="alert"][tabindex="-1"]');
-			if (line) return line.focus();
-		}
+		const now = document.activeElement;
+		const movedAway = now instanceof HTMLElement && now !== document.body && now !== opener && !(now as HTMLButtonElement).disabled;
+		if (opener.isConnected && !opener.disabled && !movedAway) opener.focus();
 	};
 }
 
