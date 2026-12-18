@@ -162,7 +162,7 @@ def shell_reads(path, found):
     text = path.read_text(encoding="utf-8")
     pattern = r"\$\{((?:CORSIA|BACKEND)_[A-Z0-9_]+)([^}]*)\}"
     for match in re.finditer(pattern, text):
-        name, suffix = match.group(1), match.group(2)
+        suffix = match.group(2)
         # A fallback is a default only when it is the whole quoted word ("${NAME:-value}"),
         # not text inside a message.
         whole = text[match.start() - 1:match.start()] == '"' and text[match.end():match.end() + 1] == '"'

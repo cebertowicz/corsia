@@ -25,7 +25,7 @@ async def cancel_active_turn(ws: WebSocket, thread_id: str) -> None:
         raise asyncio.TimeoutError(
             f"active turn on session {thread_id} did not stop"
         ) from exc
-    except asyncio.CancelledError as exc:
+    except asyncio.CancelledError:
         raise
     except Exception as exc:
         logger.warning(
