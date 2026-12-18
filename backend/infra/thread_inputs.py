@@ -22,8 +22,6 @@ from infra.thread_input_types import (
     ClaimedBatch, ClaimedInput,
     FailedInputBatch,
     TurnAdmission,
-    TurnIdentity,
-    safe_input_prefixes,
 )
 from infra.write_effects import after_commit
 from infra.input_turn_assignment import assign_turn as _assign_turn

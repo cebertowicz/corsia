@@ -40,7 +40,7 @@ from datetime import datetime, timedelta
 
 import infra.presence_records as presence_records
 from infra.presence_focus import FocusState
-from infra.presence_time import iso, parse, seen_boundary
+from infra.presence_time import iso
 from infra.visit_divider import divider_from_row
 
 CHAT_SURFACE = "chat"

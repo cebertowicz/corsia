@@ -11,7 +11,8 @@ from core.attachment_notes import member_groups, member_notes, member_notes_asyn
 from core.message_history import AgentEnvelopeRender, render_agent_envelope
 from infra.db_async import run_in_db
 from infra.send_types import SendRejected
-from infra.thread_inputs import ClaimedBatch, safe_input_prefixes
+from infra.thread_inputs import ClaimedBatch
+from infra.thread_input_types import safe_input_prefixes
 
 _PREAMBLE = (
     "CORSIA is delivering {count} queued inbound inputs together. "

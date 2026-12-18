@@ -23,7 +23,7 @@ from loguru import logger
 
 from infra import database
 from infra.database import write_transaction
-from infra.llm_usage_events import cache_read_fraction, emit_llm_usage_recorded
+from infra.llm_usage_events import emit_llm_usage_recorded
 from infra.product_events import emit_product_event
 from infra.retained_usage import HeldUsage, hold_usage
 from infra.time import utc_now_iso
@@ -33,7 +33,6 @@ from infra.turn_usage_receipts import (
     UsageReceiptConflictError,
     UsageReceiptError,
     project_turn_usage_receipt,
-    reconcile_pending_turn_usage,
     store_turn_usage_receipt,
     write_usage_row,
 )
