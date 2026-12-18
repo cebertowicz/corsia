@@ -309,8 +309,8 @@ WAKE_CHIPS = {
     "plan.paused": "Plan paused: stop at a safe point",
 }
 
-#: The withdrawn notice names its question first, so a narrow line still shows which.
-DECISION_WITHDRAWN_CHIP = 'Decision "{title}" withdrawn: its task closed'
+#: Verdict first, question last: a line cut short at its end keeps the verdict.
+DECISION_WITHDRAWN_CHIP = 'Decision withdrawn: “{title}”'
 # Account notices retain the existing refusal event, with their own fixed copy.
 ACCOUNT_HELD_CHIP = 'Delegated worker is waiting for its account'
 ACCOUNT_PENDING_RESUME_CHIP = 'Delegated worker is waiting to resume'

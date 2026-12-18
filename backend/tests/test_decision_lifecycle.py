@@ -436,13 +436,21 @@ def test_closing_the_source_task_tells_the_agent_that_raised_the_question(db):
     assert len(wakes) == 1
     metadata = json.loads(wakes[0]["metadata"])
     assert metadata["event_type"] == _WITHDRAWN_EVENT
-    # The person's line names the question, so two withdrawals read apart.
-    assert metadata["summary"] == (
-        'Decision "' + decision["title"] + '" withdrawn: its task closed'
-    )
+    # The person's line leads with the verdict and names the question, so two
+    # withdrawals read apart and a cut-short line still says what happened.
+    assert metadata["summary"] == "Decision withdrawn: “" + decision["title"] + "”"
     assert wakes[0]["content"].split("\n", 1)[0] == plan_wakes.WAKE_DECISION_WITHDRAWN.format(
         decision_title=decision["title"], source_title="Work in child",
     )
+
+
+def test_the_withdrawn_line_keeps_a_multi_line_title_on_one_line(db):
+    decision = raise_decision(db, "child", "child", title="Ship on Monday?\n  Or wait")
+
+    _close_source(db, decision)
+
+    metadata = json.loads(_raiser_wakes(db, "child")[0]["metadata"])
+    assert metadata["summary"] == "Decision withdrawn: “Ship on Monday? Or wait”"
 
 
 def test_a_retried_close_never_sends_the_raiser_a_second_wake(db):
