@@ -512,14 +512,14 @@ class TestGithubEventClassDerivation:
     so a future disposition consumer digests informational events (pr.merged)."""
 
     def test_pr_merged_is_informational(self):
-        from events.router import _github_event_class
+        from events.connectors.github import github_event_class as _github_event_class
         merged = {"action": "closed", "repository": {"full_name": "o/r"},
                   "pull_request": {"number": 1, "merged": True}}
         assert _github_event_class(merged) == "informational"
 
     def test_pr_closed_without_merge_is_informational(self):
         from events.connectors.github import MANIFEST
-        from events.router import _github_event_class
+        from events.connectors.github import github_event_class as _github_event_class
 
         closed = {"action": "closed", "repository": {"full_name": "o/r"},
                   "pull_request": {"number": 1, "merged": False}}
@@ -527,7 +527,7 @@ class TestGithubEventClassDerivation:
         assert _github_event_class(closed) == "informational"
 
     def test_pr_opened_and_check_are_actionable(self):
-        from events.router import _github_event_class
+        from events.connectors.github import github_event_class as _github_event_class
         opened = {"action": "opened", "repository": {"full_name": "o/r"},
                   "pull_request": {"number": 1}}
         check = {"action": "completed", "repository": {"full_name": "o/r"},

@@ -20,7 +20,6 @@ from app_startup_runtime import (
 from app_shutdown_native import remaining_native_owners, shutdown_native_turns
 import infra.app_loop as app_loop
 import infra.startup_progress as startup_progress
-from infra import state
 from infra.darwin_resource_policy import log_darwin_resource_policy
 from infra.db_async import run_in_db
 from infra.database import shutdown_pool

@@ -273,7 +273,7 @@
 			toasts.show(
 				error instanceof Error
 					? error.message
-					: 'Could not start checkpoint',
+					: 'Couldn’t start checkpoint',
 				'error',
 			);
 		}

@@ -7,7 +7,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Body, Depends, Query, Request
 
 from api.connected_app_access import audit_actor as _audit_actor, person_only, refusal as _refusal
-from api.connected_app_rows import _agent_next_step, app_reaches_project, local_app_notice as _local_app_notice, server_row
+from api.connected_app_rows import app_reaches_project, local_app_notice as _local_app_notice, server_row
 from api.connected_app_errors import app_error as _app_error
 from api.connected_account_rows import accounts_router, list_account_rows
 from api.connected_app_signin import sign_in_here, signin_router

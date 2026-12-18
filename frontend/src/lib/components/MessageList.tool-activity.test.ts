@@ -133,7 +133,7 @@ describe('MessageList persisted tool activity', () => {
 		host.querySelector<HTMLButtonElement>('.ta-summary')!.click();
 		flushSync();
 		host.querySelector<HTMLButtonElement>('.ta-row')!.click();
-		await vi.waitFor(() => expect(host.textContent).toContain('Could not load output.'));
+		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t load output.'));
 		host.querySelector<HTMLButtonElement>('.ta-retry')!.click();
 		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 	});

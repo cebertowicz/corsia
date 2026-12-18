@@ -28,7 +28,7 @@ import logging
 import sqlite3
 from typing import Any
 
-FROM_VERSION = 225
+FROM_VERSION = 226
 
 logger = logging.getLogger(__name__)
 

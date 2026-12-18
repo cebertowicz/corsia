@@ -10,7 +10,7 @@ from core.cost_identity import IdentityResolver
 from api.measurement_agent_cost import dollars_metric, query_task_hour_cost
 from api.measurement_chain_costs import chain_costs
 from api.measurement_agents import RANKING_MINIMUM_N
-from api.measurement_models import two_windows
+from api.measurement_chain_costs import two_windows
 from api.measurement_model_cost import query_model_costs
 from api.measurement_queries import prepare_outcome_periods
 from core.measurement_scope import resolve_grain

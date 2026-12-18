@@ -29,7 +29,7 @@
 			await cancelCheckpoint(threadId, checkpoint.id);
 		} catch (error) {
 			toasts.show(
-				error instanceof Error ? error.message : 'Could not cancel checkpoint',
+				error instanceof Error ? error.message : 'Couldn’t cancel checkpoint',
 				'error',
 			);
 		} finally {

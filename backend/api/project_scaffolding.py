@@ -15,7 +15,6 @@ from loguru import logger
 
 from core.workspace_scaffolding import (
     ScaffoldOwnership,
-    atomic_rename_noreplace,
     remove_owned_scaffold,
     scaffold_project,
 )
