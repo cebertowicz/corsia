@@ -101,6 +101,13 @@ def written_path(name: str | None, params: Mapping[str, Any], *, tool: Any) -> t
     return _absolute_path(params.get("path"), base=_tool_workspace(tool))
 
 
+def _edit_replacement_text(value: Any) -> str:
+    """An edit's replacement text may be empty (a pure deletion); only a non-string is invalid."""
+    if not isinstance(value, str):
+        raise HostAccessBlocked("Host action new_string is invalid.")
+    return value
+
+
 def _safe_params(params: Mapping[str, Any]) -> dict[str, Any]:
     return {
         str(key): value
@@ -258,7 +265,7 @@ def _path_action(
             _text(params.get("old_string"), "old_string")
         )
         payload["new_string"] = _sha256_text(
-            _text(params.get("new_string"), "new_string")
+            _edit_replacement_text(params.get("new_string"))
         )
         payload["replace_all"] = _boolean(params.get("replace_all"))
     elif canonical == "multi_edit":
@@ -268,7 +275,7 @@ def _path_action(
         payload["edits"] = [
             {
                 "old_string": _sha256_text(_text(edit.get("old_string"), "old_string")),
-                "new_string": _sha256_text(_text(edit.get("new_string"), "new_string")),
+                "new_string": _sha256_text(_edit_replacement_text(edit.get("new_string"))),
                 "replace_all": _boolean(edit.get("replace_all")),
             }
             for edit in edits

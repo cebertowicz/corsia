@@ -40,7 +40,7 @@
     "backend/subagents/codex_runtime_events.py": 652,
     "backend/tools/delegation.py": 411,
     "backend/tools/filesystem_effects.py": 658,
-    "backend/tools/host_access_gate.py": 884,
+    "backend/tools/host_access_gate.py": 891,
     "backend/tools/shell.py": 449,
     "backend/tools/shell_guard.py": 1155,
     "frontend/src/lib/components/DocumentsView.svelte": 519,
