@@ -672,6 +672,8 @@ async def after_approval_ends(owner, thread, registry, identity, client, headers
             raise
     record_step(f"site clear outcomes: {clear_outcomes}")
     assert outcome in ("cleared", "deferred"), f"The site clear ended {clear_outcomes}"
+    # On Linux (run 50207621884) the agent is not told: the snapshot still shows the code field under the same
+    # refs, and the fill and click answer as usual. The guard is the site side, asserted by the caller: no sign-in.
     steps = []
     for number, name, args in ((5, "browser_snapshot", {}),
                                (6, "browser_fill", {"selector": field, "text": CODE}),

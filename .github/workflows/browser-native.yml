@@ -106,8 +106,8 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/login-journey-logs"
-          # Measured 8s on run 46756869276 (Ubuntu 24.04 runner); bound = 180s (22.5x) for the first journey.
-          # The code-page and approval-ended journeys have no measured run yet; all three share the cap.
+          # Measured on run 50207621884 at 51c09858d (Ubuntu 24.04 runner): all three journeys 19s together
+          # (about 7s, 6s and 6s); the first alone measured 8s on run 46756869276. Bound = 180s (9.5x the three).
           # This aggregate cap preempts up to 121 * 20s bounded calls (2420s), including cleanup.
           # It permits the 60s faulthandler to fire and is 180/900 of the 15-minute job ceiling.
           PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 \
