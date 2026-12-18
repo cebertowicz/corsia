@@ -33,9 +33,6 @@ from infra.turn_usage_receipts import (
     UsageReceiptConflictError,
     UsageReceiptError,
     project_turn_usage_receipt,
-    # Re-exported: the frozen pre-protocol startup snapshot in
-    # tests/fixtures/update_pre_protocol imports it from here.
-    reconcile_pending_turn_usage as reconcile_pending_turn_usage,
     store_turn_usage_receipt,
     write_usage_row,
 )
