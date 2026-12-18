@@ -53,8 +53,9 @@ NOT_YOURS = (
 #: 5. The cleanup start date cannot be read, so the leave date cannot be answered.
 #: Read before the mark, so this always means nothing was written.
 NO_ROLLOUT = "Error: Could not read the cleanup start date. No Keep was added."
-#: After the mark: the Keep landed, so the answer says so rather than rolling back.
-READBACK_FAILED = "Error: {entry} is kept. Its leave date could not be read: {error}"
+#: After the mark: the Keep landed, so the answer says so rather than rolling back,
+#: and it does not open with "Error:", which an agent reads as a failed call to retry.
+READBACK_FAILED = "Kept {entry}. Its leave date could not be read: {error}"
 
 
 def _folder_thread(path: Path) -> str | None:
