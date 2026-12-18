@@ -38,10 +38,13 @@ def _measure_instructions(part: dict, db: sqlite3.Connection, thread_id: str,
         for turn in db.execute(_RESTART_MANIFEST_SQL, (installed_at, next_install, thread_id)):
             if turn['past']:
                 break
-            if turn['eligible'] and turn['context_manifest_id'] is not None:
+            if not turn['eligible']:
+                continue
+            if turn['context_manifest_id'] is not None:
                 part['_values'].append(int(db.execute(
                     _MANIFEST_TOKENS_SQL, (turn['context_manifest_id'],)).fetchone()['tokens']))
                 return
+            break  # the restart turn has no manifest; a later turn's is not its value
     part['unavailable'] += 1
 
 

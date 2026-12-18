@@ -98,3 +98,19 @@ def test_manifest_prefix_excludes_backdated_turn_after_future_turn():
     _measure_instructions(measured, db, 'thread-1', '2026-12-10T00:00:00', '2026-12-10T02:00:00')
     assert measured['unavailable'] == 1
     assert measured['_values'] == []
+
+
+def test_restart_turn_without_manifest_is_unavailable_not_a_later_turns_value():
+    from api.audit_restart_attribution import _measure_instructions
+
+    db = _db()
+    _seed_thread(db, 'thread-1')
+    db.execute("INSERT INTO context_manifests (id,harness,entries_json,entry_count,created_at) "
+               "VALUES ('gm','native','[{\"prompt_tokens\":77}]',1,'t')")
+    for turn, started, manifest in (('restart', '2026-12-10T01:00:00', None),
+                                    ('later', '2026-12-10T01:30:00', 'gm')):
+        db.execute("INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch,context_manifest_id) VALUES (?,'thread-1',0,'m','completed',?,'b',?)", (turn, started, manifest))
+    measured = {'_values': [], 'unavailable': 0}
+    _measure_instructions(measured, db, 'thread-1', '2026-12-10T00:00:00', '2026-12-10T02:00:00')
+    assert measured['unavailable'] == 1
+    assert measured['_values'] == []
