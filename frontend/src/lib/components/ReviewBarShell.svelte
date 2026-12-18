@@ -15,6 +15,7 @@
 	import ReviewBarDetails from './ReviewBarDetails.svelte';
 	import { agentColor } from '$lib/docPresence';
 	import { TypingFold } from './reviewBarTyping';
+	import { isCut, watchSize } from './reviewBarSize';
 
 	/**
 	 * The ask shell every in-view ask renders through (the review ask and the person step): who asks on line 1,
@@ -76,17 +77,7 @@
 	// The line can't open, so when its text is cut the open details start with the whole of it.
 	let lineTextEl = $state<HTMLElement>();
 	let lineCut = $state(false);
-	$effect(() => {
-		const el = lineTextEl;
-		void (full || ask);
-		if (!el || !details) { lineCut = false; return; }
-		const measure = () => { lineCut = el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1; };
-		measure();
-		if (typeof ResizeObserver === 'undefined') return;
-		const observer = new ResizeObserver(measure);
-		observer.observe(el);
-		return () => observer.disconnect();
-	});
+	$effect(() => { void (full || ask); const el = details ? lineTextEl : undefined; return watchSize(el, () => (lineCut = !!el && isCut(el))); });
 	let receiptEl = $state<HTMLElement>();
 	let slotEl = $state<HTMLElement>();
 	let capsuleEl = $state<HTMLElement>();
@@ -112,21 +103,8 @@
 		const distance = window.innerHeight - capsule.getBoundingClientRect().top;
 		return { duration: token('--dur-standard') * 0.7, easing: cubicIn, css: (_t: number, u: number) => `transform: translateY(${u * distance}px)` };
 	}
-	// The capsule's own size (it grows with a status or the note) and the window's decide whether and how far it
-	// floats over the container; its tucked-away state is the `suppressed` prop, read by the measure.
-	$effect(() => {
-		const capsule = capsuleEl;
-		const update = () => { capsuleClearance = measureClearance(capsuleEl, slotEl, { docked, suppressed: suppressed || placement === 'inline' }); };
-		update();
-		if (!capsule) return;
-		const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null;
-		sizes?.observe(capsule);
-		window.addEventListener('resize', update);
-		return () => {
-			sizes?.disconnect();
-			window.removeEventListener('resize', update);
-		};
-	});
+	// The capsule's size (it grows with a status or the note) and the window's decide whether and how far it floats; `suppressed` tucks it away.
+	$effect(() => watchSize(capsuleEl, () => { capsuleClearance = measureClearance(capsuleEl, slotEl, { docked, suppressed: suppressed || placement === 'inline' }); }, true));
 </script>
 
 {#if docked}

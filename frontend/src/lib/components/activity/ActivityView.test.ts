@@ -213,6 +213,42 @@ describe('Activity browser steps', () => {
 		expect(buttonNamed('Done')).toBeDefined();
 	});
 
+	const longTitle = 'Sign in to the Apple developer site and approve the two-factor prompt on your trusted iPhone';
+	async function openBrowserTask(lineWidth: number) {
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: longTitle,
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: 'Enter your password.', browser_thread_id: 'browser-owner' },
+		}];
+		// jsdom lays nothing out; the line's text is given a width beyond its (zero) box to read as cut.
+		const width = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('rb-dock-text') ? lineWidth : 0; });
+		try {
+			render();
+			await settle();
+			rows()[0].click();
+			await settle();
+			return pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		} finally {
+			width.mockRestore();
+		}
+	}
+
+	it('starts the open steps with the whole title when the bar’s line cuts it', async () => {
+		const bar = await openBrowserTask(500);
+		const details = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		expect(details.firstElementChild?.classList.contains('rb-details-heading')).toBe(true);
+		expect(details.firstElementChild?.textContent).toBe(longTitle);
+		expect(details.textContent).toContain('Enter your password.');
+	});
+
+	it('adds no heading when the line fits, and keeps the asker for the answers’ row on a narrow screen', async () => {
+		const bar = await openBrowserTask(0);
+		expect(bar.querySelector('.rb-details-heading')).toBeNull();
+		expect(bar.querySelector('.rb-dock-asker')?.getAttribute('aria-hidden')).toBe('true');
+		expect(bar.querySelector('.rb-dock-asker')?.textContent).toContain('Packaging');
+	});
+
 	it('folds the steps while the person types into the page on a touch screen, and brings them back as they were', async () => {
 		vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)', media: query, addEventListener() {}, removeEventListener() {} }));
 		const ordinary = served.find((item) => item.kind === 'task')!;
