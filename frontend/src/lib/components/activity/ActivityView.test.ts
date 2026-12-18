@@ -37,7 +37,6 @@ import ActivityView from './ActivityView.svelte';
 import shellSource from '$lib/components/ReviewBarShell.svelte?raw';
 import commentSource from './ActivityComment.svelte?raw';
 import paneSource from './ActivityItemPane.svelte?raw';
-import paneSource from './ActivityItemPane.svelte?raw';
 import documentBarSource from './ActivityDocumentBar.svelte?raw';
 import listSource from './ActivityList.svelte?raw';
 import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
@@ -1433,10 +1432,12 @@ describe('Activity’s bottom band at rest', () => {
 		);
 		// The name of that container is what the band’s own field reads, so the two cannot drift apart.
 		expect(commentSource).toContain('@container activity-band (max-width:');
-		// The gap between the band’s own controls narrows with the band rather than with the window, and only there:
-		// a container query reads an ancestor container, so the rule has to reach a descendant of the band, not the band.
+		// The gap between the band’s own controls narrows with the band rather than with the window, and only where the
+		// three cannot keep one row at the 44px target gap: a container query reads an ancestor container, so the rule has
+		// to reach a descendant of the band, not the band. 287px is 199px of controls and two 44px gaps, which is also
+		// why the phone’s band — wider than that — keeps the gap it has.
 		expect(shellSource).toContain(
-			'@container activity-band (max-width: 22rem) { .rb-dock.asker :global(.rb-actions) { column-gap: var(--space-3); } }',
+			'@container activity-band (max-width: 17.9375rem) { .rb-dock.asker :global(.rb-actions) { column-gap: var(--space-3); } }',
 		);
 		// The pane adds no rule of its own for it, and nothing outside Activity’s dock reads one.
 		expect(paneSource).not.toContain('rb-actions {');
