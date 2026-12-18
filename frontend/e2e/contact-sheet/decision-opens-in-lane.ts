@@ -1,0 +1,302 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { expect, type APIRequestContext, type Page } from '@playwright/test';
+
+import { createSession, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
+
+/**
+ * A lane whose plan widget raises a decision, through every state that screen takes: the row and the count, a count
+ * that belongs to the lane's own child, the decision open as a tab beside the chat, that tab crowded by documents the
+ * lane already had open, the receipt after the answer, and the press when the decision is gone by the time it is read.
+ *
+ * The plan read and both attention-queue views are route mocks of the shapes the pane and the leaf read, because a
+ * disposable mock instance holds no raised decision. Every press is a real click on the control a person presses.
+ */
+const LANE = 'Meetup lane';
+const TITLE = 'Which venue for the spring meetup?';
+const LONG_TITLE =
+	'Which venue should the spring meetup use when the community room is double-booked the same weekend as the volunteer work day?';
+const EXTERNAL_ID = 'decision-venue';
+const RAISED = '2026-12-17T18:00:00Z';
+
+type Decision = {
+	id: string;
+	title: string;
+	options: Array<{ id: string; label: string; detail: string }>;
+};
+
+/** The decision the lane is waiting on, in the shape both the pane's row and the leaf's detail read. */
+function decision(threadId: string, over: Partial<Decision> = {}) {
+	const base: Decision = {
+		id: EXTERNAL_ID,
+		title: TITLE,
+		options: [
+			{ id: 'A', label: 'Community library', detail: 'Free, seats thirty, closes at eight.' },
+			{ id: 'B', label: 'Riverside hall', detail: 'Cheap, seats sixty, open until ten.' },
+			{ id: 'C', label: 'Cafe on Fifth', detail: 'Walkable, seats twenty, no projector.' },
+		],
+	};
+	const chosen = { ...base, ...over };
+	const source = {
+		thread_id: threadId,
+		thread_label: LANE,
+		project_id: null,
+		project_label: null,
+		parent_reviewed: false,
+	};
+	return {
+		id: chosen.id,
+		plan_id: `plan-${threadId}`,
+		node_id: 'node-venue',
+		source_node_id: 'node-source',
+		thread_id: threadId,
+		title: chosen.title,
+		context: 'The spring meetup needs a room before the invitations go out.',
+		tradeoff: '',
+		pick: 'one',
+		recommendation: 'B',
+		rationale: 'It is the only room open the week we want.',
+		other_enabled: true,
+		options: chosen.options,
+		order_key: 0,
+		revision: 3,
+		raised_at: RAISED,
+		source,
+	};
+}
+
+/** A decision this lane's own child raised: counted by this plan, held by another lane. */
+function childDecision(threadId: string) {
+	const raised = decision(threadId);
+	return {
+		...raised,
+		thread_id: 'child-worker',
+		source: { ...raised.source, thread_id: 'child-worker', thread_label: 'Room finder' },
+	};
+}
+
+/** The pane's view of the queue: what this lane is waiting on, and nothing once it is answered. */
+function paneQueue(threadId: string, gone: () => boolean) {
+	const items = gone()
+		? []
+		: [{ external_id: EXTERNAL_ID, renderer: 'decision', detail: decision(threadId) }];
+	return { current: items[0] ?? null, count: items.length, items };
+}
+
+/** Activity's view of the same queue, which is what the decision's own pane reads. */
+function activityQueue(threadId: string, gone: () => boolean) {
+	const item = gone()
+		? []
+		: [
+				{
+					key: `decision:${EXTERNAL_ID}`,
+					external_id: EXTERNAL_ID,
+					renderer: 'decision',
+					kind: 'decision',
+					title: TITLE,
+					raised_at: RAISED,
+					source: {
+						thread_id: threadId,
+						thread_label: LANE,
+						project_id: null,
+						project_label: null,
+						parent_reviewed: false,
+					},
+					open: null,
+					rank: null,
+					detail: decision(threadId),
+				},
+			];
+	return { count: item.length, items: item, ranker: null, notifications: { count: 0, items: [] } };
+}
+
+/** The conductor's real plan envelope, re-pointed at this lane, holding one open task. */
+async function planFor(request: APIRequestContext, threadId: string, childThreadId: string | null) {
+	const conductor = await (await request.get(`/api/corsia-agent?token=${TEST_TOKEN}`)).json();
+	const res = await request.get(`/api/plans/operator/threads/${conductor.target.thread_id}`, {
+		headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+	});
+	expect(res.ok(), 'the conductor’s own plan is the template').toBeTruthy();
+	const envelope = await res.json();
+	const entry = envelope.plans[0];
+	entry.plan = { ...entry.plan, id: `plan-${threadId}`, owner_id: threadId };
+	entry.owner = { label: LANE, project_id: null, thread_id: threadId };
+	entry.nodes = [
+		{
+			...entry.nodes[0],
+			id: 'node-source',
+			title: 'Book the room',
+			child: childThreadId
+				? {
+						available: true,
+						plan_id: `plan-${childThreadId}`,
+						thread_id: childThreadId,
+						progress: { ...entry.progress, done: 0, total: 1, open: 1, open_above: 1 },
+					}
+				: null,
+		},
+	];
+	entry.current_node_ids = ['node-source'];
+	entry.next_node_ids = [];
+	entry.root_count = 1;
+	entry.progress = { ...entry.progress, done: 0, total: 1, open: 1, open_above: 1 };
+	entry.attention = { awaiting_count: 1 };
+	envelope.target = { kind: 'thread', id: threadId, label: LANE };
+	return envelope;
+}
+
+type DocumentTab = { instanceId: string; artifactId: string; path: string; title: string };
+
+/** Two documents already open in the lane, so the tab strip is crowded before the decision joins it. */
+let documents: DocumentTab[] = [];
+
+async function seedDocuments(request: APIRequestContext, threadId: string) {
+	if (documents.length) return documents;
+	const roots = (await (await request.get('/api/files/tree', { params: { token: TEST_TOKEN } })).json())
+		.roots as Array<{ kind: string; path: string }>;
+	const workspace = roots.find((root) => root.kind === 'workspace')?.path;
+	if (!workspace) throw new Error('Disposable workspace was not returned by the mock backend');
+	const directory = path.join(workspace, `contact-sheet-${threadId}`);
+	fs.mkdirSync(directory, { recursive: true });
+	documents = [
+		['agenda', '# Agenda\n\nRoom, catering, and who brings the sign-in sheets.\n'],
+		['budget', '# Budget\n\nRoom hire, printing, and a deposit for the hall.\n'],
+	].map(([name, body]) => {
+		const file = path.join(directory, `${name}.md`);
+		fs.writeFileSync(file, body);
+		return { name, file };
+	});
+	const tabs: DocumentTab[] = [];
+	for (const { name, file } of documents) {
+		const registered = await request.post('/api/files/register', {
+			params: { token: TEST_TOKEN },
+			data: { path: file, thread_id: threadId },
+		});
+		expect(registered.ok(), await registered.text()).toBeTruthy();
+		tabs.push({
+			instanceId: `doc-${name}`,
+			artifactId: (await registered.json()).artifact.id as string,
+			path: file,
+			title: `${name}.md`,
+		});
+	}
+	documents = tabs;
+	return tabs;
+}
+
+export const states = ['lane-row', 'count-only-child', 'tab-open', 'tab-open-long', 'answered', 'unavailable'];
+// The lane's own surface: the chat the decision opens beside, in every state.
+export const scrollAnchor = 'main';
+
+let threadId: string | null = null;
+
+export async function seed(page: Page, request: APIRequestContext) {
+	async function open(target: Page, state: string = states[0]) {
+		threadId ??= await createSession(request, LANE);
+		const lane = threadId;
+		const long = state === 'tab-open-long';
+		// The decision this state holds: the lane's own, a child's, or one that is gone by the time it is read.
+		let gone = state === 'unavailable';
+		const counted = state === 'count-only-child' ? childDecision(lane) : decision(lane);
+		const awaiting = state === 'lane-row' ? 2 : 1;
+
+		if (long) {
+			const tabs = await seedDocuments(request, lane);
+			await target.addInitScript(
+				({ thread, open }) => {
+					localStorage.setItem(
+						'corsia:artifactWorkspace:v1',
+						JSON.stringify({
+							threads: {
+								[thread]: { tabs: open, activeTabId: open[open.length - 1].instanceId, visible: true, activeSurface: 'artifact' },
+							},
+							splitWidth: null,
+						}),
+					);
+				},
+				{ thread: lane, open: tabs },
+			);
+		}
+
+		const envelope = await planFor(request, lane, state === 'count-only-child' ? 'child-worker' : null);
+		envelope.attention = { awaiting_count: awaiting };
+		await target.route(new RegExp(`/api/plans/operator/threads/${lane}(\\?.*)?$`), (route) =>
+			route.fulfill({ json: envelope }),
+		);
+		await target.route('**/api/attention/queue**', (route) => {
+			const url = route.request().url();
+			return route.fulfill({
+				json: url.includes('view=activity') ? activityQueue(lane, () => gone) : paneQueue(lane, () => gone),
+			});
+		});
+
+		await openAppPastLanding(target);
+		const narrow = (target.viewportSize()?.width ?? 0) <= 768;
+		if (narrow) await target.getByRole('button', { name: 'Toggle sidebar' }).click();
+		await target
+			.locator('aside.sidebar')
+			.getByText(LANE, { exact: true })
+			.first()
+			.click({ timeout: 10_000 });
+		const composer = target.getByRole('textbox', { name: 'Message CORSIA' });
+		await expect(composer).toBeVisible({ timeout: 20_000 });
+		// The pane's rows read the queue the app itself reads when a decision control is pressed, so that read is
+		// driven here; the press itself is the person's own click below.
+		await target.evaluate(async () => {
+			const { reload } = await import('/src/lib/stores/attentionQueueState.svelte.ts');
+			await reload();
+		});
+
+		const row = target.locator('.decision-row').filter({ hasText: long ? LONG_TITLE.slice(0, 24) : TITLE });
+		const count = target.locator('.decision-indicator');
+		const press = row;
+
+		if (state === 'count-only-child') {
+			// Nothing of the lane's own is listed, so on a phone the count is reached through its plan sheet.
+			if (narrow) await target.getByRole('button', { name: /^Open plan —/ }).click();
+			await expect(count).toBeVisible({ timeout: 20_000 });
+			await expect(row).toHaveCount(0);
+			return;
+		}
+		if (narrow) await target.getByRole('button', { name: /^Open plan —/ }).click();
+		if (state === 'lane-row') {
+			await expect(row).toBeVisible({ timeout: 20_000 });
+			await expect(count).toBeVisible();
+			return;
+		}
+
+		if (state === 'unavailable') {
+			// Gone between the row being listed and the press that reads it: the pane says so, and stays put.
+			gone = true;
+			await row.click();
+			await expect(target.getByText('That decision is closed. Refreshing the plan.')).toBeVisible({ timeout: 20_000 });
+			return;
+		}
+
+		// The press a person makes: the row itself, or the count when the lane's own rows are all a child's.
+		await press.click();
+		const heading = target.getByRole('heading', { name: long ? LONG_TITLE : TITLE });
+		await expect(heading).toBeVisible({ timeout: 20_000 });
+		if (state === 'tab-open-long') {
+			// The decision's tab joined the lane's own documents, which is what crowds the strip. A phone's strip
+			// names kinds rather than file titles, so the count is a floor, never an exact one.
+			await expect
+				.poll(async () => await target.getByRole('tab').count(), { timeout: 20_000 })
+				.toBeGreaterThanOrEqual(3);
+		}
+		if (state === 'answered') {
+			await target.route('**/api/plans/decisions/*/answer', (route) => {
+				gone = true;
+				return route.fulfill({ json: {} });
+			});
+			await target.getByRole('radio', { name: 'Riverside hall' }).check();
+			await target.getByRole('button', { name: 'Answer', exact: true }).click();
+			await expect(target.getByRole('region', { name: 'Decision answered' })).toBeVisible({ timeout: 20_000 });
+			await expect(target.getByText('Answered.')).toBeVisible();
+			await expect(row).toHaveCount(0);
+		}
+	}
+	await open(page);
+	return open;
+}
