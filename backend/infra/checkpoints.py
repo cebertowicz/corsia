@@ -19,8 +19,7 @@ from infra.checkpoint_admission import (
 )
 from infra.checkpoint_entry_index import index_checkpoint_entries
 from infra.checkpoint_install_validation import cold_install_refusal
-from infra.checkpoint_receipts import completion_receipt_id
-from infra.database import get_db, write_transaction
+from infra.database import write_transaction
 from infra.continuity_staging import freeze_continuity, merge_staged_edits
 
 
