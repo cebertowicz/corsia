@@ -209,3 +209,42 @@ async def test_a_path_cleanup_never_reaches_is_refused(db, workspace, on_the_tes
 
     assert result == NOT_AN_ENTRY.format(path=str(outside))
     assert _marks(db) == []
+
+
+async def test_a_path_with_no_rollout_date_is_refused_and_nothing_is_written(
+    db, workspace, on_the_test_connection,
+):
+    """Without the rollout date the tool cannot say when the entry leaves, so it refuses."""
+    caller = _thread(db, "caller")
+    path = _file(workspace, caller)
+    db.execute("DELETE FROM file_cleanup_rollout")
+    db.commit()
+
+    from tools.keep_file import NO_ROLLOUT
+
+    result = await _keep(path, caller, workspace)
+
+    assert result == NO_ROLLOUT
+    assert _marks(db) == []
+
+
+async def test_a_path_the_write_boundary_refuses_is_refused_and_nothing_is_written(
+    db, workspace, on_the_test_connection, monkeypatch,
+):
+    """The caller's own write boundary decides: a path it refuses, this refuses too."""
+    from tools import sandbox_config
+
+    caller = _thread(db, "caller")
+    # Write access narrowed to the caller's own folder, so a shared working/ file
+    # is outside it. The boundary itself is untouched and still makes the call.
+    monkeypatch.setattr(sandbox_config, "_STATIC_ALLOWED_RW", [workspace / ".threads" / caller])
+    shared = workspace / "working"
+    shared.mkdir()
+    path = shared / "report.md"
+    path.write_text("shared work")
+
+    result = await _keep(path, caller, workspace)
+
+    assert result.startswith("Error:")
+    assert f"Path {path} is outside the sandbox." in result
+    assert _marks(db) == []
