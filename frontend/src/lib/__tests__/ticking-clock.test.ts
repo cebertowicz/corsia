@@ -15,13 +15,7 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe('the shared ticking clock', () => {
-	it('hands every caller of the same interval the one store', () => {
-		vi.useFakeTimers();
-		expect(tickingClock(5_000)).toBe(tickingClock(5_000));
-		expect(tickingClock(60_000)).not.toBe(tickingClock(5_000));
-	});
-
+describe('the ticking clock', () => {
 	it('reads now when a reader arrives, and again after its interval', () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(NOW);

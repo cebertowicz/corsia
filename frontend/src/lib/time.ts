@@ -108,19 +108,13 @@ export const localDayClock = readable(new Date(), (set) => {
 	return () => clearTimeout(timer);
 });
 
-const tickingClocks = new Map<number, Readable<number>>();
-
-/** One shared epoch-milliseconds clock per interval: it reads now when subscribed and every `ms` after, stops once the last reader leaves, and every caller of the same `ms` gets the same store. */
+/** An epoch-milliseconds clock: it reads now when subscribed and every `ms` after, and stops once its last reader leaves. Each call makes its own store; share one by exporting it, as minuteClock does. */
 export function tickingClock(ms: number): Readable<number> {
-	const shared = tickingClocks.get(ms);
-	if (shared) return shared;
-	const clock = readable(Date.now(), (set) => {
+	return readable(Date.now(), (set) => {
 		set(Date.now());
 		const timer = setInterval(() => set(Date.now()), ms);
 		return () => clearInterval(timer);
 	});
-	tickingClocks.set(ms, clock);
-	return clock;
 }
 
 /** A clock that ticks every minute, for countdowns ("ends in 12 min"); it also relabels days at midnight. */
