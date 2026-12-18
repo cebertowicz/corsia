@@ -3,6 +3,7 @@
 	import { Button } from '$lib/components/ui';
 	import { keepInView } from '$lib/actions/keepInView';
 	import { blockSlot } from '$lib/slotMotion';
+	import { autosize } from '$lib/actions/autosize';
 	import { connectionState } from '$lib/stores/connection';
 	import type { ActivityQueueItem } from '$lib/api/activityQueue';
 	import { emitActed, sendItemComment } from './activityPress';
@@ -99,7 +100,7 @@
 			class="cmt-field" rows="2" use:keepInView={{ enabled: focused }} bind:this={field}
 			onfocus={() => { focused = true; }} onblur={() => { focused = false; }}
 			onkeydown={(event) => { if (event.key === 'Escape') { event.preventDefault(); cancel(); } }}
-			bind:value={text} disabled={off}
+			bind:value={text} use:autosize={text} disabled={off}
 			placeholder={kind === 'decision' ? 'Ask or tell the agent something. This doesn’t answer the decision.' : 'Say something to the agent that raised this'}
 			aria-label="Comment"></textarea>
 		<div class="cmt-actions">
@@ -125,12 +126,18 @@
 	   Won't do and Done past the band's edge; the closing control stays last, at the trailing edge. */
 	:global(.rb-dock .rb-actions.rb-actions:has(.cmt-ctl, .cmt)) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%; row-gap: var(--space-2); }
 	.cmt-ctl { display: contents; }
-	.cmt { flex: 1 0 100%; min-width: 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2); }
-	/* The field's own look is the Decision pane's free-text field: one hairline, one radius, the same tokens. */
+	.cmt {
+		flex: 1 0 100%; min-width: 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2);
+	}
+	/* The field's own look is the Decision pane's free-text field: one hairline, one radius, the same tokens. It is as tall
+	   as its text, from two lines to six, and scrolls past the cap: the action fits its own height, so a long note is read
+	   rather than typed into a window. `lh` needs a line-height of its own to mean anything, and 1.3 is the height the two
+	   rows already had. */
 	.cmt-field {
 		flex: 1 1 12rem; min-width: 0; box-sizing: border-box; padding: var(--space-2);
 		border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-primary);
-		color: var(--text-primary); font: inherit; font-size: var(--text-subhead); resize: vertical;
+		color: var(--text-primary); font: inherit; font-size: var(--text-subhead); line-height: var(--lh-tight);
+		min-height: calc(2lh + 2 * var(--space-2) + 0.125rem); max-height: calc(6lh + 2 * var(--space-2) + 0.125rem);
 	}
 	.cmt-field::placeholder { color: var(--text-tertiary); }
 	.cmt-field:focus { outline: 2px solid var(--accent); outline-offset: -2px; }

@@ -204,6 +204,16 @@ async function bandNumbers(page: Page) {
 			// the narrow layout is keyed on the band's own width and what it had to work with.
 			container: `${style.containerType}/${style.containerName}`,
 			actionsFlex: actions ? getComputedStyle(actions).flex : null,
+			actionsGap: actions ? getComputedStyle(actions).columnGap : null,
+			// Each control's own width, so the gap that keeps them on one row is arithmetic and not a guess.
+			controls: [...band.querySelectorAll<HTMLElement>('.rb-actions > *')]
+				.map((node) => `${node.textContent?.trim().slice(0, 12) ?? node.className}:${Math.round(node.getBoundingClientRect().width)}`),
+			fieldLine: (() => {
+				const node = band.querySelector<HTMLElement>('.cmt-field');
+				if (!node) return null;
+				const box = getComputedStyle(node);
+				return `${Math.round(node.getBoundingClientRect().height)}px lh ${box.lineHeight} min ${box.minHeight} max ${box.maxHeight}`;
+			})(),
 			statusLines: text
 				? Math.round(text.getBoundingClientRect().height / parseFloat(getComputedStyle(text).lineHeight))
 				: null,
