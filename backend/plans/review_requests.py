@@ -46,16 +46,26 @@ def settle_node(connection, node_id: str, *, evidence: str, provenance: str, ver
     """Record evidence on a delivery's task and accept it once, inside the caller's transaction.
 
     It settles the task's latest revision. A finished task stays as it is. A stopped one
-    gets ``stopped_note`` (formatted with the evidence) and a ``stopped_event`` instead,
-    once per distinct evidence, and never raises. Otherwise, with ``others_open``, the
-    task gets the open-input note and stays open, also once per distinct evidence.
-    ``executor_hears_elsewhere`` skips only the closed wake (``boundary_after.after_transition``).
+    (a paused plan, a hold, or a watch its owner armed) gets ``stopped_note`` (formatted
+    with the evidence) and a ``stopped_event`` instead, once per distinct evidence, and
+    never raises; the watch is left exactly as its owner armed it. Otherwise, with
+    ``others_open``, the task gets the open-input note and stays open, also once per
+    distinct evidence. ``executor_hears_elsewhere`` skips only the closed wake
+    (``boundary_after.after_transition``).
     """
     node_id = _current(connection, node_id)
     node = service._node_row(connection, node_id)
     if node["state"] in service._TERMINAL_STATES:
         return
-    if review_evidence.stop_reason(connection, node) is not None:
+    # An armed watch stops the task the same way a hold does: acceptance refuses one
+    # under exactly these conditions (review_verification._require_no_active_causes),
+    # so it is read only where no hold has already stopped it.
+    stopped = review_evidence.stop_reason(connection, node) is not None or connection.execute(
+        """SELECT 1 FROM expected_event_watches
+           WHERE plan_node_id=? AND status='armed' LIMIT 1""",
+        (node["id"],),
+    ).fetchone() is not None
+    if stopped:
         # A paused plan or a held step stays as the user left it, so nothing
         # settles it now or later: its owner finishes it after resume (pause
         # contract S26). The note replaces the framing's "settles by itself"

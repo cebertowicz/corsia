@@ -11,6 +11,7 @@ from doc_feedback_helpers import add_person_comment, feedback_nodes
 from doceditor import feedback_batch_edits, feedback_batches, page_claims
 from infra.database import get_db, write_transaction
 from page_claim_helpers import person_reply, side_run_page
+from plan_execution_helpers import agent_watch, armed_watch
 from plans import public
 from prompts import comment_side_run as text
 
@@ -241,6 +242,29 @@ def test_a_paused_plan_gets_the_note_and_the_task_stays_open(db):
         f"Your side run answered everything on {doc}, but this task was paused or held at the time, "
         "so it wasn't marked done. Mark it done when it resumes.")
     assert all("marked its task done" not in news for news in _news(db, page))
+
+
+def test_an_armed_watch_gets_the_note_and_leaves_the_task_open(db):
+    """(d) The watch is its owner's to end, so the settle answers False and the release's
+    own writes still commit with it instead of rolling the whole transaction back."""
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    _answer_all(db, page)
+    doc = public.artifact_name(db, artifact_id)
+    agent_watch(db, page)
+    armed = dict(armed_watch(db, page))
+
+    with write_transaction(db, scope="test_settle_watch") as connection:
+        assert public.settle_side_run_node(connection, page, page=doc) is False
+
+    _release(db, fork_id)
+
+    assert page_claims.holder(db, page) is None  # the release committed with the settle in it
+    assert _state(db, page) not in public.TERMINAL_STATES
+    assert public.get_node(page, db=db).description.count(
+        f"Your side run answered everything on {doc}, but this task was paused or held at the time, "
+        "so it wasn't marked done. Mark it done when it resumes.") == 1
+    assert all("marked its task done" not in news for news in _news(db, page))
+    assert dict(armed_watch(db, page)) == armed
 
 
 def test_a_page_name_with_braces_reaches_the_paused_note_whole(db):
