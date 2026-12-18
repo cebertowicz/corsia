@@ -196,9 +196,10 @@ def keep_file(
                 )
                 # The scope's own write policy, the one a file write passes: a
                 # caller that could not write here cannot Keep it either.
+                project_id = get_thread_project_id(thread_id, db) if thread_id else None
                 if workspace_write_requires_review(
-                    target, thread_id=thread_id or "", project_id=get_thread_project_id(thread_id, db)
-                    if thread_id else None, workspace=config.WORKSPACE,
+                    target, thread_id=thread_id or "", project_id=project_id,
+                    workspace=config.WORKSPACE,
                 ):
                     return NOT_YOURS.format(path=path)
             except PermissionError as error:
