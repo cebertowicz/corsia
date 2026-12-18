@@ -175,7 +175,7 @@ def settled_line(db, node) -> str:
     if not settled_by_person(db, node):
         return wakes.WAKE_TASK_CLOSED.format(title=title)
     if node["state"] in service._ACCEPTED_STATES:
-        return wakes.WAKE_TASK_MARKED_DONE.format(title=title)
+        return wakes.TASK_CLOSED_MARKED_DONE.format(title=title)
     if node["state"] == service.CLOSED:
-        return wakes.WAKE_TASK_WONT_DO.format(title=title)
+        return wakes.TASK_CLOSED_WONT_DO.format(title=title)
     return wakes.WAKE_TASK_CLOSED.format(title=title)
