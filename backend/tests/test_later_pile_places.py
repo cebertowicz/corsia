@@ -147,6 +147,22 @@ def test_next_change_is_the_first_day_any_section_or_count_moves():
     assert rules.next_change_day([], D(19)) is None
 
 
+def test_later_lists_every_dated_row_by_date_then_the_rest_in_list_order():
+    from plans.ask_place_read import _section_order
+
+    def row(key, place, reason=None):
+        return {"key": key, "place": place, "place_reason": reason}
+
+    rows = [
+        row("undated", "later", {"by": "person", "reason": "set_aside"}),
+        row("today", "today"),
+        row("his-day", "later", {"by": "person", "reason": "until", "date": "2026-12-28"}),
+        row("agent", "later", {"by": "agent", "reason": "agent_later", "note": "Ecosystem"}),
+        row("asker", "later", {"by": "asker", "reason": "due", "date": "2026-12-22"}),
+    ]
+    assert [r["key"] for r in sorted(rows, key=_section_order)] == ["today", "asker", "his-day", "undated", "agent"]
+
+
 # --- the raise result's line (T2) -----------------------------------------------------------
 
 
@@ -322,9 +338,12 @@ def test_a_document_ask_takes_its_date_from_block_node(db, person, monkeypatch):
 
 def test_the_person_alone_sets_the_zone(db, person, monkeypatch):
     client = _client(db, monkeypatch)
+    pushed: list = []
+    monkeypatch.setattr(ask_place, "notify", lambda *a, **_k: pushed.append(a))
     assert _activity(client)["time_zone"] == "UTC"
     response = client.put("/api/me/time-zone", json={"time_zone": "America/Los_Angeles"})
     assert response.status_code == 200, response.text
+    assert pushed == []  # no re-read pushed to his other devices
     assert db.execute("SELECT time_zone FROM person_settings WHERE user_id='user'").fetchone()[0] == "America/Los_Angeles"
     assert _activity(client)["time_zone"] == "America/Los_Angeles"
     assert client.put("/api/me/time-zone", json={"time_zone": "Mars/Base"}).status_code == 422

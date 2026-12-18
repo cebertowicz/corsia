@@ -79,9 +79,9 @@ def count_orphans(stored: Collection[str], every_key: Collection[str]) -> dict[s
 def _section_order(row: dict) -> tuple:
     if row["place"] == rules.TODAY:
         return (0, "")
+    # Later: every dated row (an asker's due day, the person's day, a lead's day) by its date, then the rest.
     reason = row["place_reason"] or {}
-    dated = reason.get("by") == "asker" and reason.get("date")
-    return (1, reason["date"] if dated else "9999-99-99")
+    return (1, reason.get("date") or "9999-99-99")
 
 
 def _current_row(db, user_id: str, row: dict, stored: dict | None) -> dict | None:

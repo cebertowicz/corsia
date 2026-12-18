@@ -1,7 +1,8 @@
 """The person's own placement writes for Activity: his time zone, and moving one ask by its key.
 
 Both accept only the signed-in person's session; agent and delegate tokens are refused
-(``require_human_user``). Each write commits, then the person's open pages re-read Activity.
+(``require_human_user``). A move commits, then the person's open pages re-read Activity; the zone
+write pushes nothing.
 
 A move reads the ask's own source once before the write transaction (``ask_place.person_move``
 reads it again inside it, by id), so an ask that closed meanwhile is refused rather than placed.
@@ -66,10 +67,13 @@ def _set_zone(user_id: str, time_zone: str) -> None:
 
 @router.put("/api/me/time-zone")
 async def put_time_zone(body: TimeZoneBody, user: dict = Depends(require_human_user)):
-    """The person's browser zone, sent from his own session when it differs from the stored one."""
+    """The person's browser zone, sent from his own session when it differs from the stored one.
+
+    Pushes no re-read: the sending page re-reads itself, and a push would make the person's other
+    devices, in another zone, re-read and could set two zones against each other.
+    """
     zone = valid_zone(body.time_zone)
     await run_in_db(lambda: _set_zone(user["id"], zone))
-    ask_place.notify(user["id"])
     return {"time_zone": zone}
 
 
