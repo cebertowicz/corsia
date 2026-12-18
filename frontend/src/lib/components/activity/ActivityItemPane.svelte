@@ -78,7 +78,7 @@
 	const who = $derived({ name: item.source.thread_label, id: item.source.thread_id ?? item.key });
 
 	let sending = $state(false);
-	/** What the person has typed in this item's comment field: Won't do reads it as its reason. */
+	/** What the person has typed in this item's comment field: it goes to the agent, and Won't do keeps it as its reason. */
 	let comment = $state(''), commentOpen = $state(false), commentSent = $state(false); // The band's Comment: its words, field and send.
 	const offline = $derived($connectionState !== 'connected');
 	let failure = $state<{ text: string; reference?: string; retry: PressAction | null; final: boolean } | null>(null);
@@ -161,11 +161,14 @@
 	const decide = (verb: HeldVerb) => verb === 'approve'
 		? press('send', 'send this message', async () => (held ? decideHeldPress(held.id, verb) : SUCCEEDED))
 		: press('dont_send', 'decline this message', async () => (held ? decideHeldPress(held.id, verb) : SUCCEEDED));
-	// Done settles the task, a comment typed with it going to the agent first; Won't do drops it, the comment as its reason.
+	// Done and Won't do both settle the task; a comment typed with either goes to the agent first and stays as
+	// the close's own words, so the one field means one thing whichever of them is pressed.
 	const markTaskDone = () => press('done', 'mark this task done', async () => (task
 		? markTaskDonePress(task, { threadId: sourceThread, kind: 'task', title: item.title, text: comment }, () => { comment = ''; })
 		: SUCCEEDED));
-	const wontDo = () => press('wont_do', 'mark this task won’t do', async () => (task ? wontDoTaskPress(task, comment.trim() || undefined) : SUCCEEDED));
+	const wontDo = () => press('wont_do', 'mark this task won’t do', async () => (task
+		? wontDoTaskPress(task, { threadId: sourceThread, kind: 'task', title: item.title, text: comment }, () => { comment = ''; })
+		: SUCCEEDED));
 	/** Done marks the document read up to the latest reply its row showed; one that lands after stays unread. */
 	function markDocumentRead() {
 		if (!document) return;
