@@ -389,10 +389,6 @@
 		width: 100%; box-sizing: border-box; margin-top: var(--space-1); padding: var(--space-2); border: 1px solid var(--border-subtle);
 		border-radius: var(--radius-sm); background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: var(--text-subhead); resize: vertical;
 	}
-	/* In a narrow band the item's controls keep one row. At the 320px item pane Product Experience is bringing the row's
-	   content width is 254px, Comment, Won't do and Done measure 76 + 72 + 51 = 199px, and the two gaps have 55px between
-	   them: --space-3 is 12px, leaving 31px, where the 44px target gap needs 287px. Above 22rem the 44px gap stays. */
-	@container activity-band (max-width: 22rem) { .rb-actions { column-gap: var(--space-3); } }
 	.act-failure-row { flex: 1 0 100%; order: 10; text-align: right; }
 	.offline-notice { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); }
 	.act-failure { margin: 0; color: var(--red-text); font-size: var(--text-footnote); }

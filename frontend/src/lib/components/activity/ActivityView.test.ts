@@ -1725,8 +1725,14 @@ describe('Activity’s bottom band at rest', () => {
 		);
 		// The name of that container is what the band’s own field reads, so the two cannot drift apart.
 		expect(commentSource).toContain('@container activity-band (max-width:');
-		// And the item’s own controls read it too, so the row’s gap narrows with the band rather than with the window.
-		expect(paneSource).toContain('@container activity-band (max-width: 22rem) { .rb-actions { column-gap: var(--space-3); } }');
+		// The gap between the band’s own controls narrows with it rather than with the window: the band sets the number
+		// and the controls read it, so only one rule sets it and no surface outside Activity’s dock reads anything.
+		expect(shellSource).toContain(
+			'@container activity-band (max-width: 22rem) { .rb-dock.asker { --rb-control-gap: var(--space-3); } }',
+		);
+		expect(commentSource).toContain('column-gap: var(--rb-control-gap, var(--touch-target));');
+		// Nothing in the pane reaches into the shell’s element for it.
+		expect(paneSource).not.toContain('rb-control-gap');
 	});
 
 	it('grows the band’s field with its text, and caps it', () => {
