@@ -244,12 +244,12 @@ class KeepFileTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "Keep a file or folder from cleanup.\n\n"
-            "Cleanup removes temporary work 7 days after it last changed. A kept file or "
-            "folder leaves 90 days after its last change or its Keep, whichever is later.\n\n"
-            "Keep decides per entry: the top-level item in a work area. Naming a file inside "
-            "a folder keeps that folder and everything in it; naming a folder keeps the folder.\n\n"
-            "Returns the path you gave, the entry that is now kept, and when that entry leaves."
+            "Keep a file or folder from cleanup. You can keep your own work and a direct "
+            "worker's work in the same project or workspace. Shared working folders require "
+            "write access. Keeping anything inside a folder keeps the whole top-level entry. "
+            "For example, working/trip/notes keeps trip, and scratch/trip/notes keeps all of "
+            "scratch. Check the returned entry and leave_date. Cleanup can remove the entry "
+            "90 days after its last change or Keep, whichever is later."
         )
 
     @property
@@ -259,7 +259,7 @@ class KeepFileTool(Tool):
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "File or folder to Keep (absolute or relative to workspace)",
+                    "description": "File or folder, absolute or relative to the current working directory.",
                 },
             },
             "required": ["path"],
