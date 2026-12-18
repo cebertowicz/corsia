@@ -109,14 +109,42 @@
 	});
 
 	/**
+	 * A press that doesn't succeed leaves the person where they were working. The pressed button is disabled while the
+	 * press runs, so the browser drops its focus to the page (and a re-read may draw the band again). Once the press
+	 * ends, focus goes back to that button, or, while it stays disabled (the item was let go), to the line saying why.
+	 * Focus the person moved elsewhere is left alone.
+	 */
+	const pressButtons = $state<Partial<Record<PressAction, HTMLButtonElement>>>({});
+	let failureLineEl = $state<HTMLElement | undefined>();
+	let refocus = $state<PressAction | null>(null);
+	$effect(() => {
+		const action = refocus;
+		if (!action || sending) return;
+		const button = pressButtons[action];
+		const line = failureLineEl;
+		void settled; // Re-run when the item is let go: its buttons turn disabled and the reason takes focus.
+		untrack(() => {
+			const page = globalThis.document;
+			if (page.activeElement && page.activeElement !== page.body) { refocus = null; return; }
+			const target = button?.isConnected && !button.disabled ? button : line?.isConnected ? line : null;
+			if (!target) return;
+			target.focus();
+			refocus = null;
+		});
+	});
+
+	/**
 	 * Runs one press: busy while it runs, then the list re-reads, or the reason shows under the buttons. A refusal
 	 * re-reads too, since the item changed or left; one that left stays open here until the person moves on.
 	 */
 	async function press(action: PressAction, verb: string, run: () => Promise<Pressed>) {
 		if (sending) return;
+		const active = globalThis.document?.activeElement;
+		const hadFocus = !!active && active === pressButtons[action];
+		refocus = null;
 		sending = true;
 		failure = null;
-		let pressed: Pressed;
+		let pressed: Pressed = SUCCEEDED;
 		try {
 			pressed = await run();
 		} catch {
@@ -136,6 +164,7 @@
 			}
 			await onActed();
 		} finally {
+			if (hadFocus && pressed.outcome !== 'succeeded') refocus = action;
 			sending = false;
 		}
 	}
@@ -215,15 +244,15 @@
 	{@render itemNotice()}
 	{#if document}
 		<ActivityDocumentBar who={agentsLabel(document.agents)} label={barLabel} busy={sending}>
-			{#snippet action()}{#if !repliesRead}<Button size="sm" variant="primary" loading={sending} onclick={() => void markDocumentRead()}>{labelFor('done', 'Done')}</Button>{/if}{/snippet}
-			{#snippet problem()}{#if failure}<p class="act-failure" role="alert">{failure.text}</p>{/if}{/snippet}
+			{#snippet action()}{#if !repliesRead}<Button size="sm" variant="primary" loading={sending} bind:el={pressButtons.done} onclick={() => void markDocumentRead()}>{labelFor('done', 'Done')}</Button>{/if}{/snippet}
+			{#snippet problem()}{#if failure}<p class="act-failure" role="alert" tabindex="-1" bind:this={failureLineEl}>{failure.text}</p>{/if}{/snippet}
 		</ActivityDocumentBar>
 	{/if}
 {/snippet}
 
 {#snippet failureLine()}
 	<!-- One flex item, so the reference sits under its line on the band's wrapping row, not beside the buttons. -->
-	{#if failure}<div class="act-failure-row"><p class="act-failure" role="alert">{failure.text}</p>{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</div>
+	{#if failure}<div class="act-failure-row"><p class="act-failure" role="alert" tabindex="-1" bind:this={failureLineEl}>{failure.text}</p>{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</div>
 	{:else if held?.error}<!-- Why the last Send didn't go, shown here until the next press. --><div class="act-failure-row"><p class="act-failure">{held.error}</p>{#if held.error_ref}<ErrorReference reference={held.error_ref} />{/if}</div>{/if}
 {/snippet}
 
@@ -238,7 +267,7 @@
 	<ReviewBarShell view="ask" {who} full="A step only you can do" askLabel="Task for you" {docked} busy={sending}>
 		{#snippet actions()}
 			<div class="rb-actions">
-				<Button size="sm" variant="primary" loading={sending} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>
+				<Button size="sm" variant="primary" loading={sending} bind:el={pressButtons.done} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>
 			</div>
 			{@render failureLine()}
 		{/snippet}
@@ -306,7 +335,7 @@
 			<ReviewBarShell view="ask" {who} full="Waiting for your answer" askLabel="Decision" docked busy={sending}>
 				{#snippet actions()}
 					<div class="rb-actions">
-						<Button size="sm" variant="primary" loading={sending} disabled={!answerReady || settled || offline} onclick={() => void answer(decision)}>{labelFor('answer', 'Answer')}</Button>
+						<Button size="sm" variant="primary" loading={sending} disabled={!answerReady || settled || offline} bind:el={pressButtons.answer} onclick={() => void answer(decision)}>{labelFor('answer', 'Answer')}</Button>
 					</div>
 					{@render failureLine()}
 					{#if offline}<p class="act-failure-row offline-notice" role="status">Answering is paused until this reconnects.</p>{/if}
@@ -337,8 +366,8 @@
 			<ReviewBarShell view="ask" {who} full="Waiting for your yes before it’s sent" askLabel="Message waiting for your yes" docked busy={sending}>
 				{#snippet actions()}
 					<div class="rb-actions">
-						<Button size="sm" variant="ghost" disabled={sending || settled || offline} onclick={() => void decide('decline')}>{labelFor('dont_send', 'Don’t send')}</Button>
-						<Button size="sm" variant="primary" loading={sending} disabled={settled || offline} onclick={() => void decide('approve')}>{labelFor('send', 'Send')}</Button>
+						<Button size="sm" variant="ghost" disabled={sending || settled || offline} bind:el={pressButtons.dont_send} onclick={() => void decide('decline')}>{labelFor('dont_send', 'Don’t send')}</Button>
+						<Button size="sm" variant="primary" loading={sending} disabled={settled || offline} bind:el={pressButtons.send} onclick={() => void decide('approve')}>{labelFor('send', 'Send')}</Button>
 					</div>
 					{@render failureLine()}
 					{#if offline}<p class="act-failure-row offline-notice" role="status">Sending and declining are paused until this reconnects.</p>{/if}
