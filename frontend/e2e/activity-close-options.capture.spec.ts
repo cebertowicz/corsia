@@ -373,3 +373,52 @@ test('@surface:attention a decision’s comment field (393 light)', async ({ pag
 	test.skip(info.project.name !== 'chromium-desktop');
 	await openDecisionField(page, info, '393', 393, 'light');
 });
+/** The field's own numbers: how tall it is, how much of it is text, and where it is scrolled. */
+async function fieldNumbers(page: Page) {
+	return page.locator('.cmt-field').evaluate((node) => {
+		const box = getComputedStyle(node as HTMLTextAreaElement);
+		const field = node as HTMLTextAreaElement;
+		return {
+			height: Math.round(field.getBoundingClientRect().height), scrollHeight: Math.round(field.scrollHeight),
+			clientHeight: Math.round(field.clientHeight), scrollTop: Math.round(field.scrollTop),
+			minHeight: box.minHeight, maxHeight: box.maxHeight, lineHeight: box.lineHeight, resize: box.resize,
+			lines: Math.round(field.scrollHeight / parseFloat(box.lineHeight)),
+			// What the person can read: the first line is in view only while the scroll is at the top.
+			firstLineVisible: field.scrollTop < 1,
+		};
+	});
+}
+
+/**
+ * Item 1's proof, and the two states the frames above cannot show: the short note in them fits two lines at 900,
+ * 1100 and 393, so those are the floor. These are a note that runs past two lines at every width, and one past
+ * the six-line cap, where the field stops and scrolls.
+ */
+const growingNote = 'The permit office moved its renewals online, so the one that expires Friday has to be filed on the city site now, not at the counter.';
+const cappedNote = 'The permit office moved its renewals online last month, and the counter it used to take them at is closed for the winter. The renewal that expires on Friday has to be filed on the city site instead, with the plate number and the address the registration carries. Everything else stays the same: the same fee, the same ninety days, and the same sticker on the windscreen when it comes.';
+
+for (const width of [393, 769, 900, 1100]) {
+	test(`@surface:attention the band's field grows, then caps (${width})`, async ({ page }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.setViewportSize({ width, height: 900 });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+		await openItem(page, width, taskItem, taskItem.title);
+		await page.getByRole('button', { name: 'Comment' }).first().click();
+		const empty = await fieldNumbers(page);
+		await page.locator('.cmt-field').fill(growingNote);
+		await capture(page, info, `task-comment-grows-${width}`);
+		const grew = await fieldNumbers(page);
+		await page.locator('.cmt-field').fill(cappedNote);
+		await capture(page, info, `task-comment-cap-${width}`);
+		const capped = await fieldNumbers(page);
+		// The field is its own text's height between the floor and the cap, and no taller than the cap past it.
+		expect(grew.height).toBeGreaterThan(empty.height);
+		expect(capped.height).toBe(Math.round(parseFloat(capped.maxHeight)));
+		expect(capped.scrollHeight).toBeGreaterThan(capped.clientHeight);
+		console.info('FIELD_NUMBERS', JSON.stringify({ width, empty, grew, capped }));
+		info.annotations.push({
+			type: 'field-numbers',
+			description: `${width}: empty ${JSON.stringify(empty)}, growing ${JSON.stringify(grew)}, capped ${JSON.stringify(capped)}`,
+		});
+	});
+}

@@ -1458,8 +1458,11 @@ describe('Activity’s bottom band at rest', () => {
 		expect(css).toContain('min-height: calc(2lh + 2 * var(--space-2) + 0.125rem);');
 		expect(css).toContain('max-height: calc(6lh + 2 * var(--space-2) + 0.125rem);');
 		expect(css).toContain('line-height: var(--lh-tight);');
-		// The action writes the height, so a handle for doing it by hand is noise.
-		expect(css).not.toContain('resize:');
+		// The action writes the height, so a handle for doing it by hand is noise — and the browser's own handle is
+		// noise too: leaving `resize` off keeps its default, which draws a grip on both axes.
+		expect(css).toContain('resize: none;');
+		// The two-line floor is the min-height above; a `rows` attribute would set a second, competing one.
+		expect(field).not.toContain('rows=');
 	});
 
 	it('keeps the name and its separator shown on the resting line', () => {
