@@ -14,7 +14,7 @@
 	import ReviewBarChevron from './ReviewBarChevron.svelte';
 	import ReviewBarDetails from './ReviewBarDetails.svelte';
 	import { agentColor } from '$lib/docPresence';
-	import { watchKeyboard } from '$lib/browserPaneGeometry';
+	import { TypingFold } from './reviewBarTyping';
 
 	/**
 	 * The ask shell every in-view ask renders through (the review ask and the person step): who asks on line 1,
@@ -24,10 +24,11 @@
 	type Receipt = { icon: 'check' | 'changes' | 'dash'; label: string; segments: string[] };
 	let {
 		view, who, plus = 0, ask = '', lineLabel = '', full = '', others = [], askLabel, noting = false, busy = false,
-		status = '', suppressed = false, docked = false, placement = 'dock', emailReview = false, capsuleClearance = $bindable(0), receipt, stale, actions, details,
+		status = '', suppressed = false, docked = false, detailsLabel = 'details', placement = 'dock', emailReview = false, capsuleClearance = $bindable(0), receipt, stale, actions, details,
 	}: {
 		/** Docked only: longer text the question line collapses and opens above the bar (hidden until pressed; Escape closes it). */
 		details?: Snippet;
+		/** What `details` holds, read after the ask's label (default 'details'). */ detailsLabel?: string;
 		/** Docked only. 'dock' (default): against the canvas's bottom edge, over its content. 'inline': in the flow of the host's own bottom row, covering nothing. */
 		placement?: 'dock' | 'inline';
 		/** The ask answers from a card docked to the document canvas's bottom edge: at rest the question on one line above the answers; a tap opens it to the asker and the full question. The caller docks only on a phone or a short touch screen; elsewhere the ask keeps its row. */
@@ -63,16 +64,13 @@
 	$effect(() => {
 		if (view !== 'ask') cardOpen = false;
 	});
-	// An on-screen keyboard rising over the page folds the details, so the field it raises is never under them; the
-	// question line reopens them, and they stay open while that keyboard stays up.
-	$effect(() => {
-		if (!details) return;
-		let keyboardUp = false;
-		return watchKeyboard((open) => {
-			if (open && !keyboardUp) cardOpen = false;
-			keyboardUp = open;
-		});
-	});
+	// The details fold while the person types into the page on a touch screen, and come back as they were (TypingFold).
+	const typingFold = new TypingFold({ inside: (node) => !!capsuleEl?.contains(node), line: () => askButton, open: () => cardOpen, setOpen: (open) => { cardOpen = open; } });
+	function setOpen(next: boolean) {
+		typingFold.chose();
+		cardOpen = next;
+	}
+	$effect(() => (details ? typingFold.watch() : undefined));
 	// With a collapsible `details` only it opens; the line keeps its height, so the page the bar sits under is never resized.
 	const lineOpen = $derived((cardOpen && !details) || noting);
 	let receiptEl = $state<HTMLElement>();
@@ -122,11 +120,11 @@
 <div class="rb-dock-slot" bind:this={slotEl}>
 {#if view === 'ask' && who}
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-	<section class="rb-dock" class:suppressed class:noting class:asker={askerAtRest} class:inline={placement === 'inline'} class:open={lineOpen} data-ask-card aria-label={askLabel} aria-busy={busy} bind:this={capsuleEl} in:swap={{ leaving: false }} onkeydown={(event) => { if (event.key === 'Escape' && details && cardOpen) { event.stopPropagation(); cardOpen = false; askButton?.focus(); } }}>
-		<button type="button" class="rb-dock-ask" class:collapsible={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => (cardOpen = !cardOpen)}>
+	<section class="rb-dock" class:suppressed class:noting class:asker={askerAtRest} class:inline={placement === 'inline'} class:open={lineOpen} class:details-open={!!details && cardOpen} data-ask-card aria-label={askLabel} aria-busy={busy} bind:this={capsuleEl} in:swap={{ leaving: false }} onkeydown={(event) => { if (event.key === 'Escape' && details && cardOpen) { event.stopPropagation(); setOpen(false); askButton?.focus(); } }}>
+		<button type="button" class="rb-dock-ask" class:collapsible={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => setOpen(!cardOpen)}>
 			<span class="rb-dock-text"><span class="rb-dock-by"><strong class="rb-dock-who">{#if lineOpen}{who.name}{:else}<MiddleName name={who.name} />{/if}</strong>{#if plus}<span class="rb-plus">+{plus}</span>{/if}</span><span class="rb-dock-sep" aria-hidden="true">·</span><span class="rb-dock-q">{full || ask}</span></span>{#if details}<ReviewBarChevron open={cardOpen} />{/if}
 		</button>
-		{#if details}<ReviewBarDetails id={detailsId} label={`${askLabel}: details`} open={cardOpen}>{@render details()}</ReviewBarDetails>{/if}
+		{#if details}<ReviewBarDetails id={detailsId} label={`${askLabel}: ${detailsLabel}`} open={cardOpen}>{@render details()}</ReviewBarDetails>{/if}
 		{#if lineOpen && others.length}
 			<ul class="rb-others">
 				{#each others as other (other.name)}<li><strong>{other.name}</strong>: {other.reason}</li>{/each}
@@ -231,6 +229,7 @@
 	.rb-dock.open .rb-dock-who { display: block; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 	.rb-dock .rb-others { flex: 1 0 100%; padding-left: 0; }
 	.rb-dock.inline { position: relative; inset: auto; }
+	.rb-dock.details-open { border-top-left-radius: 0; border-top-right-radius: 0; } /* the open details take the rounded top: one sheet */
 	.rb-dock-ask.collapsible { display: flex; align-items: center; gap: var(--space-2); }
 	.rb-dock-ask.collapsible .rb-dock-text { flex: 1; min-width: 0; }
 	.rb-dock .rb-status { flex: 1 0 100%; }

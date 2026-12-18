@@ -164,14 +164,14 @@ describe('Activity browser steps', () => {
 		const steps = bar.querySelector<HTMLElement>('.rb-dock-details')!;
 		expect(line.getAttribute('aria-controls')).toBe(steps.id);
 		expect(line.getAttribute('aria-expanded')).toBe('false');
-		expect(steps.hidden).toBe(true);
+		expect(steps.classList.contains('open')).toBe(false);
 		const chevron = line.querySelector('.rb-dock-chev')!;
 		expect(chevron.classList.contains('open')).toBe(false);
 		line.click();
 		await settle();
 		expect(chevron.classList.contains('open')).toBe(true);
 		expect(line.getAttribute('aria-expanded')).toBe('true');
-		expect(steps.hidden).toBe(false);
+		expect(steps.classList.contains('open')).toBe(true);
 		expect(steps.textContent).toContain('Enter your password.');
 		// Only the steps open: the bar's own line keeps its height, so the page under it is not resized.
 		expect(bar.classList.contains('open')).toBe(false);
@@ -180,28 +180,28 @@ describe('Activity browser steps', () => {
 		page.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
 		page.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 		await settle();
-		expect(steps.hidden).toBe(false);
+		expect(steps.classList.contains('open')).toBe(true);
 		// Escape inside the steps closes them and puts focus back on the line.
 		steps.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 		await settle();
-		expect(steps.hidden).toBe(true);
+		expect(steps.classList.contains('open')).toBe(false);
 		expect(document.activeElement).toBe(line);
 		// Escape with focus in the bar closes them too; Escape in the page does not reach the bar.
 		line.click();
 		await settle();
 		page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 		await settle();
-		expect(steps.hidden).toBe(false);
+		expect(steps.classList.contains('open')).toBe(true);
 		bar.querySelector('button')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 		await settle();
-		expect(steps.hidden).toBe(true);
+		expect(steps.classList.contains('open')).toBe(false);
 		// The chevron closes them as well.
 		line.click();
 		await settle();
-		expect(steps.hidden).toBe(false);
+		expect(steps.classList.contains('open')).toBe(true);
 		line.click();
 		await settle();
-		expect(steps.hidden).toBe(true);
+		expect(steps.classList.contains('open')).toBe(false);
 		expect(buttonNamed('Done')).toBeDefined();
 		closeArtifactTab(key, tab.instanceId);
 		await settle();
@@ -210,10 +210,8 @@ describe('Activity browser steps', () => {
 		expect(buttonNamed('Done')).toBeDefined();
 	});
 
-	it('folds the steps when an on-screen keyboard rises over the page, and lets them reopen while it stays up', async () => {
-		const viewport = Object.assign(new EventTarget(), { height: window.innerHeight, offsetTop: 0 });
-		vi.stubGlobal('visualViewport', viewport);
-		const keyboard = (height: number) => { viewport.height = height; viewport.dispatchEvent(new Event('resize')); };
+	it('folds the steps while the person types into the page on a touch screen, and brings them back as they were', async () => {
+		vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)', media: query, addEventListener() {}, removeEventListener() {} }));
 		const ordinary = served.find((item) => item.kind === 'task')!;
 		served = [{
 			...ordinary,
@@ -227,26 +225,76 @@ describe('Activity browser steps', () => {
 		const bar = pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
 		const line = bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!;
 		const steps = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		expect(steps.getAttribute('aria-label')).toBe('Task for you: steps');
+		// The field the pane adds over a page field when it is tapped (BrowserPaneTouch): focus there is typing, whichever
+		// way the browser makes room for the keyboard.
+		const field = document.createElement('input');
+		pane().querySelector('.leaf-body')!.appendChild(field);
 		line.click();
 		await settle();
-		expect(steps.hidden).toBe(false);
-		keyboard(window.innerHeight - 300);
+		expect(steps.classList.contains('open')).toBe(true);
+		expect(bar.classList.contains('details-open')).toBe(true);
+		field.focus();
 		await settle();
-		expect(steps.hidden).toBe(true);
+		expect(steps.classList.contains('open')).toBe(false);
 		expect(line.getAttribute('aria-expanded')).toBe('false');
-		// Reopened with the keyboard up, they stay open as it settles (a suggestion strip changes its height).
+		expect(bar.classList.contains('details-open')).toBe(false);
+		// Done typing: they come back open, as the person left them.
+		field.blur();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		// Closed before typing, they stay closed after it.
 		line.click();
 		await settle();
-		keyboard(window.innerHeight - 340);
+		field.focus();
 		await settle();
-		expect(steps.hidden).toBe(false);
-		// The keyboard going down leaves them as they are; the next time it rises, they fold again.
-		keyboard(window.innerHeight);
+		field.blur();
 		await settle();
-		expect(steps.hidden).toBe(false);
-		keyboard(window.innerHeight - 300);
+		expect(steps.classList.contains('open')).toBe(false);
+		// A press on the line while typing wins: the steps open, and the end of typing leaves them open.
+		field.focus();
 		await settle();
-		expect(steps.hidden).toBe(true);
+		line.click();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		field.blur();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		// A tap on the line that ends typing (focus moves onto the line, then its click) opens them, once.
+		field.focus();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		line.focus();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		line.click();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		field.remove();
+	});
+
+	it('leaves the steps alone when typing on a screen with a fine pointer (a hardware keyboard raises nothing)', async () => {
+		vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: 'Continue in browser',
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: 'Enter your password.', browser_thread_id: 'browser-owner' },
+		}];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const bar = pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		const steps = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		const field = document.createElement('input');
+		pane().querySelector('.leaf-body')!.appendChild(field);
+		bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!.click();
+		await settle();
+		field.focus();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		field.remove();
 	});
 
 	it('shows no chevron or steps on a browser task whose description is empty, and keeps Done', async () => {
