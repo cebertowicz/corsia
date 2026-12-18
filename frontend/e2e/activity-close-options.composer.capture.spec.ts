@@ -19,13 +19,16 @@ async function capture(page: Page, info: TestInfo, name: string) {
 	await page.screenshot({ path: path.join(process.env.PE_FRAME_DIR ?? info.outputDir, `${name}-${head}.png`), fullPage: true, animations: 'disabled' });
 }
 
-/** The composer's own box, so its height and width can be read beside the band's field. */
+/** The composer's own box, so its height and width can be read beside the band's field. Its input is a
+ * contenteditable, not a textarea: the box the numbers describe is the composer's, inside the floater. */
 async function composerNumbers(page: Page) {
-	return page.locator('.input-floater').first().evaluate((node) => {
+	return page.locator('.composer').first().evaluate((node) => {
 		const box = node.getBoundingClientRect();
-		const field = node.querySelector('textarea');
-		const fieldBox = field?.getBoundingClientRect();
-		return { box: Math.round(box.width), height: Math.round(box.height), field: fieldBox ? Math.round(fieldBox.width) : null, fieldHeight: fieldBox ? Math.round(fieldBox.height) : null };
+		const floater = node.closest('.input-floater')?.getBoundingClientRect();
+		return {
+			box: Math.round(box.width), height: Math.round(box.height),
+			floater: floater ? Math.round(floater.width) : null, floaterHeight: floater ? Math.round(floater.height) : null,
+		};
 	});
 }
 
@@ -39,7 +42,8 @@ for (const width of [1440, 1100, 900, 769, 393]) {
 		if (width === 393) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		await sidebarThread(page, title).click();
 		await expect(page.locator('.input-floater').first()).toBeVisible();
-		await page.locator('.input-floater textarea').first().fill('The permit office moved online; renew it there.');
+		// The composer's own field: a contenteditable labelled for what a person types into it.
+		await page.getByRole('textbox', { name: 'Message CORSIA' }).fill('The permit office moved online; renew it there.');
 		await capture(page, info, `chat-composer-${width}`);
 		console.info('COMPOSER_NUMBERS', JSON.stringify({ width, ...(await composerNumbers(page)) }));
 	});

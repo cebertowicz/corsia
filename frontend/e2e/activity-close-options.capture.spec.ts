@@ -261,34 +261,29 @@ for (const width of [769, 900, 1100]) {
 }
 
 /**
- * The send's own failure line, on screen. The product normally prevents the race it belongs to — Send is
- * disabled while the socket is down — so the socket is closed and Send pressed in one step, before the band
- * has re-rendered: the send is the first thing to find the socket gone, and the words stay where they were.
+ * The send's own failure line, on screen. The product normally prevents the moment it belongs to: Send is
+ * disabled while the socket is down, so the only way to reach it is the socket closing between the press and
+ * the send, and closing it for real reloads the page. So the dev server hands back the one module that decides
+ * whether the words went with its first line answering no, which is what a closed socket makes it answer. Every
+ * other line of the app is its own; nothing is told about this, and the band behaves as it always has.
  */
 test('@surface:attention the send’s failure line keeps the words (1440 light)', async ({ page }, info) => {
 	test.skip(info.project.name !== 'chromium-desktop');
-	await page.addInitScript(() => {
-		const Native = window.WebSocket;
-		const sockets: WebSocket[] = [];
-		const Tracked = class extends Native {
-			constructor(...args: ConstructorParameters<typeof Native>) { super(...args); sockets.push(this as unknown as WebSocket); }
-		};
-		Object.defineProperty(window, 'WebSocket', { value: Tracked, configurable: true, writable: true });
-		(window as unknown as { trackedSockets: WebSocket[] }).trackedSockets = sockets;
+	await page.route('**/components/activity/activityPress.ts*', async (route) => {
+		const response = await route.fetch();
+		const body = (await response.text()).replace(
+			'if (comment.threadId === null) return null;',
+			'return null; if (comment.threadId === null) return null;',
+		);
+		expect(body, 'the module still holds the line being changed').not.toBe(await response.text());
+		await route.fulfill({ response, body });
 	});
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
 	await openItem(page, 1440, taskItem, taskItem.title);
 	await page.getByRole('button', { name: 'Comment' }).first().click();
 	await page.locator('.cmt-field').fill('The permit office moved online; renew it there.');
-	await page.evaluate(() => {
-		const sockets = (window as unknown as { trackedSockets?: WebSocket[] }).trackedSockets ?? [];
-		for (const socket of sockets) if (socket.readyState === WebSocket.OPEN) socket.close();
-		const send = [...document.querySelectorAll<HTMLButtonElement>('.cmt-actions button')]
-			.find((button) => button.textContent?.trim() === 'Send');
-		if (!send) throw new Error('no Send button in the band');
-		send.click();
-	});
+	await page.getByRole('button', { name: 'Send' }).first().click();
 	const line = page.locator('.cmt-failure');
 	await expect(line).toBeVisible();
 	await expect(line).toHaveText('Connection lost before CORSIA could accept this. Your words are still here.');
