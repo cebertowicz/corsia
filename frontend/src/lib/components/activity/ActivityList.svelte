@@ -64,6 +64,8 @@
 	const orderedAt = $derived(rankedAt(tasks));
 	const rankerName = $derived(ranker?.label ?? null);
 	let listEl = $state<HTMLElement | undefined>(undefined);
+	// The list's own frame, focusable so focus has somewhere to land once its last row is gone.
+	let panelEl = $state<HTMLElement | undefined>(undefined);
 	let tabsEl = $state<HTMLElement | undefined>(undefined);
 
 	const TABS: { id: ActivityTab; label: string }[] = [
@@ -97,9 +99,13 @@
 		listEl?.querySelectorAll<HTMLElement>('[data-activity-row]')[to]?.focus();
 	}
 
-	/** Puts focus on the open row, for after an act moves it. */
+	/**
+	 * Puts focus where the person's next move is after an act: the row now open, or the list itself when no row is
+	 * open — the last one left, so focus never falls to the page and the next arrow key still works.
+	 */
 	export function focusOpen() {
-		listEl?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]')?.focus();
+		const row = listEl?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]');
+		(row ?? listEl ?? panelEl)?.focus();
 	}
 
 	// A phone's swipe: a row follows the finger left, and a full swipe dismisses it at once.
@@ -145,7 +151,8 @@
 			>{label}{#if count !== null}<span class="count">{count}</span>{/if}</button>
 		{/each}
 	</div>
-	<div class="panel" id="activity-panel" role="tabpanel" aria-labelledby="activity-tab-{tab}">
+	<!-- `tabindex` only so focus can land here once the last row is gone; it stays out of the tab order. -->
+	<div class="panel" id="activity-panel" role="tabpanel" aria-labelledby="activity-tab-{tab}" tabindex="-1" bind:this={panelEl}>
 		{#if stale}<p class="by" role="status">Showing last known items.</p>{/if}
 		{#if failure !== null}
 			<div class="empty" role="alert">
@@ -177,7 +184,8 @@
 					{/each}
 				</div>
 			{:else}
-				<ol class="rows" class:notes={tab === 'notifications'} bind:this={listEl} aria-label={tab === 'tasks' ? 'Your tasks' : 'Notifications'}>
+				<!-- `tabindex` only so focus can land here when the last row leaves; it stays out of the tab order. -->
+				<ol class="rows" class:notes={tab === 'notifications'} bind:this={listEl} tabindex="-1" aria-label={tab === 'tasks' ? 'Your tasks' : 'Notifications'}>
 					{#each items as item, index (item.key)}
 						{@const open = item.key === openKey}
 						{@const doc = documentDetailOf(item)}

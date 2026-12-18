@@ -496,6 +496,48 @@ describe('Activity list', () => {
 		expect(host.querySelector('.count')?.textContent).toBe('6');
 	});
 
+	// Two tasks and nothing else, so the follower and the last row are both reachable.
+	function twoTasks() {
+		const step = (nodeId: string) => ({ plan_id: 'plan-1', node_id: nodeId, revision: 1, description: '1. Do it.' });
+		served = [
+			activityItem({ key: 'task:first', kind: 'task', title: 'Renew the parking permit', detail: step('node-1') }),
+			activityItem({ key: 'task:last', kind: 'task', title: 'Book the porta-potty', detail: step('node-2') }),
+		];
+	}
+
+	it('moves focus to the row that follows when a press takes the open one away', async () => {
+		mutate.mockImplementation(async () => {
+			served = served.filter((item) => item.key !== 'task:first');
+			return { status: 'success' };
+		});
+		twoTasks();
+		render();
+		await settle();
+		buttonNamed('Done')!.click();
+		await settle();
+		// The button that was pressed is gone with its pane, so focus would fall to the page without this.
+		expect(document.activeElement).toBe(openRow());
+		expect(openRow()?.textContent).toContain('Book the porta-potty');
+	});
+
+	it('leaves focus on the list when Won’t do takes away its last row', async () => {
+		mutate.mockImplementation(async () => {
+			served = [];
+			return { status: 'success' };
+		});
+		twoTasks();
+		render();
+		await settle();
+		rows()[1].click();
+		await settle();
+		buttonNamed('Won’t do')!.click();
+		await settle();
+		expect(openRow()).toBeNull();
+		expect(host.querySelectorAll('[data-activity-row]')).toHaveLength(0);
+		// Nothing is left to focus but the list itself, so focus never falls to the page.
+		expect(document.activeElement).toBe(host.querySelector('.panel'));
+	});
+
 	it('keeps a failed item open with the reason and Try again', async () => {
 		// The plans API's own generic line is not shown; Activity names the action, as every press does.
 		mutate.mockResolvedValue({ status: 'error', message: 'The server had a problem handling this request.' });
