@@ -7,10 +7,10 @@ looks like, one identity rule, and one answer to "was this thread told?".
 
 What it will not do:
 
-- **Wake the actor that caused the result.** A thread that closed its own task,
-  or whose own call settled and took its next task, has already seen it. The
-  causing executor is named by the caller, because the write knows it and the
-  audit actor does not (a dispatch settle carries no actor).
+- **Wake the actor that caused a result it has seen.** A thread that closed its
+  own task, or whose own call settled and took its next task, has seen it; a
+  question its close withdrew, it has not. The caller names the causing executor,
+  as the write knows it and the audit actor does not (a dispatch settle has none).
 - **Wake a thread that cannot take input.** An archived, purged or still
   model-less recipient is skipped, because the plan state that gave it work is
   durable and liveness wakes it once it can take input. Every other rejection

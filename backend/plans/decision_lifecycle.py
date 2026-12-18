@@ -229,7 +229,10 @@ def _tell_raiser(db, row, body: dict, *, owner_id: str, source_node_id: str) -> 
     """Tell a plan's owner its withdrawn question, in the withdrawal's own write.
 
     The identity is the decision's artifact and its own revision, so repeating
-    this withdrawal is the same input rather than a second one.
+    this withdrawal is the same input rather than a second one. The owner is
+    told even when its own call closed the task: that close's result names the
+    task, never the question (``plan_wake``: it wakes no actor for a result the
+    actor has seen).
     """
     from plans import plan_wake
     from prompts import plan_wakes as wakes

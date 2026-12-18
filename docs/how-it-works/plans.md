@@ -62,7 +62,7 @@ An agent's decision goes through draft, parent review, raised, then answered, or
 
 - If an asking thread is archived but the owning plan remains, the question stays and still lands on that plan.
 - If the owning plan goes away, including when its owner thread is archived, or the task it came from is closed, or the person marks that task done (or the agent marks the person's own step done), or the person chooses Won't do on the question, the question is withdrawn as `invalidated` and not counted as a failure.
-- When the task it came from is closed, the owning plan's thread is also sent one `plan.decision_withdrawn` input naming the question and the task, so it can raise the question again from an open task if it still needs the answer. Only that path sends it, since nothing else in a close tells the agent its question went away. Like other news inputs, it is not delivered while the plan is paused.
+- When the task it came from is closed, the owning plan's thread is also sent one `plan.decision_withdrawn` input naming the question and the task, so it can raise the question again from an open task if it still needs the answer. It is sent even when that thread closed the task itself, because a close's result names the task and not the question. Only that path sends it, since nothing else in a close tells the agent its question went away. Like other news inputs, it is not delivered while the plan is paused.
 
 ### Liveness
 
