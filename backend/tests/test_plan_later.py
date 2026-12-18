@@ -878,6 +878,59 @@ def test_a_bulk_later_over_two_items_names_each_items_own_tasks(db):
     )
 
 
+def test_an_edit_that_moves_a_task_out_of_its_item_names_nothing(db):
+    """Promoting a task makes it its own item, so no task of the item it left moves with it."""
+    plan = owner_plan(db)
+    _phase, steps = _item(db, plan.id)
+
+    result = plan_update(db, plan.id, "edit", {
+        "node_id": steps[0].id, "expected_revision": revision(db, steps[0].id),
+        "parent_id": None, "later": True,
+    })
+
+    assert "moved_with_it" not in result
+    assert row(db, steps[0].id)["parent_id"] is None
+    assert [_later(db, step.id) for step in steps] == [1, 0, 0]
+
+
+def test_an_edit_that_moves_a_task_into_an_item_names_that_items_tasks(db):
+    """The node is placed first and the item it lands in flips after, so the old item is not what moves."""
+    plan = owner_plan(db)
+    launch, steps = _item(db, plan.id)
+    wrap = _phase(db, plan.id, "Wrap")
+    sent = task(db, plan.id, "Send the notes", parent_id=wrap.id)
+    archived = task(db, plan.id, "Archive the drafts", parent_id=wrap.id)
+
+    result = plan_update(db, plan.id, "edit", {
+        "node_id": steps[0].id, "expected_revision": revision(db, steps[0].id),
+        "parent_id": wrap.id, "later": True,
+    })
+
+    assert result["moved_with_it"] == (
+        "Also moved to Later with it: 'Send the notes'; 'Archive the drafts', "
+        + _TAIL.format(item="Wrap")
+    )
+    assert [_later(db, step.id) for step in steps] == [1, 0, 0]
+    assert [_later(db, node.id) for node in (sent, archived)] == [1, 1]
+    assert row(db, steps[0].id)["parent_id"] == wrap.id
+
+
+def test_a_bulk_later_lists_two_tasks_that_share_a_title_once_each(db):
+    """The tasks are told apart by id: two of one item may carry the same title."""
+    plan = owner_plan(db)
+    launch = _phase(db, plan.id, "Launch")
+    first = task(db, plan.id, "Draft", parent_id=launch.id)
+    second = task(db, plan.id, "Draft", parent_id=launch.id)
+    task(db, plan.id, "Review", parent_id=launch.id)
+    task(db, plan.id, "Review", parent_id=launch.id)
+
+    result = plan_update(db, plan.id, "edit", {"node_ids": [first.id, second.id], "later": True})
+
+    assert result["moved_with_it"] == (
+        "Also moved to Later with it: 'Review'; 'Review', " + _TAIL.format(item="Launch")
+    )
+
+
 def test_a_park_that_moves_an_item_names_what_moved_with_it(db):
     plan = owner_plan(db)
     _phase, steps = _item(db, plan.id)

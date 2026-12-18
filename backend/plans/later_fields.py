@@ -152,31 +152,6 @@ def item_crosses(connection, node, later: bool) -> bool:
     return any(bool(row["later"]) != later for row in item_tasks(connection, item_root_id(connection, node["id"])))
 
 
-def tasks_moved_with_it(
-    connection, node_id: str, later: bool, *, named=frozenset(),
-) -> tuple[str, str, list[str]] | None:
-    """What an edit on ``node_id`` moves with it, or None when nothing else of the item moves.
-
-    The item sits on one side of the cut whole, so naming ``later`` on one of its tasks
-    moves the rest, and the agent that named one task needs the others back. Returns
-    ``(item id, item title, task titles)`` in the item's own order; the ids, not the
-    titles, group a bulk call's items. The named node's own subtree is left out, as is
-    anything under a node the caller named itself.
-    """
-    root = item_root_id(connection, node_id)
-    skip = {str(node_id), *(str(other) for other in named)}
-    skip.update(str(task["id"]) for other in named for task in item_tasks(connection, other))
-    flipped = [
-        row for row in item_tasks(connection, root, exclude=node_id)
-        if bool(row["later"]) != later and str(row["id"]) not in skip
-    ]
-    if not flipped:
-        return None
-    return root, str(service._node_row(connection, root)["title"]), [
-        str(row["title"]) for row in flipped
-    ]
-
-
 def crossing(connection, node, later: bool | None, *, actor_id: str | None) -> tuple[bool, bool]:
     """Check an edit that may name the cut; say whether the node's own column and its item move.
 
@@ -333,6 +308,7 @@ def edit_across_cut(params: dict, changed: dict, common: dict, acting: str | Non
     freed whichever release ran.
     """
     from plans import admission, close_next
+    from plans import later_moved
     from plans import mutations
     from plans.boundary_fields import expected
     from prompts import plan_top as top_text
@@ -342,13 +318,16 @@ def edit_across_cut(params: dict, changed: dict, common: dict, acting: str | Non
     node_id, db = params["node_id"], common["db"]
     # Read before the write: once the item is on the side the edit named, no row is
     # left to say what moved with it. The text takes the item's title and the tasks'.
-    moved_with = tasks_moved_with_it(db, node_id, changed["later"])
-    group = moved_with[1:] if moved_with else ()
+    moved_with = later_moved.tasks_moved_with_it(
+        db, node_id, changed["later"], parent=changed.get("parent_id", later_moved.NOT_NAMED),
+    )
+    # The text takes the item's title and the tasks' titles; the ids are for grouping.
+    moved_names = (moved_with[1], [title for _task_id, title in moved_with[2]]) if moved_with else ()
 
     def answer(result: dict) -> dict:
         """Name the rest of the item the edit moved, when it moved any."""
-        if group:
-            result["moved_with_it"] = top_text.top_moved_with_it([group], later=changed["later"])
+        if moved_names:
+            result["moved_with_it"] = top_text.top_moved_with_it([moved_names], later=changed["later"])
         return result
 
     # The edit moves the whole item, so the slot it frees is whichever task of the item holds one.
