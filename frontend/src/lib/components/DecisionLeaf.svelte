@@ -65,6 +65,8 @@
 	}
 	/** The leaf's own draft, never the tab's: closing the tab drops an unanswered choice with it. */
 	let draft = $state<DecisionDraft | undefined>(undefined);
+	/** A final refusal let the item go without settling it: the pane keeps showing it, with the server's reason. */
+	let kept = $state(false);
 	/** What the answer that landed here chose, for the receipt. */
 	let answered = $state<DecisionDraft | null>(null);
 	let closeButton = $state<HTMLButtonElement>();
@@ -119,8 +121,8 @@
 			closeButton?.focus();
 			return;
 		}
-		// A read that failed keeps what the pane has; its own line reports the failure.
-		if (get(stale)) return;
+		// A read that failed, or a final refusal, keeps what the pane has; its own line reports why.
+		if (kept || get(stale)) return;
 		item = queued();
 	}
 
@@ -164,7 +166,7 @@
 			onDraft={(value) => { draft = value; }}
 			onClearDraft={() => { answered = draft ?? { selected: null, picked: [], other: '' }; draft = undefined; }}
 			onActed={() => acted()}
-			onKeep={() => {}}
+			onKeep={() => { kept = true; }}
 			onOpenChat={() => {}}
 		/>
 	{/if}

@@ -267,6 +267,27 @@ describe('a decision leaf in its own lane', () => {
 		buttonNamed('Close tab')!.click();
 		expect(closeTab).toHaveBeenCalledWith(LANE, instanceId);
 	});
+
+	it('keeps the decision and the server’s reason when an answer is finally refused', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow()]);
+		sendAnswer.mockResolvedValue({ status: 'gone', message: 'Someone else answered this decision first.' });
+		mountLeaf(instanceId);
+		await settled();
+
+		host.querySelector<HTMLInputElement>('input[type="radio"][value="B"]')!.click();
+		await settled();
+		// The refusal let the item go, so the re-read no longer lists it.
+		nextRead([]);
+		buttonNamed('Answer')!.click();
+		await settled();
+		await settled();
+
+		expect(host.textContent).toContain('Someone else answered this decision first.');
+		expect(host.textContent).toContain('Which venue for the spring meetup?');
+		expect(host.textContent).not.toContain('This decision no longer needs you.');
+		expect(host.textContent).not.toContain('Answered');
+	});
 });
 
 describe('focus around a decision opened from the plan', () => {
