@@ -1,6 +1,4 @@
 <script lang="ts" module>
-	/** How long a write stays unsettled before the notice shows. */
-	export const SETTLING_NOTICE_AFTER_MS = 2000;
 	/** How long one connection wording stays before another replaces it, so a state that keeps coming and going reads as one line. */
 	export const CONNECTION_LINE_MIN_MS = 2000;
 </script>
@@ -12,6 +10,7 @@
 	import ConfirmDialog from './ConfirmDialog.svelte';
 	import { isPaneDrawer } from '$lib/stores/paneOpen';
 	import type { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
+	import { WRITE_STUCK_AFTER_MS } from '$lib/stores/deviceSaveWatch';
 	import { reopenLiveSession } from '$lib/stores/liveDocuments';
 	import { LIVE_UNAVAILABLE_NOTICE, type DocOpenRefusal, type LiveUnavailable } from '$lib/docOpenRefusal';
 	import type { HeldDocument } from '$lib/stores/documentWire';
@@ -36,7 +35,7 @@
 	let settling = $state(false);
 	$effect(() => {
 		if (!pending) { settling = false; return; }
-		const timer = setTimeout(() => { settling = true; }, SETTLING_NOTICE_AFTER_MS);
+		const timer = setTimeout(() => { settling = true; }, WRITE_STUCK_AFTER_MS);
 		return () => clearTimeout(timer);
 	});
 	let detailsOpen = $state(false);

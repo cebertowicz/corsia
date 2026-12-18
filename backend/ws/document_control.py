@@ -20,7 +20,7 @@ from doceditor.live_watch import follow_focus
 from doceditor.live_text import utf16_length
 from infra.db_async import run_in_db
 from infra.state import send_to_client
-from ws import document_email, document_socket_log, section_turn
+from ws import document_email, section_turn
 from ws.document_failures import failure_state
 from ws.document_send import closed_socket_error, observe_send
 
@@ -110,7 +110,7 @@ async def _open(socket, user: dict, data: dict) -> None:
     artifact_id = artifact["id"]
     entry.email_draft_id = (loaded.get("email_draft") or {}).get("id")
     _subscriptions.setdefault(socket, {})[artifact_id] = Subscription(entry, actor, loaded["writable"], user["id"])
-    document_socket_log.note_open(artifact_id)
+    log.info("Live document socket opened for %s", artifact_id)
     entry.live.acknowledge = lambda ids: _broadcast(artifact_id, {
         "type": "doc_ack", "store_id": entry.live.store.store_id, "message_ids": list(ids)})
     # Reserve each socket's doc_update before the merge returns, so no later
@@ -389,7 +389,7 @@ async def disconnect(socket) -> None:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         for artifact_id in tuple(_subscriptions.get(socket, {})):
-            document_socket_log.note_close(artifact_id)
+            log.info("Live document socket closed for %s", artifact_id)
             try:
                 await _leave(socket, artifact_id)
             except Exception:

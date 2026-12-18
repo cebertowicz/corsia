@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import * as Y from 'yjs';
 import DocViewerStatus from './DocViewerStatus.svelte';
-import { CONNECTION_LINE_MIN_MS, SETTLING_NOTICE_AFTER_MS } from './DocLiveStatus.svelte';
-import { DEVICE_SETTLE_MS } from '$lib/stores/deviceSaveWatch';
+import { CONNECTION_LINE_MIN_MS } from './DocLiveStatus.svelte';
+import { WRITE_STUCK_AFTER_MS } from '$lib/stores/deviceSaveWatch';
 import { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
 
 let component: ReturnType<typeof mount> | null;
@@ -53,8 +53,13 @@ it('reports a successfully persisted disconnected copy and same-store reconnecti
 /** A device copy whose saved flag a test drives, the way the store's own writes do. */
 function deviceCopy() {
 	let listener: (() => void) | null = null;
-	const copy = { saved: true, subscribe: (run: () => void) => { listener = run; return () => { listener = null; }; } };
-	return { copy, write: (saved: boolean) => { copy.saved = saved; listener?.(); } };
+	const copy = { saved: true, error: '', subscribe: (run: () => void) => { listener = run; return () => { listener = null; }; } };
+	return {
+		copy,
+		write: (saved: boolean) => { copy.saved = saved; listener?.(); },
+		/** The store failing after it was attached, as a write abort or a closed connection does. */
+		fail: (error: string) => { copy.error = error; copy.saved = false; listener?.(); },
+	};
 }
 const SETTLED_LINE = 'Disconnected · changes stay on this device';
 const UNSAVED_LINE = "Disconnected · changes aren't saved; keep this tab open";
@@ -79,13 +84,22 @@ it('says the copy is not saved once a device write stays open past the settling 
 	const { copy, write } = deviceCopy();
 	session.attachDevice(copy as any, []); session.disconnected(); render();
 	write(false); flushSync();
-	passTime(DEVICE_SETTLE_MS - 200); expect(host.textContent).toContain(SETTLED_LINE);
+	passTime(WRITE_STUCK_AFTER_MS - 200); expect(host.textContent).toContain(SETTLED_LINE);
 	passTime(200); expect(host.textContent).toContain(UNSAVED_LINE);
 	expect(button('Copy text')).toBeDefined();
 	write(true); flushSync();
 	expect(host.textContent).toContain(UNSAVED_LINE);
 	passTime(CONNECTION_LINE_MIN_MS - 100); expect(host.textContent).toContain(UNSAVED_LINE);
 	passTime(100); expect(host.textContent).toContain(SETTLED_LINE);
+});
+it('says the copy is not saved the moment its store fails after it was attached', () => {
+	vi.useFakeTimers(); setup();
+	const { copy, fail } = deviceCopy();
+	session.attachDevice(copy as any, []); session.disconnected(); render();
+	passTime(CONNECTION_LINE_MIN_MS); expect(host.textContent).toContain(SETTLED_LINE);
+	fail('Device write was aborted'); flushSync();
+	expect(host.textContent).toContain(UNSAVED_LINE);
+	expect(button('Copy text')).toBeDefined();
 });
 /** The session's own answer to a reopen: the connection is back. */
 function connectAgain() { session.opened(Y.encodeStateAsUpdate(new Y.Doc()), Y.encodeStateVector(new Y.Doc())); flushSync(); }
@@ -133,7 +147,7 @@ function passTime(ms: number) { vi.advanceTimersByTime(ms); flushSync(); }
 
 it('says nothing at 1.9 s of an unsettled write, shows the notice at 2.1 s, and drops it once the write settles', () => {
 	vi.useFakeTimers(); setup(); session.pending = true; render();
-	passTime(SETTLING_NOTICE_AFTER_MS - 100); expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); expect(button('Details')).toBeUndefined();
+	passTime(WRITE_STUCK_AFTER_MS - 100); expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); expect(button('Details')).toBeUndefined();
 	passTime(200); expect(host.textContent).toContain(SETTLING); expect(button('Details')).toBeDefined();
 	session.handle({ type: 'doc_saved', artifact_id: 'artifact', store_id: 'store', pending: false }); flushSync();
 	expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); expect(button('Details')).toBeUndefined();
@@ -149,13 +163,13 @@ it('restarts the wait when a settled write is followed by another, so a run of s
 });
 it('keeps counting a stuck write through unrelated updates to the session', () => {
 	vi.useFakeTimers(); setup(); session.pending = true; render();
-	passTime(SETTLING_NOTICE_AFTER_MS - 500); expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); session.reconnecting(); flushSync();
+	passTime(WRITE_STUCK_AFTER_MS - 500); expect(host.textContent).not.toContain('Still saving. If it doesn’t finish'); session.reconnecting(); flushSync();
 	passTime(600); expect(host.textContent).toContain(SETTLING);
 });
 it('opens Details for a held write without the settling guidance until the wait has passed', () => {
 	vi.useFakeTimers(); setup(); session.pending = true;
 	session.held = { corsia_text: 'kept CORSIA', file_text: 'outside file', candidate_text: 'candidate', choice_pending: false };
-	render(); passTime(SETTLING_NOTICE_AFTER_MS - 100);
+	render(); passTime(WRITE_STUCK_AFTER_MS - 100);
 	expect(host.textContent).not.toContain('Still saving. If it doesn’t finish');
 	button('Details').click(); flushSync();
 	expect(document.body.textContent).toContain('outside file'); expect(document.body.textContent).not.toContain('Show the latest version before you save again.');

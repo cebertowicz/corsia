@@ -7,7 +7,7 @@ import pytest
 from tests.test_document_live_file_tools import opened
 from tests.test_document_live_transport import Socket
 from tests.test_shared_document_ownership import ownership_scope as ownership_scope
-from ws import document_control, document_socket_log
+from ws import document_control
 
 
 @pytest.mark.asyncio
@@ -19,7 +19,7 @@ async def test_each_live_document_socket_open_and_close_is_logged_with_the_artif
         monkeypatch.setattr(document_control, registry, {})
     user = {"id": scope["db"].execute("SELECT user_id FROM threads WHERE id=?", (scope["owner"],)).fetchone()[0]}
     artifact_id = next(iter(manager.documents))
-    caplog.set_level(logging.INFO, logger=document_socket_log.log.name)
+    caplog.set_level(logging.INFO, logger=document_control.log.name)
 
     first = Socket()
     await document_control.handle_frame(first, user, {"type": "doc_open", "path": str(entry.live.path),
