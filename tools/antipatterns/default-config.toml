@@ -18,10 +18,11 @@ exclude_globs = [
     "tools/antipatterns/tests/fixtures/**",
 ]
 
+# No `**/*_test.py`: no test here is named that way, and the one file that is,
+# backend/api/provider_test.py, is product code on the provider-check request path.
 test_path_globs = [
     "**/tests/**",
     "**/test_*.py",
-    "**/*_test.py",
     "**/conftest.py",
     "**/qa/**",
     "**/e2e/**",

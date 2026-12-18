@@ -397,7 +397,7 @@ def test_synchronous_code_is_not_scanned(run_engine):
     "path",
     [
         "backend/tests/test_example.py",  # inside a tests directory
-        "backend/tools/thing_test.py",    # a test file outside one
+        "backend/tools/test_thing.py",   # a test file outside one
         "backend/conftest.py",            # a conftest outside one
         "frontend/e2e/support/support.py",  # an e2e support file
     ],
@@ -413,7 +413,15 @@ def test_test_code_is_not_scanned(run_engine, path):
     assert _run(run_engine, source, path=path) == []
 
 
-def test_a_non_test_file_with_a_test_like_name_is_scanned(run_engine):
+@pytest.mark.parametrize(
+    "path",
+    [
+        "backend/jobs/latest_run.py",
+        # Product code on the provider-check request path, despite its name.
+        "backend/api/provider_test.py",
+    ],
+)
+def test_a_non_test_file_with_a_test_like_name_is_scanned(run_engine, path):
     """The counterpart: a product file that merely sits near the word test."""
     source = (
         "from infra.database import get_db\n"
@@ -421,7 +429,7 @@ def test_a_non_test_file_with_a_test_like_name_is_scanned(run_engine):
         "async def handler():\n"
         "    return get_db()\n"
     )
-    assert _lines(_run(run_engine, source, path="backend/jobs/latest_run.py")) == [4]
+    assert _lines(_run(run_engine, source, path=path)) == [4]
 
 
 def test_an_allowlisted_file_is_skipped(run_engine):
