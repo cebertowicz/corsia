@@ -77,15 +77,6 @@ def _objects(conn: sqlite3.Connection) -> tuple[set[str], set[str]]:
     return tables, indexes
 
 
-def _fresh_indexes() -> set[str]:
-    conn = sqlite3.connect(":memory:")
-    try:
-        initialize_schema(conn)
-        return _objects(conn)[1]
-    finally:
-        conn.close()
-
-
 @pytest.fixture
 def upgraded(request: pytest.FixtureRequest, tmp_path: Path) -> sqlite3.Connection:
     """A database at the oldest complete fixture version, run up the real ladder.

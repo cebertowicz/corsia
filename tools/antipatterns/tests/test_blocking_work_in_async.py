@@ -8,6 +8,7 @@ changed.
 
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 
 _RULE = "blocking-work-in-async"
@@ -230,6 +231,65 @@ def test_a_decorator_is_not_read_as_body_work(run_engine):
     assert _run(run_engine, source) == []
 
 
+def test_a_self_call_resolves_to_the_enclosing_class(run_engine):
+    """`self.x()` is that class's own method, never a module `def` of the same name.
+
+    Otherwise a method name shared with a module-level helper flags the wrong body.
+    """
+    source = (
+        "import subprocess\n"
+        "\n"
+        "def _signal_owned_group():\n"
+        "    return subprocess.run(['kill', '-1'], check=False)\n"
+        "\n"
+        "class Owner:\n"
+        "    def _signal_owned_group(self):\n"
+        "        return None\n"
+        "\n"
+        "    async def terminate(self):\n"
+        "        return self._signal_owned_group()\n"
+    )
+    assert _run(run_engine, source) == []
+
+
+def test_a_cls_call_resolves_to_the_enclosing_class(run_engine):
+    """Same for `cls.x()`, which is how a classmethod reaches a sibling."""
+    source = (
+        "from infra.database import get_db\n"
+        "\n"
+        "def _load():\n"
+        "    return get_db()\n"
+        "\n"
+        "class Registry:\n"
+        "    @classmethod\n"
+        "    def _load(cls):\n"
+        "        return None\n"
+        "\n"
+        "    @classmethod\n"
+        "    async def open(cls):\n"
+        "        return cls._load()\n"
+    )
+    assert _run(run_engine, source) == []
+
+
+def test_an_argument_default_is_not_read_as_body_work(run_engine):
+    """A default is evaluated when the module is imported, like a decorator.
+
+    `psutil.virtual_memory()` behind a default here is a start-up cost, not a
+    cost on the loop that serves requests.
+    """
+    source = (
+        "import psutil\n"
+        "\n"
+        "def _room_bytes():\n"
+        "    return psutil.virtual_memory().available\n"
+        "\n"
+        "async def can_load(room=_room_bytes(), want=1):\n"
+        "    return room >= want\n"
+    )
+    assert _run(run_engine, source) == []
+
+
 def test_another_objects_method_is_not_a_module_def(run_engine):
     """`db.commit` is the connection's method, not the `commit` defined here."""
     source = (
@@ -332,8 +392,44 @@ def _real(rel_path: str) -> str:
     return (_REPO_ROOT / rel_path).read_text(encoding="utf-8")
 
 
+def _baseline_calls() -> dict[str, list[tuple[str, str]]]:
+    """The shipped `allow_calls` entries, grouped by the file they name."""
+    config = tomllib.loads(_real("tools/antipatterns/default-config.toml"))
+    grouped: dict[str, list[tuple[str, str]]] = {}
+    for file_path, scope, callee in config["rules"][_RULE]["allow_calls"]:
+        grouped.setdefault(file_path, []).append((scope, callee))
+    return grouped
+
+
+def _flagged(run_engine, file_path: str, source: str, allow_calls: list) -> list[int]:
+    return _lines(run_engine(
+        file_path, source, rule_id=_RULE,
+        config_overlay={"rules": {_RULE: {"allow_calls": allow_calls}}},
+    ))
+
+
+def test_every_baseline_entry_still_matches_a_call(run_engine):
+    """An entry the rule no longer flags is debt that has already been paid.
+
+    Each entry must still suppress a call this head flags. When a call moves to a
+    worker its entry stops suppressing anything and this test fails; whoever moved
+    the call deletes the entry then, because the list may only shrink.
+    """
+    for file_path, entries in _baseline_calls().items():
+        source = _real(file_path)
+        flagged = set(_flagged(run_engine, file_path, source, []))
+        assert flagged, f"{file_path}: the baseline names calls this rule no longer flags"
+        for scope, callee in entries:
+            remaining = set(_flagged(run_engine, file_path, source,
+                                     [[file_path, scope, callee]]))
+            assert remaining < flagged, (
+                f"{file_path}.{scope}.{callee} suppresses nothing: the call moved to a "
+                f"worker or was removed. Delete this entry from default-config.toml."
+            )
+
+
 def test_a_baselined_product_file_passes_as_it_stand(run_engine):
-    """The four entries for this file cover exactly its four blocking calls."""
+    """The entries for this file cover exactly its blocking calls."""
     assert _run(run_engine, _real(_BASELINED), path=_BASELINED) == []
 
 

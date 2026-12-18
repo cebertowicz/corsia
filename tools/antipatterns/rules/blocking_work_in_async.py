@@ -8,9 +8,14 @@ else: hand the work to a worker with `asyncio.to_thread`, or to the database
 helpers `run_in_db`/`run_bulk`/`run_off_db`.
 
 What is not followed: a call on a receiver other than `get_db()` in the same
-function or `self`; a nested definition's body; a decorator, which runs when the
-module is imported. A plain `def` the loop calls is followed through any number
-of further plain `def`s, to a fixed point.
+function or `self`/`cls`; a nested definition's body; a decorator or an argument
+default, both of which run when the module is imported. A plain `def` the loop
+calls is followed through any number of further definitions, to a fixed point.
+
+Resolution is by scope, not by name: a bare name is a def of this module or one
+nested in the scope the call sits in, and `self.x` is that class's own method.
+Calls that block the loop today are listed per (file, qualified scope, call) in
+`allow_calls` beside this rule's `allow_files` in `default-config.toml`.
 """
 
 from __future__ import annotations
@@ -45,68 +50,6 @@ _CURSOR_METHODS = frozenset({
 _OS_BLOCKING = frozenset({"walk", "scandir", "listdir", "replace"})
 _CONNECTION_CALLS = frozenset({"get_db", "write_transaction"})
 
-#: Every product call that blocks the loop today, one entry per (file, function,
-#: call). An entry exempts that one call in that one function and nothing else: a
-#: new call anywhere else in the file, or a new kind of call in the same function,
-#: is still flagged. Each entry is debt, not approval — move the call to a worker,
-#: then delete its entry, and this list may only shrink. The five harness files
-#: stay in `allow_files` instead: they run a script or an eval, not a request.
-#: One limit, stated here rather than hidden: a second call of a callee already
-#: listed for that function is not flagged, so `restart_webhooks.replay_held_webhooks`
-#: may call `_settle` twice but not a third time under a different name.
-_EXCEPTIONS: frozenset[tuple[str, str, str]] = frozenset({
-    # Route handlers that read state inline, before the off-ramp they reach next.
-    ("backend/api/browser.py", "open_url", "_owned_thread"),  # thread ownership
-    ("backend/api/browser.py", "attach_files", "_owned_thread"),
-    ("backend/api/connected_apps.py", "approve_server", "_db"),  # audit actor
-    ("backend/api/connected_apps.py", "decline_server", "_db"),
-    ("backend/api/discovered_models.py", "list_all_models_for_settings", "_settings_inventory"),
-    ("backend/api/settings_restart.py", "_launch_settings_restart", "open"),  # pid file
-    ("backend/api/thread_cache_warm.py", "_prove_warm_target", "get_db"),  # admission
-    ("backend/api/thread_cache_warm.py", "_start_warm_owner", "_admission_check"),
-    ("backend/api/thread_cache_warm.py", "warm_session_cache", "_load_warm_target"),
-    ("backend/api/thread_runtime.py", "active_turn_state", "get_db"),
-    ("backend/api/uploads.py", "upload_file", "_thread_upload_root"),
-    ("backend/api/uploads.py", "serve_upload", "_canonical_upload_path"),
-    ("backend/ws/browser_stream.py", "browser_stream_endpoint", "_user_owns_thread"),
-    # Restart and recovery: replay, claim, dead-letter and settle each take a write.
-    ("backend/automation/restart_webhooks.py", "replay_held_webhooks", "_replay_candidates"),
-    ("backend/automation/restart_webhooks.py", "replay_held_webhooks", "_claim"),
-    ("backend/automation/restart_webhooks.py", "replay_held_webhooks", "_dead_letter"),
-    ("backend/automation/restart_webhooks.py", "replay_held_webhooks", "_settle"),
-    ("backend/automation/continuation/recovery.py", "recover_dispatched", "get_db"),
-    ("backend/automation/continuation/recovery.py", "startup_recover", "get_db"),
-    # Reads and snapshot writes reached from the loop while settling a turn.
-    ("backend/core/attachment_notes.py", "member_notes_async", "member_notes"),
-    ("backend/core/fork_cc.py", "capture_or_refusal", "_registered_identity"),
-    ("backend/core/fork_cc.py", "_invoke_fork", "_snapshot"),
-    ("backend/thread/runtime_boundary.py", "quiesce_exact_turn_owner", "get_db"),
-    ("backend/thread/runtime_boundary.py", "quiesce_exact_turn_owner", "db.execute"),
-    ("backend/tools/tool_results.py", "execute", "get_db"),
-    ("backend/infra/thread_execution.py", "_request_active_boundary", "get_db"),
-    ("backend/infra/thread_execution.py", "_request_active_boundary", "connection.execute"),
-    ("backend/subagents/cc_feed_transition.py", "replace_if_required", "_replacement_reason"),
-    ("backend/tools/delegation.py", "execute", "_require_context"),  # both tool methods
-    # Browser lifecycle removes temporary profiles and folders inline.
-    ("backend/host_access/browser_chrome.py", "launch", "shutil.rmtree"),
-    ("backend/host_access/browser_chrome.py", "close", "shutil.rmtree"),
-    ("backend/host_access/browser_download.py", "install", "_failed_attempt"),
-    ("backend/host_access/browser_download.py", "install", "cached_chrome"),
-    ("backend/host_access/browser_file_chooser.py", "attach", "shutil.rmtree"),
-    # Process and host identity: one lookup per check, not an enumeration.
-    ("backend/host_access/processes.py", "_terminate_owned_marker_processes", "self._signal_owned_marker_process"),
-    ("backend/host_access/processes.py", "_signal_owned_group", "self._assert_group_binding"),
-    ("backend/subagents/codex_process.py", "wait", "self._alive"),  # 20 ms liveness poll
-    ("backend/infra/host_resources.py", "get_host_resources", "psutil.virtual_memory"),
-    ("backend/infra/host_resources.py", "check_can_load", "model_room_bytes"),
-    # Subagent spawn, resume and settlement each open their own connection.
-    ("backend/subagents/cc_spawn.py", "_deliver_initial_task", "get_db"),
-    ("backend/subagents/cc_spawn.py", "spawn", "get_db"),
-    ("backend/subagents/cc_runtime_resume.py", "start_cc_for_row", "get_db"),
-    ("backend/subagents/cc_event_tool_settlement.py", "settle_committed_tool_result", "get_db"),
-    ("backend/subagents/codex_runtime.py", "_finish_failed_app_server_spawn", "_retire_registered_thread_artifacts"),
-    ("backend/subagents/codex_runtime.py", "_hard_preempt_live_turn", "_retire_registered_thread_artifacts"),
-})
 
 
 def _plain_name(func: ast.expr) -> str | None:
@@ -131,14 +74,14 @@ def _own_body(root: ast.AST) -> list[ast.AST]:
     """Every node in `root`'s own body.
 
     A nested `def`, lambda or class has its own scope, a call handed to an
-    off-loader runs off the loop, and a decorator runs when the module is
-    imported: none of them is part of `root`'s body.
+    off-loader runs off the loop, and a decorator or an argument default runs when
+    the module is imported: none of them is part of `root`'s body.
     """
     own: list[ast.AST] = []
 
     def visit(node: ast.AST) -> None:
         for child in ast.iter_child_nodes(node):
-            if isinstance(child, _NESTED_SCOPES):
+            if isinstance(child, _NESTED_SCOPES) or isinstance(child, ast.arguments):
                 continue
             if (
                 isinstance(root, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -202,54 +145,93 @@ def _blocking_kind(node: ast.Call, connections: set[str]) -> str | None:
     return None
 
 
-def _lookup_key(func: ast.expr) -> str | None:
-    """The name a call could mean here, or None when it cannot be read.
+_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
-    A bare name is a function of this module. `self.x` is one of this module's
-    own methods. Any other receiver — `db.commit`, `router.delete`, `svc.run` —
-    belongs to some other object, so a same-named `def` here is not what runs.
+#: What `self` and `cls` mean: the class the call sits in, and nothing else.
+_CLASS_RECEIVERS = frozenset({"self", "cls"})
+
+
+def _scopes(tree: ast.AST) -> dict[int, tuple[tuple[str, ...], str]]:
+    """Each definition's scope path and the class it sits in, keyed by `id(node)`.
+
+    The path is what makes `self.close` in one class unable to reach another
+    class's `close`: `("Owner", "close")` is `Owner.close`, and
+    `("_start_warm_owner", "_admission_check")` is a def nested inside that
+    function. The class is the empty string outside one.
+    """
+    scopes: dict[int, tuple[tuple[str, ...], str]] = {}
+
+    def visit(node: ast.AST, path: tuple[str, ...], owner: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            child_path, child_owner = path, owner
+            if isinstance(child, ast.ClassDef):
+                child_path, child_owner = path + (child.name,), child.name
+            elif isinstance(child, _SCOPE_NODES):
+                child_path = path + (child.name,)
+            scopes[id(child)] = (child_path, child_owner)
+            visit(child, child_path, child_owner)
+
+    visit(tree, (), "")
+    return scopes
+
+
+def _call_keys(func: ast.expr, path: tuple[str, ...], owner: str) -> tuple[str, ...]:
+    """The definitions a call could mean here, innermost scope first.
+
+    A bare name is a def of this module, or one nested in the scope the call is
+    in — never a method, which needs a receiver. `self.x` and `cls.x` are that
+    class's own method and nothing else. Any other receiver — `db.commit`,
+    `router.delete`, `svc.run` — belongs to some other object, so a same-named
+    def here is not what runs.
     """
     if isinstance(func, ast.Name):
-        return func.id
-    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "self":
-        return func.attr
-    return None
+        return (".".join(path + (func.id,)), func.id)
+    if (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id in _CLASS_RECEIVERS
+        and owner
+    ):
+        return (f"{owner}.{func.attr}",)
+    return ()
 
 
-def _callee_names(defs: list[ast.FunctionDef]) -> set[str]:
-    """The names each of these definitions calls in its own body."""
-    names: set[str] = set()
+def _callee_keys(defs: list[ast.FunctionDef], scopes: dict[int, tuple[tuple[str, ...], str]]) -> set[str]:
+    """The keys each of these definitions calls in its own body."""
+    keys: set[str] = set()
     for node in defs:
+        path, owner = scopes[id(node)]
         for call in _loop_calls(node):
-            key = _lookup_key(call.func)
-            if key:
-                names.add(key)
-    return names
+            keys.update(_call_keys(call.func, path, owner))
+    return keys
 
 
-def _definitions(tree: ast.AST) -> dict[str, str]:
-    """Map each plain `def` name to the blocking work running through its body.
+def _definitions(
+    tree: ast.AST, scopes: dict[int, tuple[tuple[str, ...], str]],
+) -> dict[str, str]:
+    """Map each definition's scope path to the blocking work running through it.
 
-    Directly, and through any number of other plain `def`s of this module, to a
+    Directly, and through any number of further definitions of this module, to a
     fixed point: the loop calls the outer name, and what stops it is whatever the
     innermost one does. #3698's shape is exactly that chain.
 
-    A name defined by both a plain and an `async def` is left out, and so is one
-    that resolves two ways: the call site cannot be told which runs, so guessing
-    would flag the wrong one.
+    A path defined by both a plain `def` and an `async def`, or by two plain
+    `def`s that disagree, is left out: the call site cannot be told which runs, so
+    guessing would flag the wrong one.
     """
-    ambiguous: set[str] = {
-        node.name for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)
+    async_paths = {
+        ".".join(scopes[id(node)][0])
+        for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)
     }
     bodies: dict[str, list[ast.FunctionDef]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef):
-            bodies.setdefault(node.name, []).append(node)
+            bodies.setdefault(".".join(scopes[id(node)][0]), []).append(node)
 
     direct: dict[str, str] = {}
     calls: dict[str, set[str]] = {}
-    for name, defs in bodies.items():
-        if name in ambiguous:
+    for path, defs in bodies.items():
+        if path in async_paths:
             continue
         kinds: set[str] = set()
         for node in defs:
@@ -257,25 +239,35 @@ def _definitions(tree: ast.AST) -> dict[str, str]:
             if kind is not None:
                 kinds.add(kind)
         if len(kinds) > 1:
-            ambiguous.add(name)
             continue
         if kinds:
-            direct[name] = kinds.pop()
-        calls[name] = _callee_names(defs)
+            direct[path] = kinds.pop()
+        calls[path] = _callee_keys(defs, scopes)
 
     resolved = dict(direct)
     changed = True
     while changed:
         changed = False
-        for name in bodies:
-            if name in resolved or name in ambiguous:
+        for path in bodies:
+            if path in resolved:
                 continue
-            for callee in sorted(calls.get(name, ())):
-                if callee != name and callee in resolved:
-                    resolved[name] = resolved[callee]
+            for callee in sorted(calls.get(path, ())):
+                if callee != path and callee in resolved:
+                    resolved[path] = resolved[callee]
                     changed = True
                     break
     return resolved
+
+
+def _resolve_call(
+    func: ast.expr, path: tuple[str, ...], owner: str,
+    resolved: dict[str, str],
+) -> str | None:
+    """The blocking work this call reaches, or None when nothing here does."""
+    for key in _call_keys(func, path, owner):
+        if key in resolved:
+            return resolved[key]
+    return None
 
 
 def _body_blocking(func: ast.AST, connections: set[str]) -> str | None:
@@ -310,29 +302,30 @@ def _check(ctx: RuleContext) -> Iterable[Finding]:
         return
     if {"tests", "__pycache__"}.intersection(PurePosixPath(ctx.file_path).parts):
         return
-    if ctx.file_path in (rule_settings(ctx.config, _RULE_ID).get("allow_files") or []):
+    settings = rule_settings(ctx.config, _RULE_ID)
+    if ctx.file_path in (settings.get("allow_files") or []):
         return
-    definitions = _definitions(ctx.ast_tree)
+    allow_calls = {tuple(entry) for entry in (settings.get("allow_calls") or [])}
+    scopes = _scopes(ctx.ast_tree)
+    resolved = _definitions(ctx.ast_tree, scopes)
     for node in ast.walk(ctx.ast_tree):
         if not isinstance(node, ast.AsyncFunctionDef):
             continue
+        path, owner = scopes[id(node)]
         connections = _connection_names(node)
         for call in _loop_calls(node):
             kind = _blocking_kind(call, connections)
             if kind is None:
-                key = _lookup_key(call.func)
-                name = _plain_name(call.func)
-                reached = definitions.get(key) if key else None
-                if reached is None:
+                kind = _resolve_call(call.func, path, owner, resolved)
+                if kind is None:
                     continue
-                kind = reached
                 message = (
-                    f"Async code calls `{name}`, whose body runs {kind} on the "
-                    "event loop. Await it in a worker thread instead."
+                    f"Async code calls `{_plain_name(call.func)}`, whose body runs "
+                    f"{kind} on the event loop. Await it in a worker thread instead."
                 )
             else:
                 message = f"Async code runs {kind} directly on the event loop."
-            if (ctx.file_path, node.name, ast.unparse(call.func)) in _EXCEPTIONS:
+            if (ctx.file_path, ".".join(path), ast.unparse(call.func)) in allow_calls:
                 continue
             yield _finding(ctx, call, message)
 
@@ -349,18 +342,19 @@ RULE = Rule(
         "Detects blocking work run directly inside an `async def`: `get_db()`, "
         "statement calls on that connection, `write_transaction()`, `subprocess.*`, "
         "`psutil.*`, `os.walk`/`scandir`/`listdir`/`replace`, `shutil.rmtree`/`copy*` "
-        "and `open()`. A call to a same-module plain `def` that does one of these is "
-        "flagged too, one level deep."
+        "and `open()`. A call to a definition of this module that does one of these "
+        "is flagged too, followed through any length of chain."
     ),
     false_positive_examples=[
-        "Boot-time work that runs before the loop serves anyone: allowlisted per "
-        "file in default-config.toml with its reason.",
+        "Boot-time work that runs before the loop serves anyone: harness exempted "
+        "per file, and each product call listed per (file, scope, call), in "
+        "default-config.toml with its reason.",
         "Work inside a nested `def` or lambda: its body runs when it is called, not "
         "when it is defined, so this rule does not read it.",
         "A connection whose name is not bound to `get_db()` in the same function "
         "(a parameter, a helper's return): the statement calls on it are missed.",
-        "Plain `def` helpers reached through an attribute of another object: only a "
-        "same-module `def` of that name is followed.",
+        "A call on a receiver that is neither `self` nor `cls`: only a def of this "
+        "module, or one nested in the scope the call sits in, is followed.",
     ],
     fix_hint=(
         "Hand the work to a worker: `await asyncio.to_thread(...)`, or the "
@@ -368,7 +362,8 @@ RULE = Rule(
     ),
     check=_check,
     calibration_note=(
-        "Lexical, direct calls one level deep. Calibrated against the pre-fix code "
-        "of #4014, #4064, #3984 and #3698 and against current dev."
+        "Lexical, direct calls, with same-module chains followed to a fixed point "
+        "and resolution by scope rather than by name. Calibrated against the "
+        "pre-fix code of #4014, #4064, #3984 and #3698 and against current dev."
     ),
 )
