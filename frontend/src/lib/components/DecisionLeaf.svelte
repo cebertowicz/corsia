@@ -63,6 +63,13 @@
 		if (!draft) item = queued();
 		restore = null;
 	}
+	/** Retry gives way to what the read finds, so focus follows it: the loading line, then the decision or its line. */
+	async function retry(): Promise<void> {
+		const read = readOnRestore();
+		await focusHeading();
+		await read;
+		await focusHeading();
+	}
 	/** The leaf's own draft, never the tab's: closing the tab drops an unanswered choice with it. */
 	let draft = $state<DecisionDraft | undefined>(undefined);
 	/** A final refusal let the item go without settling it: the pane keeps showing it, with the server's reason. */
@@ -145,11 +152,11 @@
 			<Button size="sm" variant="secondary" bind:el={closeButton} onclick={() => void close()}>Close tab</Button>
 		</div>
 	{:else if restore === 'reading' && !item}
-		<p class="state" aria-live="polite">Loading…</p>
+		<p class="state" aria-live="polite" data-decision-state>Loading…</p>
 	{:else if restore === 'failed'}
 		<div class="state" role="alert">
-			<p>This decision couldn’t load. Try again.</p>
-			<Button size="sm" variant="secondary" onclick={() => void readOnRestore()}>Retry</Button>
+			<p data-decision-state>This decision couldn’t load. Try again.</p>
+			<Button size="sm" variant="secondary" onclick={() => void retry()}>Retry</Button>
 		</div>
 	{:else if !item}
 		<div class="state">
@@ -174,8 +181,8 @@
 
 <style>
 	.decision-leaf { height: 100%; min-height: 0; }
-	/* Focus lands here when the decision opens; it shows where the person now is. */
-	.decision-leaf :global(h1:focus), .decision-leaf :global([data-decision-state]:focus) {
+	/* Focus lands here when the decision opens; from the keyboard it shows where the person now is. */
+	.decision-leaf :global(h1:focus-visible), .decision-leaf :global([data-decision-state]:focus-visible) {
 		outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs);
 	}
 	.state {

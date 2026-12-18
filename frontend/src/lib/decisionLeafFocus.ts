@@ -41,10 +41,13 @@ export function returnDecisionFocus(threadId: string, externalId: string): void 
 	const marked = (attribute: 'decisionRow' | 'decisionCount', value: string) =>
 		[...document.querySelectorAll<HTMLElement>(attribute === 'decisionRow' ? '[data-decision-row]' : '[data-decision-count]')]
 			.filter((el) => el.dataset[attribute] === value);
-	const candidates: Element[] = [
-		...marked('decisionRow', externalId),
-		...marked('decisionCount', threadId),
-		...document.querySelectorAll('[role="textbox"][aria-label="Message CORSIA"]'),
-	];
-	candidates.find(shown)?.focus();
+	focusFirstShown([...marked('decisionRow', externalId), ...marked('decisionCount', threadId)]);
+}
+
+/** Focus the first of these the person can see, else the chat's composer. */
+export function focusFirstShown(candidates: Element[]): void {
+	if (typeof document === 'undefined') return;
+	[...candidates, ...document.querySelectorAll('[role="textbox"][aria-label="Message CORSIA"]')]
+		.find(shown)
+		?.focus();
 }

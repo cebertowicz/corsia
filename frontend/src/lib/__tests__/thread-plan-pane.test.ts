@@ -619,6 +619,44 @@ describe("ThreadPlanPane", () => {
     __reset();
   });
 
+  it("keeps focus where a stale decision row was, and hands it on when that place goes", async () => {
+    const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
+    __reset();
+    activeThreadId.set("t1");
+    // jsdom lays nothing out: an element in the page counts as shown.
+    vi.spyOn(Element.prototype, "getClientRects").mockImplementation(function (this: Element) {
+      return (this.isConnected ? [{}] : []) as unknown as DOMRectList;
+    });
+    const source = { ...SOURCE, thread_id: "t1", thread_label: "This thread" };
+    const gone = decisionItem({ id: "decision-gone", title: "Gone decision", source });
+    const kept = decisionItem({ id: "decision-kept", title: "Kept decision", source });
+    queue.set(queueBody(gone, 2, [gone, kept]));
+    routedFetch({
+      "/api/plans/operator": () => ok(envelope("t1"), '"r1"'),
+      "/api/attention/queue": () => ok(queueBody(kept, 1, [kept])),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+
+    const row = host.querySelector<HTMLButtonElement>('[data-decision-row="decision-gone"]')!;
+    row.focus();
+    row.click();
+    await settle();
+
+    // The pressed row became its note: focus is on the note, in the row's place, not on the page.
+    const note = host.querySelector<HTMLElement>(".decision-gone");
+    expect(note?.textContent?.trim()).toBe("That decision no longer needs you.");
+    expect(document.activeElement).toBe(note);
+
+    // The next read takes the note's place away: focus goes to the row now in that place.
+    queue.set(queueBody(kept, 1, [kept]));
+    await settle();
+    expect(host.querySelector(".decision-gone")).toBeNull();
+    expect(document.activeElement).toBe(host.querySelector('[data-decision-row="decision-kept"]'));
+    vi.restoreAllMocks();
+    __reset();
+  });
+
   it("renders its own thread's rows and the plan's total when that spans more", async () => {
     const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
     __reset();

@@ -322,6 +322,45 @@ describe('focus around a decision opened from the plan', () => {
 		row.remove();
 	});
 
+	it('moves focus from Retry to what the read found, so it never drops to the page', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([]);
+		shared.failNext = true;
+		mountLeaf(instanceId);
+		await settled();
+		await settled();
+
+		// The decision was settled meanwhile: Retry gives way to that line, and focus goes with it.
+		shared.failNext = false;
+		nextRead([]);
+		const retry = buttonNamed('Retry')!;
+		retry.focus();
+		retry.click();
+		await settled();
+		await settled();
+		const line = host.querySelector('[data-decision-state]');
+		expect(line?.textContent).toBe('This decision no longer needs you.');
+		expect(document.activeElement).toBe(line);
+	});
+
+	it('keeps focus on the failed line when Retry fails again', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([]);
+		shared.failNext = true;
+		mountLeaf(instanceId);
+		await settled();
+		await settled();
+
+		const retry = buttonNamed('Retry')!;
+		retry.focus();
+		retry.click();
+		await settled();
+		await settled();
+		const line = host.querySelector('[data-decision-state]');
+		expect(line?.textContent).toBe('This decision couldn’t load. Try again.');
+		expect(document.activeElement).toBe(line);
+	});
+
 	it('hands focus back to the plan row that opened it when its tab closes', async () => {
 		const instanceId = laneWithADocument();
 		answerQueue([]);

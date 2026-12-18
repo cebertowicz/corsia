@@ -77,7 +77,8 @@
 	let drillRootId = $state<string | null>(null);
 	let userActionBusy = $state(false);
 	let decisionBusy = $state(false);
-	const decisionNote = createDecisionNote(visibleQueue, () => activeDecisionItems);
+	let paneRoot = $state<HTMLElement>();
+	const decisionNote = createDecisionNote(visibleQueue, () => activeDecisionItems, () => paneRoot);
 	const countShown = $derived(decisionCount > decisionNote.slots.length || decisionNote.at(COUNT_SLOT) !== null);
 	const childExpansion = createChildExpansion(() => key);
 	// What the user has seen of this plan here (`paneView`): only work new since then shows, then folds.
@@ -169,7 +170,6 @@
 		else if (open) tree?.openDetails(nodeId);
 	}
 
-
 	function openAsk(artifact: OperatorArtifactLink, nodeTitle: string): void {
 		openPlanAsk(threadId, artifact, nodeTitle, () => { void openDecisions(); });
 	}
@@ -178,6 +178,7 @@
 		if (outcome === 'live') return;
 		decisionNote.show(slot, index, outcome === 'empty' ? 'That decision no longer needs you.' : 'The item couldn’t open. Try again.');
 		if (outcome === 'empty') query.retry();
+		void decisionNote.keepFocus(slot);
 	}
 
 	function openDecisionHere(externalId: string, title: string): void {
@@ -250,7 +251,7 @@
 	}
 </script>
 
-<div class="thread-plan-pane" tabindex="-1" data-drawer-autofocus>
+<div class="thread-plan-pane" tabindex="-1" data-drawer-autofocus bind:this={paneRoot}>
 	{#if focusNotice && !plan}
 		<p class="decision-message" role="status">{focusNotice}</p>
 	{/if}
@@ -286,7 +287,7 @@
 					<span class="decision-open">{decisionBusy ? 'Loading…' : 'Open'}</span>
 				</button>
 			{:else}
-				<p class="decision-row decision-gone" role="status"><span class="decision-title decision-note">{note}</span></p>
+				<p class="decision-row decision-gone" role="status" data-decision-row={slot.id} tabindex="-1"><span class="decision-title decision-note">{note}</span></p>
 			{/if}
 		{/each}
 		{#if countShown}
