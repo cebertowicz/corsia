@@ -1,6 +1,8 @@
 <script lang="ts" module>
 	/** How long a write stays unsettled before the notice shows. */
 	export const SETTLING_NOTICE_AFTER_MS = 2000;
+	/** How long one connection wording stays before another replaces it, so a state that keeps coming and going reads as one line. */
+	export const CONNECTION_LINE_MIN_MS = 2000;
 </script>
 
 <script lang="ts">
@@ -24,8 +26,10 @@
 		onRead?: () => void;
 		connectionStatusId?: string;
 	} = $props();
-	type Snapshot = { connection: string; deviceSaved: boolean; deviceError: string; failureLines: string[];
+	type Snapshot = { connection: string; deviceUnsaved: boolean; deviceError: string; failureLines: string[];
 		pending: boolean; held: HeldDocument | null; recovery: DeviceRecovery[]; text: string; writable: boolean; refusal: DocOpenRefusal | null };
+	/** The connection line's wording, as a value a held copy can be compared with rather than an object rebuilt on every read. */
+	type ConnectionLine = 'disconnected-saved' | 'disconnected-unsaved' | 'reconnecting' | null;
 	let view = $state.raw<Snapshot | null>(null);
 	// Every save is unsettled for a moment, and the notice sits above the text, so showing it on each save moved the document down and back. Only a write that stays unsettled is worth saying so.
 	const pending = $derived(view?.pending ?? false);
@@ -45,12 +49,32 @@
 	$effect(() => {
 		const current = session;
 		detailsOpen = false; confirmation = null; actionError = ''; copied = []; busy = false;
+		shownLine = null;
 		if (!current) { view = null; return; }
 		return current.subscribe(value => {
-			view = { connection: value.connection, deviceSaved: value.deviceSaved, deviceError: value.deviceError,
+			view = { connection: value.connection, deviceUnsaved: value.deviceWatch.unsaved, deviceError: value.deviceError,
 				failureLines: value.failureLines, pending: value.pending, held: value.held,
 				recovery: value.recovery, text: value.text.toString(), writable: value.writable, refusal: value.refusal };
 		});
+	});
+	// A line appears as soon as the connection says so. Once it shows it stays the minimum from when it appeared, whether
+	// another wording replaces it or it clears, so a short outage, or the Reconnecting step just before connected, reads
+	// as a line and not a flash, and a copy that is saving while the person types never rewrites it under their cursor.
+	const connectionLine = $derived<ConnectionLine>(!view ? null
+		: view.connection === 'disconnected' ? (view.deviceUnsaved ? 'disconnected-unsaved' : 'disconnected-saved')
+		: view.connection === 'reconnecting' ? 'reconnecting' : null);
+	// A refusal is the server's own answer with its own explanation beside it; a held Disconnected or Reconnecting above it would contradict it.
+	const refused = $derived(view?.connection === 'refused');
+	let shownLine = $state<ConnectionLine>(null);
+	let shownLineAt = 0;
+	$effect(() => {
+		const truth = connectionLine;
+		const current = shownLine;
+		if (current === truth) return;
+		const waited = current === null || refused ? CONNECTION_LINE_MIN_MS : Date.now() - shownLineAt;
+		if (waited >= CONNECTION_LINE_MIN_MS) { shownLine = truth; shownLineAt = Date.now(); return; }
+		const timer = setTimeout(() => { shownLine = truth; shownLineAt = Date.now(); }, CONNECTION_LINE_MIN_MS - waited);
+		return () => clearTimeout(timer);
 	});
 	async function copy(text: string, storeId?: string): Promise<void> {
 		try {
@@ -107,12 +131,12 @@
 	<div class="live-block" role="status"><strong>{LIVE_UNAVAILABLE_NOTICE[liveUnavailable].title}</strong><p>{LIVE_UNAVAILABLE_NOTICE[liveUnavailable].message}</p></div>
 {/if}
 {#if view}
-	{#if view.connection === 'disconnected'}
+	{#if shownLine === 'disconnected-saved' || shownLine === 'disconnected-unsaved'}
 		<div class="live-line" id={connectionStatusId} role="status">
-			<span>{view.deviceSaved ? 'Disconnected · changes stay on this device' : "Disconnected · changes aren't saved; keep this tab open"}</span>
-			{#if !view.deviceSaved}<Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button>{/if}
+			<span>{shownLine === 'disconnected-unsaved' ? "Disconnected · changes aren't saved; keep this tab open" : 'Disconnected · changes stay on this device'}</span>
+			{#if shownLine === 'disconnected-unsaved'}<Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button>{/if}
 		</div>
-	{:else if view.connection === 'reconnecting'}<div class="live-line" id={connectionStatusId} role="status">Reconnecting…</div>{/if}
+	{:else if shownLine === 'reconnecting'}<div class="live-line" id={connectionStatusId} role="status">Reconnecting…</div>{/if}
 	{#if view.connection === 'connected' && view.deviceError}
 		<div class="live-block" role="status">Changes aren't saved on this device; keep this tab open. <Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button></div>
 	{/if}
@@ -164,7 +188,9 @@
 <ConfirmDialog open={Boolean(confirmation)} title={confirmation?.title ?? ''} description={confirmation?.description ?? ''} confirmLabel={confirmation?.title} onConfirm={accept} onCancel={() => confirmation = null} />
 
 <style>
-	.live-line { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: var(--text-caption); white-space: nowrap; }
+	/* One height for every connection wording: the row with the Copy text Button. A wording that offered no
+	   Button would make the row shorter, and the document would move every time the wording changed. */
+	.live-line { display: flex; align-items: center; gap: 8px; min-height: var(--button-height-sm); color: var(--text-secondary); font-size: var(--text-caption); white-space: nowrap; }
 	.live-block { padding: 8px 0; color: var(--text-primary); font-size: var(--text-subhead); line-height: 1.5; }
 	.live-block p { margin: 4px 0; }
 	section { margin-block: 12px; }

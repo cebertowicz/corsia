@@ -121,6 +121,8 @@
   --header-height: 60px;
   --scrollbar-size: 6px;
   --list-row-min-height: 38px;
+  /* The small Button's own height. A row that must not change size when this Button appears or leaves reserves it. */
+  --button-height-sm: 28px;
   --button-pad-x-sm: 10px;
   --button-pad-x-md: 13px;
   /* From a medium Button's outer edge to its text: its padding plus its 1px border. A control that must start its word on a line above pulls back by this. */

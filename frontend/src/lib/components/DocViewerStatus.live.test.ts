@@ -1,8 +1,11 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import * as Y from 'yjs';
 import DocViewerStatus from './DocViewerStatus.svelte';
-import { SETTLING_NOTICE_AFTER_MS } from './DocLiveStatus.svelte';
+import { CONNECTION_LINE_MIN_MS, SETTLING_NOTICE_AFTER_MS } from './DocLiveStatus.svelte';
+import { DEVICE_SETTLE_MS } from '$lib/stores/deviceSaveWatch';
 import { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
 
 let component: ReturnType<typeof mount> | null;
@@ -10,7 +13,7 @@ let host: HTMLElement;
 let session: LiveDocumentSession;
 const copy = vi.fn().mockResolvedValue(undefined);
 afterEach(async () => {
-	if (component) await unmount(component);
+	if (component) { await unmount(component); component = null; }
 	host?.remove(); session?.destroy(); session?.doc.destroy();
 	vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); copy.mockClear();
 });
@@ -39,10 +42,90 @@ it('keeps the connected line quiet and reports a failed device copy while discon
 	button('Copy text').click(); await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('live text'));
 });
 it('reports a successfully persisted disconnected copy and same-store reconnection', () => {
-	setup(); session.attachDevice({ saved: true, subscribe: () => () => {} } as any, []);
+	vi.useFakeTimers(); setup(); session.attachDevice({ saved: true, subscribe: () => () => {} } as any, []);
 	session.disconnected(); render();
 	expect(host.textContent).toContain('Disconnected · changes stay on this device');
+	session.reconnecting(); flushSync();
+	expect(host.textContent).toContain('Disconnected · changes stay on this device');
+	passTime(CONNECTION_LINE_MIN_MS); expect(host.textContent).toContain('Reconnecting…');
+});
+
+/** A device copy whose saved flag a test drives, the way the store's own writes do. */
+function deviceCopy() {
+	let listener: (() => void) | null = null;
+	const copy = { saved: true, subscribe: (run: () => void) => { listener = run; return () => { listener = null; }; } };
+	return { copy, write: (saved: boolean) => { copy.saved = saved; listener?.(); } };
+}
+const SETTLED_LINE = 'Disconnected · changes stay on this device';
+const UNSAVED_LINE = "Disconnected · changes aren't saved; keep this tab open";
+
+it('never changes the disconnected wording for device writes that begin and finish inside the settling window', () => {
+	vi.useFakeTimers(); setup();
+	const { copy, write } = deviceCopy();
+	session.attachDevice(copy as any, []); session.disconnected(); render();
+	for (let keystroke = 0; keystroke < 12; keystroke += 1) {
+		write(false); flushSync();
+		expect(host.textContent).toContain(SETTLED_LINE);
+		expect(host.textContent).not.toContain(UNSAVED_LINE);
+		expect(button('Copy text')).toBeUndefined();
+		passTime(250);
+		write(true); flushSync(); passTime(150);
+		expect(host.textContent).toContain(SETTLED_LINE);
+	}
+	expect(button('Copy text')).toBeUndefined();
+});
+it('says the copy is not saved once a device write stays open past the settling window, and holds each wording', () => {
+	vi.useFakeTimers(); setup();
+	const { copy, write } = deviceCopy();
+	session.attachDevice(copy as any, []); session.disconnected(); render();
+	write(false); flushSync();
+	passTime(DEVICE_SETTLE_MS - 200); expect(host.textContent).toContain(SETTLED_LINE);
+	passTime(200); expect(host.textContent).toContain(UNSAVED_LINE);
+	expect(button('Copy text')).toBeDefined();
+	write(true); flushSync();
+	expect(host.textContent).toContain(UNSAVED_LINE);
+	passTime(CONNECTION_LINE_MIN_MS - 100); expect(host.textContent).toContain(UNSAVED_LINE);
+	passTime(100); expect(host.textContent).toContain(SETTLED_LINE);
+});
+/** The session's own answer to a reopen: the connection is back. */
+function connectAgain() { session.opened(Y.encodeStateAsUpdate(new Y.Doc()), Y.encodeStateVector(new Y.Doc())); flushSync(); }
+it('keeps the disconnected line its minimum time when the connection returns sooner', () => {
+	vi.useFakeTimers(); setup(); render();
+	session.disconnected(); flushSync();
+	expect(host.textContent).toContain(SETTLED_LINE);
+	passTime(500); connectAgain();
+	expect(host.textContent).toContain(SETTLED_LINE);
+	passTime(CONNECTION_LINE_MIN_MS - 500 - 100); expect(host.textContent).toContain(SETTLED_LINE);
+	passTime(100); expect(host.textContent).not.toContain('Disconnected');
+});
+it('keeps Reconnecting its minimum time when the connection opens right after it, then clears it', () => {
+	vi.useFakeTimers(); setup(); render();
+	session.disconnected(); flushSync(); passTime(CONNECTION_LINE_MIN_MS + 500);
 	session.reconnecting(); flushSync(); expect(host.textContent).toContain('Reconnecting…');
+	passTime(100); connectAgain(); expect(host.textContent).toContain('Reconnecting…');
+	passTime(CONNECTION_LINE_MIN_MS - 100 - 100); expect(host.textContent).toContain('Reconnecting…');
+	passTime(100); expect(host.textContent).not.toContain('Reconnecting…');
+	expect(host.textContent).not.toContain('Disconnected');
+});
+it('counts the minimum from when a wording appeared, not from when it last changed underneath', () => {
+	vi.useFakeTimers(); setup(); render();
+	session.disconnected(); flushSync(); passTime(1500);
+	session.reconnecting(); flushSync(); connectAgain();
+	passTime(499); expect(host.textContent).toContain('Disconnected');
+	passTime(1); expect(host.textContent).not.toContain('Disconnected');
+});
+// jsdom does no layout, so the reserved height is checked from the rules the components ship, the way
+// ReplyField.sendWidth.test.ts does: the line must reserve exactly the height its Copy text Button gives it.
+describe('the connection line height', () => {
+	const read = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8');
+	it('reserves the small Button height, from the same token the Button itself uses', () => {
+		const line = read('src/lib/components/DocLiveStatus.svelte').match(/\.live-line \{[^}]*\}/)?.[0] ?? '';
+		const small = read('src/lib/components/ui/Button.svelte').match(/\.btn\.sm \{[^}]*\}/)?.[0] ?? '';
+		const token = read('src/app-tokens.css').match(/--button-height-sm: (\d+)px/)?.[1];
+		expect(line).toContain('min-height: var(--button-height-sm)');
+		expect(small).toContain('height: var(--button-height-sm)');
+		expect(Number(token)).toBeGreaterThan(0);
+	});
 });
 const SETTLING = 'Still saving. If it doesn’t finish, open Details to reload the latest version.';
 // The wait before the notice; real timers elsewhere in this file, so each case turns fake timers on and the afterEach above restores them.

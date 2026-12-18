@@ -10,6 +10,7 @@ import { decodeUpdate, encodeUpdate, type DocumentFrame, type HeldDocument, type
 
 import { publicFailureMessage, LiveOperationError, type BlockingFailure } from './documentFailures';
 import { DocumentFailureLedger } from './documentFailureLedger';
+import { DeviceSaveWatch } from './deviceSaveWatch';
 
 const SERVER = Symbol('server-document-update');
 type Send = (frame: Record<string, unknown>) => boolean;
@@ -25,7 +26,7 @@ export class LiveDocumentSession {
 	device: DeviceDocument | null = null;
 	deviceError = '';
 	recovery: DeviceRecovery[] = [];
-	private stopDevice: (() => void) | null = null;
+	readonly deviceWatch = new DeviceSaveWatch(() => this.changed(), () => this.deviceError);
 	connection: 'opening' | 'connected' | 'disconnected' | 'reconnecting' | 'refused' = 'opening';
 	/** Set while a reopen was refused; reopening clears it. */
 	refusal: DocOpenRefusal | null = null;
@@ -82,11 +83,10 @@ export class LiveDocumentSession {
 	}
 
 	attachDevice(copy: DeviceDocument, recovery: DeviceRecovery[], error = ''): void {
-		this.stopDevice?.();
 		this.device = copy;
 		this.recovery = recovery;
 		this.deviceError = error;
-		this.stopDevice = copy.subscribe(() => this.changed());
+		this.deviceWatch.attach(copy);
 		this.changed();
 	}
 
@@ -290,8 +290,7 @@ export class LiveDocumentSession {
 		this.connection = 'disconnected';
 		this.changed();
 		this.doc.off('update', this.updated);
-		this.stopDevice?.();
-		this.stopDevice = null;
+		this.deviceWatch.stop();
 		this.frameListeners.clear();
 		for (const request of this.requests.values()) request.reject(new Error('The document was closed'));
 		this.requests.clear();

@@ -7,7 +7,12 @@ const css = readFileSync(resolve(process.cwd(), 'src/lib/components/ui/Button.sv
 const BORDER = 1;
 const MIN_TAP = 44;
 
-const heightOf = (size: string) => Number(css.match(new RegExp(`\\.btn\\.${size} \\{ height: (\\d+)px`))?.[1]);
+const tokens = readFileSync(resolve(process.cwd(), 'src/app-tokens.css'), 'utf8');
+// A size may name its height by token (the small Button's is shared with the row that reserves room for it); read the token's own value.
+const heightOf = (size: string) => {
+	const height = css.match(new RegExp(`\\.btn\\.${size} \\{ height: (?:(\\d+)px|var\\((--[\\w-]+)\\))`));
+	return Number(height?.[1] ?? tokens.match(new RegExp(`${height?.[2]}: (\\d+)px`))?.[1]);
+};
 const insetOf = (size: string) => Number(css.match(new RegExp(`\\.btn\\.${size}::after \\{ inset: -(\\d+)px`))?.[1]);
 
 describe('Button tap area on touch screens', () => {
