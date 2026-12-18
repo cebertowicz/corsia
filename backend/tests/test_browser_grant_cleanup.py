@@ -31,7 +31,8 @@ def outcomes(events):
 
 
 def runtime(profile):
-    return SimpleNamespace(record=SimpleNamespace(profile=profile, site_profile=profile, copy_of=None, thread_id="thread"),
+    return SimpleNamespace(record=SimpleNamespace(profile=profile, site_profile=profile, copy_of=None, thread_id="thread",
+                                                  binding=None),
                            action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None, leftover=False,
                            chrome=SimpleNamespace(endpoint="ws://test", closed=False))
 
@@ -239,24 +240,43 @@ async def test_no_running_holder_defers_and_a_newer_end_supersedes(tmp_path, mon
     assert outcomes(reset_records) == ["deferred", "superseded"]
 
 
-def _throwaway(profile):
-    """A browser on a throwaway profile whose owner's grants are recorded under ``profile`` (Linux)."""
+def _throwaway(profile, session="first", started=True):
+    """A browser on a throwaway profile whose owner's grants are recorded under ``profile`` (Linux): agent-browser's
+    daemon launched its Chrome, so CORSIA holds no Chrome handle, only the daemon's binding once it started."""
     item = runtime(profile)
-    item.record.profile = None
+    item.record.profile, item.record.session, item.chrome = None, session, None
+    item.record.binding = SimpleNamespace(pid=1) if started else None
     return item
+
+
+def _linux_owner(*items, endpoints=None):
+    """An owner whose daemon answers `get cdp-url` per session from ``endpoints`` (a missing one fails)."""
+    from host_access.browser_cli import CommandResult
+    parent = owner(items[0])
+    parent._sessions = {item.record.session: item for item in items}
+    calls = []
+    parent._session_argv = lambda item, args: ("agent-browser", "--session", item.record.session, *args)
+
+    async def invoke(argv, *, timeout):
+        calls.append((argv[2], tuple(argv[3:])))
+        assert parent._sessions[argv[2]].command_lock.locked()  # Read under the clear's own lock.
+        url = (endpoints or {}).get(argv[2])
+        stdout = '{"success":true,"data":{"cdpUrl":"%s"}}' % url if url else '{"success":false}'
+        return CommandResult(0 if url else 1, stdout, "", completion="exited")
+    parent._invoke = invoke
+    return parent, calls
 
 
 @pytest.mark.asyncio
 async def test_where_no_browser_uses_the_saved_profile_a_grant_end_fences_and_clears_each_throwaway(
         tmp_path, monkeypatch, reset_records):
-    """#4087: on Linux every agent browser is a throwaway, so the clear covers them all and nothing is left owed."""
+    """#4087: on Linux every agent browser is a throwaway whose Chrome agent-browser launched; the clear reaches
+    each through its daemon's endpoint, and nothing is left owed."""
     monkeypatch.setattr(sys, "platform", "linux")
     profile = str(tmp_path / "profile")
     records.end(profile, "https://example.com")
-    first, second = _throwaway(profile), _throwaway(profile)
-    second.record.thread_id, second.chrome = "second", SimpleNamespace(endpoint="ws://second", closed=False)
-    parent = owner(first)
-    parent._sessions["second"] = second
+    first, second = _throwaway(profile, "first"), _throwaway(profile, "second")
+    parent, calls = _linux_owner(first, second, endpoints={"first": "ws://first", "second": "ws://second"})
     cleared = []
 
     async def clear(endpoint, site):
@@ -266,7 +286,41 @@ async def test_where_no_browser_uses_the_saved_profile_a_grant_end_fences_and_cl
         cleared.append((endpoint, site))
     monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
     await cleanup.clear_running(parent, profile, "example.com", "revoked")
-    assert sorted(cleared) == [("ws://second", "https://example.com"), ("ws://test", "https://example.com")]
+    assert sorted(calls) == [("first", ("get", "cdp-url")), ("second", ("get", "cdp-url"))]
+    assert sorted(cleared) == [("ws://first", "https://example.com"), ("ws://second", "https://example.com")]
+    assert not records.pending(profile) and not records.fenced(profile)
+    assert outcomes(reset_records) == ["cleared"]
+
+
+@pytest.mark.asyncio
+async def test_where_no_browser_uses_the_saved_profile_an_unreadable_endpoint_closes_the_browser_and_keeps_the_record(
+        tmp_path, monkeypatch, reset_records):
+    """A throwaway whose endpoint can't be read is never reported cleared: it is closed, and the record stays."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    first, second = _throwaway(profile, "first"), _throwaway(profile, "second")
+    parent, _calls = _linux_owner(first, second, endpoints={"first": "ws://first"})
+    clear = AsyncMock()
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
+    await cleanup.clear_running(parent, profile, "example.com", "revoked")
+    clear.assert_awaited_once_with("ws://first", "https://example.com")
+    parent._close_one.assert_awaited_once_with(second)
+    assert "example.com" in records.pending(profile)
+    assert outcomes(reset_records) == ["clear_failed", "browser_closed"]
+
+
+@pytest.mark.asyncio
+async def test_where_no_browser_uses_the_saved_profile_a_session_not_yet_started_holds_nothing(
+        tmp_path, monkeypatch, reset_records):
+    monkeypatch.setattr(sys, "platform", "linux")
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    parent, calls = _linux_owner(_throwaway(profile, started=False))
+    clear = AsyncMock()
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
+    await cleanup.clear_running(parent, profile, "example.com", "revoked")
+    assert calls == [] and clear.await_count == 0
     assert not records.pending(profile) and not records.fenced(profile)
     assert outcomes(reset_records) == ["cleared"]
 
@@ -285,18 +339,19 @@ async def test_where_no_browser_uses_the_saved_profile_an_end_with_no_browser_op
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("copy_of", [None, "other"])
+@pytest.mark.parametrize("copy_of,started", [(None, False), ("other", False), (None, True)])
 async def test_where_no_browser_uses_the_saved_profile_a_fresh_throwaway_lowers_a_stranded_fence(
-        tmp_path, monkeypatch, reset_records, copy_of):
-    """A fence a failed clear left with no browser holding the site: the next fresh throwaway lowers it, as a
-    saved-profile launch does; a copy, which only starts from a running holder, never does."""
+        tmp_path, monkeypatch, reset_records, copy_of, started):
+    """A fence a failed clear left with no other browser holding the site: the next fresh throwaway lowers it, as a
+    saved-profile launch does; a copy, which only starts from a running holder, never does, nor does a throwaway
+    whose daemon already started (it may still hold the site; it has no CORSIA Chrome handle to show that)."""
     monkeypatch.setattr(sys, "platform", "linux")
     profile = str(tmp_path / "profile")
     records.end(profile, "https://example.com")
-    item = _throwaway(profile)
-    item.chrome, item.record.copy_of = None, copy_of
+    item = _throwaway(profile, started=started)
+    item.record.copy_of = copy_of
     await cleanup.lift_stranded_fence(owner(item), item)
-    assert records.fenced(profile) is (copy_of is not None)
+    assert records.fenced(profile) is (copy_of is not None or started)
 
 
 @pytest.mark.asyncio
