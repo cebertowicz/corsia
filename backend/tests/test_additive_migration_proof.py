@@ -287,6 +287,23 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "WHEN NOT (NEW.saved_items IS OLD.saved_items) "
         "BEGIN SELECT RAISE(ABORT, 'host-access lease application is immutable'); END"
     )
+    # Step 225's frozen copy, byte for byte: SQLite stores the statement's text, and the
+    # copy must not follow a later change to the live definition.
+    from infra.migration_225_to_226_plan_revision_trigger import NODE_UPDATE_TRIGGER_226_SQL
+    assert NODE_UPDATE_TRIGGER_226_SQL == (
+        "\n"
+        "    CREATE TRIGGER IF NOT EXISTS bump_plan_revision_node_update\n"
+        "    AFTER UPDATE OF id, plan_id, parent_id, order_key, kind, title, description, "
+        "intent, intent_node_id, workflow_ref, workflow_version, workflow_step, difficulty, "
+        "size, acceptance_criteria, checkpoint_exception, state, assignee, spawn_kind, "
+        "owner_thread_id, executor_thread_id, spawned_thread_id, follow_up_of, "
+        "requirements_revision, commitment_id, watchdog_budget_seconds, revision, created_at, "
+        "updated_at, archived_at, later ON plan_nodes\n"
+        "    BEGIN\n"
+        "        UPDATE plans SET revision=revision+1, updated_at=NEW.updated_at\n"
+        "        WHERE id=NEW.plan_id;\n"
+        "    END;\n"
+    )
     from infra.migration_210_to_211_queue_read_indexes import (
         ATTENTION_STATE_INDEX_SQL, USER_OPEN_TASK_INDEX_SQL,
     )
@@ -335,6 +352,9 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE TABLE threads (id TEXT PRIMARY KEY, user_id TEXT, updated_at TEXT);
             CREATE TABLE messages (thread_id TEXT, created_at TEXT, role TEXT, metadata TEXT);
             CREATE TABLE active_turns (thread_id TEXT);
+            -- An older trigger for step 225 to replace, so its drop really runs.
+            CREATE TRIGGER bump_plan_revision_node_update AFTER UPDATE OF state ON plan_nodes
+            BEGIN UPDATE plans SET id=id WHERE 0; END;
         """)
         for version in _PINNED_BODIES:
             events = []
@@ -344,6 +364,10 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             finally:
                 db.set_authorizer(None)
             assert events
+            if version == 225:
+                assert (sqlite3.SQLITE_DROP_TRIGGER, 'bump_plan_revision_node_update', 'plan_nodes') in {
+                    event[:3] for event in events
+                }, events
             assert all(_allowed(*event) or (
                 version == 209 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'plans')
             ) or (
@@ -357,9 +381,10 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             ) or (
                 version == 218 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'held_replies')
             ) or (
-                # Replacing a trigger writes no row: the drop and the create only.
-                version == 225 and event[:3] in {
+                # Replacing a trigger writes no table row: the drop, its schema-row delete,
+                # and the create only.
+                version == 225 and (event[:3] in {
                     (sqlite3.SQLITE_DROP_TRIGGER, 'bump_plan_revision_node_update', 'plan_nodes'),
                     (sqlite3.SQLITE_CREATE_TRIGGER, 'bump_plan_revision_node_update', 'plan_nodes'),
-                }
+                } or event[:2] == (sqlite3.SQLITE_DELETE, 'sqlite_master'))
             ) for event in events), events
