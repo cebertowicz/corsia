@@ -9,10 +9,10 @@ import { type Doc, seed, open, settled } from './support/reviewFixtures';
 /**
  * The two surfaces that share the ask shell with Activity's band, framed so a change to that shell can be shown
  * not to have reached them: a document's review bar and a person's step, each at 1440 (the ask as its row in the
- * document header) and at 393 (the ask docked to the canvas's bottom edge, the same dock Activity's band uses).
+ * document header) and at 393 (the ask docked to the canvas's bottom edge, the same shell Activity's band uses).
  *
  * Neither sets the asker-at-rest context Activity's band sets, so the rules keyed on it cannot reach them; these
- * frames are the proof, shot before and after with the same script, and diffed pixel for pixel.
+ * frames are the proof, shot before and after by this one file, and diffed pixel for pixel.
  */
 const head = execSync('git rev-parse --short=7 HEAD', { encoding: 'utf8' }).trim();
 /** Where the pair goes: the head before the shell change writes `-before`, the head after writes `-after`. */
@@ -28,20 +28,27 @@ async function capture(page: Page, info: TestInfo, name: string) {
 	});
 }
 
-/** A person's step on a fresh instruction document, and a document with an agent's review ask raised on it. */
+/** The ask in the form this width puts it in: a docked card on a phone, its row in the document header above it. */
+const askAt = (page: Page, form: 'docked' | 'header') =>
+	form === 'docked' ? page.locator('.rb-dock') : page.locator('.review-bar.ask');
+
 async function shot(page: Page, request: Parameters<typeof seed>[1], info: TestInfo, width: number, which: 'person' | 'review') {
+	const form = width === 393 ? 'docked' : 'header';
 	const doc: Doc = await seed(request, which === 'person' ? 'Person instructions' : 'Document review');
 	if (which === 'person') addPersonStep(doc.threadId, doc.artifactId);
 	else raiseAsk(doc.threadId, doc.artifactId, 'Is the rollout plan right?');
 	await open(page, doc, width === 393 ? 'phone' : 'default', 'light');
 	await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
-	await expectAskPlacement(page, width === 393 ? 'docked' : 'header');
-	await expect(page.locator('.review-bar').first()).toBeVisible();
+	await expectAskPlacement(page, form);
+	await expect(askAt(page, form)).toBeVisible();
 	await settled(page);
 	await capture(page, info, `${which === 'person' ? 'person-step' : 'document-review'}-bar-${width}`);
 }
 
 for (const width of [1440, 393]) {
+	// A phone width is measured as a phone, as the flow spec measures it, so the frame is the surface a person meets.
+	test.use(width === 393 ? { hasTouch: true, isMobile: true } : { hasTouch: false, isMobile: false });
+
 	test(`@surface:review-bar the document review bar is unchanged (${width})`, async ({ page, request }, info) => {
 		test.skip(info.project.name !== 'chromium-desktop');
 		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
