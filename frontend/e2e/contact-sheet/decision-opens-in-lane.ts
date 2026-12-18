@@ -198,7 +198,7 @@ export async function seed(page: Page, request: APIRequestContext) {
 		const lane = threadId;
 		const long = state === 'tab-open-long';
 		// The decision this state holds: the lane's own, a child's, or one that is gone by the time it is read.
-		let gone = state === 'unavailable';
+		let gone = false;
 		const counted = state === 'count-only-child' ? childDecision(lane) : decision(lane);
 		const awaiting = state === 'lane-row' ? 2 : 1;
 
@@ -280,7 +280,9 @@ export async function seed(page: Page, request: APIRequestContext) {
 		}
 
 		if (state === 'unavailable') {
-			// Gone between the row being listed and the press that reads it: the pane says so, and stays put.
+			// The row is listed, then the decision is gone by the time this press reads it: the pane says so, and
+			// stays put. Asserting the row first is what makes the difference between the two halves.
+			await expect(row).toBeVisible({ timeout: 20_000 });
 			gone = true;
 			await row.click();
 			await expect(target.getByText('That decision is closed. Refreshing the plan.')).toBeVisible({ timeout: 20_000 });
