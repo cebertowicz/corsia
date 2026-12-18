@@ -479,7 +479,7 @@ class TestModelSwitch:
     ):
         import subagents.cc_runtime as rt
         from infra.config import WORKSPACE
-        from subagents.cc_context_reconstruction import _transcript_path_for_cwd
+        from subagents.cc_transcript_store import _transcript_path_for_cwd
 
         stale_sid = str(uuid.uuid4())
         home = tmp_path / "cc-home"
@@ -922,7 +922,7 @@ def _seed_native_resume(main_db, tmp_path, monkeypatch) -> tuple[list[int], str]
     """Seed CORSIA history plus a provider transcript Claude will resume."""
     from infra.config import WORKSPACE
     from subagents import cc_startup_process
-    from subagents.cc_context_reconstruction import _transcript_path_for_cwd
+    from subagents.cc_transcript_store import _transcript_path_for_cwd
 
     original_new_live = cc_startup_process._new_live
     launches: list[int] = []
