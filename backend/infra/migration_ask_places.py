@@ -51,6 +51,7 @@ _DDL = (
         asker_id TEXT,
         asker_set_at TEXT,
         ask_instance TEXT,
+        orphan_since TEXT,
         PRIMARY KEY (user_id, ask_key)
     )""",
     "CREATE INDEX IF NOT EXISTS idx_ask_places_key ON ask_places(ask_key)",

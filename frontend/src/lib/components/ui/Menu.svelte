@@ -7,7 +7,7 @@
 		disabled?: boolean;
 		/** What the verb does here, when its label alone can't say (a pointer's tooltip). */
 		title?: string;
-		/** What the verb resolves to, read at the item's end in secondary text (the day 'Tomorrow' means). */
+		/** What the verb resolves to, read at the item's end in secondary text (the day 'Tomorrow' means); its name is 'label, detail'. */
 		detail?: string;
 	}
 </script>
@@ -122,6 +122,7 @@
 			data-menu-id={item.id}
 			disabled={busy || item.disabled}
 			title={item.title}
+			aria-label={item.detail ? `${item.label}, ${item.detail}` : undefined}
 			onclick={() => onSelect(item.id)}
 		>{item.label}{#if item.detail}<span class="detail">{item.detail}</span>{/if}</button>
 	{/each}

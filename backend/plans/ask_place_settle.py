@@ -199,7 +199,10 @@ def documents_confirm(db, before: Before) -> Mapping[str, OpenDocument]:
     A comment written, deleted or added between the two reads changes the mark, and the open set is
     read again under the lock. Not covered: a change that alters which replies qualify without
     touching a comment (an owner's registration released, a thread moved to another person); that
-    read is then off by that change until the next read of the document.
+    read is then off by that change until the next read of the document. Also not covered: the mark
+    is COUNT plus MAX(rowid), and ``doc_comments``' implicit rowid can be reused, so deleting the
+    newest comment and inserting one between the reads leaves the mark unchanged. The result still
+    equals a serialized run, because a new reply starts a new instance.
     """
     if _comments_mark(db, before.artifact_ids) == before.mark:
         return before.documents

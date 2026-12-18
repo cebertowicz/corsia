@@ -79,11 +79,11 @@ def lift(params: dict[str, Any]) -> Asked:
 
 def take(db, operation: str, params: dict[str, Any], actor) -> Asked | None:
     """Before dispatch: the asked side when this operation puts an ask on the person, else None."""
-    given = any(field in params for field in FIELDS)
+    given = [field for field in FIELDS if field in params]
     asked = lift(params) if given else Asked(None, False)
     if actor.kind != "thread" or not _raises(db, operation, params):
         if given:
-            raise PlanInputError(f"`due` doesn't apply here. {PLAN_APPLIES}")
+            raise PlanInputError(f"`{given[0]}` doesn't apply here. {PLAN_APPLIES}")
         return None
     if operation == "edit" and set(params) <= {"node_id", "expected_revision"}:
         return Asked(asked.due, asked.clear, only=True)

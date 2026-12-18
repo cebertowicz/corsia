@@ -3,7 +3,9 @@
 One select on ``ask_places`` by the person (primary-key prefix), one read of the stored zone, and
 one select for asks whose node sits in its own agent's Later (LP9). The placement rules
 (``plans.ask_place_rules``) run in memory. A row from an earlier instance of a per-document ask
-counts as no row. The lead side's standing is resolved only for rows that carry one.
+counts as no row: the listed per-document keys that carry a row have their instance read in one
+batch before the loop (``ask_place_sources.instances``). The lead side's standing is resolved only
+for rows that carry one.
 
 The list keeps its order inside each section; Today comes first, then Later with dated asks by
 date. Places come in the same read as the list, so a failure here fails the read (no flat list).
@@ -11,7 +13,8 @@ date. Places come in the same read as the list, so a failure here fails the read
 Orphans: on a full unscoped read only (every kind listed, no project filter), a stored row whose
 key is in neither the task list nor Notifications is an orphan: its ask left without its source
 calling ``end()``, or its key changed at source. They're counted per kind in ``ORPHANS`` (process
-memory, since start) and in one log line per read that finds any. Nothing is removed.
+memory, since start) and in one log line per read that finds any. Nothing is removed here: the
+nightly retention run removes rows that stayed orphans for 30 days (``plans.ask_place_retention``).
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from typing import Any, Collection
 from loguru import logger
 
 from plans import ask_place, ask_place_rules as rules
-from plans.ask_place_sources import probe, split_key
+from plans.ask_place_sources import instances, probe, split_key
 
 #: Orphan rows seen per kind, summed over full reads since the process started.
 ORPHANS: Counter[str] = Counter()
@@ -43,10 +46,11 @@ def annotate(db, user_id: str, rows: list[dict], ranker: dict | None, *,
     if every_key is not None:
         count_orphans(stored, every_key)
     agent_later = _agent_later(db, rows)
+    current = instances(db, user_id, [row["key"] for row in rows if row["key"] in stored])
     lead_thread = ranker["thread_id"] if ranker else None
     in_force: list[dict[str, Any]] = []
     for row in rows:
-        place_row = _current_row(db, user_id, row, stored.get(row["key"]))
+        place_row = _current_row(row["key"], stored.get(row["key"]), current)
         if place_row is not None:
             in_force.append(place_row)
         placed = rules.place_ask(
@@ -84,14 +88,14 @@ def _section_order(row: dict) -> tuple:
     return (1, reason.get("date") or "9999-99-99")
 
 
-def _current_row(db, user_id: str, row: dict, stored: dict | None) -> dict | None:
+def _current_row(key: str, stored: dict | None, current: dict[str, str | None]) -> dict | None:
     """The stored row, or None when it was written for an earlier instance of a per-document ask.
 
-    Only placed per-document rows pay a probe (one read by id), so the cost follows what was placed.
+    ``current`` holds each placed per-document key's instance, read in one batch before the loop.
     """
-    if stored is None or split_key(row["key"])[0] not in ask_place.PER_DOCUMENT:
+    if stored is None or split_key(key)[0] not in ask_place.PER_DOCUMENT:
         return stored
-    return stored if stored.get("ask_instance") == probe(db, user_id, row["key"]).instance else None
+    return stored if stored.get("ask_instance") == current.get(key) else None
 
 
 def _lead_view(db, user_id: str, key: str, place_row: dict | None, lead_thread: str | None) -> rules.LeadView | None:

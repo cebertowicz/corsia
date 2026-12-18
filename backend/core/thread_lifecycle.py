@@ -92,6 +92,7 @@ class RetentionReport:
     working_files_trimmed: int = 0
     working_trim_errors: int = 0
     purge_cleanup_errors: int = 0
+    ask_places_removed: int = 0
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -409,10 +410,9 @@ def run_retention_sweep(
             report,
         )
 
-    from core.thread_lifecycle_trims import _trim_tool_payloads, _trim_working_tmp
+    from core.thread_lifecycle_trims import run_trims
 
-    _trim_tool_payloads(db, now, config, report)
-    _trim_working_tmp(db, now, config, workspace, report)
+    run_trims(db, now, config, workspace, report)
 
     return report
 

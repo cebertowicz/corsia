@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Collection
 
 from plans.errors import PlanInputError
 
@@ -47,6 +47,39 @@ def probe(db, user_id: str, ask_key: str) -> SourceAsk:
     """Whether the ask behind a key is still open on the person, read from its own source."""
     kind, ident = split_key(ask_key)
     return _PROBES[kind](db, user_id, ident)
+
+
+def instances(db, user_id: str, ask_keys: Collection[str]) -> dict[str, str | None]:
+    """The current instance of many per-document keys, by the same rule ``probe`` reads one by.
+
+    One read for every ``review:`` key and one per chunk of ``doc:`` keys, whatever their count.
+    A key whose document has nothing open maps to None; keys of other kinds are left out.
+    """
+    from doceditor.activity_reply_rows import _replies
+    from doceditor.feedback_state import _SCOPE_CHUNK
+    from plans.public import open_asks_sql
+
+    wanted: dict[str, dict[str, str]] = {"review": {}, "doc": {}}
+    for key in ask_keys:
+        kind, ident = split_key(key)
+        if kind in wanted:
+            wanted[kind][ident] = key
+    found: dict[str, str | None] = {key: None for keys in wanted.values() for key in keys.values()}
+    reviews, docs = wanted["review"], list(wanted["doc"])
+    holds = [] if not reviews else db.execute(
+        open_asks_sql("l.artifact_id, h.id AS hold_id", by="all")
+        + " AND l.artifact_id IN (SELECT value FROM json_each(?)) ORDER BY h.created_at, h.id",
+        (json.dumps(list(reviews)),),
+    ).fetchall()
+    for hold in holds:  # oldest first: the first per document is its instance
+        key = reviews[str(hold["artifact_id"])]
+        found[key] = found[key] or str(hold["hold_id"])
+    for start in range(0, len(docs), _SCOPE_CHUNK):
+        replies = _replies(db, user_id, tuple(docs[start:start + _SCOPE_CHUNK]))
+        for reply in sorted(replies, key=lambda r: (str(r["created_at"]), str(r["reply_id"]))):
+            key = wanted["doc"][str(reply["artifact_id"])]
+            found[key] = found[key] or str(reply["reply_id"])
+    return found
 
 
 def _task(db, _user_id: str, node_id: str) -> SourceAsk:

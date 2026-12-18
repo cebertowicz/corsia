@@ -734,8 +734,8 @@ def _ask_place_call(function, *args, **kwargs):
     """An Activity placement check the plan tool can't reach.
 
     The person's own moves (`person_move`, `person_restore`, a document's
-    `clear`/`defer` placement), the lead's placement and a key's own lookup are
-    called from the Activity routes and settle paths, not from `plan_update`; and
+    `clear`/`defer` placement) and a key's own lookup are called from the
+    Activity routes and settle paths, not from `plan_update`; and
     `asker_due`'s own both-given check sits behind `ask_due.lift`, which refuses
     the same body first. The public function is the only route to each.
     """
@@ -1227,7 +1227,7 @@ _CASES = {
     ("ask_due.py", '"`clear_due` must be true or false."'): _person_step({"clear_due": "yes"}),
     ("ask_due.py", '"Pass either `due` or `clear_due`, not both."'):
         _person_step({"due": "2026-12-21", "clear_due": True}),
-    ("ask_due.py", 'f"`due` doesn\'t apply here. {PLAN_APPLIES}"'): _operation(
+    ("ask_due.py", 'f"`{given[0]}` doesn\'t apply here. {PLAN_APPLIES}"'): _operation(
         "add", {"kind": "task", "title": "T", "acceptance_criteria": "DOD", "due": "2026-12-21"},
     ),
     # --- plans/ask_place.py and ask_place_sources.py (Activity placement) ---
@@ -1250,7 +1250,18 @@ _CASES = {
     ),
     ("ask_place.py", '"This ask\'s plan names no person, so it can\'t be placed in anyone\'s Activity."'):
         _ask_place_call(ask_place.person_move_document, "no-such-plan", "a1", "later", None),
-    ("ask_place.py", "LEAD_NOT_AVAILABLE"): _ask_place_call(ask_place.lead_place),
+    ("ask_place.py", '"`person_set_at` is required when `person_place` is set."'):
+        _ask_place_call(ask_place.person_restore, "person", "task:t1", {"person_place": "later"}),
+    (
+        "ask_place.py",
+        '"`person_set_at` must be a time written in ISO 8601, for example 2026-12-18T21:00:00+00:00."',
+    ): _ask_place_call(
+        ask_place.person_restore, "person", "task:t1", {"person_place": "later", "person_set_at": "yesterday"},
+    ),
+    ("ask_place.py", '"`person_set_at` can\'t be later than now."'): _ask_place_call(
+        ask_place.person_restore, "person", "task:t1",
+        {"person_place": "later", "person_set_at": "2999-01-01T00:00:00+00:00"},
+    ),
     ("ask_place_sources.py", 'f"\'{ask_key}\' is not an Activity key"'):
         _ask_place_call(ask_place_sources.probe, "person", "nokind:x"),
 }

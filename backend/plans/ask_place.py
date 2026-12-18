@@ -1,10 +1,12 @@
 """The one writer of ``ask_places``: where each of the person's asks sits in Activity.
 
-Three writers share this module, each running in the caller's transaction and never committing:
+Two writers share this module, each running in the caller's transaction and never committing:
 
 - the person (``person_move`` and ``person_restore``, his Undo), from his own session;
-- the asker (``asker_due``), from a raise tool's optional ``due``/``clear_due``;
-- the lead (``lead_place``), which is not available in this build and refuses.
+- the asker (``asker_due``), from a raise tool's optional ``due``/``clear_due``.
+
+The lead's side is read (``plans.ask_place_rules``) but has no writer in this build. Every write
+clears ``orphan_since``, the nightly retention run's mark (``plans.ask_place_retention``).
 
 ``end`` is called by each source's settle path: it records ``activity.ask.left`` with the row's sides
 as stored (none for a per-document row written for an earlier instance) and deletes the row. Every
@@ -42,7 +44,6 @@ _ALL = PERSON_SIDE + LEAD_SIDE + ASKER_SIDE
 PER_DOCUMENT = ("review", "doc")
 
 NO_LONGER_WAITING = "This is no longer waiting on you."
-LEAD_NOT_AVAILABLE = "Placing an ask for the person is not available yet."
 
 
 def _now() -> str:
@@ -101,11 +102,11 @@ def _current(db, user_id: str, ask_key: str, instance: str | None) -> dict[str, 
 
 def _save(db, row: dict[str, Any], instance: str | None) -> dict[str, Any] | None:
     """Upsert the row, or delete it once no side is left."""
-    row = {**row, "ask_instance": instance}
+    row = {**row, "ask_instance": instance, "orphan_since": None}
     if all(row[column] is None for column in ("person_place", "lead_place", "asker_due")):
         db.execute("DELETE FROM ask_places WHERE user_id=? AND ask_key=?", (row["user_id"], row["ask_key"]))
         return None
-    columns = ("user_id", "ask_key", *_ALL, "ask_instance")
+    columns = ("user_id", "ask_key", *_ALL, "ask_instance", "orphan_since")
     updates = ",".join(f"{column}=excluded.{column}" for column in columns[2:])
     db.execute(
         f"INSERT INTO ask_places ({','.join(columns)}) VALUES ({','.join('?' * len(columns))})"
@@ -143,6 +144,22 @@ def person_move(db, user_id: str, ask_key: str, place: str | None, until: str | 
     return replaced
 
 
+def _valid_set_at(value: Any, place: str | None) -> None:
+    """A restored ``person_set_at``: an ISO 8601 time no later than now, present whenever a place is."""
+    if value is None:
+        if place is not None:
+            raise PlanInputError("`person_set_at` is required when `person_place` is set.")
+        return
+    try:
+        instant = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else None
+    except ValueError:
+        instant = None
+    if instant is None:
+        raise PlanInputError("`person_set_at` must be a time written in ISO 8601, for example 2026-12-18T21:00:00+00:00.")
+    if (instant if instant.tzinfo else instant.replace(tzinfo=timezone.utc)) > datetime.now(timezone.utc):
+        raise PlanInputError("`person_set_at` can't be later than now.")
+
+
 def person_move_document(db, plan_id: str, artifact_id: str, place: str | None,
                          condition: Mapping[str, Any] | None) -> None:
     """The ``clear``/``defer`` path on a document's ask: his Later (a deadline gives its day) or a clear."""
@@ -157,7 +174,11 @@ def person_move_document(db, plan_id: str, artifact_id: str, place: str | None,
 
 
 def person_restore(db, user_id: str, ask_key: str, side: Mapping[str, Any], *, at: str | None = None) -> None:
-    """The person's Undo: write back exactly the side a move replaced, set time included."""
+    """The person's Undo: write back exactly the side a move replaced, set time included.
+
+    The side comes back from the client, and every Activity read parses it, so each field is
+    checked here before it is stored.
+    """
     restored = {column: side.get(column) for column in PERSON_SIDE}
     if restored["person_place"] not in ("later", "today", None):
         raise PlanInputError("person_place must be 'later', 'today' or null")
@@ -165,6 +186,7 @@ def person_restore(db, user_id: str, ask_key: str, side: Mapping[str, Any], *, a
         if restored["person_place"] != "later":
             raise PlanInputError("person_until goes only with person_place 'later'")
         valid_date(restored["person_until"], "person_until")
+    _valid_set_at(restored["person_set_at"], restored["person_place"])
     ask = _open(db, user_id, ask_key)
     row = _current(db, user_id, ask_key, ask.instance)
     row.update(restored)
@@ -203,11 +225,6 @@ def preview_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: b
         row = {**row, "asker_due": None}
     today, zone, _ = person_today(db, user_id)
     return rules.raise_line(row, today, zone)
-
-
-def lead_place(*_args: Any, **_kwargs: Any) -> None:
-    """The lead's one-ask placement comes with the ranking lead's review, in a later build."""
-    raise PlanRefusal(LEAD_NOT_AVAILABLE)
 
 
 def _write(db, row: dict[str, Any], instance: str | None, user_id: str, ask_key: str, writer: str, at: str,

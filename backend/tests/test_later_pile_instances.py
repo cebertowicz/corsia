@@ -79,6 +79,24 @@ def test_a_partial_read_keeps_a_set_aside_document_in_later(shared):
     assert (carried["writer"], carried["person_place"], carried["ask_instance"]) == ("platform", "later", newer["id"])
 
 
+def test_reading_a_thread_that_is_not_the_oldest_writes_nothing(shared):
+    from doceditor import comment_thread_views
+
+    db, user = shared
+    artifact_id, [(_, reply), (newer_root, newer)] = _two_threads(db, user)
+    key = f"doc:{artifact_id}"
+    _placed(db, user, key)
+    row_before = ask_place._row(db, user, key)
+    placed_before = _events(db, PLACED, key)
+
+    comment_thread_views.mark_viewed(user, artifact_id, newer_root["id"], newer["id"])  # the newer thread only
+
+    assert ask_place._row(db, user, key) == row_before and row_before["ask_instance"] == reply["id"]
+    assert _events(db, PLACED, key) == placed_before
+    assert _events(db, EXIT, key) == []
+    assert _place_now(db, user, key) == "later"
+
+
 def test_a_document_read_through_leaves_once_and_a_new_reply_starts_a_new_ask(shared):
     from doceditor import comment_thread_views
 
@@ -168,6 +186,41 @@ def test_a_review_holds_on_the_next_open_hold_and_leaves_once_with_the_last(db, 
     [left] = _events(db, EXIT, key)
     assert (left["person_place"], left["ask_instance"], left["how"]) == ("later", second, "withdrawn")
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+
+
+def test_answering_a_review_that_is_not_the_oldest_carries_nothing(db, person):
+    plan_id, _, artifact_id, first = _asked(db)
+    second = _second_hold(db, plan_id, artifact_id)
+    key = f"review:{artifact_id}"
+    _placed(db, person, key)
+    placed_before = _events(db, PLACED, key)
+
+    second_node = db.execute("SELECT node_id FROM plan_node_holds WHERE id=?", (second,)).fetchone()[0]
+    _withdraw(db, plan_id, second_node, second)
+
+    assert db.execute("SELECT ask_instance FROM ask_places WHERE ask_key=?", (key,)).fetchone()[0] == first
+    assert _events(db, PLACED, key) == placed_before
+    assert _events(db, EXIT, key) == []
+    assert _place_now(db, person, key) == "later"
+
+
+def test_the_read_finds_every_placed_documents_instance_in_one_query_not_one_each(db, person, monkeypatch):
+    from plans import ask_place_read
+
+    keys = [f"review:{_asked(db, f'doc-{n}.md')[2]}" for n in range(3)]
+    for key in keys:
+        _placed(db, person, key)
+    monkeypatch.setattr(ask_place_read, "probe", lambda *_a, **_k: pytest.fail("a per-row probe in the read"))
+    rows = [{"key": key, "kind": "review", "detail": {}} for key in keys]
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+    try:
+        ask_place_read.annotate(db, person, rows, None)
+    finally:
+        db.set_trace_callback(None)
+
+    assert [row["place"] for row in rows] == ["later"] * 3
+    assert sum("plan_node_holds" in sql for sql in statements) == 1
 
 
 def test_a_row_from_an_earlier_ask_leaves_with_no_sides_on_the_instance_that_left(db, person):

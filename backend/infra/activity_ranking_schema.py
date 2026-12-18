@@ -4,7 +4,8 @@
 lead's side and the asker's date. It owns only the place, never the ask: the ask's existence, text
 and closing stay with its source, and the row joins on Activity's row key. Today or Later is worked
 out at read time (``plans.ask_place_rules``); nothing fires at a date. ``plans.ask_place`` is its
-one writer.
+one writer of places. ``orphan_since`` is the nightly retention run's: when it first found the
+row's ask gone from Activity (``plans.ask_place_retention``); any place write clears it.
 
 ``person_settings`` holds the person's time zone, the one value every reader uses to tell which
 day it is for them. It is seeded from the machine's zone and then written only from the person's
@@ -48,6 +49,7 @@ CREATE TABLE IF NOT EXISTS ask_places (
     asker_id TEXT,
     asker_set_at TEXT,
     ask_instance TEXT,
+    orphan_since TEXT,
     PRIMARY KEY (user_id, ask_key)
 );
 CREATE INDEX IF NOT EXISTS idx_ask_places_key ON ask_places(ask_key);
