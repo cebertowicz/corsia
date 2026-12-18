@@ -29,8 +29,12 @@ COORDINATOR = "coordinator"
 WORKSPACE_COORDINATOR = "workspace-coordinator"
 SETTLE = "check-totals"
 NOW = datetime.now(timezone.utc).isoformat(timespec="seconds")
-#: What the harvest hands the script: the reviewer's verdict and findings, and the version.
-STDIN = {"verdict": "pass", "findings": FINDINGS, "version": "v1"}
+#: What the harvest hands the script: the reviewer's verdict and findings, the version, and
+#: the reviewer as the platform recorded it (the helper's thread has a model and no effort).
+STDIN = {
+    "verdict": "pass", "findings": FINDINGS, "version": "v1",
+    "reviewer": {"thread_id": "reviewer", "model": "native/model", "effort": None},
+}
 
 
 def line(result="pass", findings=FINDINGS, version="v1"):
@@ -123,6 +127,47 @@ def workspace_queued(db, tmp_path, monkeypatch):
         "db": db, "phase": phase, "step": step,
         "run_id": row["run_id"], "schedule": schedule, "path": path,
     }
+
+
+@pytest.mark.parametrize(
+    ("model", "effort", "expected"),
+    [
+        ("claude-code/opus", "high", {"model": "claude-code/opus", "effort": "high"}),
+        (None, None, {"model": None, "effort": None}),
+        ("", "", {"model": None, "effort": None}),
+    ],
+    ids=["named-model-and-effort", "nothing-recorded", "blank-recorded"],
+)
+def test_the_script_reads_the_reviewers_recorded_model_and_effort(
+    db, tmp_path, monkeypatch, model, effort, expected,
+):
+    """The reviewer's model and effort come from its thread row, never from what it wrote.
+
+    Its return says nothing about either: the harvest reads the reviewer's thread as the
+    platform recorded it, and what was not recorded reaches the script as null.
+    """
+    monkeypatch.setattr("infra.conductor.get_scope_coordinator", lambda scope, db=None: COORDINATOR)
+    monkeypatch.setattr(public, "get_scope_coordinator", lambda scope, db=None: COORDINATOR)
+    _only_the_sandbox_is_faked(monkeypatch)
+    thread(db, COORDINATOR, spawned_by=None)
+    thread(db, "reviewer", model=model)
+    db.execute("UPDATE threads SET reasoning_effort=? WHERE id='reviewer'", (effort,))
+    db.commit()
+    path = tmp_path / "check_totals.py"
+    path.write_text("print('the totals are right')")
+    store.create_script(
+        COORDINATOR, "project-1", script_path=path, script_sha256=store.file_sha256(path),
+        cadence_seconds=None, series=[], timeout_seconds=5, now=NOW, db=db, settle_name=SETTLE,
+    )
+    plan, _phase, steps = run(db, [TWO[0], {**TWO[1], "settle": SETTLE}])
+    build_done(db, plan.id, steps["build"])
+    hand(db, steps["review"], "reviewer", version="v1")
+    submitted, _leaf = submit(db, "reviewer", verdict="pass")
+    assert isinstance(submitted, dict), submitted
+    assert steps["review"] in harvest(db)
+
+    handed = json.loads(db.execute("SELECT stdin FROM step_script_runs").fetchone()["stdin"])
+    assert handed == {**STDIN, "reviewer": {"thread_id": "reviewer", **expected}}
 
 
 async def drive(case, monkeypatch, *, stdout="", code=0, timed_out=False):
