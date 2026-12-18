@@ -35,9 +35,10 @@ from that step's own frozen copy. Otherwise the ladder diverges two ways: a
 database that ran the step before the definition changed keeps the old
 shape, which no fresh install has (#4147); and a database that runs the step
 afterwards gets today's shape early, ahead of the later steps written to
-produce it. At least one step in five written before this rule, and two
-imports in this module, still use a live definition: schema text constants
-(``*_SCHEMA_SQL``, ``*_INDEX_SQL`` and similar), column lists (such as
+produce it. At least one step in five written before this rule, and five
+imports in this module (two inside step functions), still use a live
+definition: schema text constants (``*_SCHEMA_SQL``, ``*_INDEX_SQL`` and
+similar), column lists (such as
 ``NODE_AGGREGATE_COLUMNS``) or a function that creates the objects (such as
 ``infra.db_fts._init_comment_fts``), imported from ``infra.schema``, the
 ``*_schema`` modules, ``infra.db_fts`` and others. Before one of those
