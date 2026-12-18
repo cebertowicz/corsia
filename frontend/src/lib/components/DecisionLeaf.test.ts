@@ -170,9 +170,10 @@ describe('a decision leaf in its own lane', () => {
 		expect(closeTab).toHaveBeenCalledWith(LANE, instanceId);
 	});
 
-	it('reads nothing when it opens: the plan’s press has just read the queue', async () => {
+	it('reads nothing when the plan opens it: the plan’s press has just read the queue', async () => {
 		const instanceId = laneWithADocument();
 		answerQueue([decisionRow()]);
+		requestDecisionOpen(LANE, 'decision-venue');
 		mountLeaf(instanceId);
 		await settled();
 
@@ -181,7 +182,7 @@ describe('a decision leaf in its own lane', () => {
 
 	it('reads the queue once when its tab comes back without a press, before calling the decision gone', async () => {
 		const instanceId = laneWithADocument();
-		// The app reopened with the tab: nobody has read the queue yet, and the server still lists the decision.
+		// The person comes back to the tab: the queue it holds is older than the server's, which still lists it.
 		answerQueue([]);
 		nextRead([decisionRow()]);
 		mountLeaf(instanceId);
@@ -191,6 +192,19 @@ describe('a decision leaf in its own lane', () => {
 		expect(reloadQueue).toHaveBeenCalledOnce();
 		expect(host.textContent).not.toContain('This decision no longer needs you.');
 		expect(buttonNamed('Answer')).toBeTruthy();
+	});
+
+	it('says the decision no longer needs you when it was settled while the person was away from its tab', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow()]);
+		nextRead([]);
+		mountLeaf(instanceId);
+		await settled();
+		await settled();
+
+		expect(reloadQueue).toHaveBeenCalledOnce();
+		expect(host.textContent).toContain('This decision no longer needs you.');
+		expect(buttonNamed('Answer')).toBeUndefined();
 	});
 
 	it('does not call a failed read on a returning tab a closed decision', async () => {
@@ -215,6 +229,7 @@ describe('a decision leaf in its own lane', () => {
 		const instanceId = laneWithADocument();
 		answerQueue([decisionRow()]);
 		sendAnswer.mockResolvedValue({ status: 'ok' });
+		requestDecisionOpen(LANE, 'decision-venue');
 		mountLeaf(instanceId);
 		await settled();
 

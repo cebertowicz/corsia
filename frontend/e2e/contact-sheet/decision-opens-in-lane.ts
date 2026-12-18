@@ -15,6 +15,8 @@ import { createSession, openAppPastLanding, TEST_TOKEN } from '../support/corsia
  * instance holds no raised decision; the leaf opens on the row the pane's press read. Every press is a real click on the control a person presses.
  */
 const LANE = 'Meetup lane';
+/** Another chat the person goes to and comes back from. */
+const OTHER_LANE = 'Catering lane';
 const TITLE = 'Which venue for the spring meetup?';
 const LONG_TITLE =
 	'Which venue should the spring meetup use when the community room is double-booked the same weekend as the volunteer work day?';
@@ -307,15 +309,41 @@ export async function seed(page: Page, request: APIRequestContext) {
 			await expect(row).toHaveCount(0);
 		}
 		if (state === 'closed-behind-tab') {
-			// Answered somewhere else while its tab stayed open: the app comes back with the tab, reads the queue once,
-			// and says the decision no longer needs the person rather than offering to answer it.
+			// Answered somewhere else while its tab stayed open: the person goes to another chat and comes back, the
+			// tab reads the queue once, and says the decision no longer needs them rather than offering to answer it.
 			gone = true;
-			await target.reload();
-			await expect(composer).toBeVisible({ timeout: 20_000 });
+			const sidebar = target.locator('aside.sidebar');
+			const toggle = target.getByRole('button', { name: 'Toggle sidebar' });
+			async function choose(entry: ReturnType<Page['locator']>) {
+				if (!(await entry.isVisible())) await toggle.click();
+				await entry.click({ timeout: 10_000 });
+			}
+			if (narrow) {
+				// A phone keeps the tab after Back but offers no way to reopen it, so the person comes back through the
+				// plan: the row is still listed until the next queue read, and pressing it says the decision is gone.
+				await target.getByRole('button', { name: 'Chat', exact: true }).click();
+				await reveal(row);
+				await row.click();
+				await expect(target.getByText('That decision no longer needs you.')).toBeVisible({ timeout: 20_000 });
+				return;
+			}
+			await createSession(request, OTHER_LANE);
+			await choose(sidebar.getByText(OTHER_LANE, { exact: true }).first());
+			await expect(target.locator('main.main').getByText(OTHER_LANE, { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+			await choose(sidebar.getByText(LANE, { exact: true }).first());
 			const note = target.getByText('This decision no longer needs you.');
+			await expect(note.or(composer).first()).toBeVisible({ timeout: 20_000 });
 			if (!(await note.isVisible())) {
 				const tab = target.getByRole('tab', { name: TITLE });
+				const files = target.getByRole('button', { name: /Open files, \d+$/ });
 				if (await tab.isVisible()) await tab.click();
+				else if (await files.isVisible()) {
+					await files.click();
+					await target.getByRole('dialog').getByText(TITLE).first().click();
+				} else {
+					const toggle = target.getByRole('button', { name: 'Toggle panel', exact: true });
+					if (await toggle.isVisible()) await toggle.click();
+				}
 			}
 			await expect(note).toBeVisible({ timeout: 20_000 });
 		}

@@ -51,15 +51,16 @@
 	/** Read once, when the leaf opens: a re-read elsewhere never swaps the decision out from under the person. */
 	let item = $state<ActivityQueueItem | null>(untrack(() => queued()));
 	/**
-	 * A tab that comes back without a press (the app reopened with it, or the person went back to it) may find a queue
-	 * nobody has read yet. Before it calls the decision gone it reads the queue once, and says so if that read fails.
+	 * A tab that comes back without a press (the person went to another tab or chat and back) holds a queue read from
+	 * before, so it reads the queue once: a decision settled meanwhile then says so. What it held shows while it reads;
+	 * with nothing held it says it is loading, and a failed read says so rather than calling the decision gone.
 	 */
 	let restore = $state<'reading' | 'failed' | null>(null);
 	async function readOnRestore(): Promise<void> {
 		restore = 'reading';
 		await reload();
-		if (get(stale)) { restore = 'failed'; return; }
-		item = queued();
+		if (get(stale)) { restore = item ? null : 'failed'; return; }
+		if (!draft) item = queued();
 		restore = null;
 	}
 	/** The leaf's own draft, never the tab's: closing the tab drops an unanswered choice with it. */
@@ -91,7 +92,7 @@
 	onMount(() => {
 		tightMs = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-tight')) || 120;
 		if (entering) void focusHeading();
-		else if (!item) void readOnRestore();
+		else void readOnRestore();
 	});
 
 	// A press on the plan for this decision while it is already open (the tab in front) only moves focus to it.
@@ -141,7 +142,7 @@
 			</ReviewBarShell>
 			<Button size="sm" variant="secondary" bind:el={closeButton} onclick={() => void close()}>Close tab</Button>
 		</div>
-	{:else if restore === 'reading'}
+	{:else if restore === 'reading' && !item}
 		<p class="state" aria-live="polite">Loading…</p>
 	{:else if restore === 'failed'}
 		<div class="state" role="alert">
