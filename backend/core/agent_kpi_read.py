@@ -8,9 +8,9 @@ from collections.abc import Set as AbstractSet
 from typing import Any, Mapping
 
 from core.agent_kpi_operands import Event, timestamp
-from core.correction_learning import OUTCOME_EVENT as LEARNING_OUTCOME_EVENT
 from core.measurement_scope import MeasurementScope, scope_cte
 from infra.measure_registry import workflow_for_file
+from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS
 from tools.workflow_owners import thread_workflow_owners
 
 
@@ -78,14 +78,15 @@ def lookback_names(kpis: list[dict[str, Any]]) -> set[str]:
     the source time says), a ``latest``/``first`` operand (the pick is across all history),
     and a ``match`` clause (a partner anywhere counts for exists/absent/exactly_one, and
     ``anchor`` moves a row to its newest partner). A version label also reads all history:
-    the learning-outcome event is the one undeclared name whose allowlist carries
-    ``workflow_version``, so its versions could be older than the earliest period. Every
-    other name — a plain count, ratio, share or percentile over windowed rows, on a name no
-    undeclared allowlist gives a version — can bound its read to the earliest period without
-    changing a result. Declared names are never bounded here: facts() fetches them whole,
+    every name whose attribute allowlist (``ATTRIBUTE_ALLOWLISTS``) carries
+    ``workflow_version`` is included, derived from the allowlist so a later intake that adds
+    the attribute to another name is covered, because its versions could be older than the
+    earliest period. Every other name — a plain count, ratio, share or percentile over
+    windowed rows, on a name no allowlist gives a version — can bound its read to the
+    earliest period without changing a result. Declared names are never bounded here: facts() fetches them whole,
     because their own declared version attribute can carry any value.
     """
-    result = {LEARNING_OUTCOME_EVENT}
+    result = {name for name, attrs in ATTRIBUTE_ALLOWLISTS.items() if "workflow_version" in attrs}
     for item in kpis:
         spec = item["spec"]
         level = spec.get("formula") == "level"
@@ -170,9 +171,9 @@ def history_events(db: sqlite3.Connection, owner: str, project: str | None,
     full history; a fetch bounded to the earliest period would otherwise drop the older
     labels' first sighting. This restores each bounded name's oldest sighting, applying the
     same scope test facts() applies. The writer allowlists keep every bounded name's version
-    empty — no undeclared name but the learning outcome carries ``workflow_version``, and
-    that one stays unbounded — so the oldest row is the only history a bounded name can
-    contribute. Declared names are never walked: facts() fetches them whole.
+    empty — every name whose allowlist carries ``workflow_version`` is kept unbounded by
+    lookback_names(), derived from ``ATTRIBUTE_ALLOWLISTS`` — so the oldest row is the only
+    history a bounded name can contribute. Declared names are never walked: facts() fetches them whole.
     """
     user_id = db.execute("SELECT user_id FROM threads WHERE id=?", (owner,)).fetchone()[0]
     params = MeasurementScope(project="all", agent=owner).params(user_id)

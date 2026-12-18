@@ -23,6 +23,7 @@ from infra.auth import require_user
 from infra.database import get_db
 from infra.measure_admission import admit
 from infra.measure_registry import REGISTRY, WorkflowOwner
+from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS, id_attr
 
 NOW = datetime(2026, 1, 20, tzinfo=timezone.utc)
 # At NOW the weeks grain's earliest period starts 2025-10-27, so anything before that is
@@ -169,10 +170,19 @@ def test_lookback_names_classify_each_reading():
         {"spec": {"formula": "level", "num": {"event": "demo.balance", "sum": "usd", "per": ["id"]},
                   "min_n": 1}},
     ]
-    # A match operand's own name joins with the whole history too, and the learning outcome
-    # is the one undeclared name whose allowlist carries a version.
+    # A match operand's own name joins with the whole history too, and so does every name
+    # whose allowlist carries a version (today the learning outcome alone).
     assert lookback_names(kpis) == {"demo.done", "demo.item", "demo.partner", "demo.balance",
                                     LEARNING_OUTCOME_EVENT}
+
+
+def test_every_versioned_allowlist_name_is_always_unbounded(monkeypatch):
+    """The set is derived from the allowlist, not a name written here."""
+    assert LEARNING_OUTCOME_EVENT in lookback_names([])
+    assert "github.issue.closed" not in lookback_names([])
+    allowlist = {**ATTRIBUTE_ALLOWLISTS["github.issue.closed"], "workflow_version": id_attr()}
+    monkeypatch.setitem(ATTRIBUTE_ALLOWLISTS, "github.issue.closed", allowlist)
+    assert "github.issue.closed" in lookback_names([])
 
 
 def test_bounded_fetch_stops_at_the_earliest_period(isolated_db):
