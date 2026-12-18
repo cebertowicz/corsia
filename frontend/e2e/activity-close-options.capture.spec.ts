@@ -279,6 +279,31 @@ for (const width of [769, 900, 1100]) {
 }
 
 /**
+ * The same field-open frame on the phone, which is the width the band's own narrow layout was built at: the field
+ * grows here too, and the numbers say whether the band is still wider than 22rem, the width the narrow rules read.
+ */
+for (const scheme of ['light', 'dark'] as const) {
+	test(`@surface:attention a long agent name on the phone (${scheme})`, async ({ page }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.setViewportSize({ width: 393, height: 852 });
+		await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+		await openItem(page, 393, longNameItem, taskItem.title);
+		await capture(page, info, `task-band-long-393-${scheme}`);
+		const closed = await bandNumbers(page);
+		await page.getByRole('button', { name: 'Comment' }).first().click();
+		await page.locator('.cmt-field').fill('The permit office moved online last month, so renew it on the city site.');
+		await expectBandControlsInside(page);
+		await capture(page, info, `task-comment-field-long-393-${scheme}`);
+		const open = await bandNumbers(page);
+		info.annotations.push({
+			type: 'band-numbers',
+			description: `393 ${scheme} long name: closed ${JSON.stringify(closed)}, field open ${JSON.stringify(open)}`,
+		});
+		console.info('BAND_NUMBERS', JSON.stringify({ width: 393, scheme, name: longNameItem.source.thread_label, closed, open }));
+	});
+}
+
+/**
  * The send's own failure line, on screen. The product normally prevents the moment it belongs to: Send is
  * disabled while the socket is down, so the only way to reach it is the socket closing between the press and
  * the send, and closing it for real reloads the page. So the dev server hands back the one module that decides
