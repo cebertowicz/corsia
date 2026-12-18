@@ -186,6 +186,18 @@ async function expectBandControlsInside(page: Page) {
 	}
 }
 
+/** How many lines the band's controls sit on, each named: "one row" is then a number, not a look at a picture. */
+async function controlLines(page: Page) {
+	return page.locator('.rb-dock .rb-actions button:visible').evaluateAll((nodes) => {
+		const byTop = new Map<number, string[]>();
+		for (const node of nodes) {
+			const top = Math.round(node.getBoundingClientRect().top);
+			byTop.set(top, [...(byTop.get(top) ?? []), (node.textContent ?? '').trim()]);
+		}
+		return [...byTop.entries()].sort((a, b) => a[0] - b[0]).map(([top, names]) => names.join(' + '));
+	});
+}
+
 /** The band's own numbers: its width, and how tall it is with the field open and closed. */
 async function bandNumbers(page: Page) {
 	return page.locator('.rb-dock').evaluate((band) => {
@@ -197,14 +209,26 @@ async function bandNumbers(page: Page) {
 		const style = getComputedStyle(band);
 		const actions = band.querySelector<HTMLElement>('.rb-actions');
 		const text = band.querySelector<HTMLElement>('.rb-dock-text');
+		const padded = getComputedStyle(band);
 		return {
 			band: Math.round(box.width), height: Math.round(box.height),
+			// What a container query on the band reads: its content box, inside its own padding.
+			content: Math.round(band.clientWidth - parseFloat(padded.paddingLeft) - parseFloat(padded.paddingRight)),
 			status: width('.rb-dock-q'), name: width('.rb-dock-who'), actions: width('.rb-actions'), field: width('.cmt-field'),
 			// What the band is as a container, and what its action row was told to be: the two together say whether
 			// the narrow layout is keyed on the band's own width and what it had to work with.
 			container: `${style.containerType}/${style.containerName}`,
 			actionsFlex: actions ? getComputedStyle(actions).flex : null,
 			actionsGap: actions ? getComputedStyle(actions).columnGap : null,
+			// Which line each control sits on, so "one row" is a number and not a look at a picture.
+			lines: (() => {
+				const byTop = new Map<number, string[]>();
+				for (const node of band.querySelectorAll<HTMLElement>('.rb-actions button')) {
+					const top = Math.round(node.getBoundingClientRect().top);
+					byTop.set(top, [...(byTop.get(top) ?? []), node.textContent?.trim().slice(0, 12) ?? node.className]);
+				}
+				return [...byTop.entries()].sort((a, b) => a[0] - b[0]).map(([top, names]) => `${top}: ${names.join(' + ')}`);
+			})(),
 			// Each control's own width and the row's own content width, so the gap that keeps them on one row is
 			// arithmetic and not a guess.
 			row: actions ? Math.round(actions.clientWidth) : null,
@@ -264,11 +288,17 @@ for (const width of [769, 900, 1100]) {
 			await openItem(page, width, longNameItem, taskItem.title);
 			await capture(page, info, `task-band-long-${width}-${scheme}`);
 			const closed = await bandNumbers(page);
+			// 900's band is wide enough to hold the three controls on one line at the narrower gap, and that is pinned.
+			// 769's and 1100's bands are narrower than the three controls' own 199px, before any gap between them: no
+			// gap puts them on one line there, so their frames and numbers say so rather than a green tick pretending.
+			if (width === 900) expect(await controlLines(page)).toEqual(['Comment + Won’t do + Done']);
 			await page.getByRole('button', { name: 'Comment' }).first().click();
 			await page.locator('.cmt-field').fill('The permit office moved online last month, so renew it on the city site.');
 			await expectBandControlsInside(page);
 			await capture(page, info, `task-comment-field-long-${width}-${scheme}`);
 			const open = await bandNumbers(page);
+			// With the field up, Cancel and Send keep their own line and the closing controls the line under it.
+			if (width === 900) expect(await controlLines(page)).toEqual(['Cancel + Send', 'Won’t do + Done']);
 			info.annotations.push({
 				type: 'band-numbers',
 				description: `${width} ${scheme} long name: closed ${JSON.stringify(closed)}, field open ${JSON.stringify(open)}`,

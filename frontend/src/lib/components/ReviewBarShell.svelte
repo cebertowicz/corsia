@@ -222,8 +222,8 @@
 	/* Activity's band is a container of its own width, never the shared dock's: its pane is narrow beside the list or with the
 	   Workspace panel open at any window width, so what it lays out cannot key on the viewport. Nothing else sets ASKER_AT_REST. */
 	.rb-dock.asker { container-type: inline-size; container-name: activity-band; }
-	/* At or under 22rem its controls keep one row: the 44px target gap between them needs 287px and the row does not have it. */
-	@container activity-band (max-width: 22rem) { .rb-dock.asker :global(.rb-actions) { column-gap: var(--space-3); } }
+	/* 287px is the band's three controls (199px) and their two 44px target gaps; below it the gap narrows so they keep one row. */
+	@container activity-band (max-width: 17.9375rem) { .rb-dock.asker :global(.rb-actions) { column-gap: var(--space-3); } }
 	.rb-dock.asker:not(.open) .rb-dock-text { display: block; -webkit-line-clamp: none; line-clamp: none; }
 	.rb-dock.asker:not(.open) .rb-dock-q { display: inline-block; min-width: min(max-content, 100%); }
 	.rb-dock.open .rb-dock-who { display: block; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
