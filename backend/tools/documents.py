@@ -19,7 +19,6 @@ from doceditor.comment_action_errors import decision_only_error
 from doceditor.comment_resolve_rule import PERSON_COMMENT_RESOLVE_RULE
 from doceditor.comments import CrossArtifactIdError
 from doceditor.quote_anchor import QuoteResolveError
-from infra.auth import may_access_artifact
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user

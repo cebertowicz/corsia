@@ -8,7 +8,7 @@ import httpx
 from fastapi import HTTPException
 
 from infra.db_async import run_in_db
-from infra.database import get_db, write_transaction
+from infra.database import write_transaction
 from infra.key_store import KeyStoreError
 from infra.key_store_servers import (
     clean_key, remove_server_key, resolve_server, set_server_key,

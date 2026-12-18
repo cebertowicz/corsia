@@ -6,7 +6,6 @@ import asyncio
 import logging
 import secrets
 import time
-from types import SimpleNamespace
 from typing import Any, Callable
 
 import httpx
