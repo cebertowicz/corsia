@@ -167,6 +167,8 @@ async function seedDocuments(request: APIRequestContext, threadId: string) {
 		const registered = await request.post('/api/files/register', {
 			params: { token: TEST_TOKEN },
 			data: { path: file, thread_id: threadId },
+			// A file API that never answers would hold the whole sheet, so this call carries its own limit.
+			timeout: 20_000,
 		});
 		expect(registered.ok(), await registered.text()).toBeTruthy();
 		tabs.push({
@@ -180,7 +182,9 @@ async function seedDocuments(request: APIRequestContext, threadId: string) {
 	return tabs;
 }
 
-export const states = ['lane-row', 'count-only-child', 'tab-open', 'tab-open-long', 'answered', 'unavailable'];
+// Shot in this order because the harness stops at the first failure: the crowded strip, which seeds documents of its
+// own, comes last so the other five land even if it does not.
+export const states = ['lane-row', 'count-only-child', 'tab-open', 'answered', 'unavailable', 'tab-open-long'];
 // The lane's own surface: the chat the decision opens beside, in every state.
 // The lane's own transcript: the one scroller every state has, whether the plan pane, the decision's tab or the
 // phone's plan sheet is what the screen shows.
