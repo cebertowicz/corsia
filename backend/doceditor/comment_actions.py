@@ -20,10 +20,10 @@ from weakref import WeakValueDictionary
 
 from doceditor import comments as store, feedback_suggestion_decisions, suggestion_history
 from doceditor.comment_action_errors import CommentActionError
-from doceditor.comment_validation import validate_create
+from doceditor.comment_validation import validate_create as validate_create
 from doceditor.doc_text import read_suggestion_text
 from doceditor.quote_anchor import _cp_at_u16, reanchor
-from doceditor.comment_permissions import check_agent_update, check_decider, owner_row
+from doceditor.comment_permissions import check_agent_update as check_agent_update, check_decider, owner_row
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_off_db
 from registry import models as registry_models

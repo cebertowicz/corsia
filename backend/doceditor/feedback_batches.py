@@ -9,10 +9,7 @@ from doceditor import comment_notifications, comment_recipients, feedback_commen
 from doceditor.feedback_batch_core import (
     DOCUMENT_HELD,
     HELD_POLICIES,
-    IMAGE_HELD,
     IMMEDIATE,
-    IMMEDIATE_IDLE,
-    USER_IDLE,
     add_comment_item,
     new_deadline,
     open_batch,
@@ -21,11 +18,8 @@ from doceditor.feedback_batch_core import (
 from doceditor.feedback_batch_delivery import claim_and_deliver
 from doceditor.feedback_state import (
     USER_AUTHOR_ID,
-    annotate_pane,
-    unread_item_ids,
     RETRY_LANES,
     held_counts_for_thread,
-    open_counts_for_document,
     take_unreported_undelivered,
     undelivered_for_document,
     user_feedback_for_document,

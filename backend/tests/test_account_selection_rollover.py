@@ -750,7 +750,7 @@ def test_lifecycle_keeps_binding_model_inputs_and_active_spend(accounts, state, 
 
 
 def test_policy_hold_releases_same_binding_in_original_fifo_order(accounts):
-    from connections.account_policy import select_account, set_policy
+    from connections.account_policy import select_account
 
     db, legacy, second, third = accounts
     _known_default(db, legacy)
@@ -794,7 +794,7 @@ def test_policy_hold_ends_the_shared_prefix_for_claim_and_fail_closed(accounts):
 
 
 def test_eligible_unprovable_prefix_still_fails_closed_once_the_hold_lifts(accounts):
-    from connections.account_policy import select_account, set_policy
+    from connections.account_policy import select_account
 
     db, legacy, second, third = accounts
     _known_default(db, legacy)
@@ -815,7 +815,7 @@ def test_eligible_unprovable_prefix_still_fails_closed_once_the_hold_lifts(accou
 
 
 def test_lifting_the_hold_wakes_the_same_prefix_exactly_once(accounts):
-    from connections.account_policy import select_account, set_policy
+    from connections.account_policy import select_account
 
     db, legacy, second, third = accounts
     _known_default(db, legacy)
@@ -911,7 +911,7 @@ def test_projectless_thread_admission_is_unchanged(accounts):
 
 @pytest.mark.parametrize("after_fence", [False, True])
 def test_policy_race_refusal_never_fails_or_sequences_input(accounts, after_fence):
-    from connections.account_policy import AccountAdmissionError, require_launch, select_account, set_policy
+    from connections.account_policy import AccountAdmissionError, require_launch, select_account
     from infra.input_writes import begin_batch_write, settle_batch_write
     from infra.input_writes import settle_unwritten_turn_inputs
     from infra.database import write_transaction
