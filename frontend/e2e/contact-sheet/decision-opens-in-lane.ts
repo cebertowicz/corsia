@@ -300,10 +300,17 @@ export async function seed(page: Page, request: APIRequestContext) {
 		const heading = target.getByRole('heading', { name: long ? LONG_TITLE : TITLE });
 		await expect(heading).toBeVisible({ timeout: 20_000 });
 		if (state === 'tab-open-long') {
-			// The decision's tab joined the lane's own documents, which is what crowds the strip. A phone's strip
-			// names kinds rather than file titles, so the count is a floor, never an exact one.
+			// The decision's tab joined the lane's two documents, which is what crowds the strip. A phone shows one
+			// file at a time and says how many are open in its header ("Open files, 3") instead of a strip.
+			const files = target.getByRole('button', { name: /Open files, \d+$/ });
 			await expect
-				.poll(async () => await target.getByRole('tab').count(), { timeout: 20_000 })
+				.poll(
+					async () => {
+						if (await files.isVisible()) return Number((await files.getAttribute('aria-label'))?.match(/(\d+)$/)?.[1] ?? 0);
+						return await target.getByRole('tab').count();
+					},
+					{ timeout: 20_000 },
+				)
 				.toBeGreaterThanOrEqual(3);
 		}
 		if (state === 'answered') {
