@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 import plans.service as service
-from plans import node_states, open_descendants
+from plans import node_states, node_waits, open_descendants
 
 _ACCEPTED_SQL = ",".join(f"'{state}'" for state in sorted(service._ACCEPTED_STATES))
 
@@ -172,12 +172,7 @@ def _require_no_active_causes(connection, node) -> None:
         raise service.PlanError("acceptance has unresolved blocking findings")
     if hold is not None:
         raise service.PlanError("acceptance has an unresolved pause hold")
-    watch = connection.execute(
-        """SELECT 1 FROM expected_event_watches
-           WHERE plan_node_id=? AND status='armed' LIMIT 1""",
-        (node["id"],),
-    ).fetchone()
-    if watch is not None:
+    if node_waits.has_armed_watch(connection, node["id"]):
         raise service.PlanError("acceptance has an unresolved active watch")
 
 
