@@ -1,3 +1,4 @@
+import { tick } from 'svelte';
 import type { ActivityTaskDetail } from '$lib/api/activityQueue';
 import type { AnswerOutcome } from '$lib/api/attentionQueue';
 import { decideHeldReply, type HeldOutcome, type HeldVerb } from '$lib/api/heldReplies';
@@ -20,6 +21,35 @@ export type Pressed =
 	| { outcome: 'failed'; text: string; reference?: string };
 
 export const SUCCEEDED: Pressed = { outcome: 'succeeded' };
+
+type Press = (action: PressAction, verb: string, run: () => Promise<Pressed>) => Promise<void>;
+
+/**
+ * A press that doesn't succeed leaves the person where they were working. The pressed button is disabled while the
+ * press runs, so the browser drops its focus to the page. Once the press ends, focus goes back to that button, or,
+ * while it stays disabled (the item was let go), to the failure line near it (`role="alert"`, `tabindex="-1"`).
+ * Focus the person moved elsewhere meanwhile is left alone; a press that succeeds is untouched.
+ */
+export function keepingFocus(press: Press): Press {
+	return async (action, verb, run) => {
+		const active = document.activeElement;
+		const opener = active instanceof HTMLElement && active !== document.body ? active : null;
+		let succeeded = false;
+		await press(action, verb, async () => {
+			const pressed = await run();
+			succeeded = pressed.outcome === 'succeeded';
+			return pressed;
+		});
+		if (succeeded || !opener) return;
+		await tick();
+		if (!opener.isConnected || (document.activeElement && document.activeElement !== document.body)) return;
+		if (!(opener as HTMLButtonElement).disabled) return opener.focus();
+		for (let at = opener.parentElement; at; at = at.parentElement) {
+			const line = at.querySelector<HTMLElement>('[role="alert"][tabindex="-1"]');
+			if (line) return line.focus();
+		}
+	};
+}
 
 /** Send or Don't send, through the held-reply call; an expired session signs out. */
 export async function decideHeldPress(id: string, verb: HeldVerb): Promise<Pressed> {
