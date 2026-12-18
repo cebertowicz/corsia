@@ -28,7 +28,7 @@
 		const r = await setModelLabel(dbId, draft);
 		saving = false;
 		if (!r.ok) {
-			errMsg = r.message ?? 'Could not save the label.';
+			errMsg = r.message ?? 'Couldn’t save the label.';
 			return;
 		}
 		draft = draft.trim();

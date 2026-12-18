@@ -10,7 +10,7 @@ export async function removeArtifactWithUndo(
 		await setArtifactDisplay(artifactId, threadId, true);
 		await reload();
 	} catch {
-		toasts.show("Couldn't remove from pane", 'error');
+		toasts.show("Couldn’t remove from pane", 'error');
 		return;
 	}
 
@@ -21,7 +21,7 @@ export async function removeArtifactWithUndo(
 				await setArtifactDisplay(artifactId, threadId, false);
 				await reload();
 			} catch {
-				toasts.show("Couldn't restore artifact", 'error');
+				toasts.show("Couldn’t restore artifact", 'error');
 			}
 		},
 	});

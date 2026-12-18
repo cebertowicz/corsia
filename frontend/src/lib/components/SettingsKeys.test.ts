@@ -333,7 +333,7 @@ describe('Settings › Credentials', () => {
 			[[new Error('offline')], 'Saved.'],
 			[[connecting, { servers: [{ name: 'Linear', state: 'working' }] }], 'Linear is connected.'],
 			[[...Array.from({ length: 31 }, () => connecting)], 'Saved.'],
-			[[{ servers: [{ name: 'Linear', state: 'failed', failure_class: 'timed_out' }] }], "Couldn't connect: no response"],
+			[[{ servers: [{ name: 'Linear', state: 'failed', failure_class: 'timed_out' }] }], "Couldn’t connect: no response"],
 		])('keeps key-save status accurate after reconnect lookup: %s', async (answers, expected) => {
 			vi.useFakeTimers();
 			connectedAppsAnswers = [...answers];
