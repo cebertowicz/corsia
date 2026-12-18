@@ -3,6 +3,7 @@ import path from 'node:path';
 import { test, expect } from './support/test';
 import type { Page, TestInfo } from '@playwright/test';
 import { createSession, openAppPastLanding, sidebarThread } from './support/corsia';
+import { uniqueTitle } from './support/reviewFixtures';
 
 /**
  * The chat's own composer, framed at the widths the Activity band's comment field is framed at, so the two can be
@@ -10,7 +11,9 @@ import { createSession, openAppPastLanding, sidebarThread } from './support/cors
  * the box a person types to an agent in a chat; nothing here changes it, it is only measured.
  */
 const head = execSync('git rev-parse --short=7 HEAD', { encoding: 'utf8' }).trim();
-const title = 'Composer for measurement';
+// A name per width: the widths share one database, and two threads with the same name make the sidebar's two rows
+// indistinguishable, so the click that opens the chat could land on either.
+const titleAt = (width: number) => uniqueTitle(`Composer ${width}`);
 
 async function capture(page: Page, info: TestInfo, name: string) {
 	expect(execSync('git status --porcelain', { encoding: 'utf8' }).trim(), 'the checkout is clean').toBe('');
@@ -35,6 +38,7 @@ async function composerNumbers(page: Page) {
 for (const width of [1440, 1100, 900, 769, 393]) {
 	test(`@surface:attention the chat composer at ${width}`, async ({ page, request }, info) => {
 		test.skip(info.project.name !== 'chromium-desktop');
+		const title = titleAt(width);
 		await createSession(request, title);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
