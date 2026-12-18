@@ -227,10 +227,10 @@
 	/* Activity: at rest the asker leads the question on its one line. */
 	.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open) .rb-dock-sep { display: inline; }
 	/* Activity's band is a container of its own width, never the shared dock's: its pane is narrow beside the list or with the
-	   Workspace panel open at any window width, so what it lays out cannot key on the viewport. Nothing else sets ASKER_AT_REST. */
-	.rb-dock.asker { container-type: inline-size; container-name: activity-band; }
-	/* There the question is never cut for the asker's name: an atomic inline never narrower than its own text, so it moves
-	   whole to the line under it and at most one of the two is shortened. The band's own one-line clamp goes with it. */
+	   Workspace panel open at any window width. Its controls read --rb-control-gap, one target apart while they fit so. */
+	.rb-dock.asker { container-type: inline-size; container-name: activity-band; --rb-control-gap: var(--touch-target); }
+	@container activity-band (max-width: 22rem) { .rb-dock.asker { --rb-control-gap: var(--space-3); } }
+	/* There the question is never cut for the asker's name: an atomic inline, whole on the line under it. */
 	.rb-dock.asker:not(.open) .rb-dock-text { display: block; -webkit-line-clamp: none; line-clamp: none; }
 	.rb-dock.asker:not(.open) .rb-dock-q { display: inline-block; min-width: min(max-content, 100%); }
 	.rb-dock.open .rb-dock-who { display: block; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
