@@ -34,7 +34,7 @@ export function raiseAsk(threadId: string, artifactId: string, reason: string): 
 	});
 }
 
-function addPersonStep(threadId: string, artifactId: string): void {
+export function addPersonStep(threadId: string, artifactId: string): void {
 	const state = process.env.CORSIA_E2E_STATE_DIR;
 	if (process.env.CORSIA_E2E_MOCK !== '1' || !state) throw new Error('The person-step fixture requires isolated E2E mock state');
 	execFileSync(process.env.CORSIA_E2E_BACKEND_PYTHON ?? path.join(repoRoot, '.venv/bin/python'), ['-c', [
