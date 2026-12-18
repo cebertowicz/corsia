@@ -97,7 +97,7 @@
 	<!-- The field grows in where it lands and closes the same way, so the band grows and shrinks rather than jumps. -->
 	<div class="cmt" in:blockSlot out:blockSlot>
 		<textarea
-			class="cmt-field" rows="2" use:keepInView={{ enabled: focused }} bind:this={field}
+			class="cmt-field" use:keepInView={{ enabled: focused }} bind:this={field}
 			onfocus={() => { focused = true; }} onblur={() => { focused = false; }}
 			onkeydown={(event) => { if (event.key === 'Escape') { event.preventDefault(); cancel(); } }}
 			bind:value={text} use:autosize={text} disabled={off}
@@ -133,9 +133,10 @@
 	/* The field's own look is the Decision pane's free-text field: one hairline, one radius, the same tokens. It is as tall
 	   as its text, from two lines to six, and scrolls past the cap: the action fits its own height, so a long note is read
 	   rather than typed into a window. `lh` needs a line-height of its own to mean anything, and 1.3 is the height the two
-	   rows already had. */
+	   rows it replaces already had. `resize: none` is what takes the handle away: dropping the property leaves the
+	   browser's own, which draws a grip on both axes. */
 	.cmt-field {
-		flex: 1 1 12rem; min-width: 0; box-sizing: border-box; padding: var(--space-2);
+		flex: 1 1 12rem; min-width: 0; box-sizing: border-box; padding: var(--space-2); resize: none;
 		border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-primary);
 		color: var(--text-primary); font: inherit; font-size: var(--text-subhead); line-height: var(--lh-tight);
 		min-height: calc(2lh + 2 * var(--space-2) + 0.125rem); max-height: calc(6lh + 2 * var(--space-2) + 0.125rem);
