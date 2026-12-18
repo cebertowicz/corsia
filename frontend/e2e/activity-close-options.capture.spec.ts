@@ -186,6 +186,28 @@ async function expectBandControlsInside(page: Page) {
 	}
 }
 
+/** The band's own numbers: its width, and how tall it is with the field open and closed. */
+async function bandNumbers(page: Page) {
+	return page.locator('.rb-dock').evaluate((band) => {
+		const box = band.getBoundingClientRect();
+		const width = (selector: string) => {
+			const found = band.querySelector(selector);
+			return found ? Math.round(found.getBoundingClientRect().width) : null;
+		};
+		return {
+			band: Math.round(box.width), height: Math.round(box.height),
+			status: width('.rb-dock-q'), name: width('.rb-dock-who'), actions: width('.rb-actions'), field: width('.cmt-field'),
+			statusLines: band.querySelector('.rb-dock-text')
+				? Math.round(band.querySelector<HTMLElement>('.rb-dock-text')!.getBoundingClientRect().height
+					/ parseFloat(getComputedStyle(band.querySelector<HTMLElement>('.rb-dock-text')!).lineHeight))
+				: null,
+		};
+	});
+}
+
+/** The task with an agent name long enough to be the worst case for the band's status line. */
+const longNameItem = { ...taskItem, source: { ...source, thread_label: 'North Trailhead Volunteer Coordination and Scheduling Assistant' } };
+
 // Widths where the item pane is narrow: just above the phone breakpoint, beside the list, and with the Workspace panel open.
 for (const width of [769, 900, 1100]) {
 	test(`@surface:attention the band's controls stay inside a narrow pane (${width})`, async ({ page }, info) => {
@@ -213,7 +235,66 @@ for (const width of [769, 900, 1100]) {
 		await expectBandControlsInside(page);
 		await capture(page, info, `decision-band-${width}`);
 	});
+
+	// The band with a long agent name, closed and open, in both themes: the status line's worst case, and the field
+	// at the width it really gets in a narrow pane. The numbers say how tall the band is with the field open.
+	for (const scheme of ['light', 'dark'] as const) {
+		test(`@surface:attention a long agent name in a narrow band (${width} ${scheme})`, async ({ page }, info) => {
+			test.skip(info.project.name !== 'chromium-desktop');
+			await page.setViewportSize({ width, height: 900 });
+			await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+			await openItem(page, width, longNameItem, taskItem.title);
+			await capture(page, info, `task-band-long-${width}-${scheme}`);
+			const closed = await bandNumbers(page);
+			await page.getByRole('button', { name: 'Comment' }).first().click();
+			await page.locator('.cmt-field').fill('The permit office moved online last month, so renew it on the city site.');
+			await expectBandControlsInside(page);
+			await capture(page, info, `task-comment-field-long-${width}-${scheme}`);
+			const open = await bandNumbers(page);
+			info.annotations.push({
+				type: 'band-numbers',
+				description: `${width} ${scheme} long name: closed ${JSON.stringify(closed)}, field open ${JSON.stringify(open)}`,
+			});
+			console.info('BAND_NUMBERS', JSON.stringify({ width, scheme, name: longNameItem.source.thread_label, closed, open }));
+		});
+	}
 }
+
+/**
+ * The send's own failure line, on screen. The product normally prevents the race it belongs to — Send is
+ * disabled while the socket is down — so the socket is closed and Send pressed in one step, before the band
+ * has re-rendered: the send is the first thing to find the socket gone, and the words stay where they were.
+ */
+test('@surface:attention the send’s failure line keeps the words (1440 light)', async ({ page }, info) => {
+	test.skip(info.project.name !== 'chromium-desktop');
+	await page.addInitScript(() => {
+		const Native = window.WebSocket;
+		const sockets: WebSocket[] = [];
+		const Tracked = class extends Native {
+			constructor(...args: ConstructorParameters<typeof Native>) { super(...args); sockets.push(this as unknown as WebSocket); }
+		};
+		Object.defineProperty(window, 'WebSocket', { value: Tracked, configurable: true, writable: true });
+		(window as unknown as { trackedSockets: WebSocket[] }).trackedSockets = sockets;
+	});
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	await openItem(page, 1440, taskItem, taskItem.title);
+	await page.getByRole('button', { name: 'Comment' }).first().click();
+	await page.locator('.cmt-field').fill('The permit office moved online; renew it there.');
+	await page.evaluate(() => {
+		const sockets = (window as unknown as { trackedSockets?: WebSocket[] }).trackedSockets ?? [];
+		for (const socket of sockets) if (socket.readyState === WebSocket.OPEN) socket.close();
+		const send = [...document.querySelectorAll<HTMLButtonElement>('.cmt-actions button')]
+			.find((button) => button.textContent?.trim() === 'Send');
+		if (!send) throw new Error('no Send button in the band');
+		send.click();
+	});
+	const line = page.locator('.cmt-failure');
+	await expect(line).toBeVisible();
+	await expect(line).toHaveText('Connection lost before CORSIA could accept this. Your words are still here.');
+	await expect(page.locator('.cmt-field')).toHaveValue('The permit office moved online; renew it there.');
+	await capture(page, info, 'task-comment-send-failed-1440');
+});
 
 test('@surface:attention a decision’s comment field (1440 light)', async ({ page }, info) => {
 	test.skip(info.project.name !== 'chromium-desktop');
