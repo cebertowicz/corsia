@@ -8,7 +8,12 @@ changed.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 _RULE = "blocking-work-in-async"
+#: The repository this test file ships in, for the tests that read a real product
+#: file: the baseline is only honest if it is checked against the code it names.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _run(run_engine, source, path="backend/example.py"):
@@ -184,19 +189,57 @@ def test_a_name_defined_both_ways_does_not_fire(run_engine):
     assert _run(run_engine, source) == []
 
 
-def test_a_plain_def_chaining_further_is_not_followed(run_engine):
-    """One level only: the inner reader is not resolved through the outer one."""
+def test_a_chain_of_plain_defs_is_followed(run_engine):
+    """#3698's real shape: the loop calls the outer name, the inner one blocks.
+
+    Followed to a fixed point, so a chain of any length is resolved.
+    """
     source = (
-        "from infra.database import get_db\n"
+        "import psutil\n"
         "\n"
-        "def inner():\n"
-        "    return get_db()\n"
+        "def _owned_marker_processes():\n"
+        "    return list(psutil.process_iter(['pid']))\n"
         "\n"
-        "def outer():\n"
-        "    return inner()\n"
+        "def _runtime_marker_processes():\n"
+        "    return _owned_marker_processes()\n"
         "\n"
-        "async def handler():\n"
-        "    return outer()\n"
+        "async def _terminate_owned_marker_processes():\n"
+        "    return _runtime_marker_processes()\n"
+    )
+    assert _lines(_run(run_engine, source)) == [10]
+
+
+def test_a_decorator_is_not_read_as_body_work(run_engine):
+    """A decorator runs when the module is imported, not when the loop runs."""
+    source = (
+        "def pinned(name):\n"
+        "    with open(name) as handle:\n"
+        "        return handle.read()\n"
+        "\n"
+        "class Router:\n"
+        "    def delete(self, path):\n"
+        "        return lambda handler: handler\n"
+        "\n"
+        "router = Router()\n"
+        "\n"
+        "@pinned('versions.txt')\n"
+        "@router.delete('/servers/{app_id}')\n"
+        "async def delete_server(app_id: str) -> None:\n"
+        "    return None\n"
+    )
+    assert _run(run_engine, source) == []
+
+
+def test_another_objects_method_is_not_a_module_def(run_engine):
+    """`db.commit` is the connection's method, not the `commit` defined here."""
+    source = (
+        "import subprocess\n"
+        "\n"
+        "def commit(workspace):\n"
+        "    return subprocess.run(['git', 'commit'], cwd=workspace)\n"
+        "\n"
+        "async def seed(db):\n"
+        "    db.commit()\n"
     )
     assert _run(run_engine, source) == []
 
@@ -262,6 +305,7 @@ def test_test_code_is_not_scanned(run_engine):
 
 
 def test_an_allowlisted_file_is_skipped(run_engine):
+    """Harness only: product code is baselined per call, never per file."""
     source = (
         "from infra.database import get_db\n"
         "\n"
@@ -273,3 +317,35 @@ def test_an_allowlisted_file_is_skipped(run_engine):
         config_overlay={"rules": {_RULE: {"allow_files": ["backend/example.py"]}}},
     )
     assert findings == []
+
+
+# --- The per-call baseline ----------------------------------------------------
+
+#: The product file with the most baselined calls, so a test on it exercises the
+#: mechanism where the gate is most likely to be widened back to a whole file.
+_BASELINED = "backend/automation/restart_webhooks.py"
+_NEEDLE = "    replayed: list[str] = []\n"
+
+
+def _real(rel_path: str) -> str:
+    """A tracked product file, as the gate reads it."""
+    return (_REPO_ROOT / rel_path).read_text(encoding="utf-8")
+
+
+def test_a_baselined_product_file_passes_as_it_stand(run_engine):
+    """The four entries for this file cover exactly its four blocking calls."""
+    assert _run(run_engine, _real(_BASELINED), path=_BASELINED) == []
+
+
+def test_a_new_call_in_a_baselined_product_file_is_flagged(run_engine):
+    """The baseline names calls, not files: one more call here must fail the gate.
+
+    The same edit also proves the entries still hold — the file's own four
+    baselined calls stay exempt while the new one is the only finding.
+    """
+    source = _real(_BASELINED)
+    assert _NEEDLE in source, "restart_webhooks.replay_held_webhooks moved; update this test"
+    inserted = _NEEDLE + "    shutil.rmtree('/tmp/never-exists')\n"
+    patched = source.replace(_NEEDLE, inserted, 1)
+    added_line = source[: source.index(_NEEDLE)].count("\n") + 2
+    assert _lines(_run(run_engine, patched, path=_BASELINED)) == [added_line]

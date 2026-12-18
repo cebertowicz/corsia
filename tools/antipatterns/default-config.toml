@@ -45,15 +45,11 @@ config_path_globs = [
 [rules.blocking-work-in-async]
 enabled = true
 severity = "error"
-# The gate runs over the whole tree (`--all`), so every hit it finds today is
-# listed here, in two groups. The first five are harness, not product code.
-# Everything after them blocks the loop in product code today: each is the
-# shape #4014, #4064, #3984 and #3698 fixed elsewhere, an `async def` reaching a
-# synchronous database, filesystem or process call. That second group may only
-# shrink — move the work to `asyncio.to_thread` or the `run_in_db` helpers, then
-# delete its entry.
+# Only harness is exempted per file: these run a script or an eval, not a request,
+# so a blocking call in one is the point. Product code is baselined per call in
+# the rule's own `_EXCEPTIONS` (file, function, call), so a new blocking call in a
+# file that already has one is still flagged.
 allow_files = [
-    # --- Harness: runs a script or an eval, not a request. ---
     # E2E seeding script: it builds a live workspace before the app answers.
     "frontend/e2e/support/workflow-live-seed.py",
     # Eval script: runs its own screen-eval pass end to end.
@@ -63,39 +59,6 @@ allow_files = [
     # Eval stubs: stand in for a filesystem and a workspace, so they do both.
     "backend/eval/fixtures/stub_filesystem.py",
     "backend/eval/fixtures/stub_workspace.py",
-    # --- Product code that blocks the loop today; may only shrink. ---
-    # Async route handlers read thread ownership through plain helpers.
-    "backend/api/browser.py",
-    "backend/ws/browser_stream.py",
-    "backend/api/uploads.py",
-    "backend/api/thread_runtime.py",
-    "backend/api/discovered_models.py",
-    "backend/api/connected_apps.py",
-    "backend/api/thread_cache_warm.py",
-    # Restart and recovery paths: replay, claim and settle each take the writer.
-    "backend/automation/restart_webhooks.py",
-    "backend/automation/continuation/recovery.py",
-    "backend/api/settings_restart.py",
-    # Thread reads and snapshot writes reached from async callers.
-    "backend/core/attachment_notes.py",
-    "backend/core/fork_cc.py",
-    "backend/thread/runtime_boundary.py",
-    "backend/infra/thread_execution.py",
-    "backend/tools/tool_results.py",
-    # Browser lifecycle removes temporary profiles and folders inline.
-    "backend/host_access/browser_chrome.py",
-    "backend/host_access/browser_download.py",
-    "backend/host_access/browser_file_chooser.py",
-    # Two process-identity checks in the async cleanup path; the rest of #3698
-    # moved to a worker, these two did not.
-    "backend/host_access/processes.py",
-    # One resource reading: `psutil.virtual_memory()` for the host panel.
-    "backend/infra/host_resources.py",
-    # Subagent spawn, resume and settlement each open their own connection.
-    "backend/subagents/cc_spawn.py",
-    "backend/subagents/cc_runtime_resume.py",
-    "backend/subagents/cc_event_tool_settlement.py",
-    "backend/subagents/codex_runtime.py",
 ]
 
 [rules.silent-error-swallow]
