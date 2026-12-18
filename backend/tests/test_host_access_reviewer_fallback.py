@@ -322,7 +322,7 @@ async def test_a_reviewer_that_can_run_reports_nothing_unavailable(outage, monke
 @pytest.mark.asyncio
 @pytest.mark.parametrize("out", [True, False])
 async def test_the_completed_review_event_says_whether_the_fallback_reviewed(outage, monkeypatch, out):
-    from llm.isolated_structured import IsolatedStructuredTelemetry
+    from llm.isolated_contract import IsolatedStructuredTelemetry
 
     events = _product_events(monkeypatch)
     _configure(fallback=True)
@@ -359,7 +359,7 @@ async def test_the_completed_review_event_says_whether_the_fallback_reviewed(out
 async def test_usage_row_carries_the_account_of_the_target_that_ran_the_review(outage, monkeypatch, out):
     from connections.claude_unlisted import base_identity
     from host_access import review_telemetry
-    from llm.isolated_structured import IsolatedStructuredTelemetry
+    from llm.isolated_contract import IsolatedStructuredTelemetry
 
     rows: list[tuple[tuple, dict]] = []
     reported: dict[str, str] = {}

@@ -7,7 +7,7 @@ from pathlib import Path
 from infra import config
 from registry.identity_metadata import sha256_file
 from registry.service import register_write
-from tools.filesystem_rw import write_success_path
+from tools.file_write_receipt import write_success_path
 
 
 # Claude Code's builtins report the same canonical writer names but carry their own

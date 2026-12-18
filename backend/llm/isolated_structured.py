@@ -22,7 +22,6 @@ from llm.isolated_failure import (
 from llm.isolated_contract import (
     DEFAULT_ISOLATED_TIMEOUT_SECONDS,
     IsolatedStructuredRequest,
-    IsolatedStructuredTelemetry,
     TelemetrySink,
     _TelemetryAccumulator,
     prepare_isolated_structured_request,
