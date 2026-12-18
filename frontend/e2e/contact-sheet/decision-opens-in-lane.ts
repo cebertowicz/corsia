@@ -187,7 +187,9 @@ async function seedDocuments(request: APIRequestContext, threadId: string) {
 
 export const states = ['lane-row', 'count-only-child', 'tab-open', 'tab-open-long', 'answered', 'unavailable'];
 // The lane's own surface: the chat the decision opens beside, in every state.
-export const scrollAnchor = 'main';
+// The lane's own transcript: the one scroller every state has, whether the plan pane, the decision's tab or the
+// phone's plan sheet is what the screen shows.
+export const scrollAnchor = '.messages';
 
 let threadId: string | null = null;
 
