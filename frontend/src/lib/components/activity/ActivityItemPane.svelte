@@ -28,7 +28,7 @@
 	} from './activityItems';
 	import {
 		answerPressed, decideHeldPress, emitActed, markDocumentsReadPress, markTaskDonePress, wontDoTaskPress,
-		SUCCEEDED, type PressAction, type Pressed,
+		SUCCEEDED, type PressAction, type Pressed, type TaskPress,
 	} from './activityPress';
 
 	/**
@@ -161,14 +161,11 @@
 	const decide = (verb: HeldVerb) => verb === 'approve'
 		? press('send', 'send this message', async () => (held ? decideHeldPress(held.id, verb) : SUCCEEDED))
 		: press('dont_send', 'decline this message', async () => (held ? decideHeldPress(held.id, verb) : SUCCEEDED));
-	// Done and Won't do both settle the task; a comment typed with either goes to the agent first and stays as
-	// the close's own words, so the one field means one thing whichever of them is pressed.
-	const markTaskDone = () => press('done', 'mark this task done', async () => (task
-		? markTaskDonePress(task, { threadId: sourceThread, kind: 'task', title: item.title, text: comment }, () => { comment = ''; })
-		: SUCCEEDED));
-	const wontDo = () => press('wont_do', 'mark this task won’t do', async () => (task
-		? wontDoTaskPress(task, { threadId: sourceThread, kind: 'task', title: item.title, text: comment }, () => { comment = ''; })
-		: SUCCEEDED));
+	// Done and Won't do settle a task the same way: what was typed goes to the agent that raised it, and stays as the close's own words.
+	const settleTask = (verb: HeldVerb, label: string, close: TaskPress) => () => press(verb, label, async () => (task
+		? close(task, { threadId: sourceThread, kind: 'task', title: item.title, text: comment }, () => { comment = ''; }) : SUCCEEDED));
+	const markTaskDone = settleTask('done', 'mark this task done', markTaskDonePress);
+	const wontDo = settleTask('wont_do', 'mark this task won’t do', wontDoTaskPress);
 	/** Done marks the document read up to the latest reply its row showed; one that lands after stays unread. */
 	function markDocumentRead() {
 		if (!document) return;

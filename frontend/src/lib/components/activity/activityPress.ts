@@ -65,13 +65,25 @@ export async function decideHeldPress(id: string, verb: HeldVerb): Promise<Press
  * field go once it has, so pressing Done again after a failed settle cannot send it twice. A comment
  * that did not go leaves the task open: settling it would hide the words from the agent for good.
  */
-export async function markTaskDonePress(
-	task: ActivityTaskDetail, comment?: ItemComment, onSent?: () => void,
-): Promise<Pressed> {
+export type TaskPress = (task: ActivityTaskDetail, comment?: ItemComment, onSent?: () => void) => Promise<Pressed>;
+
+/**
+ * What both of a task's close presses share, and the only place it is written: the words typed with the press go
+ * to the agent that raised it first, so the news and the words arrive together, and `onSent` lets the caller let
+ * the field go once they have, so pressing again after a failed settle cannot send them twice. `'failed'` means
+ * they did not go, which leaves the task open for either close: settling it would hide the words for good.
+ */
+async function wordsFor(comment: ItemComment | undefined, onSent?: () => void): Promise<ItemComment | null | 'failed'> {
 	// Nothing typed is nothing sent: the pane passes the field as it is, and an empty field stays empty.
 	const words = comment?.text.trim() ? comment : null;
-	if (words && sendItemComment(words) === null) return { outcome: 'failed', text: COMMENT_FAILED };
-	if (words) onSent?.();
+	if (!words) return null;
+	if (sendItemComment(words) === null) return 'failed';
+	onSent?.();
+	return words;
+}
+
+export async function markTaskDonePress(task: ActivityTaskDetail, comment?: ItemComment, onSent?: () => void): Promise<Pressed> {
+	if (await wordsFor(comment, onSent) === 'failed') return { outcome: 'failed', text: COMMENT_FAILED };
 	const key = `mark_done:${task.node_id}:${task.revision}`;
 	return taskPressed(await mutateUserTask(task.plan_id, 'mark_done', task.node_id, task.revision, key));
 }
@@ -93,9 +105,8 @@ export async function wontDoTaskPress(
 	task: ActivityTaskDetail, comment?: ItemComment, onSent?: () => void,
 ): Promise<Pressed> {
 	// Nothing typed is nothing sent, and no reason: the server's own is what an empty close records.
-	const words = comment?.text.trim() ? comment : null;
-	if (words && sendItemComment(words) === null) return { outcome: 'failed', text: COMMENT_FAILED };
-	if (words) onSent?.();
+	const words = await wordsFor(comment, onSent);
+	if (words === 'failed') return { outcome: 'failed', text: COMMENT_FAILED };
 	const key = `close_node:${task.node_id}:${task.revision}`;
 	const outcome = await mutateUserTask(task.plan_id, 'close_node', task.node_id, task.revision, key, words?.text.trim());
 	return taskPressed(outcome, CLOSED_FAILED);
