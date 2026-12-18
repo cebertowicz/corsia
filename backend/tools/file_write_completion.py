@@ -12,7 +12,6 @@ import logging
 from pathlib import Path
 
 from infra.guidance_git import digest, save_with_history
-from infra.guidance_targets import guidance_target
 from infra.guidance_messages import saver_author
 from tools.file_write_receipt import BANNER_DROPPED_NOTE, write_success_path
 

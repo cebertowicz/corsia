@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 
-from core.turn_core import TurnIdentity
 from infra.db_async import run_in_db
 from infra.turn_usage_receipts import UsageReceiptError
 from subagents.cc_event_context import (

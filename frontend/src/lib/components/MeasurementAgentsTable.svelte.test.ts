@@ -181,7 +181,8 @@ describe('MeasurementAgentsTable', () => {
 		expect(host.textContent).toContain('Could not load the agents table.');
 		expect(host.querySelector('[role="alert"]')).not.toBeNull();
 		expect(host.textContent).not.toContain('No active agents for this selection.');
-		expect(host.querySelector('button')?.textContent).toBe('Retry');
+		// The shared Button keeps the whitespace of its own template around its label.
+		expect(host.querySelector('button')?.textContent?.trim()).toBe('Retry');
 	});
 
 	it('keeps the measured rows on screen when a reload fails for the same view', () => {

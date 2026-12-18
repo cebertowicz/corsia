@@ -14,7 +14,7 @@ from infra.db_async import run_in_db
 from infra.context_receipts import attach_delivered_context_to_latest_assistant as _attach_delivered_context_to_latest_assistant
 from infra.context_receipts import (
     ContextReceiptIdentity,
-    context_usage_receipt, context_usage_summary, live_context_usage_payload,
+    context_usage_summary, live_context_usage_payload,
 )
 from core.turn_error_surface import broadcast_llm_error, persist_llm_error
 from infra.queries import insert_message

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
@@ -58,7 +57,6 @@ from subagents.codex_destination import (
 )
 from subagents.codex_runtime_config import (
     CodexConnectionUnavailable,
-    codex_binary as _codex_binary,
     codex_connection as _codex_connection,
     ensure_connection_available,
 )
@@ -103,7 +101,6 @@ from subagents.codex_runtime_support import (
     exact_stop_live as _exact_stop_live,
     has_prior_messages,
     is_stale_stop_live as _is_stale_stop_live,
-    quarantined_unknown_write as _quarantined_unknown_write,
     request_exact_stop as _request_exact_stop,
     restore_thread_id as _restore_thread_id,
     terminate_app_session as _terminate_app_session,

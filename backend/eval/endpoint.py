@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 import uuid
 from dataclasses import dataclass
@@ -14,7 +13,7 @@ from pydantic import BaseModel, Field
 from infra.auth import authenticate
 from infra.thread_input_types import FailedInputBatch
 from eval.otel import (
-    setup_tracing, get_recorder, current_trace_id_hex, env_says_eval_mode,
+    setup_tracing, get_recorder, current_trace_id_hex,
 )
 from eval.null_tool import NullProbeTool, NULL_TOOL_NAME
 from eval.turn_result import EvalTurnResult, read_turn_result

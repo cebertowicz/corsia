@@ -332,19 +332,6 @@ def get_project(project_id: str, db=None) -> Any | None:
     return row
 
 
-def get_project_doc_roots(project_id: str, db=None) -> list[dict]:
-    """Read a project's registered document roots."""
-    _db = db or get_db()
-    row = _db.execute(
-        "SELECT doc_roots FROM projects WHERE id = ?", (project_id,)
-    ).fetchone()
-    if not db:
-        _db.close()
-    if not row or not row["doc_roots"]:
-        return []
-    return json.loads(row["doc_roots"])
-
-
 def message_transcript_seq(thread_id: str, message_id: str, db=None) -> int | None:
     """Return one message's durable transcript position, or None if it has none.
 

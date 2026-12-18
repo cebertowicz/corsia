@@ -30,7 +30,6 @@ from tools.sandbox_config import (
     is_path_allowed,
 )
 from tools.shell_cwd import (
-    _cwd_within_registered_repo,
     _resolve_execution_cwd,
     _thread_has_live_lease,
 )

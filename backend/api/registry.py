@@ -26,7 +26,6 @@ from infra.auth import (
     authenticate,
     is_owner_sentinel,
     may_access_artifact,
-    owns_thread,
 )
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db

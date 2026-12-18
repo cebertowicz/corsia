@@ -261,15 +261,6 @@ def _estimate_message_tokens(msg: dict, *, model: str | None = None) -> int:
     return tokens
 
 
-def estimate_message_tokens(msg: dict, *, model: str | None = None) -> int:
-    """Estimate tokens for a single LLM-format message (public seam).
-
-    Cross-module callers use this name; the underscore-prefixed helpers stay
-    module-internal.
-    """
-    return _estimate_message_tokens(msg, model=model)
-
-
 def _estimate_messages_tokens(messages: list[dict], *, model: str | None = None) -> int:
     """Estimate total tokens for a list of LLM-format messages."""
     return sum(_estimate_message_tokens(m, model=model) for m in messages)
