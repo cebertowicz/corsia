@@ -8,8 +8,6 @@ mover and the sign-out owner are the real ones; only the published receipt is ca
 """
 from __future__ import annotations
 
-import pytest
-
 from connections import account_moves, account_rollover, harness_usage
 from connections.account_holds import model_account_hold
 from connections.account_lifecycle import sign_out_expired
@@ -19,7 +17,6 @@ from vendor_account_fixtures import (  # noqa: F401
     _accept, _ready, _row, _start, accounts, receipt_of, set_legacy_policy,
 )
 
-pytestmark = pytest.mark.real_harness_cli
 
 SIGNED_OUT = "account_signed_out"
 RESET = "2099-01-01T00:00:00+00:00"
