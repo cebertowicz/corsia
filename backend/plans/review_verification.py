@@ -148,12 +148,15 @@ def _require_dependencies_settled(connection, node) -> None:
     # The node's own edges only, like its own holds and watches below. An
     # edge an open ancestor hands down (``node_waits``) orders when its steps
     # start; it stays the ancestor's to settle, so the person's Mark done on
-    # one step still accepts it while its siblings keep waiting.
+    # one step still accepts it while its siblings keep waiting. The
+    # prerequisite reads as waits read it (#3145), so a workflow run that
+    # completed meets the edge here as it does for admission (#4208).
+    state = node_waits.prerequisite_state_sql(connection, "required")
     unmet = connection.execute(
-        """SELECT 1 FROM plan_node_dependencies d
+        f"""SELECT 1 FROM plan_node_dependencies d
            JOIN plan_nodes required ON required.id=d.depends_on_node_id
            WHERE d.node_id=?
-             AND required.state NOT IN ('accepted','accepted_with_followup')
+             AND {state} NOT IN ('accepted','accepted_with_followup')
            LIMIT 1""",
         (node["id"],),
     ).fetchone()
