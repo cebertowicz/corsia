@@ -95,6 +95,8 @@ async function openField(page: Page, info: TestInfo, prefix: string, width: numb
 	await page.getByRole('button', { name: 'Send' }).click();
 	await expect(page.getByText('Comment sent')).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Open chat' })).toBeFocused();
+	// The field fades out as Open chat arrives; the frame is the band once it has gone.
+	await expect(page.locator('.cmt')).toHaveCount(0);
 	expect(await bandLabels(page)).toEqual(['Open chat', 'Won’t do', 'Done']);
 	await capture(page, info, `task-comment-sent-${prefix}`);
 }
