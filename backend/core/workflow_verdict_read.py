@@ -23,7 +23,7 @@ from core.cost_identity import IdentityResolver
 from api.measurement_model_cost import (MODEL_GROUPS_SQL, clear_chain, materialize_chain, query_model_costs,
                                         query_recording_gaps)
 from api.measurement_queries import outcome_ctes
-from api.measurement_scope import query_params, scope_cte
+from api.measurement_scope import query_params
 from core.correction_attribution import attributed_facts, workflow_run_of
 from core.measurement_scope import Grain
 from infra.measure_registry import workflow_for_file

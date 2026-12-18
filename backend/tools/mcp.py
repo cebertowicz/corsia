@@ -200,7 +200,7 @@ class MCPToolWrapper(Tool):
 
 
 async def _open_session(name: str, config: dict, stack: AsyncExitStack):
-    from mcp import ClientSession, StdioServerParameters
+    from mcp import ClientSession
 
     from tools.mcp_oauth_auth import OAuthGrantAuth
     from tools.mcp_secrets import header_schemes, resolve

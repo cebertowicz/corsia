@@ -6,7 +6,7 @@ import asyncio
 
 from loguru import logger
 
-from automation.restart_messages import RESTART_DRAIN_REFUSAL, TURN_STOPPED_REFUSAL
+from automation.restart_messages import RESTART_DRAIN_REFUSAL
 from automation.restart_settlement import (
     abort_restart_control as abort_restart_control,
     release_restart_control as _release_restart_control,
