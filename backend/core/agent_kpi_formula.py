@@ -176,7 +176,8 @@ def _percentile(spec, numerator, selected, builtins, in_bucket, coverage, n, unk
 
 
 def _level(spec, numerator, selected, builtins, in_bucket, coverage, n, unknown, costs, *,
-           day_attr: str | None, since: Any, version: str | None):
+           day_attr: str | None, since: Any, version: str | None,
+           members: Mapping[tuple[Any, ...], list[Event]] | None = None):
     """Each key's newest value in the period, summed, and what could not be known about it.
 
     The newest row in a group is its top. Four readings give that group no value and count one unknown:
@@ -187,16 +188,19 @@ def _level(spec, numerator, selected, builtins, in_bucket, coverage, n, unknown,
     never 0). ``n`` counts the groups with a candidate, so min_n reads the same as elsewhere.
 
     Returns value, n, unknown, plus the oldest source time among the tops used and the conflicted keys.
+    ``members`` is the version's grouping of every selected numerator row, which a multi-period read
+    computes once; without it this call groups them itself, with the same result.
     """
     num_spec = spec["num"]
     keys = list(num_spec.get("per") or [])
     inside: dict[tuple[Any, ...], list[Event]] = {}
     for row in numerator:
         inside.setdefault(_key(row, keys), []).append(row)
-    members: dict[tuple[Any, ...], list[Event]] = {}
-    for row in selected["num"]:
-        if _version_ok(row, version):
-            members.setdefault(_key(row, keys), []).append(row)
+    if members is None:
+        members = {}
+        for row in selected["num"]:
+            if _version_ok(row, version):
+                members.setdefault(_key(row, keys), []).append(row)
     contributions: list[Any] = []
     conflicted: list[list[Any]] = []
     as_of: datetime | None = None
