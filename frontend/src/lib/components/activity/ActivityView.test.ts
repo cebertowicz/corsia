@@ -1720,7 +1720,7 @@ describe('Activity’s bottom band at rest', () => {
 		expect(shellSource).not.toMatch(/\.rb-dock \{[^}]*container-type/);
 		// The question keeps its whole width and takes the line under it, so at most one of name and question is cut.
 		expect(shellSource).toContain(
-			'.rb-dock.asker:not(.open) .rb-dock-q { flex: 0 1 auto; min-width: min(max-content, 100%); }',
+			'.rb-dock.asker:not(.open) .rb-dock-q { display: inline-block; min-width: min(max-content, 100%); }',
 		);
 		// The name of that container is what the band’s own field reads, so the two cannot drift apart.
 		expect(commentSource).toContain('@container activity-band (max-width:');
