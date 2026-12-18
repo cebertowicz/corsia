@@ -362,11 +362,6 @@ def validate_account_hold_state(event_type, state) -> None:
         raise ValueError('invalid account hold notice state')
 
 
-def decision_withdrawn_chip(decision_title: str) -> str:
-    """The withdrawn notice's line, naming its question so several stay apart."""
-    return f'{WAKE_CHIPS["plan.decision_withdrawn"]}: {decision_title}'
-
-
 def account_wake_chip(event_type, state) -> str:
     """The transcript chip for a wake, naming the account state when it has one."""
     validate_account_hold_state(event_type, state)

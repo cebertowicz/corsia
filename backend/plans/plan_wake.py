@@ -148,9 +148,6 @@ def append(
 ) -> str | None:
     """Append one news wake to a recipient thread.
 
-    ``chip`` replaces the kind's fixed transcript line when the line must name
-    its object to be told apart from another of the same kind.
-
     Returns the input's durable id, or None when the recipient cannot take
     input or has nothing left to act on. Runs inside the caller's write, so the
     result and the input that reports it commit together. A wake about a
@@ -160,7 +157,8 @@ def append(
     naming ``open_node_id`` stays worth one while that task is open.
     The duplicate check before the insert guarantees one input per identity,
     whatever text a repeat carries: an existing identity returns that input.
-    Repeated observations cannot re-send even when their text changes.
+    Repeated observations cannot re-send even when their text changes. ``chip``
+    replaces the kind's fixed transcript line, to name the object it is about.
     """
     from automation.continuation.models import StaleContinuation
     from plans import wake_currency
@@ -177,10 +175,7 @@ def append(
             message_id=message_id,
             content=content,
             metadata={
-                "event_type": f"plan.{kind}",
-                "origin": "plan",
-                "plan_id": plan_id,
-                "node_id": subject_id,
+                "event_type": f"plan.{kind}", "origin": "plan", "plan_id": plan_id, "node_id": subject_id,
                 **({'account_hold_state': account_hold_state} if account_hold_state is not None else {}),
                 **({'summary': chip} if chip else {}),
             },

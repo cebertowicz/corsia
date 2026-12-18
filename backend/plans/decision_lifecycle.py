@@ -241,7 +241,8 @@ def _tell_raiser(db, row, body: dict, *, owner_id: str, source_node_id: str) -> 
         subject_id=str(row["artifact_id"]),
         revision=int(body["revision"]),
         plan_id=str(row["plan_id"]),
-        chip=wakes.decision_withdrawn_chip(str(body["title"])),
+        # The person's line names the question, so several withdrawals read apart.
+        chip=f'{wakes.WAKE_CHIPS["plan.decision_withdrawn"]}: {body["title"]}',
         content=plan_wake.with_next(
             db, str(row["plan_id"]), owner_id,
             wakes.WAKE_DECISION_WITHDRAWN.format(
