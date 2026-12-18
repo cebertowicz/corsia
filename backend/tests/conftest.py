@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import faulthandler
 import functools
 import gc
 import os
@@ -596,7 +597,11 @@ _TEARDOWN_LIMIT_SECONDS = 180.0
 
 
 def _report_stuck_teardown(item) -> None:
-    """Name the stuck test and its pending tasks, then interrupt the run."""
+    """Name the stuck test, its pending tasks and every thread's stack, then interrupt the run.
+
+    A teardown stuck in a blocking call or a thread join has no pending task to
+    show, so the thread stacks are what name the stuck call (#4223).
+    """
     capture = item.config.pluginmanager.getplugin("capturemanager")
     try:
         # Teardown output is captured; the report must reach the real stderr.
@@ -607,7 +612,9 @@ def _report_stuck_teardown(item) -> None:
                          if isinstance(obj, asyncio.Task) and not obj.done()]:
                 print(f"--- {task!r}", file=sys.stderr)
                 task.print_stack(file=sys.stderr)
+            print("thread stacks:", file=sys.stderr)
             sys.stderr.flush()
+            faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
     finally:
         signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
 
