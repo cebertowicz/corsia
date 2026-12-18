@@ -7,6 +7,7 @@ the refusal of a field inside another site's frame, are in test_browser_upload_e
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -335,10 +336,12 @@ class _Page:
     """A stand-in page connection: each getFrameTree reads the next document, the mark is read from the marking
     call, and the attach is recorded with the order of every call."""
 
-    def __init__(self, *documents: tuple[str, str], unreadable_after_attach: bool = False, gone: str = ""):
+    def __init__(self, *documents: tuple[str, str], unreadable_after_attach: bool = False, gone: str = "",
+                 hangs: str = ""):
         self.documents = list(documents)
         self.unreadable_after_attach = unreadable_after_attach
         self.gone = gone
+        self.hangs = hangs
         self.calls: list[str] = []
         self.marked = ""
         self.attached: dict = {}
@@ -364,6 +367,8 @@ class _Page:
             return {"frameTree": {"frame": {"loaderId": loader, "url": url}}}
         if self.calls[-1] == self.gone:  # the document went away before this call
             raise browser_upload.BrowserSessionError("This page couldn't be checked")
+        if self.calls[-1] == self.hangs:  # the renderer stopped answering
+            await asyncio.Event().wait()
         if method == "DOM.setFileInputFiles":
             self.attached = params
             return {}
@@ -452,7 +457,8 @@ async def test_the_result_names_what_shows_after_the_attach_if_the_document_chan
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("gone", ["unmark", "DOM.setFileInputFiles"])
-async def test_a_field_whose_document_went_away_before_the_attach_reports_nothing_uploaded(monkeypatch, gone):
+async def test_a_field_whose_document_went_away_before_the_attach_reports_nothing_uploaded(monkeypatch, refusals,
+                                                                                           gone):
     page = _Page(("L1", PAGE), gone=gone)
     monkeypatch.setattr(browser_upload, "CdpClient", page)
     monkeypatch.setattr(browser_upload, "isolated_context", _context)
@@ -460,6 +466,21 @@ async def test_a_field_whose_document_went_away_before_the_attach_reports_nothin
         await browser_upload.attach(_reads(page, "ours"), "ws://checked", "@e2", ["/copies/a.txt"], 5, THREAD)
     assert f"Error: {refused.value}" == browser_upload.PAGE_CHANGED
     assert not page.attached
+    assert refusals == [("agent_upload_refused", {"reason": "page_changed"})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hangs", ["field", "DOM.setFileInputFiles"])
+async def test_taking_the_field_and_attaching_end_at_the_command_timeout_as_agent_browsers_upload_did(monkeypatch,
+                                                                                                      refusals, hangs):
+    page = _Page(("L1", PAGE), hangs=hangs)
+    monkeypatch.setattr(browser_upload, "CdpClient", page)
+    monkeypatch.setattr(browser_upload, "isolated_context", _context)
+    with pytest.raises(browser_upload.BrowserSessionError) as busy:
+        await asyncio.wait_for(
+            browser_upload.attach(_reads(page, "ours"), "ws://checked", "@e2", ["/copies/a.txt"], 0.05, THREAD), 5)
+    assert str(busy.value) == browser_cli.BROWSER_BUSY
+    assert "unmark" in page.calls and not refusals
 
 
 async def _context(_cdp) -> int:

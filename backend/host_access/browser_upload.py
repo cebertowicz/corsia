@@ -19,7 +19,7 @@ import secrets
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import NoReturn, Sequence
 
 from websockets.exceptions import WebSocketException
 
@@ -180,33 +180,39 @@ async def attach(run: RunCommand, endpoint: str, selector: str, files: Sequence[
     the top document's own file fields carry the token, so a field in a frame, or a target that isn't a file field,
     reads none. The field carrying the mark read is taken on this connection before the marks are removed, and the
     files are attached to it here. agent-browser never attaches them: it moves to any page Chrome opens, so a popup
-    opened after the check would take them (#3849). The result names the document that was checked, and the address
-    showing after the attach if a new document replaced it, or none if that can't be read.
+    opened after the check would take them (#3849). Taking the field and attaching to it end at one command timeout,
+    as agent-browser's `upload`, which did both, did; the reads before and after keep the bounds they had. The result
+    names the document that was checked, and the address showing after the attach if a new document replaced it, or
+    none if that can't be read.
     """
     token = secrets.token_hex(16)
     async with CdpClient(endpoint) as cdp:
         checked = _landing(await cdp.call("Page.getFrameTree"))
         if url_domain(checked.url) is None:
-            await asyncio.to_thread(emit_product_event, "browser_pane", "agent_upload_refused", thread_id=thread_id,
-                                    properties={"reason": "no_website"})
-            raise BrowserSessionError(NO_WEBSITE.removeprefix("Error: "))
+            await _refused(thread_id, "no_website", NO_WEBSITE)
         context = await isolated_context(cdp)
         await _call(cdp, context, _MARK_FIELDS, token)
         try:
             mark = read_attribute(await run(("get", "attr", selector, _MARK), timeout))
-            field = await _field(cdp, context, mark) if mark and mark.startswith(f"{token} ") else None
+            attach_by = asyncio.get_running_loop().time() + timeout
+            try:
+                async with asyncio.timeout_at(attach_by):
+                    field = await _field(cdp, context, mark) if mark and mark.startswith(f"{token} ") else None
+            except TimeoutError:
+                raise BrowserSessionError(browser_cli.BROWSER_BUSY) from None
         finally:
             unmarked = await _unmarked(cdp, context)
         if not unmarked:  # the checked document went away (its marks with it) before anything was attached
-            raise BrowserSessionError(PAGE_CHANGED.removeprefix("Error: "))
+            await _refused(thread_id, "page_changed", PAGE_CHANGED)
         if field is None:
-            await asyncio.to_thread(emit_product_event, "browser_pane", "agent_upload_refused", thread_id=thread_id,
-                                    properties={"reason": "not_top_document"})
-            raise BrowserSessionError(NOT_TOP_DOCUMENT.removeprefix("Error: "))
+            await _refused(thread_id, "not_top_document", NOT_TOP_DOCUMENT)
         try:
-            await cdp.call("DOM.setFileInputFiles", files=list(files), objectId=field)
-        except BrowserSessionError as error:  # the checked document went away with its field
-            raise BrowserSessionError(PAGE_CHANGED.removeprefix("Error: ")) from error
+            async with asyncio.timeout_at(attach_by):
+                await cdp.call("DOM.setFileInputFiles", files=list(files), objectId=field)
+        except TimeoutError:
+            raise BrowserSessionError(browser_cli.BROWSER_BUSY) from None
+        except BrowserSessionError:  # the checked document went away with its field
+            await _refused(thread_id, "page_changed", PAGE_CHANGED)
         try:
             now = _landing(await cdp.call("Page.getFrameTree"))
         except _UNREADABLE:
@@ -214,6 +220,12 @@ async def attach(run: RunCommand, endpoint: str, selector: str, files: Sequence[
     if now.loader and now.loader == checked.loader:
         return json.dumps({"url": checked.url})
     return json.dumps({"url": checked.url, "now": now.url})
+
+
+async def _refused(thread_id: str, reason: str, reply: str) -> NoReturn:
+    await asyncio.to_thread(emit_product_event, "browser_pane", "agent_upload_refused", thread_id=thread_id,
+                            properties={"reason": reason})
+    raise BrowserSessionError(reply.removeprefix("Error: "))
 
 
 def _landing(tree: dict) -> Landing:
