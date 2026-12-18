@@ -305,10 +305,12 @@ WAKE_CHIPS = {
     "plan.child_needs_input": "Delegated worker needs input",
     "plan.child_decision_drafted": "Delegated worker drafted a decision",
     "plan.decision_answered": "Decision answered",
-    "plan.decision_withdrawn": "Decision withdrawn because its task closed",
+    "plan.decision_withdrawn": "Decision withdrawn: its task closed",
     "plan.paused": "Plan paused: stop at a safe point",
 }
 
+#: The withdrawn notice names its question first, so a narrow line still shows which.
+DECISION_WITHDRAWN_CHIP = 'Decision "{title}" withdrawn: its task closed'
 # Account notices retain the existing refusal event, with their own fixed copy.
 ACCOUNT_HELD_CHIP = 'Delegated worker is waiting for its account'
 ACCOUNT_PENDING_RESUME_CHIP = 'Delegated worker is waiting to resume'
