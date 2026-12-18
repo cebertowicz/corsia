@@ -196,22 +196,74 @@ def withdraw_for_closed_source(
     Runs inside the closing transition's own write; the caller owns the commit.
     The question's review node closes through the same transition, whose own
     hook finds nothing, because no decision is ever drafted from a review node.
+
+    The raiser is told here and only here: the close that withdrew the question
+    reports the task, never that its question went away, so an open task could
+    otherwise wait days on an answer the person can no longer see (#3504).
     """
     if new_state != node_states.CLOSED:
         return 0
     return withdraw_for_source(
         db, node_id, reason=SOURCE_CLOSED, actor_id=actor_id, provenance=provenance,
+        tell_raiser=True,
+    )
+
+
+def _thread_owner(db, plan_id: str) -> str | None:
+    """The thread that raised a plan's decisions, or None when none can be told.
+
+    A decision is authored by its owning plan's thread, so that thread is the one
+    owed the news. Any other owner has no thread to wake, and an archived or
+    purged one takes no input, which the wake writer skips itself
+    (``plans.plan_wake``) rather than this rule deciding a second way.
+    """
+    row = db.execute(
+        "SELECT owner_kind, owner_id FROM plans WHERE id=?", (plan_id,),
+    ).fetchone()
+    if row is None or row["owner_kind"] != "thread":
+        return None
+    return str(row["owner_id"])
+
+
+def _tell_raiser(db, row, body: dict, *, owner_id: str, source_node_id: str) -> None:
+    """Tell a plan's owner its withdrawn question, in the withdrawal's own write.
+
+    The identity is the decision's artifact and its own revision, so repeating
+    this withdrawal is the same input rather than a second one.
+    """
+    from plans import plan_wake
+    from prompts import plan_wakes as wakes
+
+    plan_wake.append(
+        db,
+        recipient=owner_id,
+        kind=plan_wake.DECISION_WITHDRAWN,
+        subject_id=str(row["artifact_id"]),
+        revision=int(body["revision"]),
+        plan_id=str(row["plan_id"]),
+        content=plan_wake.with_next(
+            db, str(row["plan_id"]), owner_id,
+            wakes.WAKE_DECISION_WITHDRAWN.format(
+                decision_title=str(body["title"]),
+                source_title=str(service._node_row(db, source_node_id)["title"]),
+            ),
+        ),
     )
 
 
 def withdraw_for_source(
     db, node_id: str, *, reason: str, actor_id: str | None, provenance: str,
+    tell_raiser: bool = False,
 ) -> int:
     """Withdraw the open decisions drafted from this task: it no longer needs them.
 
     A closed task, or one marked done by the user (``plans.user_settle``) or
     by the plan's agent on a user step (``plans.user_step_settle``). The
     caller owns the commit.
+
+    ``tell_raiser`` tells the raiser of each question it withdraws, which only
+    the close path asks for: it is the one withdrawal whose own result says
+    nothing about the question that went away with it.
     """
     plan = db.execute(
         "SELECT plan_id FROM plan_nodes WHERE id=?", (node_id,),
@@ -222,12 +274,16 @@ def withdraw_for_source(
         _FROM_SOURCE_SQL,
         (decision_projection.DECISION_TYPE, plan["plan_id"], node_id),
     ).fetchall()
+    owner = _thread_owner(db, plan["plan_id"]) if tell_raiser else None
     withdrawn = 0
     for row in rows:
+        body = decision_projection._body(row)
         if _withdraw(
             db, row, reason=reason,
             actor_id=actor_id or f"lifecycle:{node_id}",
             provenance=provenance, readmit=False,
         ):
             withdrawn += 1
+            if owner is not None and body is not None:
+                _tell_raiser(db, row, body, owner_id=owner, source_node_id=node_id)
     return withdrawn
