@@ -23,6 +23,7 @@ const RAISED = '2026-12-17T18:00:00Z';
 type Decision = {
 	id: string;
 	title: string;
+	source: { thread_id: string; thread_label: string; project_id: null; project_label: null; parent_reviewed: boolean };
 	options: Array<{ id: string; label: string; detail: string }>;
 };
 
@@ -77,38 +78,32 @@ function childDecision(threadId: string) {
 }
 
 /** The pane's view of the queue: what this lane is waiting on, and nothing once it is answered. */
-function paneQueue(threadId: string, gone: () => boolean) {
+function paneQueue(item: Decision, gone: () => boolean) {
 	const items = gone()
 		? []
-		: [{ external_id: EXTERNAL_ID, renderer: 'decision', detail: decision(threadId) }];
+		: [{ external_id: item.id, renderer: 'decision', detail: item }];
 	return { current: items[0] ?? null, count: items.length, items };
 }
 
 /** Activity's view of the same queue, which is what the decision's own pane reads. */
-function activityQueue(threadId: string, gone: () => boolean) {
-	const item = gone()
+function activityQueue(item: Decision, gone: () => boolean) {
+	const items = gone()
 		? []
 		: [
 				{
-					key: `decision:${EXTERNAL_ID}`,
-					external_id: EXTERNAL_ID,
+					key: `decision:${item.id}`,
+					external_id: item.id,
 					renderer: 'decision',
 					kind: 'decision',
-					title: TITLE,
+					title: item.title,
 					raised_at: RAISED,
-					source: {
-						thread_id: threadId,
-						thread_label: LANE,
-						project_id: null,
-						project_label: null,
-						parent_reviewed: false,
-					},
+					source: item.source,
 					open: null,
 					rank: null,
-					detail: decision(threadId),
+					detail: item,
 				},
 			];
-	return { count: item.length, items: item, ranker: null, notifications: { count: 0, items: [] } };
+	return { count: items.length, items, ranker: null, notifications: { count: 0, items: [] } };
 }
 
 /** The conductor's real plan envelope, re-pointed at this lane, holding one open task. */
@@ -229,7 +224,7 @@ export async function seed(page: Page, request: APIRequestContext) {
 		await target.route('**/api/attention/queue**', (route) => {
 			const url = route.request().url();
 			return route.fulfill({
-				json: url.includes('view=activity') ? activityQueue(lane, () => gone) : paneQueue(lane, () => gone),
+				json: url.includes('view=activity') ? activityQueue(counted, () => gone) : paneQueue(counted, () => gone),
 			});
 		});
 
@@ -253,10 +248,10 @@ export async function seed(page: Page, request: APIRequestContext) {
 		const row = target.locator('.decision-row').filter({ hasText: long ? LONG_TITLE.slice(0, 24) : TITLE });
 		const count = target.locator('.decision-indicator');
 		const press = row;
-		// How a person reaches the lane's plan where they are: its sheet on a phone, the docked pane on a wide
-		// screen, and the panel's own toggle between the two. Nothing else puts the row on screen.
-		async function revealPlanPane() {
-			if (await row.isVisible()) return;
+		// How a person reaches what this state is about where they are: the lane's plan is a phone's sheet, a docked
+		// pane on a wide screen, and the panel's own toggle between the two. Nothing else puts it on screen.
+		async function reveal(subject: { isVisible(): Promise<boolean> }) {
+			if (await subject.isVisible()) return;
 			const chip = target.getByRole('button', { name: /^Open plan —/ });
 			if (await chip.isVisible()) {
 				await chip.click();
@@ -268,12 +263,12 @@ export async function seed(page: Page, request: APIRequestContext) {
 
 		if (state === 'count-only-child') {
 			// Nothing of the lane's own is listed, so the count is what the person reaches for.
-			await revealPlanPane();
+			await reveal(count);
 			await expect(count).toBeVisible({ timeout: 20_000 });
 			await expect(row).toHaveCount(0);
 			return;
 		}
-		await revealPlanPane();
+		await reveal(row);
 		if (state === 'lane-row') {
 			await expect(row).toBeVisible({ timeout: 20_000 });
 			await expect(count).toBeVisible();
