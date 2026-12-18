@@ -116,6 +116,13 @@ _PINNED_BODIES = {
             if columns <= present:
                 conn.execute(statement)
     ''',
+    225: '''
+    def step(conn):
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if {"plans", "plan_nodes"} <= tables:
+            conn.execute("DROP TRIGGER IF EXISTS bump_plan_revision_node_update")
+            conn.execute(NODE_UPDATE_TRIGGER_226_SQL)
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -349,4 +356,10 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
                 }
             ) or (
                 version == 218 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'held_replies')
+            ) or (
+                # Replacing a trigger writes no row: the drop and the create only.
+                version == 225 and event[:3] in {
+                    (sqlite3.SQLITE_DROP_TRIGGER, 'bump_plan_revision_node_update', 'plan_nodes'),
+                    (sqlite3.SQLITE_CREATE_TRIGGER, 'bump_plan_revision_node_update', 'plan_nodes'),
+                }
             ) for event in events), events

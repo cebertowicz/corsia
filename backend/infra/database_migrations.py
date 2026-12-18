@@ -284,6 +284,7 @@ from infra.migration_221_to_222_thread_title_usage_index import migrate_221_to_2
 from infra.migration_222_to_223_page_claims import migrate_222_to_223
 from infra.migration_223_to_224_fork_usage_index import migrate_223_to_224
 from infra.migration_224_to_225_declared_indexes import migrate_224_to_225
+from infra.migration_225_to_226_plan_revision_trigger import migrate_225_to_226
 from infra.migration_mcp_secrets import FROM_VERSION as MCP_SECRETS_FROM_VERSION
 from infra.migration_mcp_secrets import migrate_mcp_secrets
 
@@ -383,12 +384,13 @@ class MigrationResult:
 #: build never inherits the ladder.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225})
 """From-versions proven to only create tables or indexes, add nullable columns
-without references, or create triggers, and never branch on data.
+without references, or create or replace triggers, and never branch on data.
 
-A trigger writes no row when it is created; one may only refuse a later change
-(214 refuses a change to ``host_access_leases.saved_items``), so it cannot add a
+A trigger writes no row when it is created or dropped; one may only refuse a later
+change (214 refuses a change to ``host_access_leases.saved_items``) or write on a
+later change (225 replaces the plan revision trigger), so it cannot add a
 foreign-key violation either.
 
 A table a step creates may declare a foreign key into an existing one: it is
@@ -1014,6 +1016,7 @@ MIGRATIONS[221] = migrate_221_to_222
 MIGRATIONS[222] = migrate_222_to_223
 MIGRATIONS[223] = migrate_223_to_224
 MIGRATIONS[224] = migrate_224_to_225
+MIGRATIONS[225] = migrate_225_to_226
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:

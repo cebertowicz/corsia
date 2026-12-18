@@ -955,6 +955,9 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 224 -> 225 creates the four indexes only SCHEMA_SQL declares.
         from infra.migration_224_to_225_declared_indexes import migrate_224_to_225
         migrate_224_to_225(db)
+        # 225 -> 226 rebuilds the plan revision trigger from its frozen copy.
+        from infra.migration_225_to_226_plan_revision_trigger import migrate_225_to_226
+        migrate_225_to_226(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
@@ -1088,7 +1091,7 @@ def test_the_ladder_keeps_stored_names_at_78_and_the_account_steps_after_it() ->
     from infra.migration_82_to_83_account_rollover import migrate_82_to_83
     from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
 
-    assert SCHEMA_VERSION == 225
+    assert SCHEMA_VERSION == 226
     assert MIGRATIONS[_LADDER_END] is migrate_166_to_167
     assert (MIGRATIONS[78], MIGRATIONS[79], MIGRATIONS[80], MIGRATIONS[81]) == (migrate_78_to_79, migrate_79_to_80, migrate_80_to_81, migrate_81_to_82)
     assert MIGRATIONS[82] is migrate_82_to_83
