@@ -43,6 +43,10 @@ async def shutdown_owned_tasks(
     ]
     exact_tasks: list[Awaitable[object]] = []
     exact_labels: list[str] = []
+    # A startup task that already ended with an exception reported that failure while it ran.
+    # Joining it returns the same exception, but nothing here cleaned it up, so calling it a
+    # cleanup failure would name a cause this shutdown never had.
+    ended_with: dict[int, BaseException] = {}
     for label, task in owned_tasks:
         if (
             task is None
@@ -50,9 +54,13 @@ async def shutdown_owned_tasks(
             or any(task is exact for exact in exact_tasks)
         ):
             continue
+        index = len(exact_tasks)
         exact_tasks.append(task)
         exact_labels.append(label)
-        if not task.done():
+        if task.done():
+            if not task.cancelled() and (exception := task.exception()) is not None:
+                ended_with[index] = exception
+        else:
             task.cancel()
     if any(
         isinstance(task, asyncio.Future) and task.get_loop() is not asyncio.get_running_loop()
@@ -72,9 +80,13 @@ async def shutdown_owned_tasks(
     exact_tasks.append(stop_corrections_classifier())
     exact_labels.append("corrections classifier")
     results, pending_cancel = await join_cleanup(exact_tasks)
-    for label, result in zip(exact_labels, results, strict=True):
+    for index, (label, result) in enumerate(zip(exact_labels, results, strict=True)):
         if isinstance(result, BaseException) and not isinstance(
             result, asyncio.CancelledError,
         ):
+            # Every failure is still reported here at least once, under what it was.
+            if (earlier := ended_with.pop(index, None)) is not None:
+                logger.warning(f"shutdown: {label} had already failed: {earlier}")
+                continue
             logger.warning(f"shutdown: {label} cleanup failed: {result}")
     return pending_cancel
