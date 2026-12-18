@@ -5,11 +5,12 @@
 	 * The agent's name as the first line of a host-access sheet's body. The pending request sheet, the fill
 	 * sheet when it opens in a drawer, and the active lease drawer all draw it from here, so its markup and
 	 * look live in one place. In the Activity pane the fill sheet's own head carries the name instead.
+	 * The action measures the block, not the span: the span's own box follows its text.
 	 */
 	let { name }: { name: string } = $props();
 </script>
 
-<div class="lease-heading"><div class="lease-owner" title={name}><span class="sr-only">{name}</span><span aria-hidden="true" use:fitMiddleEllipsis={{ text: name, wholeWords: true }}></span></div></div>
+<div class="lease-heading"><div class="lease-owner" title={name}><span class="sr-only">{name}</span><span aria-hidden="true" use:fitMiddleEllipsis={{ text: name, wholeWords: true, measureAgainst: '.lease-owner' }}></span></div></div>
 
 <style>
 	/* This is a grid child of the sheet's body, so a nowrap child would widen the grid track past the drawer;
