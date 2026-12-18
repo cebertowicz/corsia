@@ -184,10 +184,7 @@ async function seedDocuments(request: APIRequestContext, threadId: string) {
 
 // Shot in this order because the harness stops at the first failure: the crowded strip, which seeds documents of its
 // own, comes last so the other five land even if it does not.
-// 'tab-open-long' stays implemented but out of this list: across two full runs its first capture never returned a
-// shot — the two documents registered, then the page went quiet and the backend saw nothing for ten minutes. It is
-// left out so the sheet completes and writes its index; see the handback for what that costs the reviewer.
-export const states = ['lane-row', 'count-only-child', 'tab-open', 'answered', 'unavailable'];
+export const states = ['lane-row', 'count-only-child', 'tab-open', 'answered', 'unavailable', 'tab-open-long'];
 // The lane's own surface: the chat the decision opens beside, in every state.
 // The lane's own transcript: the one scroller every state has, whether the plan pane, the decision's tab or the
 // phone's plan sheet is what the screen shows.
@@ -202,7 +199,9 @@ export async function seed(page: Page, request: APIRequestContext) {
 		const long = state === 'tab-open-long';
 		// The decision this state holds: the lane's own, a child's, or one that is gone by the time it is read.
 		let gone = false;
-		const counted = state === 'count-only-child' ? childDecision(lane) : decision(lane);
+		// The crowded strip's decision carries the long title, the one its row and heading are found by.
+		const counted =
+			state === 'count-only-child' ? childDecision(lane) : decision(lane, long ? { title: LONG_TITLE } : {});
 		const awaiting = state === 'lane-row' ? 2 : 1;
 
 		if (long) {
@@ -259,6 +258,10 @@ export async function seed(page: Page, request: APIRequestContext) {
 		// pane on a wide screen, and the panel's own toggle between the two. Nothing else puts it on screen.
 		async function reveal(subject: { isVisible(): Promise<boolean> }) {
 			if (await subject.isVisible()) return;
+			// A phone showing one of the lane's documents full screen goes back to the chat first, as a person does.
+			const back = target.getByRole('button', { name: 'Chat', exact: true });
+			if (long && (await back.isVisible())) await back.click();
+			if (await subject.isVisible()) return;
 			const chip = target.getByRole('button', { name: /^Open plan —/ });
 			if (await chip.isVisible()) {
 				await chip.click();
@@ -293,7 +296,7 @@ export async function seed(page: Page, request: APIRequestContext) {
 		}
 
 		// The press a person makes: the row itself, or the count when the lane's own rows are all a child's.
-		await press.click();
+		await press.click({ timeout: 20_000 });
 		const heading = target.getByRole('heading', { name: long ? LONG_TITLE : TITLE });
 		await expect(heading).toBeVisible({ timeout: 20_000 });
 		if (state === 'tab-open-long') {
