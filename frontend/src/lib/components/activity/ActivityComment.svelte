@@ -120,10 +120,9 @@
 	/* The band's action row is the item's own controls; this control joins it, and while its field or its
 	   receipt is up the row gives them a line of their own instead of squeezing the buttons. */
 	:global(.rb-dock .rb-actions:has(.cmt)), :global(.rb-capsule .rb-actions:has(.cmt)) { flex-wrap: wrap; width: 100%; }
-	/* Comment, Won't do and Done (or Comment and Answer) do different things, so they sit one target apart — or one
-	   --rb-control-gap apart where the band is narrow enough that a target's worth between them pushes one onto a row
-	   of its own. The band sets that number, and outside Activity's dock it is unset and the target gap is what you get. */
-	:global(.rb-actions.rb-actions:has(.cmt-ctl, .cmt)) { column-gap: var(--rb-control-gap, var(--touch-target)); }
+	/* Comment, Won't do and Done (or Comment and Answer) do different things, so they sit one target apart. In a narrow
+	   Activity band ReviewBarShell narrows that gap so the three keep one row; see the container rule there. */
+	:global(.rb-actions.rb-actions:has(.cmt-ctl, .cmt)) { column-gap: var(--touch-target); }
 	/* Where the item pane is narrow (beside the list, or with the Workspace panel open), the row wraps instead of pushing
 	   Won't do and Done past the band's edge; the closing control stays last, at the trailing edge. */
 	:global(.rb-dock .rb-actions.rb-actions:has(.cmt-ctl, .cmt)) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%; row-gap: var(--space-2); }
@@ -143,9 +142,8 @@
 	}
 	.cmt-field::placeholder { color: var(--text-tertiary); }
 	.cmt-field:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
-	/* In a pane too narrow for Cancel and Send side by side, Send wraps under Cancel, both at the trailing edge. The
-	   band's own gap is theirs too, so the two rows space alike. */
-	.cmt-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; min-width: 0; column-gap: var(--rb-control-gap, var(--touch-target)); row-gap: var(--space-2); margin-left: auto; }
+	/* In a pane too narrow for Cancel and Send side by side, Send wraps under Cancel, both at the trailing edge. */
+	.cmt-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; min-width: 0; column-gap: var(--touch-target); row-gap: var(--space-2); margin-left: auto; }
 	/* Below the band's own narrow breakpoint the field takes the row's whole width and Cancel and Send the row under
 	   it, right-aligned, as the band's own note does there. 48rem is the app's 768px phone breakpoint. */
 	@media (max-width: 48rem) {
