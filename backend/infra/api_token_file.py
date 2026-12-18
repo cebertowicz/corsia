@@ -45,8 +45,10 @@ def write_secret_file(path: Path, value: str) -> None:
     at mode 600, never through an existing path or link, so the secret is never
     briefly readable by anyone else, and it replaces ``path`` atomically, so a
     reader sees the old credential or the new one and never a half-written file.
-    The file and its folder are flushed to disk before this returns, so a crash
-    right after cannot leave an empty or missing credential.
+    The file and its folder's entries are flushed to disk before this returns,
+    so a crash right after cannot leave an empty file or lose a replacement. On
+    a first write the new folder's own entry in its parent is not flushed, so a
+    crash then can still lose the folder.
     """
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temporary = path.with_name(f"{path.name}.tmp-{os.getpid()}")
