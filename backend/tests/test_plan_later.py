@@ -792,16 +792,14 @@ def test_an_edit_on_a_phase_names_the_tasks_outside_it_and_not_its_own(db):
     )
 
 
-def test_a_raised_decision_under_the_item_is_named_when_it_moves(db):
-    """A decision the agent raised for the person sits under its source's parent, so it moves with the item."""
+def _raised_decision(db, plan_id: str, phase) -> dict:
+    """A decision raised to the person from a task of ``phase``; its node sits in the item."""
     from plans import decisions
 
-    plan = owner_plan(db)
-    phase, steps = _item(db, plan.id)
-    source = task(db, plan.id, "Name the feature", parent_id=phase.id)
+    source = task(db, plan_id, "Name the feature", parent_id=phase.id)
     common = {"actor": OWNER, "provenance": "test.later", "db": db}
     drafted = decisions.draft(
-        plan.id, source_node_id=source.id, mutation_id="decision-draft",
+        plan_id, source_node_id=source.id, mutation_id="decision-draft",
         title="Which name?", context="Two names fit.", tradeoff="One is shorter.",
         recommendation="A", rationale="Clarity wins.", other_enabled=True,
         options=[{"id": "A", "label": "Plans"}, {"id": "B", "label": "Structured plans"}],
@@ -814,6 +812,30 @@ def test_a_raised_decision_under_the_item_is_named_when_it_moves(db):
         reviewed["id"], expected_revision=reviewed["revision"], mutation_id="decision-raise", **common,
     )
     db.commit()
+    return reviewed
+
+
+@pytest.mark.parametrize("decision_first", [True, False])
+def test_a_refused_decision_a_bulk_later_moved_anyway_is_named(db, decision_first):
+    """A named node whose own edit is refused still moves when another named task's write
+    flips its item; the answer names it, because its refusal is all the agent would see."""
+    plan = owner_plan(db)
+    phase, steps = _item(db, plan.id)
+    decision = _raised_decision(db, plan.id, phase)["node_id"]
+    named = [decision, steps[0].id] if decision_first else [steps[0].id, decision]
+
+    result = plan_update(db, plan.id, "edit", {"node_ids": named, "later": True})
+
+    assert [entry["node_id"] for entry in result["refused"]] == [decision]
+    assert _later(db, decision) == 1
+    assert "'Which name?'" in result["moved_with_it"]
+
+
+def test_a_raised_decision_under_the_item_is_named_when_it_moves(db):
+    """A decision the agent raised for the person sits under its source's parent, so it moves with the item."""
+    plan = owner_plan(db)
+    phase, steps = _item(db, plan.id)
+    reviewed = _raised_decision(db, plan.id, phase)
 
     result = plan_update(db, plan.id, "edit", {
         "node_id": steps[0].id, "expected_revision": revision(db, steps[0].id), "later": True,

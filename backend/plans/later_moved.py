@@ -1,58 +1,59 @@
-"""What an edit naming the cut moves with it: the rest of the item it named.
+"""What an edit naming the cut moved with it: the rest of the item it named.
 
 A top-level item sits on one side of the cut whole (``plans.later_fields``), so
 naming ``later`` on one of its tasks moves every other open task of that item, and
-the agent that named one task cannot see the others from the row it edited. This
-reads them before the write, for ``prompts.plan_top`` to put in the answer.
-
-The read comes first because afterwards the item already reads as the side the edit
-named and no row is left to say what moved. An edit that also moves the node reads
-its destination instead: ``plans.mutations`` places the node first, and
-``later_fields.after_edit`` then flips the item the node lands in, so the item it
-came from is not what moves.
+the agent that named one task cannot see the others from the row it edited.
+``later_fields.after_edit`` returns the tasks its write flipped; this keeps them by
+item and names them for ``prompts.plan_top``. It reports what the writes did and
+decides nothing about what moves.
 """
 
 from __future__ import annotations
 
-from plans import later_fields, service
+from collections.abc import Iterable
 
-#: An edit that named no parent leaves the node where it is.
-NOT_NAMED = object()
+from plans import later_fields
 
 
-def tasks_moved_with_it(
-    connection, node_id: str, later: bool, *, named=frozenset(), parent=NOT_NAMED,
-) -> tuple[str, str, list[tuple[str, str]]] | None:
-    """What an edit on ``node_id`` moves with it: its item's id, its title, and its other tasks.
+class Moved:
+    """The tasks one call's writes flipped, by the item each flip landed in."""
 
-    An item sits on one side of the cut whole, so naming ``later`` on one of its tasks
-    moves the rest too, and the agent that named one task needs the others back. The
-    named node's own subtree is left out, as is anything under a node the caller named
-    itself, and ``named`` holds their ids for a call that named several.
+    def __init__(self) -> None:
+        self._items: dict[str, dict[str, None]] = {}
 
-    An edit that also moves the node names the item it lands in, which is where the
-    flip lands: ``parent`` None promotes the node to an item of its own, whose tasks
-    are the work the agent named, so nothing moves with it.
+    def add(self, connection, node_id: str, flipped: list[str]) -> None:
+        """Keep one write's flip under the item ``node_id`` sits in once that write is done.
 
-    Returns:
-        ``(item id, item title, [(task id, task title)])`` in the item's own order, or
-        None when nothing else of the item moves. Both ids travel: a caller groups the
-        items by id, since two items may carry the same title, and lists tasks by
-        title, since two tasks of one item may.
-    """
-    if parent is None:
-        return None
-    root = later_fields.item_root_id(connection, node_id if parent is NOT_NAMED else parent)
-    skip = {str(node_id), *(str(other) for other in named)}
-    skip.update(
-        str(task["id"]) for other in named for task in later_fields.item_tasks(connection, other)
-    )
-    flipped = [
-        row for row in later_fields.item_tasks(connection, root, exclude=node_id)
-        if bool(row["later"]) != later and str(row["id"]) not in skip
-    ]
-    if not flipped:
-        return None
-    return root, str(service._node_row(connection, root)["title"]), [
-        (str(row["id"]), str(row["title"])) for row in flipped
-    ]
+        That is the item ``after_edit`` flipped: after a move, the one the node landed in.
+        """
+        if flipped:
+            self._items.setdefault(later_fields.item_root_id(connection, node_id), {}).update(
+                dict.fromkeys(flipped),
+            )
+
+    def names(self, connection, taken: Iterable[str]) -> list[tuple[str, list[str]]]:
+        """Each item's title and its moved tasks' titles, in the order the writes reached them.
+
+        ``taken`` is the nodes whose own edit was taken: the agent knows those moved, and a
+        phase's tasks are what it named, so they are left out. A node the call named whose
+        edit was refused, but that moved with another, is listed: nothing else tells the
+        agent it moved.
+        """
+        if not self._items:
+            return []
+        own = {str(node_id) for node_id in taken}
+        own.update(str(row["id"]) for node_id in list(own) for row in later_fields.item_tasks(connection, node_id))
+        named = []
+        for root, tasks in self._items.items():
+            listed = [task for task in tasks if task not in own]
+            if listed:
+                titles = _titles(connection, [root, *listed])
+                named.append((titles[root], [titles[task] for task in listed]))
+        return named
+
+
+def _titles(connection, node_ids: list[str]) -> dict[str, str]:
+    rows = connection.execute(
+        f"SELECT id, title FROM plan_nodes WHERE id IN ({','.join('?' * len(node_ids))})", node_ids,
+    ).fetchall()
+    return {str(row["id"]): str(row["title"]) for row in rows}

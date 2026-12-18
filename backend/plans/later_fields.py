@@ -165,12 +165,18 @@ def crossing(connection, node, later: bool | None, *, actor_id: str | None) -> t
 
 def after_edit(
     connection, node_id: str, later: bool | None, moved: bool, *,
-    reason: str | None, actor_id: str | None, provenance: str,
+    reason: str | None, actor_id: str | None, provenance: str, into: list[str] | None = None,
 ) -> None:
-    """Keep the edited node's item on one side: the side the edit named, or after a move the item's own."""
+    """Keep the edited node's item on one side: the side the edit named, or after a move the item's own.
+
+    ``into``, when given, receives the tasks a named ``later`` flipped besides the node itself,
+    for the answer to name.
+    """
     if later is not None:
-        set_item(connection, node_id, later=later, reason=reason, actor_id=actor_id,
-                 provenance=provenance, skip=frozenset({node_id}))
+        flipped = set_item(connection, node_id, later=later, reason=reason, actor_id=actor_id,
+                           provenance=provenance, skip=frozenset({node_id}))
+        if into is not None:
+            into.extend(flipped)
     elif moved:
         join_item(connection, node_id, actor_id=actor_id, provenance=provenance)
 
@@ -316,24 +322,21 @@ def edit_across_cut(params: dict, changed: dict, common: dict, acting: str | Non
     import plans.admission_attempts as attempts
 
     node_id, db = params["node_id"], common["db"]
-    # Read before the write: once the item is on the side the edit named, no row is
-    # left to say what moved with it. The text takes the item's title and the tasks'.
-    moved_with = later_moved.tasks_moved_with_it(
-        db, node_id, changed["later"], parent=changed.get("parent_id", later_moved.NOT_NAMED),
-    )
-    # The text takes the item's title and the tasks' titles; the ids are for grouping.
-    moved_names = (moved_with[1], [title for _task_id, title in moved_with[2]]) if moved_with else ()
+    # The edit moves the whole item, so the slot it frees is whichever task of the item holds one.
+    held = [task_id for task_id in item_task_ids(db, [node_id]) if attempts.open_attempt(db, task_id) is not None]
+    slot = close_next.slot_before(db, service._node_row(db, held[0] if held else node_id))
+    flipped: list[str] = []
+    mutations.edit_node(node_id, **changed, **expected(params), **common, moved_with=flipped)
+    moved_with = later_moved.Moved()
+    moved_with.add(db, node_id, flipped)
+    moved_names = moved_with.names(db, [node_id])
 
     def answer(result: dict) -> dict:
         """Name the rest of the item the edit moved, when it moved any."""
         if moved_names:
-            result["moved_with_it"] = top_text.top_moved_with_it([moved_names], later=changed["later"])
+            result["moved_with_it"] = top_text.top_moved_with_it(moved_names, later=changed["later"])
         return result
 
-    # The edit moves the whole item, so the slot it frees is whichever task of the item holds one.
-    held = [task_id for task_id in item_task_ids(db, [node_id]) if attempts.open_attempt(db, task_id) is not None]
-    slot = close_next.slot_before(db, service._node_row(db, held[0] if held else node_id))
-    mutations.edit_node(node_id, **changed, **expected(params), **common)
     if changed["later"]:
         for task_id in held:
             admission.release(task_id, "later", db=db)

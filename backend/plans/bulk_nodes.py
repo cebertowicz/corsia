@@ -80,19 +80,15 @@ def edit_many(
     # item holds one; a regroup or a promotion keeps it.
     owners = later_fields.item_task_ids(db, node_ids) if changed.get("later") is True else {}
     held = _held_slots(db, list(owners))
-    # What each named node moves with it, read right before its own write and kept
-    # only for the nodes that write took, so a refused id names nothing.
-    pending: dict[str, tuple[str, str, list[tuple[str, str]]]] = {}
+    # What each write flipped, kept by item; a refused write's savepoint takes back its flip
+    # and it records nothing, since edit_node fills ``flipped`` only as its last step.
+    moved_with = later_moved.Moved()
 
     def edit_one(node_id: str):
-        if "later" in changed:
-            moved_with = later_moved.tasks_moved_with_it(
-                db, node_id, bool(changed["later"]), named=frozenset(node_ids),
-                parent=changed.get("parent_id", later_moved.NOT_NAMED),
-            )
-            if moved_with is not None:
-                pending[str(node_id)] = moved_with
-        return mutations.edit_node(node_id, **changed, **common, reconcile_move=False)
+        flipped: list[str] = []
+        node = mutations.edit_node(node_id, **changed, **common, reconcile_move=False, moved_with=flipped)
+        moved_with.add(db, node_id, flipped)
+        return node
 
     applied, reasons = _apply(db, node_ids, "edit", edit_one)
     landing: dict[str, str] = {}
@@ -104,13 +100,9 @@ def edit_many(
             landing["landing"] = top_text.top_made_room(
                 [str(service._node_row(db, root)["title"]) for root in made_room], cap=plan_cap.CAP,
             )
-    if pending:
-        moved_with = _moved_names(pending, applied)
-        if moved_with:
-            landing["moved_with_it"] = top_text.top_moved_with_it(
-                [(item, [title for _task_id, title in tasks]) for item, tasks in moved_with.values()],
-                later=bool(changed["later"]),
-            )
+    moved_names = moved_with.names(db, [entry["node_id"] for entry in applied])
+    if moved_names:
+        landing["moved_with_it"] = top_text.top_moved_with_it(moved_names, later=bool(changed["later"]))
     # Each move's own reconcile is deferred to this one, after every row is placed.
     moved = "parent_id" in changed and bool(applied)
     return {
@@ -119,28 +111,6 @@ def edit_many(
         **landing,
         **_free_slot(plan_id, held, applied, common, acting, closed=False, reconcile=moved, owners=owners),
     }
-
-
-def _moved_names(
-    pending: dict[str, tuple[str, str, list[tuple[str, str]]]], applied: list[dict],
-) -> dict[str, tuple[str, list[tuple[str, str]]]]:
-    """What the applied ids moved with them, by item: the item's title and its other tasks.
-
-    One entry per item, in the order the call first named it, and each task once by id:
-    two tasks of one item may carry the same title, and two named nodes of one item read
-    the same tasks. Only the ids that took their write are read here, so a refused node
-    names nothing.
-    """
-    moved: dict[str, tuple[str, list[tuple[str, str]]]] = {}
-    for entry in applied:
-        group = pending.pop(entry["node_id"], None)
-        if group is None:
-            continue
-        root, item, tasks = group
-        listed = moved.setdefault(root, (item, []))
-        seen = {task_id for task_id, _title in listed[1]}
-        listed[1].extend((task_id, title) for task_id, title in tasks if task_id not in seen)
-    return moved
 
 
 def close_many(
