@@ -30,7 +30,7 @@ Every known limit of CORSIA's security, with what it means for you and what to d
 
 | Limit | What it means | What to do |
 |---|---|---|
-| The send gate checks that you replied after the draft, not that you said "send" ([Connected apps](connected-apps.md#sending-email-and-invites)) | Any reply, even a question, lets the draft go | Reply only when you're ready, or say "don't send" plainly |
+| The send gate checks that the draft is unchanged, not that you asked for it to be sent ([Connected apps](connected-apps.md#sending-email-and-invites)) | An agent can send its own saved draft without you writing in the chat, including in a turn started by arriving mail | Tell agents plainly which messages they may send on their own; nothing in code holds a draft until you say so |
 | Only CORSIA's own email, invite and text-message tools are gated ([Connected apps](connected-apps.md#sending-email-and-invites)) | Connected apps, the shared browser, shell commands, OneDrive uploads, and Google file shares and calendar changes that email guests (the `google_workspace` tool) send without the gate | Connect only connected apps you need; don't sign the shared browser in to your mail |
 | Local connected apps run with wide access to your home folder ([Connected apps](connected-apps.md#local-and-remote-connected-apps)) | A connected app you add can read Documents, `~/.ssh` and other places agents can't | Add only connected apps you trust like any installed program |
 | Connected-account sign-ins grant more than CORSIA's tools use ([Connected apps](connected-apps.md)) | A Google sign-in allows reading, sending and trashing all mail and changing all calendars and files | Connect only the accounts agents need |

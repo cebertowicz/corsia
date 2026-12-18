@@ -2,7 +2,7 @@
 
 What CORSIA can do in the accounts and tools you connect: connected apps, Google, Microsoft and other mail hosts, Messages, GitHub, sending, and the shared browser.
 
-**In short:** a connected account lets agents read and change what its sign-in allows, inside the projects you give it. Sending email, invites and texts through CORSIA's mail, calendar and Messages tools needs your reply in chat first; the `google_workspace` tool can share a file or email a calendar event's guests without asking. Most other actions in a connected account don't. A local connected app (a program CORSIA starts on your computer) runs as your own program with wide access to your home folder.
+**In short:** a connected account lets agents read and change what its sign-in allows, inside the projects you give it. CORSIA's mail, calendar and Messages tools send only the chat's saved draft, unchanged, but they don't wait for you: an agent can send its own draft without asking. The `google_workspace` tool can share a file or email a calendar event's guests without asking. Most other actions in a connected account don't. A local connected app (a program CORSIA starts on your computer) runs as your own program with wide access to your home folder.
 
 ## Local and remote connected apps
 
@@ -38,7 +38,7 @@ Signing in to Google asks for these permissions (`backend/connections/google/oau
 | Calendar (required) | `calendar`: read and change all your calendars | Same |
 | Drive and Docs (optional; you can decline them and still connect) | `drive`, `documents`: read and change all your files and documents | Same, plus `spreadsheets` |
 
-The sign-in grants more than CORSIA's tools use. Labelling, trashing and calendar changes don't need your reply first.
+The sign-in grants more than CORSIA's tools use. Labelling, trashing and calendar changes don't go through the send gate.
 
 ### Docs, Sheets, Drive and Calendar
 
@@ -76,13 +76,12 @@ You can give agents their own GitHub account, separate from yours. Its GitHub CL
 
 ## Sending email and invites
 
-CORSIA's email, invite and text-message tools send only the chat's open draft, unchanged, and only after you have written in the chat since its last change. CORSIA can't tell whether you read the draft. The send is refused by CORSIA code, not a model, unless all of these hold (`backend/tools/action_gate.py`):
+CORSIA's email, invite and text-message tools send only the chat's open draft, exactly as it was saved. The send is refused by CORSIA code, not a model, unless both of these hold (`backend/tools/action_gate.py`):
 
-1. The call runs inside a live turn that you started or wrote into.
-2. The draft is this chat's own open draft, and its text is exactly what the draft tool recorded.
-3. Your newest message in this turn came after the draft's last change.
+1. The draft is this chat's own open draft, not already sent or discarded.
+2. Its text is exactly what the draft tool saved, and the call names that saved version.
 
-**What it doesn't check:** whether your reply said "send". Any reply after the draft counts, including "wait" or a question. The agent is told to send only on your yes, but that is an instruction, not a check.
+**What it doesn't check:** whether you asked for the send. An agent can send its own saved draft without you writing in the chat, including in a turn started by arriving mail or a schedule. The agent is told to send only when you want it sent, but that is an instruction, not a check. Limiting sends from turns started by outside content is tracked in #3335.
 
 **What it doesn't cover:**
 
