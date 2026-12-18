@@ -178,7 +178,7 @@ describe('commenting on an Activity item', () => {
 });
 
 describe('settling a task the person was asked to do', () => {
-	it('drops the task as Won’t do, carrying what was typed as its reason', async () => {
+	it('drops the task as Won’t do, sending what was typed to the agent and keeping it as the reason', async () => {
 		await open('Renew the parking permit');
 		buttonNamed('Comment', pane())!.click();
 		await settle();
@@ -188,10 +188,29 @@ describe('settling a task the person was asked to do', () => {
 
 		buttonNamed('Won’t do', pane())!.click();
 		await vi.waitFor(() => expect(settleTask).toHaveBeenCalledTimes(1));
+		// One field, one meaning: the words reach the agent exactly as they do with Done, and stay the reason.
+		expect(send).toHaveBeenCalledTimes(1);
+		expect(send.mock.calls[0][1]).toBe('Comment on task "Renew the parking permit": The car is sold.');
 		expect(settleTask.mock.calls[0][1]).toBe('close_node');
 		expect(settleTask.mock.calls[0][2]).toBe('node-1');
 		expect(settleTask.mock.calls[0][3]).toBe(3);
 		expect(settleTask.mock.calls[0][5]).toBe('The car is sold.');
+	});
+
+	it('leaves the task open when a Won’t do’s comment could not be sent', async () => {
+		send.mockImplementation(() => null);
+		await open('Renew the parking permit');
+		buttonNamed('Comment', pane())!.click();
+		await settle();
+		field().value = 'The car is sold.';
+		field().dispatchEvent(new Event('input', { bubbles: true }));
+		await settle();
+
+		buttonNamed('Won’t do', pane())!.click();
+		await settle();
+		expect(settleTask).not.toHaveBeenCalled();
+		expect(pane().querySelector('[role="alert"]')!.textContent).toContain('Couldn’t send.');
+		expect(field().value).toBe('The car is sold.');
 	});
 
 	it('drops the task with nothing typed, and lets the server record its own reason', async () => {

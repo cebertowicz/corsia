@@ -111,12 +111,21 @@ export async function markDocumentsReadPress(document: ActivityDocumentDetail): 
 }
 
 /**
- * Won't do on a task the person was asked to do, in one tap: what they typed is the reason, and with
- * nothing typed the server records its own. The task stays on its plan as closed, not done.
+ * Won't do on a task the person was asked to do, in one tap. What they typed is the reason, and it goes to
+ * the agent that raised it first exactly as Done's does, so one field means one thing whatever they press;
+ * with nothing typed the server records its own reason. A comment that did not go leaves the task open, as
+ * it does for Done: closing it would hide the words from the agent for good. The task stays on its plan as
+ * closed, not done.
  */
-export async function wontDoTaskPress(task: ActivityTaskDetail, reason?: string): Promise<Pressed> {
+export async function wontDoTaskPress(
+	task: ActivityTaskDetail, comment?: ItemComment, onSent?: () => void,
+): Promise<Pressed> {
+	// Nothing typed is nothing sent, and no reason: the server's own is what an empty close records.
+	const words = comment?.text.trim() ? comment : null;
+	if (words && sendItemComment(words) === null) return { outcome: 'failed', text: COMMENT_FAILED };
+	if (words) onSent?.();
 	const key = `close_node:${task.node_id}:${task.revision}`;
-	const outcome = await mutateUserTask(task.plan_id, 'close_node', task.node_id, task.revision, key, reason);
+	const outcome = await mutateUserTask(task.plan_id, 'close_node', task.node_id, task.revision, key, words?.text.trim());
 	return taskPressed(outcome, CLOSED_FAILED);
 }
 
