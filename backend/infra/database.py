@@ -128,7 +128,7 @@ class TransactionOwnershipError(RuntimeError):
 
 
 class SchemaVersionError(RuntimeError):
-    """The database is not the exact clean-cutover schema."""
+    """The database is at a version this build cannot create or migrate to the current schema."""
 
 
 def _rollback_thread_transaction() -> bool:
@@ -348,7 +348,7 @@ def initialize_schema(conn: sqlite3.Connection) -> bool:
 
 
 def init_db():
-    """Create or open the exact current schema; never upgrade an older one."""
+    """Create the current schema, or migrate an older database forward to it."""
     conn = get_db()
     initialize_schema(conn)
     # Before serving, where the migrations ran: never inside a request.
