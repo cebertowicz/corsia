@@ -14,6 +14,7 @@
 	import ReviewBarChevron from './ReviewBarChevron.svelte';
 	import ReviewBarDetails from './ReviewBarDetails.svelte';
 	import { agentColor } from '$lib/docPresence';
+	import { watchKeyboard } from '$lib/browserPaneGeometry';
 
 	/**
 	 * The ask shell every in-view ask renders through (the review ask and the person step): who asks on line 1,
@@ -61,6 +62,16 @@
 	let cardOpen = $state(false);
 	$effect(() => {
 		if (view !== 'ask') cardOpen = false;
+	});
+	// An on-screen keyboard rising over the page folds the details, so the field it raises is never under them; the
+	// question line reopens them, and they stay open while that keyboard stays up.
+	$effect(() => {
+		if (!details) return;
+		let keyboardUp = false;
+		return watchKeyboard((open) => {
+			if (open && !keyboardUp) cardOpen = false;
+			keyboardUp = open;
+		});
 	});
 	// With a collapsible `details` only it opens; the line keeps its height, so the page the bar sits under is never resized.
 	const lineOpen = $derived((cardOpen && !details) || noting);
@@ -206,7 +217,7 @@
 	.rb-dock :global(.btn:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; transition: none; }
 	.rb-dock-ask { position: relative; flex: 1 0 100%; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-primary); font: inherit; font-size: var(--text-subhead); line-height: var(--lh-normal); text-align: left; cursor: pointer; }
 	/* At rest the question is one line; its tap area reaches up through the card's top padding and border and 8px down, so it is 44px without making the card taller. The answers sit above it, so they keep their own 44px. */
-	.rb-dock-ask::after { content: ''; position: absolute; inset: calc(-1 * var(--space-3) - 1px) 0 calc(-1 * var(--space-2)) 0; }
+	.rb-dock-ask::after { content: ''; position: absolute; inset: calc(-1 * var(--space-3) - 1px) 0 calc(-1 * var(--space-2)) 0; min-height: var(--touch-target); }
 	.rb-dock-ask:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.rb-dock-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; overflow: hidden; overflow-wrap: break-word; }
 	.rb-dock.open .rb-dock-text { -webkit-line-clamp: unset; line-clamp: none; }

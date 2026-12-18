@@ -210,6 +210,45 @@ describe('Activity browser steps', () => {
 		expect(buttonNamed('Done')).toBeDefined();
 	});
 
+	it('folds the steps when an on-screen keyboard rises over the page, and lets them reopen while it stays up', async () => {
+		const viewport = Object.assign(new EventTarget(), { height: window.innerHeight, offsetTop: 0 });
+		vi.stubGlobal('visualViewport', viewport);
+		const keyboard = (height: number) => { viewport.height = height; viewport.dispatchEvent(new Event('resize')); };
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: 'Continue in browser',
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: 'Enter your password.', browser_thread_id: 'browser-owner' },
+		}];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const bar = pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		const line = bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!;
+		const steps = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		line.click();
+		await settle();
+		expect(steps.hidden).toBe(false);
+		keyboard(window.innerHeight - 300);
+		await settle();
+		expect(steps.hidden).toBe(true);
+		expect(line.getAttribute('aria-expanded')).toBe('false');
+		// Reopened with the keyboard up, they stay open as it settles (a suggestion strip changes its height).
+		line.click();
+		await settle();
+		keyboard(window.innerHeight - 340);
+		await settle();
+		expect(steps.hidden).toBe(false);
+		// The keyboard going down leaves them as they are; the next time it rises, they fold again.
+		keyboard(window.innerHeight);
+		await settle();
+		expect(steps.hidden).toBe(false);
+		keyboard(window.innerHeight - 300);
+		await settle();
+		expect(steps.hidden).toBe(true);
+	});
+
 	it('shows no chevron or steps on a browser task whose description is empty, and keeps Done', async () => {
 		const ordinary = served.find((item) => item.kind === 'task')!;
 		served = [{
