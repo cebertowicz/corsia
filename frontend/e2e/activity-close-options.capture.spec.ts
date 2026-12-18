@@ -194,12 +194,18 @@ async function bandNumbers(page: Page) {
 			const found = band.querySelector(selector);
 			return found ? Math.round(found.getBoundingClientRect().width) : null;
 		};
+		const style = getComputedStyle(band);
+		const actions = band.querySelector<HTMLElement>('.rb-actions');
+		const text = band.querySelector<HTMLElement>('.rb-dock-text');
 		return {
 			band: Math.round(box.width), height: Math.round(box.height),
 			status: width('.rb-dock-q'), name: width('.rb-dock-who'), actions: width('.rb-actions'), field: width('.cmt-field'),
-			statusLines: band.querySelector('.rb-dock-text')
-				? Math.round(band.querySelector<HTMLElement>('.rb-dock-text')!.getBoundingClientRect().height
-					/ parseFloat(getComputedStyle(band.querySelector<HTMLElement>('.rb-dock-text')!).lineHeight))
+			// What the band is as a container, and what its action row was told to be: the two together say whether
+			// the narrow layout is keyed on the band's own width and what it had to work with.
+			container: `${style.containerType}/${style.containerName}`,
+			actionsFlex: actions ? getComputedStyle(actions).flex : null,
+			statusLines: text
+				? Math.round(text.getBoundingClientRect().height / parseFloat(getComputedStyle(text).lineHeight))
 				: null,
 		};
 	});
