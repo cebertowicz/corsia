@@ -81,6 +81,8 @@ CORSIA's email, invite and text-message tools send only the chat's open draft, e
 1. The draft is this chat's own open draft, not already sent or discarded.
 2. Its text is exactly what the draft tool saved, and the call names that saved version.
 
+An email is also refused when the draft isn't tied to one of your email accounts, when its From line doesn't match that account, and, for a reply, when a message arrived in that conversation or from that sender at or after the moment the draft was saved; the agent is told to save a new draft (`backend/tools/google_email.py`, `backend/tools/email_send_approved.py`, `backend/tools/mail_guard_runtime.py`).
+
 **What it doesn't check:** whether you asked for the send. An agent can send its own saved draft without you writing in the chat, including in a turn started by arriving mail or a schedule. The agent is told to send only when you want it sent, but that is an instruction, not a check. Limiting sends from turns started by outside content is tracked in #3335.
 
 **What it doesn't cover:**
