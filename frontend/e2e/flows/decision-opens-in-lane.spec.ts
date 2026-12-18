@@ -145,6 +145,8 @@ test('the same press on a phone shows the decision in the lane, not in Activity 
 
 	// A phone's tab strip names its kinds, not the file's title, so the decision is proved by what it shows.
 	await expect(page.getByRole('heading', { name: TITLE })).toBeVisible({ timeout: 20_000 });
+	// The sheet stepped away first, and focus went on to the decision it opened.
+	await expect(page.getByRole('heading', { name: TITLE })).toBeFocused();
 	await expect(page.getByRole('radio', { name: /Riverside hall/ })).toBeVisible();
 	// The lane's own chat is still the surface behind it: its header, in the main surface, not Activity.
 	await expect(page.locator('main.main').getByText(LANE, { exact: true }).first()).toBeVisible();
