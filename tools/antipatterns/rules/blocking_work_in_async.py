@@ -7,9 +7,10 @@ it stops all of them for as long it takes — the class behind #4014, #4064,
 else: hand the work to a worker with `asyncio.to_thread`, or to the database
 helpers `run_in_db`/`run_bulk`/`run_off_db`.
 
-Work handed to an off-loader runs off the loop; its arguments do not, because
-they are evaluated before the hand-off. `asyncio.to_thread(heavy())` and
-`asyncio.to_thread(read, open(path))` both stop the loop first.
+An argument is evaluated where it is written, before whatever it is passed to
+runs. `asyncio.to_thread(read, open(path))` stops the loop to open the file
+before any worker sees it, so that call is judged like any other. A `lambda` is
+not: its body runs wherever it is called.
 
 Not followed: a call on a receiver other than `get_db()` in the same function or
 `self`/`cls`; a nested definition's body; a decorator or an argument default,
@@ -25,7 +26,6 @@ Calls that block the loop today are listed per (file, qualified scope, call) in
 from __future__ import annotations
 
 import ast
-from pathlib import PurePosixPath
 from typing import Iterable
 
 from ..config import rule_settings
@@ -33,19 +33,6 @@ from ..findings import Finding
 from ._base import Rule, RuleContext
 
 _RULE_ID = "blocking-work-in-async"
-
-#: The off-ramps this repository already uses. The work a call hands to one of
-#: these runs off the loop, but the callee expression and the arguments are still
-#: evaluated on the loop first, so they are judged here.
-_OFFLOADERS = frozenset({
-    "to_thread",          # asyncio.to_thread
-    "run_in_executor",    # loop.run_in_executor
-    "run_sync",           # anyio.to_thread.run_sync
-    "sync_to_async",      # asgiref.sync.sync_to_async
-    "run_in_db",
-    "run_bulk",
-    "run_off_db",
-})
 
 #: Statement methods that read or write through a database connection.
 _CURSOR_METHODS = frozenset({
@@ -67,11 +54,6 @@ def _plain_name(func: ast.expr) -> str | None:
     return None
 
 
-def _is_offloader(node: ast.Call) -> bool:
-    """True when the call hands its work to a worker thread or the DB helpers."""
-    return isinstance(node.func, ast.Attribute) and node.func.attr in _OFFLOADERS
-
-
 _NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
@@ -80,8 +62,7 @@ def _own_body(root: ast.AST) -> list[ast.AST]:
 
     A nested `def`, lambda or class has its own scope, and a decorator or an
     argument default runs when the module is imported: none is part of this body.
-    A call handed to an off-loader does run off the loop, but its callee and its
-    arguments are evaluated on the loop first, so both are part of it.
+    An argument of any call is, because it is evaluated where it is written.
     """
     own: list[ast.AST] = []
 
@@ -94,28 +75,8 @@ def _own_body(root: ast.AST) -> list[ast.AST]:
             and any(child is deco for deco in root.decorator_list)
         )
 
-    def emit_argument(argument: ast.AST) -> None:
-        """An argument runs on the loop, unless it only *defines* something.
-
-        `to_thread(f())` runs `f()` here. `to_thread(lambda: f())` evaluates to a
-        lambda object whose body runs in the worker, so that body is not this one.
-        """
-        own.append(argument)
-        if isinstance(argument, _NESTED_SCOPES):
-            return
-        for child in ast.iter_child_nodes(argument):
-            if not elsewhere(child):
-                emit(child)
-
     def emit(node: ast.AST) -> None:
         own.append(node)
-        if isinstance(node, ast.Call) and _is_offloader(node):
-            emit(node.func)
-            for argument in node.args:
-                emit_argument(argument)
-            for keyword in node.keywords:
-                emit_argument(keyword.value)
-            return
         for child in ast.iter_child_nodes(node):
             if not elsewhere(child):
                 emit(child)
@@ -330,7 +291,7 @@ def _finding(ctx: RuleContext, node: ast.Call, message: str) -> Finding:
 def _check(ctx: RuleContext) -> Iterable[Finding]:
     if not ctx.is_python or ctx.ast_tree is None:
         return
-    if {"tests", "__pycache__"}.intersection(PurePosixPath(ctx.file_path).parts):
+    if ctx.is_test_path:
         return
     settings = rule_settings(ctx.config, _RULE_ID)
     if ctx.file_path in (settings.get("allow_files") or []):
@@ -361,7 +322,7 @@ def _check(ctx: RuleContext) -> Iterable[Finding]:
 
 
 def _loop_calls(func: ast.AST) -> list[ast.Call]:
-    """Calls in `func`'s own body, offloaded, nested and decorator calls aside."""
+    """Calls in `func`'s own body; nested scopes and decorator calls are aside."""
     return [node for node in _own_body(func) if isinstance(node, ast.Call)]
 
 

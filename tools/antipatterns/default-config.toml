@@ -50,8 +50,6 @@ severity = "error"
 # `allow_calls` in this section, keyed by (file, qualified scope, call), so a new
 # blocking call in a file that already has one is still flagged.
 allow_files = [
-    # E2E seeding script: it builds a live workspace before the app answers.
-    "frontend/e2e/support/workflow-live-seed.py",
     # Eval script: runs its own screen-eval pass end to end.
     "scripts/email_screen_eval.py",
     # Benchmark harness: starts and stops a disposable process on purpose.

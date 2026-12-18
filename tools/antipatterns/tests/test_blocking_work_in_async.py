@@ -11,6 +11,8 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
+import pytest
+
 _RULE = "blocking-work-in-async"
 #: The repository this test file ships in, for the tests that read a real product
 #: file: the baseline is only honest if it is checked against the code it names.
@@ -391,14 +393,35 @@ def test_synchronous_code_is_not_scanned(run_engine):
     assert _run(run_engine, source) == []
 
 
-def test_test_code_is_not_scanned(run_engine):
+@pytest.mark.parametrize(
+    "path",
+    [
+        "backend/tests/test_example.py",  # inside a tests directory
+        "backend/tools/thing_test.py",    # a test file outside one
+        "backend/conftest.py",            # a conftest outside one
+        "frontend/e2e/support/support.py",  # an e2e support file
+    ],
+)
+def test_test_code_is_not_scanned(run_engine, path):
+    """`ctx.is_test_path`, so the globs decide rather than a list of path parts."""
     source = (
         "from infra.database import get_db\n"
         "\n"
         "async def test_handler():\n"
         "    return get_db()\n"
     )
-    assert _run(run_engine, source, path="backend/tests/test_example.py") == []
+    assert _run(run_engine, source, path=path) == []
+
+
+def test_a_non_test_file_with_a_test_like_name_is_scanned(run_engine):
+    """The counterpart: a product file that merely sits near the word test."""
+    source = (
+        "from infra.database import get_db\n"
+        "\n"
+        "async def handler():\n"
+        "    return get_db()\n"
+    )
+    assert _lines(_run(run_engine, source, path="backend/jobs/latest_run.py")) == [4]
 
 
 def test_an_allowlisted_file_is_skipped(run_engine):
