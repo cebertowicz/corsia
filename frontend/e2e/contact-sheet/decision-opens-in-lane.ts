@@ -253,15 +253,27 @@ export async function seed(page: Page, request: APIRequestContext) {
 		const row = target.locator('.decision-row').filter({ hasText: long ? LONG_TITLE.slice(0, 24) : TITLE });
 		const count = target.locator('.decision-indicator');
 		const press = row;
+		// How a person reaches the lane's plan where they are: its sheet on a phone, the docked pane on a wide
+		// screen, and the panel's own toggle between the two. Nothing else puts the row on screen.
+		async function revealPlanPane() {
+			if (await row.isVisible()) return;
+			const chip = target.getByRole('button', { name: /^Open plan —/ });
+			if (await chip.isVisible()) {
+				await chip.click();
+				return;
+			}
+			const toggle = target.getByRole('button', { name: 'Toggle panel', exact: true });
+			if (await toggle.isVisible()) await toggle.click();
+		}
 
 		if (state === 'count-only-child') {
-			// Nothing of the lane's own is listed, so on a phone the count is reached through its plan sheet.
-			if (narrow) await target.getByRole('button', { name: /^Open plan —/ }).click();
+			// Nothing of the lane's own is listed, so the count is what the person reaches for.
+			await revealPlanPane();
 			await expect(count).toBeVisible({ timeout: 20_000 });
 			await expect(row).toHaveCount(0);
 			return;
 		}
-		if (narrow) await target.getByRole('button', { name: /^Open plan —/ }).click();
+		await revealPlanPane();
 		if (state === 'lane-row') {
 			await expect(row).toBeVisible({ timeout: 20_000 });
 			await expect(count).toBeVisible();
