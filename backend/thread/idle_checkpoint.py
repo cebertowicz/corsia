@@ -178,7 +178,7 @@ async def prepare_idle_checkpoint(
     checkpoint_id: str,
 ) -> IdleCheckpointPreparation | IdleCheckpointSkip:
     """Freeze one eligible marker's provenance before provider preparation."""
-    from infra.thread_inputs import TurnIdentity
+    from infra.thread_input_types import TurnIdentity
 
     context = await run_in_db(read_idle_context, due)
     if isinstance(context, IdleCheckpointSkip):
