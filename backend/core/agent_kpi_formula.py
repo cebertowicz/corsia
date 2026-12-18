@@ -67,6 +67,16 @@ def _seen_before(day_attr: str | None, rows: Sequence[Event], since: Any) -> boo
     return False
 
 
+def group_members(rows: Sequence[Event], keys: Sequence[str],
+                  version: str | None) -> dict[tuple[Any, ...], list[Event]]:
+    """A level's grouping of ``rows`` in ``version`` (None: every version) by its ``per`` keys."""
+    grouped: dict[tuple[Any, ...], list[Event]] = {}
+    for row in rows:
+        if _version_ok(row, version):
+            grouped.setdefault(_key(row, keys), []).append(row)
+    return grouped
+
+
 def _key(row: Event, keys: Sequence[str]) -> tuple[Any, ...]:
     return tuple(attribute(row, key) for key in keys)
 
@@ -197,10 +207,7 @@ def _level(spec, numerator, selected, builtins, in_bucket, coverage, n, unknown,
     for row in numerator:
         inside.setdefault(_key(row, keys), []).append(row)
     if members is None:
-        members = {}
-        for row in selected["num"]:
-            if _version_ok(row, version):
-                members.setdefault(_key(row, keys), []).append(row)
+        members = group_members(selected["num"], keys, version)
     contributions: list[Any] = []
     conflicted: list[list[Any]] = []
     as_of: datetime | None = None
@@ -306,6 +313,17 @@ def preflight(spec: Mapping[str, Any], builtins: Mapping[str, Any], days: tuple[
     return _not_tracked(reason) if reason else None
 
 
+def _runner(formula: str, day_attr: str | None, days: tuple[date, date] | None, *, start: datetime,
+            version: str | None,
+            members: Mapping[tuple[Any, ...], list[Event]] | None) -> Callable[..., tuple[Any, ...]]:
+    """The formula's function, with a level's period, day attribute, version and grouping bound."""
+    if formula != "level":
+        return _FORMULAS[formula][0]
+    # A level needs the period itself to see a key it observed earlier, and the day it reads when set.
+    since: Any = days[0] if day_attr is not None and days is not None else start
+    return partial(_level, day_attr=day_attr, since=since, version=version, members=members)
+
+
 def assemble(spec: Mapping[str, Any], selected: Mapping[str, Sequence[Event]], builtins: Mapping[str, Any],
              thread_costs: Mapping[str, float | None], days: tuple[date, date] | None, *, start: datetime,
              version: str | None, bucket: Callable[[Sequence[Event]], Sequence[Event]],
@@ -328,11 +346,7 @@ def assemble(spec: Mapping[str, Any], selected: Mapping[str, Sequence[Event]], b
     num_builtin = builtins.get(num_spec.get('builtin'))
     n = num_builtin.n if num_builtin else len(numerator)
     unknown = num_builtin.unknown if num_builtin else 0
-    runner: Callable[..., tuple[Any, ...]] = _FORMULAS[formula][0]
-    if formula == "level":
-        # A level needs the period itself to see a key it observed earlier, and the day it reads when set.
-        since: Any = days[0] if day_attr is not None and days is not None else start
-        runner = partial(_level, day_attr=day_attr, since=since, version=version, members=members)
+    runner = _runner(formula, day_attr, days, start=start, version=version, members=members)
     outcome = runner(spec, numerator, selected, builtins, bucket, coverage, n, unknown, thread_costs)
     value, n, unknown = outcome[0], outcome[1], outcome[2]
     label, label_mix = _labels(numerator)

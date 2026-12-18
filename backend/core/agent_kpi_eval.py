@@ -13,7 +13,7 @@ from datetime import date, datetime
 from functools import partial
 from typing import Any, Mapping, Sequence
 
-from core.agent_kpi_formula import _key, _version_ok, assemble, day_attr_of, preflight
+from core.agent_kpi_formula import assemble, day_attr_of, group_members, preflight
 from core.agent_kpi_operands import Event, day_of
 
 
@@ -106,11 +106,7 @@ class KpiRead:
     def _members_for(self, version: str | None) -> Mapping[tuple[Any, ...], list[Event]]:
         if version not in self._members:
             keys = list(self.num_spec.get("per") or [])
-            grouped: dict[tuple[Any, ...], list[Event]] = {}
-            for row in self.selected["num"]:
-                if version is None or _version_ok(row, version):
-                    grouped.setdefault(_key(row, keys), []).append(row)
-            self._members[version] = grouped
+            self._members[version] = group_members(self.selected["num"], keys, version)
         return self._members[version]
 
     def value(self, index: int, version: str | None, builtins: Mapping[str, Any] | None = None,
