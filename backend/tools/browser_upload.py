@@ -71,13 +71,14 @@ class BrowserUploadTool(Tool):
         except BaseException:
             await asyncio.to_thread(browser_upload.discard, staged)
             raise
-        if result.startswith("Error"):
+        landing = _landing(result)
+        if landing is None:  # only attach() attaches, and it answers with its landing; anything else attached nothing
             await asyncio.to_thread(browser_upload.discard, staged)
             return result
         # Copies stay from here on: Chrome reads an attached file only when the page sends it.
         await _event(thread_id, "agent_upload_attached", files=len(staged))
         attached = "; ".join(f"{item.name} ({_size(item.size)})" for item in staged)
-        return _reply(result, attached)
+        return _reply(landing, result.partition("\n")[2], attached)
 
     async def _stage(self, path: str, thread_id: str, project_id: Any, fence: Any, staged: list) -> str | None:
         """Copy one file the caller may read into ``staged``, or return why nothing will be uploaded."""
@@ -105,11 +106,18 @@ class BrowserUploadTool(Tool):
         return None
 
 
-def _reply(result: str, attached: str) -> str:
+def _landing(result: str) -> dict | None:
+    """attach()'s landing on the result's first line, ``{"url": str}`` with an optional ``"now"`` (str or None),
+    or None for any other result, which never reads as a page that changed (#3830)."""
+    landing = browser_cli.json_object(result.partition("\n")[0])
+    if not isinstance(landing.get("url"), str) or not isinstance(landing.get("now", ""), (str, type(None))):
+        return None
+    return landing
+
+
+def _reply(landing: dict, rest: str, attached: str) -> str:
     """Name the site whose field received the files: the document the upload checked and attached to (attach())."""
-    first, _, rest = result.partition("\n")
-    landing = browser_cli.json_object(first)
-    site = url_domain(landing.get("url"))
+    site = url_domain(landing["url"])
     note = f"\n{rest}" if rest else ""
     if site is not None and "now" not in landing:
         return f"Attached to {site}: {attached}.{note}"

@@ -123,6 +123,31 @@ async def test_a_page_that_changed_as_the_files_were_attached_says_so(setup, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("result", [
+    "The browser isn't set up on this computer yet.",
+    "{}",
+    json.dumps({"url": 5}),
+    json.dumps({"url": PAGE, "now": 5}),
+    json.dumps({"success": True, "data": {"url": PAGE}}),
+    "",
+])
+async def test_a_result_that_isnt_the_upload_checks_own_is_passed_on_and_never_read_as_a_changed_page(
+        setup, monkeypatch, events, result):
+    # Only attach() attaches files, and it answers with the checked page's landing; any other result attached
+    # nothing, so it isn't reported as files that reached a page that changed (#3830).
+    workspace, _other, staging, calls = setup
+    (workspace / "a.txt").write_text("a")
+
+    async def run(args, **_kwargs):
+        calls.append(list(args))
+        return result
+
+    monkeypatch.setattr(upload_tool, "_run", run)
+    assert await _upload(workspace, "@e1", "a.txt") == result
+    assert not _copies(staging) and not events
+
+
+@pytest.mark.asyncio
 async def test_a_note_after_the_result_is_kept(setup, monkeypatch):
     workspace, *_rest, calls = setup
     (workspace / "a.txt").write_text("a")
