@@ -239,8 +239,8 @@ def test_a_paused_plan_gets_the_note_and_the_task_stays_open(db):
     assert _state(db, page) not in public.TERMINAL_STATES
     doc = public.artifact_name(db, artifact_id)
     assert public.get_node(page, db=db).description.endswith(
-        f"Your side run answered everything on {doc}, but this task was paused or held at the time, "
-        "so it wasn't marked done. Mark it done when it resumes.")
+        f"Your side run answered everything on {doc}, but this task was paused, held or waiting on a watch "
+        "at the time, so it wasn't marked done. Mark it done once that ends.")
     assert all("marked its task done" not in news for news in _news(db, page))
 
 
@@ -261,8 +261,8 @@ def test_an_armed_watch_gets_the_note_and_leaves_the_task_open(db):
     assert page_claims.holder(db, page) is None  # the release committed with the settle in it
     assert _state(db, page) not in public.TERMINAL_STATES
     assert public.get_node(page, db=db).description.count(
-        f"Your side run answered everything on {doc}, but this task was paused or held at the time, "
-        "so it wasn't marked done. Mark it done when it resumes.") == 1
+        f"Your side run answered everything on {doc}, but this task was paused, held or waiting on a watch "
+        "at the time, so it wasn't marked done. Mark it done once that ends.") == 1
     assert all("marked its task done" not in news for news in _news(db, page))
     assert dict(armed_watch(db, page)) == armed
 
@@ -276,8 +276,8 @@ def test_a_page_name_with_braces_reaches_the_paused_note_whole(db):
         assert public.settle_side_run_node(connection, page, page="Plan {v2}") is False
 
     assert public.get_node(page, db=db).description.endswith(
-        "Your side run answered everything on Plan {v2}, but this task was paused or held at the time, "
-        "so it wasn't marked done. Mark it done when it resumes.")
+        "Your side run answered everything on Plan {v2}, but this task was paused, held or waiting on a watch "
+        "at the time, so it wasn't marked done. Mark it done once that ends.")
 
 
 def test_after_the_task_is_done_a_new_comment_starts_a_new_task(db):
