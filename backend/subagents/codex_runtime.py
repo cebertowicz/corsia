@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
@@ -12,7 +11,7 @@ from core import turn_core
 from core.plan_turn_end import ending_with_turn_end
 from core.stop_causes import PlanLimitStop
 from infra.db_async import run_in_db, run_in_db_unless_owned
-from infra.database import get_db, write_transaction
+from infra.database import write_transaction
 from infra.queries import get_thread_project_id, insert_message
 from llm.context_window import WindowFacts
 from llm.resolution import ExecutionTarget, Harness
@@ -23,7 +22,7 @@ from core.turn_core import (
     bind_preadmitted_turn,
     commit_turn_terminal,
     persist_turn_start_bound,
-    persist_turn_terminal,
+    persist_turn_terminal as persist_turn_terminal,
 )
 from core.turn_activity import turn_activity_frame
 from subagents.codex_runtime_errors import (
@@ -35,7 +34,7 @@ from subagents.codex_runtime_errors import (
 from subagents.codex_runtime_support import require_owned_accept_db
 from subagents.codex_runtime_events import record_terminal_marker
 from subagents.codex_shutdown_error import record_and_broadcast_shutdown_marker
-from subagents.codex_retirement import retire_if_current
+from subagents.codex_retirement import retire_if_current as retire_if_current
 from subagents.codex_runtime_event_delivery import (
     arm_delivery_event_barrier as _arm_delivery_event_barrier,
     await_delivery_settlement as _await_delivery_settlement,
@@ -57,17 +56,15 @@ from subagents.codex_destination import (
     resolve_prepared_codex_context as _resolve_prepared_codex_context,
 )
 from subagents.codex_runtime_config import (
-    CodexConnectionUnavailable,
-    codex_binary as _codex_binary,
-    codex_connection as _codex_connection,
-    ensure_connection_available,
+    CodexConnectionUnavailable as CodexConnectionUnavailable,
+    ensure_connection_available as ensure_connection_available,
 )
 from subagents.codex_turn_transitions import (
     configure_spec_app_server_input as _configure_spec_app_server_input,
     maintain_initial_boundary as _maintain_codex_initial_boundary,
     require_open_initial_boundary as _require_open_codex_initial_boundary,
-    resume_same_turn_after_checkpoint,
-    stop,
+    resume_same_turn_after_checkpoint as resume_same_turn_after_checkpoint,
+    stop as stop,
 )
 from subagents.codex_runtime_state import (
     _APP_SESSIONS,
@@ -100,14 +97,12 @@ from subagents.codex_spawn_preflight import (
 )
 from subagents.codex_runtime_support import (
     async_method as _async_method,
-    exact_stop_live as _exact_stop_live,
-    has_prior_messages,
-    is_stale_stop_live as _is_stale_stop_live,
-    quarantined_unknown_write as _quarantined_unknown_write,
-    request_exact_stop as _request_exact_stop,
+    exact_stop_live as _exact_stop_live,  # noqa: F401 — seam: codex_turn_transitions reads runtime._exact_stop_live at call time
+    has_prior_messages as has_prior_messages,
+    is_stale_stop_live as _is_stale_stop_live,  # noqa: F401 — seam: codex_turn_transitions reads runtime._is_stale_stop_live at call time
+    request_exact_stop as _request_exact_stop,  # noqa: F401 — seam: codex_turn_transitions reads runtime._request_exact_stop at call time
     restore_thread_id as _restore_thread_id,
     terminate_app_session as _terminate_app_session,
-    turn_has_durable_terminal as _turn_has_durable_terminal,
     working_dir_for_reconstruction as _working_dir_for_reconstruction,
 )
 

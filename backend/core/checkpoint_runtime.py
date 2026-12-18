@@ -26,6 +26,7 @@ from core.checkpoint_types import (
 )
 from infra import checkpoint_queries
 from infra import checkpoints as checkpoint_store
+from infra import checkpoint_receipts
 from infra import idle_checkpoints as idle_checkpoint_store
 from infra.checkpoints import CheckpointConflict
 from infra.db_async import run_in_db
@@ -106,7 +107,7 @@ async def _notify_completion(record: CheckpointRecord) -> None:
         try:
             await broadcast_message_rows(
                 record.thread_id,
-                (checkpoint_store.completion_receipt_id(record.id),),
+                (checkpoint_receipts.completion_receipt_id(record.id),),
             )
         except Exception:
             logger.exception(

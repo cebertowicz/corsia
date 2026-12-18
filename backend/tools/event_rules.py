@@ -1,7 +1,6 @@
 """The ``event_rules`` agent tool: write, turn off, list, test and explain event rules, and emit an event."""
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from datetime import datetime, timezone

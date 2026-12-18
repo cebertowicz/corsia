@@ -217,7 +217,7 @@ def _changes(old: str, new: str):
         return
     before = old[prefix:old_end].splitlines(keepends=True)
     after = new[prefix:new_end].splitlines(keepends=True)
-    old_edges, new_edges = _edges(before), _edges(after)
+    old_edges = _edges(before)
     cursor = byte_cursor = 0
     for tag, first, last, new_first, new_last in _line_opcodes(before, after):
         if tag == "equal":

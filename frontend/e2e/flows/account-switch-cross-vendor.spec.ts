@@ -180,7 +180,7 @@ async function choose(page: Page, threadId: string, name: string, expectChanged:
 	]);
 	expect(response.status(), await response.text()).toBe(200);
 	expect(await response.json()).toMatchObject({ pending: true, changed: expectChanged });
-	await expect(page.getByText("Couldn't switch accounts")).toHaveCount(0);
+	await expect(page.getByText("Couldn’t switch accounts")).toHaveCount(0);
 	await expect(row).toHaveAttribute('aria-pressed', 'true');
 }
 

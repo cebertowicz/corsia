@@ -21,7 +21,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 from loguru import logger
 from pydantic import BaseModel
 
-from doceditor import feedback_batches
+from doceditor import feedback_state
 from infra.auth import authenticate, is_owner_sentinel, may_access_artifact
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
@@ -148,7 +148,7 @@ async def get_thread_artifacts(
         pane = view.pane_for_thread(thread_id)
         db = get_db()
         try:
-            return feedback_batches.annotate_pane(pane, user["id"], db=db)
+            return feedback_state.annotate_pane(pane, user["id"], db=db)
         finally:
             db.close()
 

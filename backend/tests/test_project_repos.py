@@ -1617,7 +1617,7 @@ def test_atomic_claim_restore_never_overwrites_new_public_entry(
 def test_atomic_rename_noreplace_moves_directories_without_clobbering(
     tmp_path,
 ):
-    from api.project_scaffolding import atomic_rename_noreplace
+    from core.workspace_scaffolding import atomic_rename_noreplace
 
     source = tmp_path / "source"
     destination = tmp_path / "destination"

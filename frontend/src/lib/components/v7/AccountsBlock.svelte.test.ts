@@ -241,7 +241,7 @@ describe('rendering and actions', () => {
 		it('renders limit, checking, and verification messages independently for every usage state', async () => {
 			const cases = [
 				[{ state: 'unknown', usable: false, resets_at: null, windows: [], checking: true, check: null }, ['Checking account…']],
-				[{ state: 'limited', usable: false, reason: 'five_hour_limit', resets_at: null, windows: [], checking: false, check: { error: 'offline' } }, ['Usage limit reached · reset time unknown', "Couldn't verify account"]],
+				[{ state: 'limited', usable: false, reason: 'five_hour_limit', resets_at: null, windows: [], checking: false, check: { error: 'offline' } }, ['Usage limit reached · reset time unknown', "Couldn’t verify account"]],
 				[{ state: 'allowed', usable: true, resets_at: null, windows: [], checking: true, check: null }, ['Checking account…']],
 			] as const;
 			for (const [usage, expected] of cases) {
@@ -266,14 +266,14 @@ describe('rendering and actions', () => {
 				await settle();
 				expect(document.body.textContent).toContain('Signed out');
 				expect(document.querySelectorAll('[aria-label^="Account usage"]')).toHaveLength(0);
-				for (const text of ["Couldn't verify account", 'Checking account…', 'Usage limit reached']) expect(document.body.textContent).not.toContain(text);
+				for (const text of ["Couldn’t verify account", 'Checking account…', 'Usage limit reached']) expect(document.body.textContent).not.toContain(text);
 				unmount(component);
 				document.body.innerHTML = '';
 			}
 			vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ accounts: [{ ...defaultAccount, usage: usages[0] }] })));
 			const component = mount(AccountsBlock, { target: document.body, props: { provider } });
 			await settle();
-			expect(document.body.textContent).toContain("Couldn't verify account");
+			expect(document.body.textContent).toContain("Couldn’t verify account");
 			unmount(component);
 			document.body.innerHTML = '';
 		});

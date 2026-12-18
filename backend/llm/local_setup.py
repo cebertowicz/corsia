@@ -279,7 +279,6 @@ def terminal_outcome(result: dict | None, *, downloaded: bool = False) -> str:
 def setup_status() -> dict[str, Any]:
     """Bounded live state for setup and the first-run download rail."""
     result, model = _flight.result, _flight.model
-    stage = setup_stage()
     state = ("downloading" if _flight.downloading else "starting") if _running() else terminal_outcome(
         result, downloaded=_flight.downloaded,
     )

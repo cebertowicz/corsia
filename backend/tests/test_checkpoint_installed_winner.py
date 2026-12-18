@@ -112,6 +112,7 @@ async def test_shared_hard_wait_adopts_installed_race_winner_without_stale_write
         maintain_before_provider_call,
     )
     from infra import checkpoints as store
+    from infra import checkpoint_receipts
     from infra.database import get_db
 
     _seed("race-winner")
@@ -171,7 +172,7 @@ async def test_shared_hard_wait_adopts_installed_race_winner_without_stale_write
     assert await cancel_waiting_checkpoint(scope) is None
     db = get_db()
     try:
-        receipt_id = store.completion_receipt_id("installed-winner")
+        receipt_id = checkpoint_receipts.completion_receipt_id("installed-winner")
         count = db.execute(
             "SELECT COUNT(*) FROM messages WHERE id=?", (receipt_id,),
         ).fetchone()[0]

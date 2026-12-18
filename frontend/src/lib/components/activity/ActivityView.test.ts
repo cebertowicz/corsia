@@ -150,13 +150,221 @@ describe('Activity browser steps', () => {
 		await settle();
 		const key = activityWorkspaceKey('project-1');
 		const tab = get(threadWorkspaces)[key]!.tabs.find((entry) => entry.kind === 'browser')!;
-		expect(pane().textContent).toContain('Enter your password.');
+		// Nothing of the task sits above the browser: the leaf's notice slot is empty, and the bar docks under it.
+		const leaf = pane().querySelector<HTMLElement>('.leaf')!;
+		expect(leaf.querySelector('.leaf-body')!.compareDocumentPosition(leaf.querySelector('.leaf-bottom')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		const above = [...leaf.children].filter((el) => el.compareDocumentPosition(leaf.querySelector('.leaf-body')!) & Node.DOCUMENT_POSITION_FOLLOWING);
+		expect(above.some((el) => el.textContent?.includes('Enter your password.') || el.querySelector('[data-ask-card]'))).toBe(false);
+		const bar = leaf.querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		expect(bar.getAttribute('aria-label')).toBe('Task for you');
+		expect(bar.textContent).toContain('Done');
+		// Folded, the bar's line is what names the task: the asker, then the task's title.
+		expect(bar.querySelector('.rb-dock-who')?.textContent).toBe('Packaging & Onboarding');
+		expect(bar.querySelector('.rb-dock-q')?.textContent).toBe('Continue in browser');
+		// The steps are collapsed until the question line is pressed; the bar sits in the flow, not over the page.
+		expect(bar.classList.contains('inline')).toBe(true);
+		const line = bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!;
+		const steps = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		expect(line.getAttribute('aria-controls')).toBe(steps.id);
+		expect(line.getAttribute('aria-expanded')).toBe('false');
+		expect(steps.classList.contains('open')).toBe(false);
+		const chevron = line.querySelector('.rb-dock-chev')!;
+		expect(chevron.classList.contains('open')).toBe(false);
+		line.click();
+		await settle();
+		expect(chevron.classList.contains('open')).toBe(true);
+		expect(line.getAttribute('aria-expanded')).toBe('true');
+		expect(steps.classList.contains('open')).toBe(true);
+		expect(steps.textContent).toContain('Enter your password.');
+		// Only the steps open: the bar's own line keeps its height, so the page under it is not resized.
+		expect(bar.classList.contains('open')).toBe(false);
+		// The person works in the page: a press there leaves the steps open, so the next step stays readable.
+		const page = leaf.querySelector('.leaf-body')!;
+		page.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		page.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		// Escape inside the steps closes them and puts focus back on the line.
+		steps.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		expect(document.activeElement).toBe(line);
+		// Escape with focus in the bar closes them too; Escape in the page does not reach the bar.
+		line.click();
+		await settle();
+		page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		bar.querySelector('button')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		// The chevron closes them as well.
+		line.click();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		line.click();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
 		expect(buttonNamed('Done')).toBeDefined();
 		closeArtifactTab(key, tab.instanceId);
 		await settle();
 		expect(get(threadWorkspaces)[key]?.tabs.some((entry) => entry.kind === 'browser')).not.toBe(true);
 		expect(pane().textContent).toContain('Enter your password.');
 		expect(buttonNamed('Done')).toBeDefined();
+	});
+
+	const longTitle = 'Sign in to the Apple developer site and approve the two-factor prompt on your trusted iPhone';
+	async function openBrowserTask(lineWidth: number) {
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: longTitle,
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: 'Enter your password.', browser_thread_id: 'browser-owner' },
+		}];
+		// jsdom lays nothing out; the line's text is given a width beyond its (zero) box to read as cut.
+		const width = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('rb-dock-text') ? lineWidth : 0; });
+		try {
+			render();
+			await settle();
+			rows()[0].click();
+			await settle();
+			return pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		} finally {
+			width.mockRestore();
+		}
+	}
+
+	it('starts the open steps with the whole title when the bar’s line cuts it', async () => {
+		const bar = await openBrowserTask(500);
+		const details = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		expect(details.firstElementChild?.classList.contains('rb-details-heading')).toBe(true);
+		expect(details.firstElementChild?.textContent).toBe(longTitle);
+		expect(details.textContent).toContain('Enter your password.');
+	});
+
+	it('adds no heading when the line fits, and keeps the asker for the answers’ row on a narrow screen', async () => {
+		const bar = await openBrowserTask(0);
+		expect(bar.querySelector('.rb-details-heading')).toBeNull();
+		expect(bar.querySelector('.rb-dock-asker')?.getAttribute('aria-hidden')).toBe('true');
+		expect(bar.querySelector('.rb-dock-asker')?.textContent).toContain('Packaging');
+	});
+
+	it('folds the steps while the person types into the page on a touch screen, and brings them back as they were', async () => {
+		vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)', media: query, addEventListener() {}, removeEventListener() {} }));
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: 'Continue in browser',
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: 'Enter your password.', browser_thread_id: 'browser-owner' },
+		}];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const bar = pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		const line = bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!;
+		const steps = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		expect(steps.getAttribute('aria-label')).toBe('Task for you: steps');
+		// The field the pane adds over a page field when it is tapped (BrowserPaneTouch): focus there is typing, whichever
+		// way the browser makes room for the keyboard.
+		const field = document.createElement('input');
+		pane().querySelector('.leaf-body')!.appendChild(field);
+		line.click();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		expect(bar.classList.contains('details-open')).toBe(true);
+		field.focus();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		expect(line.getAttribute('aria-expanded')).toBe('false');
+		expect(bar.classList.contains('details-open')).toBe(false);
+		// Done typing: they come back open, as the person left them.
+		field.blur();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		// Closed before typing, they stay closed after it.
+		line.click();
+		await settle();
+		field.focus();
+		await settle();
+		field.blur();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		// A press on the line while typing wins: the steps open, and the end of typing leaves them open.
+		field.focus();
+		await settle();
+		line.click();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		field.blur();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		// A tap on the line that ends typing (focus moves onto the line, then its click) opens them, once.
+		field.focus();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		line.focus();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(false);
+		line.click();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		field.remove();
+	});
+
+	it('leaves the steps alone when typing on a screen with a fine pointer (a hardware keyboard raises nothing)', async () => {
+		vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: 'Continue in browser',
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: 'Enter your password.', browser_thread_id: 'browser-owner' },
+		}];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const bar = pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		const steps = bar.querySelector<HTMLElement>('.rb-dock-details')!;
+		const field = document.createElement('input');
+		pane().querySelector('.leaf-body')!.appendChild(field);
+		bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!.click();
+		await settle();
+		field.focus();
+		await settle();
+		expect(steps.classList.contains('open')).toBe(true);
+		field.remove();
+	});
+
+	it('shows no chevron or steps on a browser task whose description is empty, and keeps Done', async () => {
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [{
+			...ordinary,
+			key: 'task:browser', external_id: 'browser', title: 'Continue in browser',
+			detail: { plan_id: 'p', node_id: 'browser', revision: 1, description: '', browser_thread_id: 'browser-owner' },
+		}];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const bar = pane().querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
+		expect(bar.textContent).toContain('Done');
+		expect(bar.querySelector('.rb-dock-chev')).toBeNull();
+		expect(bar.querySelector('.rb-dock-details')).toBeNull();
+		expect(bar.querySelector('.rb-dock-ask')!.hasAttribute('aria-controls')).toBe(false);
+	});
+
+	it('keeps the task bar docked to the canvas edge, with no chevron, when the task has no browser', async () => {
+		const ordinary = served.find((item) => item.kind === 'task')!;
+		served = [ordinary];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		const bar = pane().querySelector<HTMLElement>('[data-ask-card]')!;
+		expect(bar.closest('.leaf-bottom')).toBeNull();
+		expect(bar.classList.contains('inline')).toBe(false);
+		expect(pane().querySelector('.rb-dock-chev')).toBeNull();
 	});
 
 	it('stays on the shared browser when its thread has no browser page yet, as a chat does', async () => {

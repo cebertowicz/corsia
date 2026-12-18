@@ -118,7 +118,7 @@
 		<div class="loadbar"><span></span></div>
 	{:else if imageState === 'error'}
 		<div class="load-error" role="alert">
-			<p>Couldn't load this image.</p>
+			<p>Couldn’t load this image.</p>
 			<button type="button" class="stale-control" onclick={reload}>Retry</button>
 		</div>
 	{/if}

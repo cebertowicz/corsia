@@ -23,7 +23,7 @@ from core.reasoning_provenance import normalize_reasoning_provenance
 from infra.database import get_db, write_transaction
 from infra.fresh_threads import create_fresh_thread
 from infra.queries import insert_message
-from subagents.assistant_step_display import load_assistant_step_display
+from subagents.assistant_step_display import load_assistant_step_display as load_assistant_step_display
 from subagents.assistant_step_tool_append import append_tool_use_locked
 from subagents.model_display_name import external_model_display_name
 

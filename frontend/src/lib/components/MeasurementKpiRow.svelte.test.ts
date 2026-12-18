@@ -216,7 +216,7 @@ describe('MeasurementKpiRow', () => {
 		seedPanels(body); flushSync(); await tick();
 		expect(host.querySelector('[data-kpi="cost"] [aria-label^="Loading"]')).not.toBeNull();
 		expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
-		host.querySelector<HTMLButtonElement>('[data-kpi="tokens"] .error button')!.click();
+		host.querySelector<HTMLButtonElement>('[data-kpi="tokens"] [role="alert"] button')!.click();
 		expect(retry).toHaveBeenCalledOnce();
 		expect(tile('work')).toContain('92 h');
 	});
@@ -225,11 +225,11 @@ describe('MeasurementKpiRow', () => {
 		const fetched = vi.fn().mockResolvedValue({ ok: false });
 		vi.stubGlobal('fetch', fetched);
 		await render(state({ current: period(), previous: before }));
-		seedPanels(body, { 'first-try': { error: 'Could not load this measurement.', windows: undefined, period: undefined } });
+		seedPanels(body, { 'first-try': { error: 'Couldn’t load this measurement.', windows: undefined, period: undefined } });
 		flushSync(); await tick();
 		expect(tile('work')).toContain('92 h');
 		expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
-		host.querySelector<HTMLButtonElement>('[data-kpi="first-try"] .error button')!.click();
+		host.querySelector<HTMLButtonElement>('[data-kpi="first-try"] [role="alert"] button')!.click();
 		expect(String(fetched.mock.calls[0][0])).toContain('ids=first_try_acceptance');
 		vi.unstubAllGlobals();
 	});

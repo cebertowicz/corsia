@@ -49,7 +49,7 @@
 		loading = true;
 		try {
 			const res = await apiFetch(`/api/projects/${encodeURIComponent(id)}`, { sessionInAddress: true });
-			if (!res.ok) throw new Error(`Couldn't load project (${res.status})`);
+			if (!res.ok) throw new Error(`Couldn’t load project (${res.status})`);
 			const d = await res.json();
 			project = {
 				id: d.id,
@@ -64,7 +64,7 @@
 			description = project.description;
 			void loadAgents(id);
 		} catch (e) {
-			toasts.show(e instanceof Error ? e.message : 'Could not load project', 'error');
+			toasts.show(e instanceof Error ? e.message : 'Couldn’t load project', 'error');
 		} finally {
 			loading = false;
 		}
@@ -119,7 +119,7 @@
 			if (isCurrentScope) uiScope.update((s) => (s ? { ...s, name: next } : s));
 			toasts.show('Saved', 'success');
 		} catch (e) {
-			toasts.show(e instanceof Error ? e.message : "Couldn't rename project", 'error');
+			toasts.show(e instanceof Error ? e.message : "Couldn’t rename project", 'error');
 			name = project.name;
 		}
 	}
@@ -132,7 +132,7 @@
 			await updateProject(project.id, { description: next });
 			project.description = next;
 		} catch (e) {
-			toasts.show(e instanceof Error ? e.message : "Couldn't save description", 'error');
+			toasts.show(e instanceof Error ? e.message : "Couldn’t save description", 'error');
 			description = project.description;
 		}
 	}
@@ -151,7 +151,7 @@
 		} catch (e) {
 			project.accent_color = prev;
 			paintScope(prev ?? projectColor(project.id));
-			toasts.show(e instanceof Error ? e.message : "Couldn't set accent", 'error');
+			toasts.show(e instanceof Error ? e.message : "Couldn’t set accent", 'error');
 		}
 	}
 
@@ -195,7 +195,7 @@
 			project.path = body.project?.path ?? absPath;
 			toasts.show('Saved', 'success');
 		} catch (e) {
-			toasts.show(e instanceof Error ? e.message : "Couldn't update project root", 'error');
+			toasts.show(e instanceof Error ? e.message : "Couldn’t update project root", 'error');
 		}
 	}
 
@@ -208,7 +208,7 @@
 			if (isCurrentScope) exitScope();
 			closeSettingsProject();
 		} catch (e) {
-			toasts.show(e instanceof Error ? e.message : "Couldn't archive project", 'error');
+			toasts.show(e instanceof Error ? e.message : "Couldn’t archive project", 'error');
 		} finally {
 			busy = false;
 		}
@@ -222,7 +222,7 @@
 			project.status = 'active';
 			toasts.show(`Restored ${project.name}`, 'success');
 		} catch (e) {
-			toasts.show(e instanceof Error ? e.message : "Couldn't restore project", 'error');
+			toasts.show(e instanceof Error ? e.message : "Couldn’t restore project", 'error');
 		} finally {
 			busy = false;
 		}

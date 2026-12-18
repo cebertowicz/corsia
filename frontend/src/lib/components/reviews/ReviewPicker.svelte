@@ -69,8 +69,8 @@
 		<div id={`${id}-options`} role="listbox" aria-label="Agents that can review" hidden></div>
 	{/if}
 	{#if model.loadState === 'loading'}<p class="hint" role="status">Loading reviewers…</p>
-	{:else if model.loadState === 'error'}<p class="hint" role="status">Couldn't load review requests. <Button size="sm" variant="ghost" onclick={() => model.load()}>Retry</Button></p>
-	{:else if model.rosterError}<p class="hint" role="status">Couldn't load reviewers. <Button size="sm" variant="ghost" onclick={() => model.load()}>Retry</Button></p>
+	{:else if model.loadState === 'error'}<p class="hint" role="status">Couldn’t load review requests. <Button size="sm" variant="ghost" onclick={() => model.load()}>Retry</Button></p>
+	{:else if model.rosterError}<p class="hint" role="status">Couldn’t load reviewers. <Button size="sm" variant="ghost" onclick={() => model.load()}>Retry</Button></p>
 	{:else if nobody}<p class="hint" role="status">No agents in this project can review right now.</p>
 	{:else if search.trim() && !matches.length}<p class="hint" role="status">No matching agents.</p>
 	{/if}
