@@ -171,6 +171,50 @@ test('@surface:attention a decision’s Comment beside Answer (393 dark)', async
 	await expect(page.locator('.rb-actions button')).toHaveCount(2);
 });
 
+/** Every control in the band lies inside the band and the window: none pushed past an edge. */
+async function expectBandControlsInside(page: Page) {
+	const band = await page.locator('.rb-dock').boundingBox();
+	const width = page.viewportSize()?.width ?? 0;
+	expect(band, 'the band is on screen').not.toBeNull();
+	for (const button of await page.locator('.rb-dock button:visible').all()) {
+		const box = await button.boundingBox();
+		const name = (await button.textContent())?.trim();
+		expect(box, `${name} is on screen`).not.toBeNull();
+		expect(box!.x, `${name} starts inside the band`).toBeGreaterThanOrEqual(band!.x - 0.5);
+		expect(box!.x + box!.width, `${name} ends inside the band`).toBeLessThanOrEqual(band!.x + band!.width + 0.5);
+		expect(box!.x + box!.width, `${name} ends inside the window`).toBeLessThanOrEqual(width + 0.5);
+	}
+}
+
+// Widths where the item pane is narrow: just above the phone breakpoint, beside the list, and with the Workspace panel open.
+for (const width of [769, 900, 1100]) {
+	test(`@surface:attention the band's controls stay inside a narrow pane (${width})`, async ({ page }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.setViewportSize({ width, height: 900 });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+		await openItem(page, width, taskItem, taskItem.title);
+		await expectBandControlsInside(page);
+		await capture(page, info, `task-band-${width}`);
+		await page.getByRole('button', { name: 'Comment' }).first().click();
+		await page.locator('.cmt-field').fill('The permit office moved online; renew it there.');
+		await expectBandControlsInside(page);
+		await capture(page, info, `task-comment-field-${width}`);
+		await page.getByRole('button', { name: 'Send' }).click();
+		await expect(page.locator('.cmt')).toHaveCount(0);
+		await expectBandControlsInside(page);
+		await capture(page, info, `task-comment-sent-${width}`);
+	});
+
+	test(`@surface:attention a decision's band stays inside a narrow pane (${width})`, async ({ page }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.setViewportSize({ width, height: 900 });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+		await openItem(page, width, decisionItem, decisionDetail.title);
+		await expectBandControlsInside(page);
+		await capture(page, info, `decision-band-${width}`);
+	});
+}
+
 test('@surface:attention a decision’s comment field (1440 light)', async ({ page }, info) => {
 	test.skip(info.project.name !== 'chromium-desktop');
 	await openDecisionField(page, info, '1440', 1440, 'light');
