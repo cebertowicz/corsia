@@ -55,6 +55,7 @@ from core.onnx_child import OnnxChild
 from core.corrections_recording import ClassifierVersion, CorrectionCandidate
 from infra.db_async import run_in_db
 from jobs.corrections_activation import activate_after_backfill, retry_pending_activation_notice
+from jobs.corrections_activation import measurement_window_start
 from jobs.corrections_assets import AssetSelectionError, asset_root, installed as _installed, select_manifest
 from jobs.corrections_recording import candidate_for_source, record_classification, record_unreadable, unreadable_facts
 from jobs.corrections_runtime import ClassificationOutcome, classify, drop_child
@@ -264,7 +265,6 @@ class CorrectionsWorker:
         """Walk and activate one immutable manifest's measurement window."""
         from datetime import timezone
 
-        from jobs.corrections_activation import measurement_window_start
         from jobs.corrections_recording import next_pending_batch
 
         manifest = await self._select_manifest()
