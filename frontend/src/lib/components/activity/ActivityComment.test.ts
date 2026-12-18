@@ -103,8 +103,10 @@ describe('commenting on an Activity item', () => {
 		expect(host.querySelector('.cmt-field')).toBeNull();
 	});
 
-	it('shows where the words went, with the way to the chat, and settles nothing', async () => {
+	it('says the words went in the band’s own line, puts Open chat where Comment was, and settles nothing', async () => {
 		await open('Renew the parking permit');
+		const line = () => pane().querySelector('.rb-ask-full, .rb-dock-q')?.textContent ?? '';
+		expect(line()).toContain('A step only you can do');
 		buttonNamed('Comment', pane())!.click();
 		await settle();
 		field().value = 'Not this week.';
@@ -113,9 +115,10 @@ describe('commenting on an Activity item', () => {
 		buttonNamed('Send', pane())!.click();
 		await settle();
 
-		const receipt = pane().querySelector('.cmt.sent')!;
-		expect(receipt.textContent).toContain('Sent to Governance & Scopes');
-		expect(buttonNamed('Open chat', receipt)).toBeTruthy();
+		expect(line()).toContain('Comment sent');
+		// The same three controls in the same row: no receipt row is added.
+		expect(buttons().map((b) => b.textContent?.trim())).toEqual(['Open chat', 'Won’t do', 'Done']);
+		expect(document.activeElement).toBe(buttonNamed('Open chat', pane()));
 		expect(settleTask).not.toHaveBeenCalled();
 		expect(rows().some((row) => row.textContent?.includes('Renew the parking permit'))).toBe(true);
 	});
@@ -131,9 +134,21 @@ describe('commenting on an Activity item', () => {
 		buttonNamed('Send', pane())!.click();
 		await settle();
 
-		expect(pane().querySelector('[role="alert"]')!.textContent).toContain('Couldn’t send.');
+		expect(pane().querySelector('[role="alert"]')!.textContent).toContain('Connection lost before CORSIA could accept this.');
 		expect(field().value).toBe('Try this again.');
-		expect(pane().querySelector('.cmt.sent')).toBeNull();
+		expect(buttonNamed('Open chat', pane())).toBeUndefined();
+	});
+
+	it('makes Send the band’s one filled button while the field is up', async () => {
+		await open('Renew the parking permit');
+		expect(buttonNamed('Done', pane())!.classList.contains('primary')).toBe(true);
+		buttonNamed('Comment', pane())!.click();
+		await settle();
+		const filled = buttons().filter((b) => b.classList.contains('primary')).map((b) => b.textContent?.trim());
+		expect(filled).toEqual(['Send']);
+		buttonNamed('Cancel', pane())!.click();
+		await settle();
+		expect(buttonNamed('Done', pane())!.classList.contains('primary')).toBe(true);
 	});
 
 	it('closes the field on Escape and sends nothing', async () => {
@@ -149,6 +164,7 @@ describe('commenting on an Activity item', () => {
 		expect(host.querySelector('.cmt-field')).toBeNull();
 		expect(send).not.toHaveBeenCalled();
 		expect(buttonNamed('Comment', pane())).toBeTruthy();
+		expect(document.activeElement).toBe(buttonNamed('Comment', pane()));
 	});
 
 	it('gives an item with no source thread nothing to comment to', async () => {
@@ -241,6 +257,7 @@ describe('a decision the person was asked to answer', () => {
 
 		buttonNamed('Comment', pane())!.click();
 		await settle();
+		expect(field().placeholder).toContain('This doesn’t answer the decision.');
 		field().value = 'Ask me again after the roadmap lands.';
 		field().dispatchEvent(new Event('input', { bubbles: true }));
 		await settle();
@@ -248,7 +265,8 @@ describe('a decision the person was asked to answer', () => {
 		await settle();
 
 		expect(send.mock.calls[0][1]).toBe('Comment on decision "Where should decision state live?": Ask me again after the roadmap lands.');
-		expect(pane().querySelector('.cmt.sent')!.textContent).toContain('Sent to Governance & Scopes');
+		expect(pane().querySelector('.rb-ask-full, .rb-dock-q')!.textContent).toContain('Comment sent');
+		expect(buttonNamed('Open chat', pane())).toBeTruthy();
 		// Answer is still there, untouched by the comment.
 		expect(buttonNamed('Answer', pane())).toBeTruthy();
 	});

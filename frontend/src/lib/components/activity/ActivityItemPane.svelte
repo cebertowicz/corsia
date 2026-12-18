@@ -79,7 +79,7 @@
 
 	let sending = $state(false);
 	/** What the person has typed in this item's comment field: Won't do reads it as its reason. */
-	let comment = $state('');
+	let comment = $state(''), commentOpen = $state(false), commentSent = $state(false); // The band's Comment: its words, field and send.
 	const offline = $derived($connectionState !== 'connected');
 	let failure = $state<{ text: string; reference?: string; retry: PressAction | null; final: boolean } | null>(null);
 	/** The decision answer's retry key: kept across Try again so a retry can't answer twice. */
@@ -231,12 +231,12 @@
 
 <!-- With a browser the bar sits in the flow under it, its steps collapsed into the bar, and its line names the task (nothing else on a phone does while the steps are folded); alone, it docks to the canvas's bottom edge under the task's own title. -->
 {#snippet taskBand(browser: boolean)}
-	<ReviewBarShell view="ask" {who} full={browser ? item.title : 'A step only you can do'} askLabel="Task for you" detailsLabel="steps" docked placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
+	<ReviewBarShell view="ask" {who} full={commentSent ? 'Comment sent' : browser ? item.title : 'A step only you can do'} askLabel="Task for you" detailsLabel="steps" docked placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
 		{#snippet actions()}
 			<div class="rb-actions">
-				<ActivityComment {item} kind="task" title={item.title} bind:text={comment} disabled={sending || settled} {onOpenChat} />
+				<ActivityComment {item} kind="task" title={item.title} bind:text={comment} bind:open={commentOpen} bind:sent={commentSent} disabled={sending || settled} {onOpenChat} />
 				<Button size="sm" variant="ghost" disabled={sending || settled || offline} onclick={() => void wontDo()}>{labelFor('wont_do', 'Won’t do')}</Button>
-				<Button size="sm" variant="primary" loading={sending} disabled={settled || offline} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>
+				<Button size="sm" variant={commentOpen ? 'ghost' : 'primary'} loading={sending} disabled={settled || offline} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>
 			</div>
 			{@render failureLine()}
 		{/snippet}
@@ -301,12 +301,12 @@
 			</fieldset>
 		{/snippet}
 		{#snippet band()}
-			<ReviewBarShell view="ask" {who} full="Waiting for your answer" askLabel="Decision" docked busy={sending}>
+			<ReviewBarShell view="ask" {who} full={commentSent ? 'Comment sent' : 'Waiting for your answer'} askLabel="Decision" docked busy={sending}>
 				{#snippet actions()}
 					<div class="rb-actions">
 						<!-- Comment says something to the agent that raised it; it never answers the decision. -->
-						<ActivityComment {item} kind="decision" title={decision.title} disabled={sending || settled} {onOpenChat} />
-						<Button size="sm" variant="primary" loading={sending} disabled={!answerReady || settled || offline} onclick={() => void answer(decision)}>{labelFor('answer', 'Answer')}</Button>
+						<ActivityComment {item} kind="decision" title={decision.title} bind:open={commentOpen} bind:sent={commentSent} disabled={sending || settled} {onOpenChat} />
+						<Button size="sm" variant={commentOpen ? 'ghost' : 'primary'} loading={sending} disabled={!answerReady || settled || offline} onclick={() => void answer(decision)}>{labelFor('answer', 'Answer')}</Button>
 					</div>
 					{@render failureLine()}
 					{#if offline}<p class="act-failure-row offline-notice" role="status">Answering is paused until this reconnects.</p>{/if}
