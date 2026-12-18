@@ -6,7 +6,6 @@ from subagents.cc_feed import ensure_live_then_feed, feed, feed_main
 from subagents.cc_handle import (
     capture_retirement_owner,
     context_receipt_identity,
-    live_handle_fingerprint as _cc_live_handle_fingerprint,
     retire_if_current,
     retarget_if_current,
     steer_restart_pending,

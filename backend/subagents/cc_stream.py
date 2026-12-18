@@ -6,7 +6,6 @@ Normalized events reach the trusted callback without loosening its sandbox.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable

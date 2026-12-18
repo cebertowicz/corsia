@@ -6,8 +6,6 @@ import asyncio
 from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable
 
-from loguru import logger
-
 from core.turn_core import (
     terminal_error_detail,
     TurnIdentity as _TurnIdentity,

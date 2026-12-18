@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 
 import plans.delegation_adoption as delegation_adoption
 import plans.errors as errors
