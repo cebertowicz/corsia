@@ -27,7 +27,7 @@ from connections.connected_accounts import MICROSOFT_PROVIDER, Actor
 from connections.microsoft import account_store, client
 from connections.microsoft.config import SCOPES
 from connections.microsoft.errors import (
-    ALREADY_CONNECTED, ALREADY_NEEDS_SIGN_IN, CONSENT_CANCELLED,
+    CONSENT_CANCELLED,
     INPUT_REFUSAL, INTERNAL, SIGN_IN_BUSY, MicrosoftError, exchange_error_cause,
     message, redirect_codes_cause,
 )
