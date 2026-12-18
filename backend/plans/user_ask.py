@@ -191,11 +191,6 @@ def defer_asks(db, artifact_id: str, condition: dict | None = None) -> int:
     return _person_move(db, artifact_id, "later", condition)
 
 
-def undefer_asks(db, artifact_id: str) -> int:
-    """Clear the person's side on a document's ask, so it follows its other sides again."""
-    return _person_move(db, artifact_id, None, None)
-
-
 def _person_move(db, artifact_id: str, place: str | None, condition: dict | None) -> int:
     from plans import ask_place
 

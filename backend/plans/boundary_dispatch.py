@@ -13,6 +13,7 @@ import plans.boundary_edges as boundary_edges
 import plans.boundary_fields as fields
 import plans.bulk_fields as bulk_fields
 import plans.bulk_nodes as bulk_nodes
+import plans.errors as errors
 import plans.handoff_brief as handoff_brief
 import plans.later_fields as later_fields
 import plans.lifecycle as lifecycle
@@ -340,7 +341,11 @@ def dispatch(
     result with where the ask now sits (``plans.ask_due``), in the same write.
     """
     asked = ask_due.take(db, operation, params, actor)
-    if asked is not None and asked.only:
+    if asked is not None and asked.only:  # a date-only edit writes no node, but a stale revision still refuses
+        if params.get("expected_revision") is not None:
+            node = db.execute("SELECT id, revision FROM plan_nodes WHERE id=?", (params["node_id"],)).fetchone()
+            if node is not None:
+                errors.require_node_revision(node, params["expected_revision"])
         result: Any = admission.result(params["node_id"], db=db)
     else:
         result = _dispatch(plan_id, operation, params, actor, provenance, db, workflow_version, workflow_steps)

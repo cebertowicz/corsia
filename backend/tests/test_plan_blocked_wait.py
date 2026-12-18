@@ -663,7 +663,7 @@ def test_deferring_a_document_ask_keeps_its_hold(db):
 
     attention.clear_attention(
         ask, outcome="defer",
-        condition={"type": "deadline", "value": "2026-10-01T16:00:00+00:00"}, db=db,
+        condition={"type": "deadline", "value": "2026-10-01T16:00:00+00:00"}, db=db, by_person=True,
     )
 
     # Setting it aside only moves it to the person's Later; the ask itself stays raised.

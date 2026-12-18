@@ -353,6 +353,7 @@ async def post_clear(artifact_id: str, body: ClearBody):
             artifact_id, outcome=body.outcome, condition=body.condition,
             reason=body.reason, verdict=body.verdict, note=body.note,
             hold_ids=body.hold_ids, require_hold_ids=True, drives=woken,
+            by_person=is_person_session(user),
         ))
     except review_bar.AnswerRefused as exc:
         status = 409 if exc.code == "ask_stale" else 422

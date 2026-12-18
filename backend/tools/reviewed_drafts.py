@@ -200,12 +200,13 @@ def _place_draft(thread_id: str, draft_id: str, asked) -> str:
     db = get_db()
     try:
         with write_transaction(db, scope="draft_ask_due"):
-            owner = db.execute("SELECT user_id FROM threads WHERE id=?", (thread_id,)).fetchone()
+            owner = db.execute("SELECT user_id, project_id FROM threads WHERE id=?", (thread_id,)).fetchone()
             user_id = str(owner["user_id"]) if owner and owner["user_id"] else ask_place.only_person(db)
             if user_id is None:
                 return ""
+            source = ask_place.Source(agent_thread_id=thread_id, project_id=(owner["project_id"] or None) if owner else None)
             line = ask_place.asker_due(db, user_id, f"draft:{draft_id}", due=asked.due,
-                                       clear_due=asked.clear, asker_id=thread_id)
+                                       clear_due=asked.clear, asker_id=thread_id, source=source)
     finally:
         db.close()
     ask_place.notify(user_id)

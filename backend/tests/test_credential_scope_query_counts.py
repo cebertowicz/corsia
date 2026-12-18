@@ -68,7 +68,8 @@ async def test_choice_routes_and_approval_read_statement_counts(client, monkeypa
     # Counts include token lookup and transaction control for HTTP routes.
     assert counts == {'get': 4, 'choices': 9, 'options': 5, 'put': 15, 'listed': 1, 'approval_get': 1}
     assert request_statements == ['PRAGMA', 'BEGIN'] + ['SELECT'] * 9 + ['COMMIT', 'SELECT']
-    # 10 for the approval, then 5 for the ask's exit record in its own transaction once the answer stands.
-    assert len(approval_statements) == 15
-    assert approval_statements[9:14] == ['PRAGMA', 'BEGIN', 'SELECT', 'INSERT', 'COMMIT']
+    # 10 for the approval, then 6 for the ask's exit record (its row, the person's zone) in its own transaction
+    # once the answer stands.
+    assert len(approval_statements) == 16
+    assert approval_statements[9:15] == ['PRAGMA', 'BEGIN', 'SELECT', 'SELECT', 'INSERT', 'COMMIT']
     assert 'BEGIN' in approval_statements and 'COMMIT' in approval_statements

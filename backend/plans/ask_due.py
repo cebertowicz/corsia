@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from plans import ask_place
+from plans.ask_place_events import Source
 from plans.errors import PlanInputError
 
 FIELDS = ("due", "clear_due")
@@ -112,11 +113,21 @@ def placed(db, plan_id: str, operation: str, params: dict[str, Any], result: Any
     user_id = ask_place.person_for_plan(db, plan_id)
     if key is None or user_id is None:
         return result
-    owner = db.execute("SELECT owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
+    owner = db.execute("SELECT owner_kind, owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
     result["placement"] = ask_place.asker_due(
         db, user_id, key, due=asked.due, clear_due=asked.clear, asker_id=owner["owner_id"] if owner else None,
+        source=_source(owner),
     )
     return result
+
+
+def _source(plan: Any) -> Source:
+    """The plan's owner, as the placement event's agent or project."""
+    if not plan:
+        return Source()
+    kind, owner = plan["owner_kind"], plan["owner_id"] or None
+    return Source(agent_thread_id=owner if kind == "thread" else None,
+                  project_id=owner if kind == "project_scope" else None)
 
 
 def _key(db, operation: str, params: dict[str, Any], result: dict[str, Any]) -> str | None:
@@ -162,7 +173,7 @@ def on_decision(db, plan: dict, result: dict, asked: Asked | None) -> dict:
         return result
     result["placement"] = ask_place.asker_due(
         db, user_id, f"decision:{decision['id']}", due=asked.due, clear_due=asked.clear,
-        asker_id=plan["owner_id"],
+        asker_id=plan["owner_id"], source=_source(plan),
     )
     return result
 

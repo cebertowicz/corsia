@@ -277,7 +277,7 @@ def test_an_asker_date_puts_a_task_in_later_and_the_person_moves_it(db, person, 
     service.transition_node(result["node"]["id"], "active", actor_id="owner", provenance="t", db=db)
     service.transition_node(result["node"]["id"], "closed", actor_id="owner", provenance="t", db=db)
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
-    [exit_event] = db.execute("SELECT attributes FROM outcome_events WHERE event_name='activity.ask.exit'").fetchall()
+    [exit_event] = db.execute("SELECT attributes FROM outcome_events WHERE event_name='activity.ask.left'").fetchall()
     attributes = json.loads(exit_event[0])
     assert (attributes["asker_due"], attributes["how"], attributes["by"]) == ("2099-01-05", "withdrawn", "agent")
     assert client.post("/api/attention/places", json={"key": key, "place": "later"}).status_code == 409
@@ -305,6 +305,15 @@ def test_an_edit_that_names_only_the_date_moves_the_ask_not_the_task(db, person)
                      actor=AGENT, provenance="test", mutation_id=uuid.uuid4().hex, db=db).result
     assert cleared["placement"] == "The person sees it in Today."
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+    placed = db.execute("SELECT COUNT(*) FROM outcome_events WHERE event_name='activity.ask.placed'").fetchone()[0]
+    from plans.errors import RevisionConflict
+
+    with pytest.raises(RevisionConflict):  # a stale revision refuses even with no node write
+        mutate(plan.id, "edit", {"node_id": node["id"], "expected_revision": revision - 1, "due": "2099-03-01"},
+               actor=AGENT, provenance="test", mutation_id=uuid.uuid4().hex, db=db)
+    assert service._node_row(db, node["id"])["revision"] == revision
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM outcome_events WHERE event_name='activity.ask.placed'").fetchone()[0] == placed
 
 
 def test_repeating_the_same_date_changes_nothing(db, person):

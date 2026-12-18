@@ -17,7 +17,7 @@ from plans.boundary import PlanActor
 from tests.test_later_pile_places import AGENT, _draft_decision, db, person  # noqa: F401
 
 PERSON_ACTOR = PlanActor(None, "user", None, kind="user")
-EXIT = "activity.ask.exit"
+EXIT = "activity.ask.left"
 
 
 def _left(db, key: str) -> dict:

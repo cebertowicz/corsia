@@ -122,7 +122,6 @@ from plans.user_ask import (
     open_asks_sql,
     placed_ask_hold_sql,
     raised_asks,
-    undefer_asks,
     user_ask_hold_sql,
 )
 from plans.user_ask_cards import ask_holds

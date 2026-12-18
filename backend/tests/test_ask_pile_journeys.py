@@ -305,7 +305,7 @@ def test_defer_expiry_withdraw_and_reask_follow_the_open_hold(db):
     db.execute("INSERT INTO person_settings (user_id,time_zone,updated_at) VALUES ('user','America/Los_Angeles','t')")
     db.commit()
 
-    attention.clear_attention(artifact_id, outcome="defer", condition=deadline, db=db)
+    attention.clear_attention(artifact_id, outcome="defer", condition=deadline, db=db, by_person=True)
     row = db.execute("SELECT * FROM ask_places WHERE ask_key=?", (f"review:{artifact_id}",)).fetchone()
     assert (row["user_id"], row["person_place"], row["person_until"], row["ask_instance"]) == (
         "user", "later", "2026-10-01", hold_id)
@@ -321,7 +321,7 @@ def test_defer_expiry_withdraw_and_reask_follow_the_open_hold(db):
     assert _in_pile(db, "proposal.md") == set()
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
     [exit_event] = db.execute(
-        "SELECT attributes FROM outcome_events WHERE event_name='activity.ask.exit'").fetchall()
+        "SELECT attributes FROM outcome_events WHERE event_name='activity.ask.left'").fetchall()
     attributes = json.loads(exit_event[0])
     assert (attributes["person_place"], attributes["how"], attributes["by"]) == ("later", "withdrawn", "agent")
 
@@ -337,7 +337,7 @@ def test_a_new_ask_does_not_inherit_a_cleared_hold_deferral(db):
     plan_id, node_id, artifact_id, hold_id = _asked(db)
     attention.clear_attention(
         artifact_id, outcome="defer",
-        condition={"type": "deadline", "value": "2026-10-01T16:00:00+00:00"}, db=db,
+        condition={"type": "deadline", "value": "2026-10-01T16:00:00+00:00"}, db=db, by_person=True,
     )
     _withdraw(db, plan_id, node_id, hold_id)
     assert _in_pile(db, "proposal.md") == set()
@@ -501,7 +501,7 @@ def test_an_approval_on_an_open_ask_records_its_audit_but_not_its_state(db):
     assert "attention_state" not in metadata
 
 
-def test_approval_undeferes_an_open_ask_and_returns_raised(db):
+def test_approval_returns_raised_and_keeps_the_persons_later(db):
     from parent_review.disposition import APPROVE_TO_USER, dispose
     from registry import attention
 
@@ -509,7 +509,7 @@ def test_approval_undeferes_an_open_ask_and_returns_raised(db):
     attention.clear_attention(
         artifact_id, outcome="defer",
         condition={"type": "deadline", "value": "2026-10-01T16:00:00+00:00"},
-        hold_ids=[hold_id], db=db,
+        hold_ids=[hold_id], db=db, by_person=True,
     )
 
     result = dispose(
@@ -519,6 +519,8 @@ def test_approval_undeferes_an_open_ask_and_returns_raised(db):
 
     assert result.attention_state == "raised"
     assert [item["hold_ids"] for item in attention.list_raised(db=db)] == [[hold_id]]
+    # The parent's approval is not the person's: their Later stays.
+    assert db.execute("SELECT person_place FROM ask_places").fetchone()[0] == "later"
 
 
 def test_ask_attention_state_tracks_open_deferred_replacement_and_ended_holds(db):
@@ -529,7 +531,7 @@ def test_ask_attention_state_tracks_open_deferred_replacement_and_ended_holds(db
     attention.clear_attention(
         artifact_id, outcome="defer",
         condition={"type": "deadline", "value": "2026-10-01T16:00:00+00:00"},
-        hold_ids=[first], db=db,
+        hold_ids=[first], db=db, by_person=True,
     )
     # The person's Later moves the ask only in Activity; only a paused plan defers its attention.
     assert attention.get_attention_state(artifact_id, db=db) == "raised"
@@ -694,18 +696,18 @@ def test_deferring_and_undefering_an_ask_nudge_without_revising_the_node(db, mon
     attention.clear_attention(
         artifact_id, outcome="defer",
         condition={"type": "deadline", "value": "2026-10-01T16:00:00+00:00"},
-        hold_ids=[hold_id], db=db,
+        hold_ids=[hold_id], db=db, by_person=True,
     )
     assert service._node_row(db, node_id)["revision"] == revision
     assert len(scheduled) == 1
     assert {row["plan_id"] for _, message in notifications.prepare_after_commit(scheduled.pop(), db=db)
             for row in message["plans"]} == {plan_id}
 
+    # A re-raise that is not the person's own leaves their Later alone: nothing moved, nothing to report.
     attention.raise_attention(artifact_id, db=db)
     assert service._node_row(db, node_id)["revision"] == revision
-    assert len(scheduled) == 1
-    assert {row["plan_id"] for _, message in notifications.prepare_after_commit(scheduled.pop(), db=db)
-            for row in message["plans"]} == {plan_id}
+    assert scheduled == []
+    assert db.execute("SELECT person_place FROM ask_places").fetchone()[0] == "later"
 
 
 # Two open asks on one document, left from before the one-open-ask rule, show

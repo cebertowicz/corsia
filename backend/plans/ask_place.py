@@ -6,9 +6,16 @@ Three writers share this module, each running in the caller's transaction and ne
 - the asker (``asker_due``), from a raise tool's optional ``due``/``clear_due``;
 - the lead (``lead_place``), which is not available in this build and refuses.
 
-``end`` is called by each source's settle path: it records the exit event with the row's sides as
-stored and deletes the row. Every side write records ``activity.ask.placed``. After the caller
-commits, ``notify`` tells the person's open pages to re-read Activity.
+``end`` is called by each source's settle path: it records ``activity.ask.left`` with the row's sides
+as stored (none for a per-document row written for an earlier instance) and deletes the row. Every
+side write records ``activity.ask.placed``. After the caller commits, ``notify`` tells the person's
+open pages to re-read Activity.
+
+A per-document ask (``review:``, ``doc:``) holds while its document keeps anything open: a partial
+read or one review answered among several is not an exit. Its source names the instance by the
+oldest open item, so when that item goes and others stay, the settle path calls ``carry`` and the
+row moves to the new oldest (``activity.ask.placed``, writer ``platform``, sides unchanged), so
+every event of one placement chains on the instance its neighbour carries.
 
 The store owns only the place, never the ask: whether it is open, and its text, stay with its
 source (``plans.ask_place_sources``). Today or Later is worked out at read time
@@ -19,11 +26,12 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Collection, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from plans import ask_place_events as events
 from plans import ask_place_rules as rules
+from plans.ask_place_events import NO_SOURCE, Source
 from plans.ask_place_sources import probe, split_key
 from plans.errors import PlanInputError, PlanRefusal
 
@@ -108,10 +116,10 @@ def _save(db, row: dict[str, Any], instance: str | None) -> dict[str, Any] | Non
 
 
 def _open(db, user_id: str, ask_key: str):
-    source = probe(db, user_id, ask_key)
-    if not source.open:
+    ask = probe(db, user_id, ask_key)
+    if not ask.open:
         raise PlanRefusal(NO_LONGER_WAITING)
-    return source
+    return ask
 
 
 def person_move(db, user_id: str, ask_key: str, place: str | None, until: str | None = None,
@@ -126,12 +134,12 @@ def person_move(db, user_id: str, ask_key: str, place: str | None, until: str | 
         if place != "later":
             raise PlanInputError("a day goes only with place 'later'")
         until = valid_date(until, "until")
-    source = _open(db, user_id, ask_key)
-    row = _current(db, user_id, ask_key, source.instance)
+    ask = _open(db, user_id, ask_key)
+    row = _current(db, user_id, ask_key, ask.instance)
     replaced = {column: row[column] for column in PERSON_SIDE}
     at = at or _now()
     row.update(person_place=place, person_until=until, person_set_at=at if place else None)
-    _write(db, row, source.instance, user_id, ask_key, "person", at)
+    _write(db, row, ask.instance, user_id, ask_key, "person", at)
     return replaced
 
 
@@ -157,14 +165,14 @@ def person_restore(db, user_id: str, ask_key: str, side: Mapping[str, Any], *, a
         if restored["person_place"] != "later":
             raise PlanInputError("a day goes only with place 'later'")
         valid_date(restored["person_until"], "person_until")
-    source = _open(db, user_id, ask_key)
-    row = _current(db, user_id, ask_key, source.instance)
+    ask = _open(db, user_id, ask_key)
+    row = _current(db, user_id, ask_key, ask.instance)
     row.update(restored)
-    _write(db, row, source.instance, user_id, ask_key, "person", at or _now())
+    _write(db, row, ask.instance, user_id, ask_key, "person", at or _now())
 
 
 def asker_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: bool, asker_id: str | None,
-              at: str | None = None) -> str:
+              at: str | None = None, source: Source = NO_SOURCE) -> str:
     """Apply a raise tool's ``due``: a new day replaces, ``clear_due`` clears, neither keeps.
 
     A new day is one that differs from the stored one: repeating it writes nothing, so it can't
@@ -176,14 +184,14 @@ def asker_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: boo
         raise PlanInputError("Pass either `due` or `clear_due`, not both.")
     if due is not None:
         due = valid_date(due, "due")
-    source = probe(db, user_id, ask_key)
-    row = _current(db, user_id, ask_key, source.instance)
+    ask = probe(db, user_id, ask_key)
+    row = _current(db, user_id, ask_key, ask.instance)
     if (due is not None and due != row["asker_due"]) or (clear_due and row["asker_due"] is not None):
         at = at or _now()
         row.update(asker_due=due, asker_id=asker_id, asker_set_at=at)
-        _write(db, row, source.instance, user_id, ask_key, "asker", at)
+        _write(db, row, ask.instance, user_id, ask_key, "asker", at, source)
     today, zone, _ = person_today(db, user_id)
-    return rules.raise_line(_current(db, user_id, ask_key, source.instance), today, zone)
+    return rules.raise_line(_current(db, user_id, ask_key, ask.instance), today, zone)
 
 
 def preview_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: bool) -> str:
@@ -202,30 +210,66 @@ def lead_place(*_args: Any, **_kwargs: Any) -> None:
     raise PlanRefusal(LEAD_NOT_AVAILABLE)
 
 
-def _write(db, row: dict[str, Any], instance: str | None, user_id: str, ask_key: str, writer: str, at: str) -> None:
+def _write(db, row: dict[str, Any], instance: str | None, user_id: str, ask_key: str, writer: str, at: str,
+           source: Source = NO_SOURCE) -> None:
     saved = _save(db, row, instance)
-    events.record_placed(db, user_id=user_id, ask_key=ask_key, kind=split_key(ask_key)[0],
-                         writer=writer, at=at, row=saved)
+    events.record_placed(db, user_id=user_id, ask_key=ask_key, kind=split_key(ask_key)[0], writer=writer,
+                         at=at, row=saved, instance=instance, time_zone=stored_zone(db, user_id), source=source)
+
+
+def _rows(db, ask_key: str, user_id: str | None) -> list:
+    """The key's stored rows; a ``doc:`` ask is the one person's own (unread is per person)."""
+    if user_id and split_key(ask_key)[0] == "doc":
+        return db.execute("SELECT * FROM ask_places WHERE ask_key=? AND user_id=?", (ask_key, user_id)).fetchall()
+    return db.execute("SELECT * FROM ask_places WHERE ask_key=?", (ask_key,)).fetchall()
+
+
+def carry(db, ask_key: str, *, run: Collection[str], instance: str, user_id: str | None = None,
+          source: Source = NO_SOURCE) -> None:
+    """A per-document ask stays open on ``instance``: a row written for any id in ``run`` moves to it.
+
+    ``run`` is the items that were open a moment ago and are gone now while others stay, so a row
+    on one of them belongs to this same stretch of the ask. Runs in the settle path's transaction.
+    """
+    for row in _rows(db, ask_key, user_id):
+        if row["ask_instance"] in run and row["ask_instance"] != instance:
+            _write(db, dict(row), instance, str(row["user_id"]), ask_key, "platform", _now(), source)
 
 
 def end(db, ask_key: str, *, how: str, by: str, raised_at: str | None = None,
-        agent_later: bool | None = None, left_at: str | None = None) -> None:
-    """The ask left Activity: record one exit event per placed row (or one with no sides), delete them.
+        agent_later: bool | None = None, left_at: str | None = None, instance: str | None = None,
+        run: Collection[str] = (), user_id: str | None = None, time_zone: str | None = None,
+        source: Source = NO_SOURCE) -> None:
+    """The ask left Activity: record one exit per stored row (or one with no sides), delete them.
 
-    Runs in the settle path's own transaction; no placement rule runs here.
+    A per-document ask passes the ``instance`` that is leaving and may pass the ``run`` of items it
+    held a moment ago: a row written for any of them exits with its sides on its own instance (a
+    concurrent read may have carried it); a row written for an earlier stretch exits with no sides,
+    as the read showed it (``_current``). ``user_id`` names the person for an exit with no row, and
+    ``time_zone`` spares a zone read per exit when the caller ends many. Runs in the settle path's
+    own transaction; no placement rule runs here.
     """
     left_at = left_at or _now()
     kind = split_key(ask_key)[0]
+    per_document = kind in PER_DOCUMENT
+    leaving = instance if per_document else None
     cause = {"how": how, "by": by, "raised_at": raised_at,
              "agent_later": None if agent_later is None else ("true" if agent_later else "false")}
-    rows = db.execute("SELECT * FROM ask_places WHERE ask_key=?", (ask_key,)).fetchall()
+    rows = _rows(db, ask_key, user_id)
     if not rows:
-        events.record_exit(db, user_id=None, ask_key=ask_key, kind=kind, left_at=left_at, row=None, cause=cause)
+        zone = time_zone or (stored_zone(db, user_id) if user_id else None)
+        events.record_left(db, user_id=user_id, ask_key=ask_key, kind=kind, left_at=left_at, row=None,
+                           cause=cause, instance=leaving, source=source, time_zone=zone)
         return
     for row in rows:
-        events.record_exit(db, user_id=str(row["user_id"]), ask_key=ask_key, kind=kind,
-                           left_at=left_at, row=row, cause=cause)
-    db.execute("DELETE FROM ask_places WHERE ask_key=?", (ask_key,))
+        stored = row["ask_instance"]
+        current = not per_document or stored == leaving or stored in run
+        person = str(row["user_id"])
+        zone = time_zone if time_zone and person == user_id else stored_zone(db, person)
+        events.record_left(db, user_id=person, ask_key=ask_key, kind=kind, left_at=left_at,
+                           row=row if current else None, cause=cause, source=source, time_zone=zone,
+                           instance=stored if per_document and current else leaving)
+        db.execute("DELETE FROM ask_places WHERE ask_key=? AND user_id=?", (ask_key, person))
 
 
 def notify(user_id: str | None, scope: str | None = None) -> None:

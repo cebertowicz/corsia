@@ -191,7 +191,7 @@ def end_for_login(login_id: str, *, deleted: bool) -> None:
 def _ask_left(items: list[_Approval], how: str, by: str) -> None:
     from plans.public import ask_place_settle  # waiting requests left Activity (a grant is no ask): outside the lock
     for item in items:
-        ask_place_settle.fill_ended(item.id, how=how, by=by, raised_at=item.created_at)
+        ask_place_settle.fill_ended(item, how=how, by=by)
 
 
 def _ended(ended: list[_Approval], deleted: bool) -> None:
