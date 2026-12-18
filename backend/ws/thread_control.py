@@ -9,7 +9,7 @@ from loguru import logger
 from infra import state
 from infra.auth import authenticate, narrow_to_listener
 from core.turn_core import TurnIdentity
-from core.turn_core import active_turn_thread_ids, active_turns_for_owner
+from core.turn_core import active_turns_for_owner
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
@@ -18,11 +18,6 @@ from ws.presence_control import release_socket
 
 
 OwnedThread = Callable[[dict, str], Awaitable[object | None]]
-
-
-def active_turn_ids() -> set[str]:
-    """Canonical thread ids with a durable generation in progress."""
-    return active_turn_thread_ids()
 
 
 async def authenticate_ws(ws: WebSocket) -> dict | None:
