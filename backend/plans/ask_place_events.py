@@ -10,6 +10,8 @@ ask + ``left_at``. Measurement derives which section the ask left from the sides
 stored zone; no placement rule runs on a settle path.
 
 An empty side's keys are left out, never sent as null (a null fails ``accepts()`` and is dropped).
+A source's ``raised_at`` is often stored naive (UTC by the storage rule); it is sent with its zone,
+since the declared instant pattern drops one without.
 The events' declared attributes live in ``infra.ask_place_event_attributes``.
 """
 
@@ -33,6 +35,16 @@ def _person(user_id: str | None) -> str:
     return hashlib.sha256(user_id.encode()).hexdigest()[:16] if user_id else "-"
 
 
+def _instant(value: Any) -> str | None:
+    """A stored instant with its zone; naive means UTC. None when it does not parse."""
+    from infra.time import utc_storage_datetime
+
+    try:
+        return utc_storage_datetime(str(value)).isoformat() if value else None
+    except ValueError:
+        return None
+
+
 def record_placed(db, *, user_id: str, ask_key: str, kind: str, writer: str, at: str,
                   row: Mapping[str, Any] | None) -> None:
     """Record one placement write, with every side as it stands after it."""
@@ -50,7 +62,8 @@ def record_exit(db, *, user_id: str | None, ask_key: str, kind: str, left_at: st
     """Record an ask leaving Activity, with where it sat and why it left."""
     from infra.outcome_events import record_outcome_event
 
-    extra = {key: value for key, value in cause.items() if value is not None}
+    extra = {key: value for key, value in {**cause, "raised_at": _instant(cause.get("raised_at"))}.items()
+             if value is not None}
     record_outcome_event(
         db, dedupe_key=f"{EXIT}:{_person(user_id)}:{ask_key}:{left_at}", event_name=EXIT,
         source="corsia", provenance="instrumented", ts=left_at, subject_key=ask_key,

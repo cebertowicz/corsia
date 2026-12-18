@@ -186,6 +186,17 @@ def asker_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: boo
     return rules.raise_line(_current(db, user_id, ask_key, source.instance), today, zone)
 
 
+def preview_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: bool) -> str:
+    """The line ``asker_due`` would give once the ask is raised, with nothing written."""
+    row = _current(db, user_id, ask_key, probe(db, user_id, ask_key).instance)
+    if due is not None:
+        row = {**row, "asker_due": valid_date(due, "due"), "asker_set_at": _now()}
+    elif clear_due:
+        row = {**row, "asker_due": None}
+    today, zone, _ = person_today(db, user_id)
+    return rules.raise_line(row, today, zone)
+
+
 def lead_place(*_args: Any, **_kwargs: Any) -> None:
     """The lead's one-ask placement comes with the ranking lead's review, in a later build."""
     raise PlanRefusal(LEAD_NOT_AVAILABLE)

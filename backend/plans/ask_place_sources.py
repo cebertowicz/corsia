@@ -93,13 +93,9 @@ def _held_reply(db, user_id: str, reply_id: str) -> SourceAsk:
 
 
 def _approval(_db, user_id: str, fill_id: str) -> SourceAsk:
-    from infra import saved_login_fills
+    from infra.activity_approval_rows import waiting  # Activity's own source for these rows
 
-    waiting = any(
-        fill["id"] == fill_id and fill["state"] == saved_login_fills.AWAITING_USER
-        for fill in saved_login_fills.listed(user_id)
-    )
-    return SourceAsk(True, None, fill_id) if waiting else CLOSED
+    return SourceAsk(True, None, fill_id) if waiting(user_id, fill_id) else CLOSED
 
 
 def _draft(db, _user_id: str, draft_id: str) -> SourceAsk:

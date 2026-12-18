@@ -7,25 +7,41 @@ counts as no row. The lead side's standing is resolved only for rows that carry 
 
 The list keeps its order inside each section; Today comes first, then Later with dated asks by
 date. Places come in the same read as the list, so a failure here fails the read (no flat list).
+
+Orphans: on a full unscoped read only (every kind listed, no project filter), a stored row whose
+key is in neither the task list nor Notifications is an orphan: its ask left without its source
+calling ``end()``, or its key changed at source. They're counted per kind in ``ORPHANS`` (process
+memory, since start) and in one log line per read that finds any. Nothing is removed.
 """
 
 from __future__ import annotations
 
 import json
+from collections import Counter
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Collection
+
+from loguru import logger
 
 from plans import ask_place, ask_place_rules as rules
 from plans.ask_place_sources import probe, split_key
 
+#: Orphan rows seen per kind, summed over full reads since the process started.
+ORPHANS: Counter[str] = Counter()
+
 
 def annotate(db, user_id: str, rows: list[dict], ranker: dict | None, *,
-             now: datetime | None = None) -> dict[str, Any]:
+             now: datetime | None = None, every_key: Collection[str] | None = None) -> dict[str, Any]:
     """Add ``place``, ``place_reason`` and ``overdue_days`` to each row, reorder by section, and
-    return the list-level fields: counts, ``next_change_at``, ``server_now`` and ``time_zone``."""
+    return the list-level fields: counts, ``next_change_at``, ``server_now`` and ``time_zone``.
+
+    ``every_key``: given only on a full unscoped read, every key listed (tasks and Notifications);
+    stored rows outside it are counted as orphans."""
     now = now or datetime.now(timezone.utc)
     today, zone, zone_name = ask_place.person_today(db, user_id, now)
     stored = {str(r["ask_key"]): dict(r) for r in db.execute("SELECT * FROM ask_places WHERE user_id=?", (user_id,))}
+    if every_key is not None:
+        count_orphans(stored, every_key)
     agent_later = _agent_later(db, rows)
     lead_thread = ranker["thread_id"] if ranker else None
     in_force: list[dict[str, Any]] = []
@@ -48,6 +64,16 @@ def annotate(db, user_id: str, rows: list[dict], ranker: dict | None, *,
         "next_change_at": rules.day_start(change.isoformat(), zone).isoformat() if change else None,
         "server_now": now.isoformat(), "time_zone": zone_name,
     }
+
+
+def count_orphans(stored: Collection[str], every_key: Collection[str]) -> dict[str, int]:
+    """Count, per kind, the stored keys a full read didn't list; log them when there are any."""
+    listed = set(every_key)
+    found = Counter(split_key(key)[0] for key in stored if key not in listed)
+    if found:
+        ORPHANS.update(found)
+        logger.info("ask places: orphan rows on a full read kinds={} total_since_start={}", dict(found), dict(ORPHANS))
+    return dict(found)
 
 
 def _section_order(row: dict) -> tuple:

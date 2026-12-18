@@ -133,17 +133,55 @@ def _key(db, operation: str, params: dict[str, Any], result: dict[str, Any]) -> 
     return f"review:{hold['owner_id']}" if hold and hold["owner_id"] else None
 
 
+#: The decision's metadata key holding a date (or clear) given before it is raised.
+_PENDING = "ask_due_pending"
+
+
 def on_decision(db, plan: dict, result: dict, asked: Asked | None) -> dict:
-    """``plan_decision``. On draft or update (``asked``): store a given date or clear, and say
-    where it puts the ask once raised. On the raise (``asked`` None): say where the ask now sits."""
+    """``plan_decision``. A date given while the decision isn't raised is kept with the decision
+    (its identity metadata, beside its body) and written to ``ask_places`` only at the raise, so a
+    decision never raised leaves no row. On a raised decision a date takes effect at once. Each
+    result says where the ask sits once raised (or now, on the raise)."""
     if asked is not None and asked.due is None and not asked.clear:
         return result
+    decision = result["decision"]
     user_id = ask_place.person_for_plan(db, plan["id"])
+    if asked is not None and decision["state"] != "raised":
+        _keep(db, decision["id"], {"due": asked.due} if asked.due is not None else {"clear": True})
+        if user_id is not None:
+            result["placement"] = ask_place.preview_due(
+                db, user_id, f"decision:{decision['id']}", due=asked.due, clear_due=asked.clear,
+            )
+        return result
+    if asked is None:  # the raise: the kept date, if any, takes effect now
+        kept = _kept(db, decision["id"])
+        if kept is not None:
+            _keep(db, decision["id"], None)
+        asked = Asked(kept.get("due"), bool(kept.get("clear"))) if kept else Asked(None, False)
     if user_id is None:
         return result
-    asked = asked or Asked(None, False)
     result["placement"] = ask_place.asker_due(
-        db, user_id, f"decision:{result['decision']['id']}", due=asked.due, clear_due=asked.clear,
+        db, user_id, f"decision:{decision['id']}", due=asked.due, clear_due=asked.clear,
         asker_id=plan["owner_id"],
     )
     return result
+
+
+def _keep(db, decision_id: str, value: dict | None) -> None:
+    from plans.decision_projection import DECISION_TYPE
+    from registry import models
+
+    models.update_metadata("local", DECISION_TYPE, decision_id, {_PENDING: value}, db=db)
+
+
+def _kept(db, decision_id: str) -> dict | None:
+    import json
+
+    from plans.decision_projection import identity_row
+
+    row = identity_row(db, decision_id)
+    try:
+        kept = json.loads(row["metadata"] or "{}").get(_PENDING) if row is not None else None
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return kept if isinstance(kept, dict) else None

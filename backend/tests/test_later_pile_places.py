@@ -334,20 +334,42 @@ def test_the_person_alone_sets_the_zone(db, person, monkeypatch):
     assert agent.post("/api/attention/places", json={"key": "task:x", "place": "later"}).status_code == 403
 
 
-def test_a_decision_keeps_its_date_until_raised(db, person):
+def _draft_decision(db, plan_id: str, source_id: str, **extra) -> dict:
+    from plans import decisions
+
+    return decisions.draft(
+        plan_id, source_node_id=source_id, mutation_id=uuid.uuid4().hex, actor=AGENT, provenance="test", db=db,
+        title="Which bank?", context="We need an account.", tradeoff="Fees against branches.",
+        options=[{"id": "A", "label": "Local"}, {"id": "B", "label": "Online"}], recommendation="A",
+        rationale="Branch nearby.", other_enabled=True, **extra,
+    ).result
+
+
+def test_a_decision_keeps_its_date_until_raised_and_a_draft_leaves_no_row(db, person):
     from plans import decisions
 
     plan = service.ensure_plan("thread", "owner", db=db)
     source = service.add_node(plan.id, kind="task", title="Choose", acceptance_criteria="Chosen", db=db)
-    draft = decisions.draft(
-        plan.id, source_node_id=source.id, mutation_id=uuid.uuid4().hex, actor=AGENT, provenance="test", db=db,
-        title="Which bank?", context="We need an account.", tradeoff="Fees against branches.",
-        options=[{"id": "A", "label": "Local"}, {"id": "B", "label": "Online"}], recommendation="A",
-        rationale="Branch nearby.", other_enabled=True, due="2099-04-01",
-    ).result
+    rows = "SELECT asker_due FROM ask_places WHERE ask_key=?"
+
+    never = _draft_decision(db, plan.id, source.id, due="2099-04-01")  # drafted, then invalidated
+    assert never["placement"].startswith("It waits in the person's Later until 2099-04-01")
+    assert db.execute(rows, (f"decision:{never['decision']['id']}",)).fetchone() is None
+    decisions.invalidate(never["decision"]["id"], expected_revision=never["decision"]["revision"],
+                         mutation_id=uuid.uuid4().hex, actor=AGENT, provenance="test", db=db)
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+
+    draft = _draft_decision(db, plan.id, source.id, due="2099-04-01")
     key = f"decision:{draft['decision']['id']}"
-    assert draft["placement"].startswith("It waits in the person's Later until 2099-04-01")
-    assert db.execute("SELECT asker_due FROM ask_places WHERE ask_key=?", (key,)).fetchone()[0] == "2099-04-01"
+    reviewed = decisions.parent_review(draft["decision"]["id"], expected_revision=draft["decision"]["revision"],
+                                       mutation_id=uuid.uuid4().hex, actor=AGENT, provenance="test", db=db).result
+    assert db.execute(rows, (key,)).fetchone() is None
+    raised = decisions.raise_to_user(draft["decision"]["id"], expected_revision=reviewed["decision"]["revision"],
+                                     mutation_id=uuid.uuid4().hex, actor=AGENT, provenance="test", db=db).result
+    assert raised["placement"].startswith("It waits in the person's Later until 2099-04-01")
+    assert db.execute(rows, (key,)).fetchone()[0] == "2099-04-01"
+    assert "ask_due_pending" not in json.loads(db.execute(
+        "SELECT metadata FROM artifact_identities WHERE external_id=?", (draft["decision"]["id"],)).fetchone()[0])
 
 
 # --- migration ------------------------------------------------------------------------------
