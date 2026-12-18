@@ -434,7 +434,12 @@ def test_closing_the_source_task_tells_the_agent_that_raised_the_question(db):
 
     wakes = _raiser_wakes(db, "child")
     assert len(wakes) == 1
-    assert json.loads(wakes[0]["metadata"])["event_type"] == _WITHDRAWN_EVENT
+    metadata = json.loads(wakes[0]["metadata"])
+    assert metadata["event_type"] == _WITHDRAWN_EVENT
+    # The person's line names the question, so two withdrawals read apart.
+    assert metadata["summary"] == (
+        f"Decision withdrawn because its task closed: {decision['title']}"
+    )
     assert wakes[0]["content"].split("\n", 1)[0] == plan_wakes.WAKE_DECISION_WITHDRAWN.format(
         decision_title=decision["title"], source_title="Work in child",
     )

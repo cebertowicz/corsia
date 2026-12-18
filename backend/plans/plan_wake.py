@@ -144,8 +144,12 @@ def append(
     about: str | None = None,
     open_node_id: str | None = None,
     account_hold_state: Literal['unready', 'pending_resume'] | None = None,
+    chip: str | None = None,
 ) -> str | None:
     """Append one news wake to a recipient thread.
+
+    ``chip`` replaces the kind's fixed transcript line when the line must name
+    its object to be told apart from another of the same kind.
 
     Returns the input's durable id, or None when the recipient cannot take
     input or has nothing left to act on. Runs inside the caller's write, so the
@@ -178,6 +182,7 @@ def append(
                 "plan_id": plan_id,
                 "node_id": subject_id,
                 **({'account_hold_state': account_hold_state} if account_hold_state is not None else {}),
+                **({'summary': chip} if chip else {}),
             },
             continuation=wake_currency.condition(
                 plan_id=plan_id, kind=kind, subject_id=subject_id, revision=revision,

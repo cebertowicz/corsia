@@ -305,7 +305,7 @@ WAKE_CHIPS = {
     "plan.child_needs_input": "Delegated worker needs input",
     "plan.child_decision_drafted": "Delegated worker drafted a decision",
     "plan.decision_answered": "Decision answered",
-    "plan.decision_withdrawn": "Decision withdrawn: its task was closed",
+    "plan.decision_withdrawn": "Decision withdrawn because its task closed",
     "plan.paused": "Plan paused: stop at a safe point",
 }
 
@@ -360,6 +360,11 @@ def validate_account_hold_state(event_type, state) -> None:
     if state is not None and (event_type != 'plan.child_provider_refused'
                               or state not in ('unready', 'pending_resume')):
         raise ValueError('invalid account hold notice state')
+
+
+def decision_withdrawn_chip(decision_title: str) -> str:
+    """The withdrawn notice's line, naming its question so several stay apart."""
+    return f'{WAKE_CHIPS["plan.decision_withdrawn"]}: {decision_title}'
 
 
 def account_wake_chip(event_type, state) -> str:
