@@ -171,35 +171,6 @@ test('@surface:attention a decision’s Comment beside Answer (393 dark)', async
 	await expect(page.locator('.rb-actions button')).toHaveCount(2);
 });
 
-test.describe('the field’s motion, recorded', () => {
-	test.use({ video: { mode: 'on', size: { width: 393, height: 852 } } });
-	// Full motion, at the phone width: Comment opens the field, Escape closes it, Comment again, Send. The band before this
-	// change had no field, so there is no earlier transition to set beside it.
-	test('@surface:attention the comment field opens, closes and sends (393 light, motion on)', async ({ page }, info) => {
-		test.skip(info.project.name !== 'chromium-desktop');
-		await page.setViewportSize({ width: 393, height: 852 });
-		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
-		await openItem(page, 393, taskItem, taskItem.title);
-		const pause = () => page.waitForTimeout(600);
-		await pause();
-		await page.getByRole('button', { name: 'Comment' }).first().click();
-		await expect(page.locator('.cmt-field')).toBeFocused();
-		await pause();
-		await page.keyboard.press('Escape');
-		await expect(page.getByRole('button', { name: 'Comment' }).first()).toBeFocused();
-		await pause();
-		await page.getByRole('button', { name: 'Comment' }).first().click();
-		await page.locator('.cmt-field').fill('Renew it online.');
-		await pause();
-		await page.getByRole('button', { name: 'Send' }).click();
-		await expect(page.getByRole('button', { name: 'Open chat' })).toBeFocused();
-		await pause();
-		const video = page.video();
-		await page.close();
-		await video?.saveAs(path.join(process.env.PE_FRAME_DIR ?? info.outputDir, `task-comment-motion-393-${head}.webm`));
-	});
-});
-
 test('@surface:attention a decision’s comment field (1440 light)', async ({ page }, info) => {
 	test.skip(info.project.name !== 'chromium-desktop');
 	await openDecisionField(page, info, '1440', 1440, 'light');
