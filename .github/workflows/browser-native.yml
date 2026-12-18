@@ -116,10 +116,8 @@ jobs:
             timeout --kill-after=10s 180s .venv/bin/python -m pytest -c backend/pytest.ini \
             backend/tests/test_browser_saved_login_journey_e2e.py -m integration \
             -vv --tb=short --show-capture=no -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-journey-logs/run.log"
-          # All three integration journeys must run; a skip is not a pass. On this Linux runner the approval-ended
-          # journey is a strict xfail until #4087 is fixed; then it XPASSes, fails, and this goes back to " 3 passed".
-          # pytest puts "N deselected" between passed and xfailed in its summary line.
-          grep -Eq " 2 passed, ([0-9]+ deselected, )?1 xfailed" "$RUNNER_TEMP/login-journey-logs/run.log"
+          # All three integration journeys must run and pass; a skip is not a pass.
+          grep -q " 3 passed" "$RUNNER_TEMP/login-journey-logs/run.log"
       - name: Upload saved-login journey evidence
         if: always()
         continue-on-error: true
