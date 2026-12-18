@@ -599,11 +599,23 @@ describe("ThreadPlanPane", () => {
 
     const row = host.querySelector<HTMLButtonElement>(".decision-row");
     expect(row?.textContent).toContain("Gone decision");
+    const rowsBefore = host.querySelectorAll(".decision-row").length;
     row!.click();
     await settle();
 
-    expect(host.textContent).toContain("That decision is closed");
+    // The line takes the pressed row's place, so nothing below it moves, and the stale count does not slide in.
+    const slots = [...host.querySelectorAll(".decision-row")];
+    expect(slots).toHaveLength(rowsBefore);
+    expect(slots[0].textContent?.trim()).toBe("That decision no longer needs you.");
+    expect(host.querySelector(".decision-indicator")).toBeNull();
+    expect(host.querySelector(".decision-message")).toBeNull();
     expect(network.calls.filter((url) => url.includes("/api/attention/queue"))).toHaveLength(1);
+
+    // The next read of the queue settles it: the line and the row's held place go, with no timer.
+    queue.set(queueBody(null, 0));
+    await settle();
+    expect(host.textContent).not.toContain("That decision no longer needs you.");
+    expect(host.querySelector(".decision-row")).toBeNull();
     __reset();
   });
 
@@ -752,7 +764,9 @@ describe("ThreadPlanPane", () => {
     indicator.click();
     await settle();
 
-    expect(host.textContent).toContain("That decision is closed");
+    // Said in the count's own place.
+    expect(host.querySelector(".decision-indicator")?.textContent).toContain("That decision no longer needs you.");
+    expect(host.querySelector(".decision-message")).toBeNull();
     expect(
       network.calls.filter((url) => url.includes("/api/attention/queue")),
     ).toHaveLength(1);

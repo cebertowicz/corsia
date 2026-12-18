@@ -1,19 +1,24 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
+	import { get } from 'svelte/store';
+	import { fade, fly } from 'svelte/transition';
 	import ActivityItemPane from './activity/ActivityItemPane.svelte';
 	import ReviewBarShell from './ReviewBarShell.svelte';
 	import Button from './ui/Button.svelte';
-	import { fetchActivityQueue, type ActivityQueueItem } from '$lib/api/activityQueue';
-	import { uiScope } from '$lib/stores/uiScope';
+	import type { ActivityQueueItem } from '$lib/api/activityQueue';
+	import { isPickAny, OTHER_OPTION_ID, type AttentionQueueItem, type DecisionDetail } from '$lib/api/attentionQueue';
 	import { closeArtifactTab } from '$lib/stores/artifactWorkspace';
-	import { reload } from '$lib/stores/attentionQueueState.svelte';
+	import { reload, stale, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
+	import { prefersReducedMotion } from '$lib/stores/viewport';
+	import { sheetFly } from '$lib/sheetMotion';
+	import { decisionOpenRequest, returnDecisionFocus, takeDecisionOpen } from '$lib/decisionLeafFocus';
 	import type { DecisionDraft } from './activity/activityItems';
 
 	/**
-	 * A decision the person opened from the lane that raised it, read from the queue Activity reads. It shows the same
-	 * pane Activity shows, so answering it here is the same act with the same result. Once the answer lands the item
-	 * leaves the queue, and the leaf says so in the band's own receipt rather than offering a control that would act
-	 * on nothing.
+	 * A decision the person opened from the lane that raised it. It shows the same pane Activity shows, so answering
+	 * it here is the same act with the same result. It opens on the row the plan pane pressed, which that press has
+	 * just re-read and found still waiting, so opening reads nothing more. Once the answer lands the item leaves the
+	 * queue, and the leaf says so in the band's own receipt rather than offering a control that would act on nothing.
 	 */
 	let { threadId, instanceId, externalId }: {
 		threadId: string;
@@ -21,96 +26,133 @@
 		externalId: string;
 	} = $props();
 
-	let status = $state<'loading' | 'ready' | 'answered' | 'closed' | 'failed'>('loading');
-	let item = $state<ActivityQueueItem | null>(null);
+	/** The pane's row, shaped as Activity's view shapes it from the same queue row (`activity_queue_base.shape`). */
+	function activityRow(row: AttentionQueueItem): ActivityQueueItem {
+		const detail = row.detail as DecisionDetail;
+		return {
+			key: `${row.renderer}:${row.external_id}`,
+			external_id: row.external_id,
+			renderer: row.renderer,
+			kind: 'decision',
+			title: detail.title || 'Untitled',
+			raised_at: detail.raised_at ?? null,
+			source: detail.source,
+			open: null,
+			rank: null,
+			detail,
+		};
+	}
+
+	function queued(): ActivityQueueItem | null {
+		const row = get(visibleQueue).items.find((candidate) => candidate.external_id === externalId);
+		return row && row.renderer === 'decision' ? activityRow(row) : null;
+	}
+
+	/** Read once, when the leaf opens: a re-read elsewhere never swaps the decision out from under the person. */
+	let item = $state<ActivityQueueItem | null>(untrack(() => queued()));
 	/** The leaf's own draft, never the tab's: closing the tab drops an unanswered choice with it. */
 	let draft = $state<DecisionDraft | undefined>(undefined);
-	/** A final refusal let the item go without settling it: the pane keeps showing it, with the server's reason. */
-	let kept = $state(false);
+	/** What the answer that landed here chose, for the receipt. */
+	let answered = $state<DecisionDraft | null>(null);
+	let closeButton = $state<HTMLButtonElement>();
+	let leaf = $state<HTMLElement>();
 
-	/**
-	 * The workspace this leaf names to the pane it renders. Activity's item pane replaces the tabs of whatever
-	 * workspace it is given when the item it shows opens no document, so a decision leaf never names the lane's own:
-	 * that would close the tabs the person already had open there. This key belongs to the leaf alone, holds no tabs,
-	 * and is never persisted.
-	 */
-	const paneWorkspace = $derived(`decision:${threadId}:${instanceId}`);
-
-	/** Activity's own scope: the same project Activity reads, never a wider one. */
-	async function read(): Promise<ActivityQueueItem | null> {
-		const queue = await fetchActivityQueue($uiScope?.id ?? null);
-		return queue.items.find((row) => row.external_id === externalId) ?? null;
-	}
-
-	async function load(): Promise<void> {
-		try {
-			const found = await read();
-			item = found;
-			status = found ? 'ready' : 'closed';
-		} catch {
-			status = 'failed';
-		}
-	}
-
-	onMount(() => {
-		void load();
+	const receiptLine = $derived.by(() => {
+		const decision = item?.detail as DecisionDetail | undefined;
+		if (!answered || !decision) return 'Answered.';
+		const chosen = isPickAny(decision) ? answered.picked : answered.selected ? [answered.selected] : [];
+		const labels = chosen
+			.filter((id) => id !== OTHER_OPTION_ID)
+			.map((id) => decision.options.find((option) => option.id === id)?.label)
+			.filter((label): label is string => !!label);
+		if (labels.length) return `Answered: ${labels.join(', ')}.`;
+		return answered.other.trim() ? 'Answered with your own reply.' : 'Answered.';
 	});
+
+	/** Opened by a press on the plan: the leaf enters as a sheet does, and its heading takes focus. */
+	const entering = untrack(() => takeDecisionOpen(threadId, externalId));
+	function enter(node: Element) {
+		if (!entering) return { duration: 0 };
+		return get(prefersReducedMotion) ? fade(node, { duration: tightMs }) : fly(node, sheetFly(false));
+	}
+	let tightMs = 120;
+	onMount(() => {
+		tightMs = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-tight')) || 120;
+		if (entering) void focusHeading();
+	});
+
+	// A press on the plan for this decision while it is already open (the tab in front) only moves focus to it.
+	$effect(() => {
+		const pending = $decisionOpenRequest;
+		if (pending && untrack(() => takeDecisionOpen(threadId, externalId))) void focusHeading();
+	});
+
+	async function focusHeading(): Promise<void> {
+		await tick();
+		const target = leaf?.querySelector<HTMLElement>('h1') ?? leaf?.querySelector<HTMLElement>('[data-decision-state]');
+		if (!target) return;
+		target.tabIndex = -1;
+		target.focus({ preventScroll: true });
+	}
 
 	/** Re-read after an act. An item that left the queue was settled, so the leaf stops offering to settle it. */
 	async function acted(): Promise<void> {
-		// The plan pane's rows read that same queue, so answering here takes the row off the plan too.
-		void reload();
-		try {
-			const found = await read();
-			item = found;
-			if (!found && !kept) status = 'answered';
-		} catch {
-			// The pane keeps what it has, and its own line reports the failure.
+		// The plan pane's rows read this same queue, so this re-read also takes the row off the plan.
+		await reload();
+		if (answered) {
+			// The receipt replaced the ask: its Close tab is the next thing to do.
+			await tick();
+			closeButton?.focus();
+			return;
 		}
+		// A read that failed keeps what the pane has; its own line reports the failure.
+		if (get(stale)) return;
+		item = queued();
 	}
 
-	function close(): void {
+	async function close(): Promise<void> {
 		closeArtifactTab(threadId, instanceId);
+		await tick();
+		returnDecisionFocus(threadId, externalId);
 	}
 </script>
 
-{#if status === 'loading'}
-	<p class="state" aria-live="polite">Loading…</p>
-{:else if status === 'failed'}
-	<!-- A read that never reached the server says so: it is not a decision that closed. -->
-	<div class="state" role="alert">
-		<p>This decision couldn’t load. Try again.</p>
-		<Button size="sm" variant="secondary" onclick={() => { status = 'loading'; void load(); }}>Retry</Button>
-	</div>
-{:else if status === 'answered'}
-	<!-- The band's own receipt, as the ask's Answer leaves it behind. -->
-	<div class="receipt">
-		<ReviewBarShell view="receipt" askLabel="Decision" receipt={{ icon: 'check', label: 'Decision answered', segments: ['Answered.'] }}>
-			{#snippet actions()}{/snippet}
-		</ReviewBarShell>
-		<Button size="sm" variant="secondary" onclick={close}>Close tab</Button>
-	</div>
-{:else if status === 'closed' || !item}
-	<div class="state">
-		<p>This decision is closed.</p>
-		<Button size="sm" variant="secondary" onclick={close}>Close tab</Button>
-	</div>
-{:else if item}
-	<!-- A decision's own chat is this lane, already open beside it, and no control on a decision's pane opens a
-	     thread, so `onOpenChat` has nothing here to do. -->
-	<ActivityItemPane
-		{item}
-		workspaceKey={paneWorkspace}
-		{draft}
-		onDraft={(value) => { draft = value; }}
-		onClearDraft={() => { draft = undefined; }}
-		onActed={() => acted()}
-		onKeep={() => { kept = true; }}
-		onOpenChat={() => {}}
-	/>
-{/if}
+<div class="decision-leaf" bind:this={leaf} in:enter|global>
+	{#if answered && item}
+		<!-- The band's own receipt, as the ask's Answer leaves it behind. -->
+		<div class="receipt">
+			<ReviewBarShell view="receipt" askLabel="Decision" receipt={{ icon: 'check', label: 'Decision answered', segments: [receiptLine] }}>
+				{#snippet actions()}{/snippet}
+			</ReviewBarShell>
+			<Button size="sm" variant="secondary" bind:el={closeButton} onclick={() => void close()}>Close tab</Button>
+		</div>
+	{:else if !item}
+		<div class="state">
+			<p data-decision-state>This decision no longer needs you.</p>
+			<Button size="sm" variant="secondary" onclick={() => void close()}>Close tab</Button>
+		</div>
+	{:else}
+		<!-- A decision's own chat is this lane, already open beside it, and no control on a decision's pane opens a
+		     thread, so `onOpenChat` has nothing here to do. -->
+		<ActivityItemPane
+			{item}
+			workspaceKey={`decision:${threadId}:${instanceId}`}
+			{draft}
+			onDraft={(value) => { draft = value; }}
+			onClearDraft={() => { answered = draft ?? { selected: null, picked: [], other: '' }; draft = undefined; }}
+			onActed={() => acted()}
+			onKeep={() => {}}
+			onOpenChat={() => {}}
+		/>
+	{/if}
+</div>
 
 <style>
+	.decision-leaf { height: 100%; min-height: 0; }
+	/* Focus lands here when the decision opens; it shows where the person now is. */
+	.decision-leaf :global(h1:focus), .decision-leaf :global([data-decision-state]:focus) {
+		outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs);
+	}
 	.state {
 		/* Fills the leaf body it sits in, so a short message centers rather than sitting at its top. */
 		display: flex; min-height: 100%; flex-direction: column; align-items: center; justify-content: center;
@@ -118,5 +160,5 @@
 		font-size: var(--text-footnote); line-height: var(--lh-normal); text-align: center;
 	}
 	.state p { margin: 0; }
-	.receipt { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); }
+	.receipt { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); padding: var(--space-2) var(--space-5) var(--space-5); }
 </style>

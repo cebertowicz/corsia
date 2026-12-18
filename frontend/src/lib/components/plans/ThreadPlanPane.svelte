@@ -7,6 +7,7 @@
 	import { openActivity } from '$lib/stores/activityOpen';
 	import { createChildExpansion } from './childExpansion.svelte';
 	import { createPaneView } from './paneView.svelte';
+	import { COUNT_SLOT, createDecisionNote } from './decisionNote.svelte';
 	import { foldedOf, hasFolded } from './planFoldLevels';
 	import { doTarget, openStep } from '$lib/personStepChip';
 	import { planQuery } from '$lib/stores/planQuery.svelte';
@@ -25,13 +26,13 @@
 		threadId,
 		onOpenChild = () => {},
 		onOpenLegacyDiscussion = () => {},
-		onDecisionOpened = () => {},
+		beforeDecisionOpens = (open) => open(),
 	}: {
 		threadId: string;
 		onOpenChild?: (nodeId: string, threadId: string, title: string, stepId?: string) => void;
 		onOpenLegacyDiscussion?: (artifactId: string, title: string) => void;
-		/** Called once a decision opened here, so a surface holding it away (a phone's sheet) can step back. */
-		onDecisionOpened?: () => void;
+		/** Runs a decision's opening: a surface over the lane (a phone's sheet) steps back first, so it never shows under it. */
+		beforeDecisionOpens?: (open: () => void) => void;
 	} = $props();
 
 	const key: OperatorKey = $derived({ kind: 'thread', id: threadId });
@@ -76,7 +77,8 @@
 	let drillRootId = $state<string | null>(null);
 	let userActionBusy = $state(false);
 	let decisionBusy = $state(false);
-	let decisionMessage = $state<string | null>(null);
+	const decisionNote = createDecisionNote(visibleQueue, () => activeDecisionItems);
+	const countShown = $derived(decisionCount > decisionNote.slots.length || decisionNote.at(COUNT_SLOT) !== null);
 	const childExpansion = createChildExpansion(() => key);
 	// What the user has seen of this plan here (`paneView`): only work new since then shows, then folds.
 	const paneView = createPaneView({
@@ -172,34 +174,34 @@
 		openPlanAsk(threadId, artifact, nodeTitle, () => { void openDecisions(); });
 	}
 
-	function showDecisionOutcome(outcome: DecisionCheck): void {
+	function showDecisionOutcome(outcome: DecisionCheck, slot: string, index: number): void {
 		if (outcome === 'live') return;
-		if (outcome === 'empty') {
-			decisionMessage = 'That decision is closed. Refreshing the plan.';
-			query.retry();
-			return;
-		}
-		decisionMessage = 'The item couldn’t open. Try again.';
+		decisionNote.show(slot, index, outcome === 'empty' ? 'That decision no longer needs you.' : 'The item couldn’t open. Try again.');
+		if (outcome === 'empty') query.retry();
+	}
+
+	function openDecisionHere(externalId: string, title: string): void {
+		beforeDecisionOpens(() => openPlanDecisionLeaf(threadId, externalId, title));
 	}
 
 	/** A decision is answered where it was raised: its own tab in this lane's pane, beside the chat it came from. */
 	async function openDecision(item: AttentionQueueItem): Promise<void> {
 		if (decisionBusy) return;
 		decisionBusy = true;
-		decisionMessage = null;
+		decisionNote.clear();
+		const index = activeDecisionItems.findIndex((row) => row.external_id === item.external_id);
 		const outcome = await checkDecision(item.external_id);
 		decisionBusy = false;
-		if (outcome === 'live') {
-			openPlanDecisionLeaf(threadId, item.external_id, item.detail.title);
-			onDecisionOpened();
-		}
-		showDecisionOutcome(outcome);
+		if (outcome === 'live') openDecisionHere(item.external_id, item.detail.title);
+		showDecisionOutcome(outcome, item.external_id, Math.max(0, index));
 	}
 
 	async function openDecisions(): Promise<void> {
 		if (decisionBusy) return;
 		decisionBusy = true;
-		decisionMessage = null;
+		decisionNote.clear();
+		// The note takes the count's place, or with no count shown, the top row's: the one this press opens.
+		const slot = countShown ? COUNT_SLOT : activeDecisionItems[0]?.external_id ?? COUNT_SLOT;
 		const outcome = await checkDecision();
 		decisionBusy = false;
 		if (outcome === 'live') {
@@ -208,12 +210,10 @@
 			// cannot tie to the plan at all — a deeper descendant's, say — has no lane here to open in, so that one
 			// case still goes to Activity.
 			const first = activeDecisionItems[0] ?? countedDecisions[0];
-			if (first) {
-				openPlanDecisionLeaf(threadId, first.external_id, first.detail.title);
-				onDecisionOpened();
-			} else openActivity();
+			if (first) openDecisionHere(first.external_id, first.detail.title);
+			else openActivity();
 		}
-		showDecisionOutcome(outcome);
+		showDecisionOutcome(outcome, slot, 0);
 	}
 
 	/**
@@ -276,23 +276,28 @@
 				{#if !offline}<Button variant="ghost" size="sm" onclick={() => query.retry()}>Retry</Button>{/if}
 			</div>
 		{/if}
-		{#if activeDecisionItems.length > 0}
-			{#each activeDecisionItems as item (item.external_id)}
-				<button class="decision-row" type="button" disabled={decisionBusy} onclick={() => openDecision(item)}>
+		{#each decisionNote.slots as slot (slot.id)}
+			{@const note = decisionNote.at(slot.id)}
+			{#if slot.item}
+				{@const item = slot.item}
+				<button class="decision-row" type="button" data-decision-row={slot.id} disabled={decisionBusy} onclick={() => openDecision(item)}>
 					<span class="decision-mark" aria-hidden="true">!</span>
-					<span class="decision-title">{item.detail.title}</span>
+					{#if note}<span class="decision-title decision-note" role="status">{note}</span>{:else}<span class="decision-title">{item.detail.title}</span>{/if}
 					<span class="decision-open">{decisionBusy ? 'Loading…' : 'Open'}</span>
 				</button>
-			{/each}
-		{/if}
-		{#if decisionCount > activeDecisionItems.length}
-			<button class="decision-indicator" disabled={decisionBusy} onclick={openDecisions}>
-				<b>{decisionCount}</b> {decisionCount === 1 ? 'decision' : 'decisions'}{activeDecisionItems.length > 0 ? ' in all' : ''}
+			{:else}
+				<p class="decision-row decision-gone" role="status"><span class="decision-title decision-note">{note}</span></p>
+			{/if}
+		{/each}
+		{#if countShown}
+			<button class="decision-indicator" data-decision-count={threadId} disabled={decisionBusy} onclick={openDecisions}>
+				{#if decisionNote.at(COUNT_SLOT) !== null}
+					<span class="decision-note" role="status">{decisionNote.at(COUNT_SLOT)}</span>
+				{:else}
+					<b>{decisionCount}</b> {decisionCount === 1 ? 'decision' : 'decisions'}{activeDecisionItems.length > 0 ? ' in all' : ''}
+				{/if}
 				<span>{decisionBusy ? 'Loading…' : 'Open'}</span>
 			</button>
-		{/if}
-		{#if decisionMessage}
-			<p class="decision-message" role="status">{decisionMessage}</p>
 		{/if}
 		{#if focusNotice}
 			<p class="decision-message" role="status">{focusNotice}</p>
@@ -355,6 +360,11 @@
 	.decision-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: var(--text-subhead); font-weight: var(--fw-medium); }
 	.decision-open { flex: none; color: var(--text-tertiary); font-size: var(--text-caption); }
 	.decision-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	/* The count button beside it is a full touch target; so is the row. */
+	@media (any-pointer: coarse) { .decision-row { min-height: var(--touch-target); } }
+	.decision-gone { margin: 0; cursor: default; }
+	.decision-note { color: var(--text-tertiary); font-weight: var(--fw-regular); }
+	.decision-indicator .decision-note { font-size: var(--text-footnote); }
 	.decision-indicator {
 		display: flex; align-items: center; min-height: 38px; padding: 6px 8px 6px 4px; border: 0;
 		border-radius: var(--radius-xs); background: transparent; color: var(--amber-text);

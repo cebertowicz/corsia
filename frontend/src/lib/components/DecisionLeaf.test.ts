@@ -1,5 +1,5 @@
 import { flushSync, mount, unmount } from 'svelte';
-import { get } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DecisionLeaf from './DecisionLeaf.svelte';
 import { decisionDetail } from '../__tests__/fixtures/attentionQueue';
@@ -7,21 +7,16 @@ import { emptyWorkspace, newInstanceId, openTab } from '$lib/artifactTabs';
 import { openDecisionTab } from '$lib/artifactAuxiliaryTabs';
 import { closeArtifactTab, setActiveTab, threadWorkspaces } from '$lib/stores/artifactWorkspace';
 import { connectionState } from '$lib/stores/connection';
-import type { ActivityQueueItem } from '$lib/api/activityQueue';
-import type { DecisionDetail } from '$lib/api/attentionQueue';
+import { requestDecisionOpen } from '$lib/decisionLeafFocus';
+import type { AttentionQueue, AttentionQueueItem, DecisionDetail } from '$lib/api/attentionQueue';
 
 const STORAGE_KEY = 'corsia:artifactWorkspace:v1';
 const LANE = 't1';
 
-const queueRead = vi.hoisted(() => vi.fn());
 const closeTab = vi.hoisted(() => vi.fn());
 const sendAnswer = vi.hoisted(() => vi.fn());
 const emit = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/api/activityQueue', async (original) => ({
-	...(await original<typeof import('$lib/api/activityQueue')>()),
-	fetchActivityQueue: queueRead,
-}));
 // The close is watched and then performed, so a case can assert on it without losing what closing does.
 vi.mock('$lib/stores/artifactWorkspace', async (original) => {
 	const real = await original<typeof import('$lib/stores/artifactWorkspace')>();
@@ -38,11 +33,23 @@ vi.mock('$lib/stores/attentionAnswer.svelte', () => ({
 	sendAnswer,
 }));
 vi.mock('$lib/product_events', () => ({ emitProductEvent: emit }));
+// The shared queue the plan pane's rows read, which its press has just re-read: the leaf opens on it and reads nothing
+// on open. A re-read is asserted, and replaced by the queue each case says the server would answer next.
+const shared = vi.hoisted(() => ({ next: null as AttentionQueue | null, failNext: false }));
 const reloadQueue = vi.hoisted(() => vi.fn());
-// The shared queue is what the plan pane’s rows read, so the re-read after an answer is asserted, not run.
-vi.mock('$lib/stores/attentionQueueState.svelte', () => ({ reload: reloadQueue }));
+vi.mock('$lib/stores/attentionQueueState.svelte', async () => {
+	const { writable: store } = await import('svelte/store');
+	const visibleQueue = store<AttentionQueue>({ current: null, count: 0, items: [] });
+	const stale = store(false);
+	return { visibleQueue, stale, reload: reloadQueue };
+});
+const queueState = await import('$lib/stores/attentionQueueState.svelte');
+const queueStores = queueState as unknown as {
+	visibleQueue: ReturnType<typeof writable<AttentionQueue>>;
+	stale: ReturnType<typeof writable<boolean>>;
+};
 
-function decisionRow(over: Partial<DecisionDetail> = {}): ActivityQueueItem {
+function decisionRow(over: Partial<DecisionDetail> = {}): AttentionQueueItem {
 	const detail = decisionDetail({
 		id: 'decision-venue',
 		title: 'Which venue for the spring meetup?',
@@ -54,33 +61,26 @@ function decisionRow(over: Partial<DecisionDetail> = {}): ActivityQueueItem {
 		],
 		...over,
 	});
-	return {
-		key: `decision:${detail.id}`,
-		external_id: detail.id,
-		renderer: 'decision',
-		kind: 'decision',
-		title: detail.title,
-		raised_at: detail.raised_at,
-		source: {
-			thread_id: LANE,
-			thread_label: 'This lane',
-			project_id: 'project-1',
-			project_label: 'Project One',
-			parent_reviewed: true,
-		},
-		open: null,
-		rank: null,
-		detail,
+	detail.source = {
+		thread_id: LANE,
+		thread_label: 'This lane',
+		project_id: 'project-1',
+		project_label: 'Project One',
+		parent_reviewed: true,
 	};
+	return { external_id: detail.id, renderer: 'decision', detail };
 }
 
-function answerQueue(rows: ActivityQueueItem[]) {
-	queueRead.mockResolvedValue({
-		count: rows.length,
-		items: rows,
-		ranker: null,
-		notifications: { count: 0, items: [] },
-	});
+const queueOf = (rows: AttentionQueueItem[]): AttentionQueue => ({ current: rows[0] ?? null, count: rows.length, items: rows });
+
+/** The queue as the plan's press left it, which the leaf opens on. */
+function answerQueue(rows: AttentionQueueItem[]) {
+	queueStores.visibleQueue.set(queueOf(rows));
+}
+
+/** What the server answers the next re-read with. */
+function nextRead(rows: AttentionQueueItem[]) {
+	shared.next = queueOf(rows);
 }
 
 /** The lane already holds a document tab, and the decision is pressed open beside it. */
@@ -115,7 +115,19 @@ beforeEach(() => {
 	document.body.appendChild(host);
 	// The pane's controls stay disabled while the app is offline, so a case must say it is connected.
 	connectionState.set('connected');
-	queueRead.mockReset();
+	shared.next = null;
+	shared.failNext = false;
+	queueStores.stale.set(false);
+	reloadQueue.mockReset();
+	reloadQueue.mockImplementation(async () => {
+		if (shared.failNext) { queueStores.stale.set(true); return; }
+		queueStores.stale.set(false);
+		if (shared.next) queueStores.visibleQueue.set(shared.next);
+	});
+	// jsdom lays nothing out, so every connected element would read as hidden to the focus return.
+	vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+		return (this.isConnected ? [{}] : []) as unknown as DOMRectList;
+	});
 	closeTab.mockReset();
 	sendAnswer.mockReset();
 	emit.mockReset();
@@ -146,26 +158,25 @@ describe('a decision leaf in its own lane', () => {
 		expect(buttonNamed('Answer')).toBeTruthy();
 	});
 
-	it('says the decision is closed when the queue no longer lists it, and closes the tab', async () => {
+	it('says the decision no longer needs you when the queue no longer lists it, and closes the tab', async () => {
 		const instanceId = laneWithADocument();
 		answerQueue([]);
 		mountLeaf(instanceId);
 		await settled();
 
-		expect(host.textContent).toContain('This decision is closed.');
+		expect(host.textContent).toContain('This decision no longer needs you.');
 		expect(buttonNamed('Close tab')).toBeTruthy();
 		buttonNamed('Close tab')!.click();
 		expect(closeTab).toHaveBeenCalledWith(LANE, instanceId);
 	});
 
-	it('does not call a failed read a closed decision', async () => {
+	it('reads nothing when it opens: the plan’s press has just read the queue', async () => {
 		const instanceId = laneWithADocument();
-		queueRead.mockRejectedValue(new Error('HTTP 500'));
+		answerQueue([decisionRow()]);
 		mountLeaf(instanceId);
 		await settled();
 
-		expect(host.textContent).toContain('This decision couldn’t load.');
-		expect(host.textContent).not.toContain('This decision is closed.');
+		expect(reloadQueue).not.toHaveBeenCalled();
 	});
 
 	it('takes the decision off the plan after the answer, by re-reading the shared queue', async () => {
@@ -174,20 +185,20 @@ describe('a decision leaf in its own lane', () => {
 		sendAnswer.mockResolvedValue({ status: 'ok' });
 		mountLeaf(instanceId);
 		await settled();
-		reloadQueue.mockClear();
 
 		host.querySelector<HTMLInputElement>('input[type="radio"][value="B"]')!.click();
 		await settled();
-		answerQueue([]);
+		nextRead([]);
 		buttonNamed('Answer')!.click();
 		await settled();
 		await settled();
 
 		// The plan pane’s rows read that same store, so this re-read is what leaves the row empty.
 		expect(reloadQueue).toHaveBeenCalledOnce();
+		expect(get(queueStores.visibleQueue).items).toEqual([]);
 	});
 
-	it('shows the band’s receipt once the answer lands and the item leaves', async () => {
+	it('shows the band’s receipt with what was chosen once the answer lands, and focuses Close tab', async () => {
 		const instanceId = laneWithADocument();
 		answerQueue([decisionRow()]);
 		sendAnswer.mockResolvedValue({ status: 'ok' });
@@ -197,16 +208,65 @@ describe('a decision leaf in its own lane', () => {
 		host.querySelector<HTMLInputElement>('input[type="radio"][value="B"]')!.click();
 		await settled();
 		// The answer lands, and the re-read that follows no longer lists the item.
-		answerQueue([]);
+		nextRead([]);
 		buttonNamed('Answer')!.click();
 		await settled();
 		await settled();
 
 		expect(sendAnswer).toHaveBeenCalledOnce();
-		expect(host.textContent).toContain('Answered.');
-		expect(host.textContent).not.toContain('The park pavilion');
+		expect(host.textContent).toContain('Answered: The park pavilion.');
+		expect(host.textContent).not.toContain('A member’s garage');
+		expect(document.activeElement).toBe(buttonNamed('Close tab'));
 		buttonNamed('Close tab')!.click();
 		expect(closeTab).toHaveBeenCalledWith(LANE, instanceId);
+	});
+});
+
+describe('focus around a decision opened from the plan', () => {
+	function planRow(): HTMLButtonElement {
+		const row = document.createElement('button');
+		row.dataset.decisionRow = 'decision-venue';
+		document.body.appendChild(row);
+		return row;
+	}
+
+	it('puts focus on the decision’s heading when the plan opened it', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow()]);
+		requestDecisionOpen(LANE, 'decision-venue');
+		mountLeaf(instanceId);
+		await settled();
+
+		const heading = host.querySelector('h1');
+		expect(heading).toBeTruthy();
+		expect(document.activeElement).toBe(heading);
+	});
+
+	it('leaves focus alone when the tab is only selected again', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow()]);
+		const row = planRow();
+		row.focus();
+		mountLeaf(instanceId);
+		await settled();
+
+		expect(document.activeElement).toBe(row);
+		row.remove();
+	});
+
+	it('hands focus back to the plan row that opened it when its tab closes', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([]);
+		const row = planRow();
+		requestDecisionOpen(LANE, 'decision-venue');
+		mountLeaf(instanceId);
+		await settled();
+		expect(document.activeElement).toBe(host.querySelector('[data-decision-state]'));
+
+		buttonNamed('Close tab')!.click();
+		await settled();
+		expect(document.activeElement).toBe(row);
+		row.remove();
 	});
 });
 

@@ -260,7 +260,7 @@
 			</div>
 		{/if}
 		{#if notice}{@render notice()}{/if}
-		<div class="leaf-body" class:document-canvas={!!target || !!linkTab} class:image-canvas={!!imageTarget} class:browser-canvas={activeTab?.kind === 'browser'} bind:this={leafBodyEl}>
+		<div class="leaf-body" class:document-canvas={!!target || !!linkTab} class:image-canvas={!!imageTarget} class:browser-canvas={activeTab?.kind === 'browser'} class:decision-canvas={activeTab?.kind === 'decision'} bind:this={leafBodyEl}>
 			{#if activeTab?.kind === 'browser' && activeTab.threadId}
 				<BrowserLeaf threadId={activeTab.threadId} />
 				{:else if activeTab?.kind === 'decision' && activeTab.externalId && threadId}<DecisionLeaf threadId={threadId} instanceId={activeTab.instanceId} externalId={activeTab.externalId} />
@@ -380,7 +380,7 @@
 	.doc-host { display: contents; }
 	.doc-host.covered { visibility: hidden; }
 	.leaf-body.image-canvas, .leaf-body.browser-canvas { overflow: hidden; display: flex; flex-direction: column; }
-	.leaf-body.browser-canvas { padding: 0; }
+	.leaf-body.browser-canvas, .leaf-body.decision-canvas { padding: 0; overflow: hidden; } /* Each lays out its own canvas; a decision docks its band to the bottom edge, as in Activity. */
 	/* The same condition as --doc-phone-inset (DocViewer.css): its text inset sits inside this, so a phone keeps a 12px page gutter outside it. */
 	@media (any-pointer: coarse) and (max-width: 600px) { .leaf-body.document-canvas { --canvas-pad-inline: 12px; } }
 
