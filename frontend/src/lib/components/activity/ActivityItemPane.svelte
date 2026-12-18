@@ -234,9 +234,9 @@
 	{:else}<svelte:element this={steps.kind === 'numbered' ? 'ol' : 'ul'} class="body steps" start={steps.kind === 'numbered' ? steps.start : undefined}>{#each steps.items as step, i (i)}<li>{step}</li>{/each}</svelte:element>{/if}
 {/snippet}
 
-<!-- With a browser the bar sits in the flow under it, its steps collapsed into the bar; alone, it docks to the canvas's bottom edge. -->
+<!-- With a browser the bar sits in the flow under it, its steps collapsed into the bar, and its line names the task (nothing else on a phone does while the steps are folded); alone, it docks to the canvas's bottom edge under the task's own title. -->
 {#snippet taskBand(browser: boolean)}
-	<ReviewBarShell view="ask" {who} full="A step only you can do" askLabel="Task for you" detailsLabel="steps" docked placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
+	<ReviewBarShell view="ask" {who} full={browser ? item.title : 'A step only you can do'} askLabel="Task for you" detailsLabel="steps" docked placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
 		{#snippet actions()}
 			<div class="rb-actions">
 				<Button size="sm" variant="primary" loading={sending} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>

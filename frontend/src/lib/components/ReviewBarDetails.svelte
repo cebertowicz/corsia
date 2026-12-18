@@ -23,7 +23,7 @@
 		/* Closed, the clip covers it from the top down; opening uncovers it upward from the bar. The clip's top and sides
 		   leave room for the shadow; its bottom edge cuts the shadow, so none falls on the bar. */
 		visibility: hidden; clip-path: inset(100% -40px 0 -40px);
-		transition: clip-path var(--dur-standard) var(--ease-entrance), visibility 0s linear var(--dur-standard);
+		transition: clip-path calc(var(--dur-standard) * 0.7) var(--ease-snap), visibility 0s linear calc(var(--dur-standard) * 0.7);
 	}
 	.rb-dock-details.open { visibility: visible; clip-path: inset(-40px -40px 0 -40px); transition: clip-path var(--dur-standard) var(--ease-entrance), visibility 0s; }
 	@media (prefers-reduced-motion: reduce) { .rb-dock-details, .rb-dock-details.open { transition: none; } }

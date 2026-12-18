@@ -158,6 +158,9 @@ describe('Activity browser steps', () => {
 		const bar = leaf.querySelector<HTMLElement>('.leaf-bottom [data-ask-card]')!;
 		expect(bar.getAttribute('aria-label')).toBe('Task for you');
 		expect(bar.textContent).toContain('Done');
+		// Folded, the bar's line is what names the task: the asker, then the task's title.
+		expect(bar.querySelector('.rb-dock-who')?.textContent).toBe('Packaging & Onboarding');
+		expect(bar.querySelector('.rb-dock-q')?.textContent).toBe('Continue in browser');
 		// The steps are collapsed until the question line is pressed; the bar sits in the flow, not over the page.
 		expect(bar.classList.contains('inline')).toBe(true);
 		const line = bar.querySelector<HTMLButtonElement>('.rb-dock-ask')!;
