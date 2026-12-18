@@ -1,0 +1,212 @@
+"""An agent's Keep call: the agent's way into the one Keep mark.
+
+Keep is one mark on one entry — the top-level item in a work area — set the same
+way by a person and by an agent (approved file keep and cleanup design, FK2).
+The person sets it through ``PATCH /api/artifacts/{id}/keep``; this is the agent's
+route to the same writer, ``registry.keep_store.write_keep``, with no second mark,
+table or reader.
+
+It adds no permission of its own. Whose files these are comes from the thread that
+owns the folder and the parent test delegation already uses, and whether the caller
+may reach the path comes from the ordinary write boundary every file tool applies.
+What stays and when it leaves is read back from the one reader the Files list uses
+(``registry.keep_state``), never computed a second way.
+
+Checks run in this order, each refusing with nothing written:
+
+1. the path exists;
+2. it is an entry cleanup can remove (``registry.keep_areas.WorkAreas.entry_for``);
+3. it is the caller's own folder, or a direct child's — a peer's files are refused;
+4. the caller could write it (skipped only when 3 passed on a child's folder);
+5. the cleanup rollout date is readable, so the leave date can be answered.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+from typing import Any
+
+from tools.base import Tool
+
+#: 1. Nothing to keep: the path names no file or folder.
+MISSING = "Error: {path} does not exist."
+#: 2. Cleanup never removes this path, so there is no Keep period to restart.
+NOT_AN_ENTRY = (
+    "Error: {path} is not in an agent work area, so cleanup never removes it "
+    "and Keep does not apply."
+)
+#: 3. Another thread's files. Only the thread that spawned it may keep them.
+NOT_YOURS = (
+    "Error: {path} is in another thread's work area. Only the thread that "
+    "spawned it can Keep its files."
+)
+#: 5. The rollout date every leave date is floored by (FK9) is unreadable, so the
+#: tool cannot answer when the entry leaves. Same wording the reader raises.
+NO_ROLLOUT = "Error: cleanup rollout date is missing, so nothing was kept."
+
+
+def _folder_thread(path: Path) -> str | None:
+    """The thread whose own folder holds this path, read as registry ownership reads it.
+
+    A path under any ``.threads/<id>`` belongs to that thread's work area, at any
+    depth below it.
+    """
+    parts = path.parts
+    for index, part in enumerate(parts):
+        if part == ".threads" and index + 1 < len(parts):
+            return parts[index + 1]
+    return None
+
+
+def _is_child_of(db, thread_id: str, parent_id: str | None) -> bool:
+    """Whether this thread's parent is that thread, through either parent column.
+
+    The same test delegation uses for a child's own turn (``COALESCE`` of
+    ``parent_thread_id`` and ``spawned_by``). A hidden subagent registers
+    ``spawned_by``; a visible chat registers ``parent_thread_id``.
+    """
+    if not parent_id:
+        return False
+    row = db.execute(
+        "SELECT 1 FROM threads WHERE id=? AND COALESCE(parent_thread_id, spawned_by)=?",
+        (thread_id, parent_id),
+    ).fetchone()
+    return row is not None
+
+
+def _rollout(db) -> str | None:
+    """The stored rollout date, read before anything is written."""
+    row = db.execute(
+        "SELECT rolled_out_at FROM file_cleanup_rollout WHERE singleton=1"
+    ).fetchone()
+    return row[0] if row else None
+
+
+def _mark(path: Path, *, thread_id: str | None, db) -> None:
+    """Write the one Keep mark, as an agent's manual Keep."""
+    from registry.keep_store import write_keep
+
+    write_keep(path, kind="agent", by_id=thread_id, source="manual", db=db)
+
+
+def _answer(path: str, entry: Path, db, *, rollout: str, areas, location) -> str:
+    """Read back what stays and when it leaves, from the Files list's own reader."""
+    from registry.keep_state import keep_state, leave_date
+
+    now = datetime.now(timezone.utc)
+    state = keep_state(str(entry), db, now, areas=areas, location=location)
+    if state is None:  # Not reachable after the entry check; refuse rather than guess.
+        return NOT_AN_ENTRY.format(path=path)
+    leave, _shown = leave_date(state, db, now, rollout=rollout)
+    return json.dumps({
+        "path": path,
+        "entry": str(entry),
+        "entry_kind": "folder" if entry.is_dir() else "file",
+        "leave_date": leave.isoformat(),
+    })
+
+
+def keep_file(
+    path: str, *, workspace: Path, allowed_dir: Path | None, thread_id: str | None,
+) -> str:
+    """Keep one path for its caller, or refuse without writing anything.
+
+    Runs on the database lane: the write boundary reads repository policy, and
+    every check here reads the same connection.
+    """
+    from infra.database import get_db
+    from registry.keep_areas import WorkAreas
+    from tools.filesystem_gate import join_and_resolve, resolve_path
+
+    db = get_db()
+    try:
+        target = join_and_resolve(path, workspace)
+        if not target.exists():
+            return MISSING.format(path=path)
+
+        areas = WorkAreas(db, workspace=workspace)
+        location = areas.entry_for(str(target))
+        if location is None:
+            return NOT_AN_ENTRY.format(path=path)
+
+        # Whose files these are. The caller's own folder passes to the write
+        # boundary; a direct child's folder passes on the parent test alone;
+        # anything else is another thread's work, and a peer's files are not the
+        # caller's to keep.
+        owner = _folder_thread(target)
+        in_child_folder = False
+        if owner is not None and owner != thread_id:
+            if not _is_child_of(db, owner, thread_id):
+                return NOT_YOURS.format(path=path)
+            in_child_folder = True
+
+        if not in_child_folder:
+            try:
+                resolve_path(
+                    str(target), workspace, allowed_dir, for_write=True, thread_id=thread_id,
+                )
+            except PermissionError as error:
+                return f"Error: {error}"
+
+        rollout = _rollout(db)
+        if rollout is None:
+            return NO_ROLLOUT
+
+        _mark(target, thread_id=thread_id, db=db)
+        return _answer(path, location[1], db, rollout=rollout, areas=areas, location=location)
+    finally:
+        db.close()
+
+
+class KeepFileTool(Tool):
+    """Mark a file or folder Keep, so cleanup leaves it for its Keep period.
+
+    Registered beside the artifact tools with the file tools' own workspace and
+    allowed directory, so the write boundary it applies is exactly theirs.
+    """
+
+    #: Every refusal here names what to do instead, so no generic hint is added.
+    self_describing_errors = True
+
+    def __init__(self, workspace: Path | None = None, allowed_dir: Path | None = None):
+        self._workspace = workspace
+        self._allowed_dir = allowed_dir
+
+    @property
+    def name(self) -> str:
+        return "keep_file"
+
+    @property
+    def description(self) -> str:
+        return (
+            "Keep a file or folder from cleanup.\n\n"
+            "Cleanup removes temporary work 7 days after it last changed. A kept file or "
+            "folder leaves 90 days after its last change or its Keep, whichever is later.\n\n"
+            "Keep decides per entry: the top-level item in a work area. Naming a file inside "
+            "a folder keeps that folder and everything in it; naming a folder keeps the folder.\n\n"
+            "Returns the path you gave, the entry that is now kept, and when that entry leaves."
+        )
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "File or folder to Keep (absolute or relative to workspace)",
+                },
+            },
+            "required": ["path"],
+        }
+
+    async def execute(self, path: str, **kwargs: Any) -> str:
+        from infra.db_async import run_in_db
+
+        return await run_in_db(
+            keep_file, path,
+            workspace=self._workspace, allowed_dir=self._allowed_dir,
+            thread_id=kwargs.get("_thread_id"),
+        )
