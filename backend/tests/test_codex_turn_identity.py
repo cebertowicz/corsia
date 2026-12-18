@@ -680,9 +680,7 @@ class TestStopSerialization:
             live.corsia_turn = identity
             codex_runtime._LIVE.put("s1", live)
 
-            with patch.object(codex_runtime, "_codex_connection",
-                              return_value={}), \
-                    patch.object(codex_runtime, "_restore_thread_id",
+            with patch.object(codex_runtime, "_restore_thread_id",
                                  new=AsyncMock(return_value=None)), \
                     patch.object(codex_runtime, "_working_dir_for_reconstruction",
                                  return_value="/tmp"), \
