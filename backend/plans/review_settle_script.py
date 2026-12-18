@@ -225,21 +225,6 @@ def _author_project(connection, node) -> str | None:
     return None if author is None else author["project_id"]
 
 
-def reviewer_identity(connection, worker: str) -> dict:
-    """The reviewer as the platform recorded it: its thread, and that thread's model and effort.
-
-    Read from the reviewer's own thread row, never from anything the reviewer wrote, so a
-    project's settle script can hold a pass to a bar on who reviewed. A model or effort the
-    platform has not recorded is ``None``; nothing here guesses one (an unset effort is the
-    runtime's default, which this row does not name).
-    """
-    row = connection.execute(
-        "SELECT model, reasoning_effort FROM threads WHERE id=?", (worker,)
-    ).fetchone()
-    model, effort = (row["model"], row["reasoning_effort"]) if row is not None else (None, None)
-    return {"thread_id": worker, "model": model or None, "effort": effort or None}
-
-
 def start_settle_script(connection, node, worker: str, version) -> tuple[str | None, str | None]:
     """Hand a returned review to its settle script: its run id, or the one sentence for its author.
 
@@ -258,7 +243,7 @@ def start_settle_script(connection, node, worker: str, version) -> tuple[str | N
     if name is None:
         return None, None
     from automation import public as automation_public
-    from plans import fresh_reviewer
+    from plans import fresh_reviewer, review_ran_on
 
     project_id = _author_project(connection, node)
     # What only someone else can fix comes first: a script nobody registered leaves
@@ -284,7 +269,7 @@ def start_settle_script(connection, node, worker: str, version) -> tuple[str | N
         node_id=node["id"], attempt_id=attempt_id,
         stdin=json.dumps({
             "verdict": verdict, "findings": findings, "version": version.strip(),
-            "reviewer": reviewer_identity(connection, worker),
+            "reviewer": review_ran_on.reviewer_identity(connection, node["id"], worker),
         }).encode(),
     )
     bind_settle_run(connection, node_id=node["id"], attempt_id=attempt_id, run_id=run_id)

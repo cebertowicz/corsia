@@ -8,7 +8,7 @@ reading the runner took, not how the script was executed.
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -30,10 +30,10 @@ WORKSPACE_COORDINATOR = "workspace-coordinator"
 SETTLE = "check-totals"
 NOW = datetime.now(timezone.utc).isoformat(timespec="seconds")
 #: What the harvest hands the script: the reviewer's verdict and findings, the version, and
-#: the reviewer as the platform recorded it (the helper's thread has a model and no effort).
+#: the reviewer with what its calls ran on (none recorded unless a test writes usage rows).
 STDIN = {
     "verdict": "pass", "findings": FINDINGS, "version": "v1",
-    "reviewer": {"thread_id": "reviewer", "model": "native/model", "effort": None},
+    "reviewer": {"thread_id": "reviewer", "ran_on": []},
 }
 
 
@@ -129,29 +129,48 @@ def workspace_queued(db, tmp_path, monkeypatch):
     }
 
 
-@pytest.mark.parametrize(
-    ("model", "effort", "expected"),
-    [
-        ("claude-code/opus", "high", {"model": "claude-code/opus", "effort": "high"}),
-        (None, None, {"model": None, "effort": None}),
-        ("", "", {"model": None, "effort": None}),
-    ],
-    ids=["named-model-and-effort", "nothing-recorded", "blank-recorded"],
-)
-def test_the_script_reads_the_reviewers_recorded_model_and_effort(
-    db, tmp_path, monkeypatch, model, effort, expected,
-):
-    """The reviewer's model and effort come from its thread row, never from what it wrote.
+def _usage(db, at, model, effort):
+    """One ledger row for the reviewer: a call it ran on ``model`` at ``effort``."""
+    db.execute(
+        "INSERT INTO llm_usage (id,thread_id,model,created_at,reasoning_effort) VALUES (?,?,?,?,?)",
+        (f"u-{at.isoformat()}-{model}", "reviewer", model, at.isoformat(), effort),
+    )
 
-    Its return says nothing about either: the harvest reads the reviewer's thread as the
-    platform recorded it, and what was not recorded reaches the script as null.
+
+@pytest.mark.parametrize(
+    ("calls", "expected"),
+    [
+        (
+            [("claude-code/opus", "high"), ("claude-code/opus", "high")],
+            [{"model": "claude-code/opus", "effort": "high"}],
+        ),
+        (
+            [("claude-code/opus", "high"), ("claude-code/sonnet", None), ("claude-code/opus", "high")],
+            [
+                {"model": "claude-code/opus", "effort": "high"},
+                {"model": "claude-code/sonnet", "effort": None},
+            ],
+        ),
+        ([("claude-code/opus", "")], [{"model": "claude-code/opus", "effort": None}]),
+        ([], []),
+    ],
+    ids=["one-model-and-effort", "switched-mid-review", "effort-not-known", "nothing-recorded"],
+)
+def test_the_script_reads_what_the_review_ran_on(db, tmp_path, monkeypatch, calls, expected):
+    """The script gets every model and effort the reviewer's calls ran on since this hand-over.
+
+    Read from the usage ledger, never from the reviewer's saved thread setting (here set to
+    ``xhigh``, which no call ran on) nor from what it wrote. A call before the hand-over is
+    not this review's; a pair used twice is listed once, in the order first used; an effort
+    the call could not know is null, and no recorded call is an empty list.
     """
     monkeypatch.setattr("infra.conductor.get_scope_coordinator", lambda scope, db=None: COORDINATOR)
     monkeypatch.setattr(public, "get_scope_coordinator", lambda scope, db=None: COORDINATOR)
     _only_the_sandbox_is_faked(monkeypatch)
     thread(db, COORDINATOR, spawned_by=None)
-    thread(db, "reviewer", model=model)
-    db.execute("UPDATE threads SET reasoning_effort=? WHERE id='reviewer'", (effort,))
+    thread(db, "reviewer", model="claude-code/opus")
+    db.execute("UPDATE threads SET reasoning_effort='xhigh' WHERE id='reviewer'")
+    _usage(db, datetime(2000, 1, 1), "claude-code/haiku", "low")
     db.commit()
     path = tmp_path / "check_totals.py"
     path.write_text("print('the totals are right')")
@@ -162,12 +181,16 @@ def test_the_script_reads_the_reviewers_recorded_model_and_effort(
     plan, _phase, steps = run(db, [TWO[0], {**TWO[1], "settle": SETTLE}])
     build_done(db, plan.id, steps["build"])
     hand(db, steps["review"], "reviewer", version="v1")
+    after = datetime.now(timezone.utc).replace(tzinfo=None)
+    for seconds, (model, effort) in enumerate(calls, start=1):
+        _usage(db, after + timedelta(seconds=seconds), model, effort)
+    db.commit()
     submitted, _leaf = submit(db, "reviewer", verdict="pass")
     assert isinstance(submitted, dict), submitted
     assert steps["review"] in harvest(db)
 
     handed = json.loads(db.execute("SELECT stdin FROM step_script_runs").fetchone()["stdin"])
-    assert handed == {**STDIN, "reviewer": {"thread_id": "reviewer", **expected}}
+    assert handed == {**STDIN, "reviewer": {"thread_id": "reviewer", "ran_on": expected}}
 
 
 async def drive(case, monkeypatch, *, stdout="", code=0, timed_out=False):
