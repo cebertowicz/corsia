@@ -14,7 +14,7 @@
 		notice = null,
 		onApprove,
 		onReject,
-		onClose,
+		inPane = false,
 	}: {
 		lease: HostAccessItem;
 		/** Whether this lease's own decision is in flight, vs. another lease's. */
@@ -27,8 +27,8 @@
 		/** A fill approval passes the duration the person picked; nothing else does. */
 		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
 		onReject: (event: MouseEvent) => void;
-		/** Passed to the fill sheet: it marks the sheet as opening in a drawer, whose own head carries the kind and Done. The Activity pane omits it, and the fill sheet draws its own head. */
-		onClose?: () => void;
+		/** Passed to the fill sheet: whether it opens as the body of Activity's pane rather than in a drawer. Only the pane sets it, and the fill sheet then draws its own head; in a drawer, AdaptiveDrawer's head carries the kind and Done. */
+		inPane?: boolean;
 	} = $props();
 
 	const ready = $derived(approvalReady(lease));
@@ -81,7 +81,7 @@
 {#if lease.kind === 'script'}
 	<HostAccessScriptRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} />
 {:else if lease.kind === 'fill'}
-	<HostAccessFillRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {onClose} />
+	<HostAccessFillRequestDrawer request={lease} {deciding} {rejectDisabled} {approveDisabled} {notice} {onApprove} {onReject} {inPane} />
 {:else}
 <div class="pending-drawer">
 	<div class="decision-body">

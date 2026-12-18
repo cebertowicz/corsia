@@ -27,7 +27,7 @@
 		notice = null,
 		onApprove,
 		onReject,
-		onClose,
+		inPane = false,
 	}: {
 		request: HostAccessFill;
 		deciding: boolean;
@@ -37,12 +37,11 @@
 		onApprove: (event: MouseEvent, durationSeconds?: FillChoice) => void;
 		onReject: (event: MouseEvent) => void;
 		/**
-		 * Marks the sheet as opening in a drawer, whose Done closes it; the sheet never calls it.
-		 * AdaptiveDrawer's own head then carries the kind, so the sheet draws no head and opens on the
-		 * agent's name. Absent in the Activity pane, which closes by its own list and lets the sheet
-		 * draw its own head.
+		 * Whether this sheet opens as the body of Activity's pane instead of in a drawer. In a drawer,
+		 * AdaptiveDrawer's own head carries the kind and Done, so the sheet draws no head and opens on
+		 * the agent's name. In the pane it closes by its own list, so the sheet draws its own head.
 		 */
-		onClose?: () => void;
+		inPane?: boolean;
 	} = $props();
 
 	const ready = $derived(approvalReady(request));
@@ -75,11 +74,11 @@
 	<!-- In a drawer, AdaptiveDrawer's own head carries the kind and Done, and the sheet opens on the agent's
 	     name, as the host-access sheet's body does; in the Activity pane the sheet's own head carries the
 	     kind, the name and the status. -->
-	{#if !onClose}
+	{#if inPane}
 		<HostAccessDrawerHead label={fillKindLabel(request)} title={owner(request)} status="Needs approval" />
 	{/if}
 	<div class="decision-body fill-body">
-		{#if onClose}
+		{#if !inPane}
 			<HostAccessOwnerLine name={owner(request)} />
 		{/if}
 		<p class="explainer">{request.fill_kind === 'item' ? 'CORSIA fills it in on this site for the agent. The agent never sees it.' : 'CORSIA fills in the password on this site for the agent. The agent never sees it.'}</p>

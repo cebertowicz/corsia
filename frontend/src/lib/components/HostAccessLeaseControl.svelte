@@ -351,7 +351,6 @@
 						notice={decisionNotice?.leaseId === currentPending.id ? decisionNotice.message : null}
 						onApprove={(event, durationSeconds) => { void decide(currentPending, 'approve', event, durationSeconds); }}
 						onReject={(event) => { void decide(currentPending, 'reject', event); }}
-						onClose={closePendingDrawer}
 					/>
 				</AdaptiveDrawer>
 			{/key}
