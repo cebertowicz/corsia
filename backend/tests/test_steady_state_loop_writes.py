@@ -172,6 +172,7 @@ async def test_cc_start_records_its_facts_and_identity_off_the_event_loop(
     """A cold Claude Code start's seed, install receipt and session identity leave the loop."""
     from registry.listing import find_for_thread
     from subagents import cc_destination, cc_runtime, cc_startup_process
+    from subagents import cc_runtime_lifecycle
     from subagents.cc_runtime_quiescence import cleanup_ephemeral_live
 
     child_db.execute(
@@ -206,7 +207,7 @@ async def test_cc_start_records_its_facts_and_identity_off_the_event_loop(
             "main", target=target, binary="unused", current_user_text="hello",
             prepared_context=prepared, claude_dir=str(tmp_path / "claude"),
             broadcast=lambda *_args: None, surface_exit_error_fn=AsyncMock(),
-            finalize_fn=cc_runtime._finalize, held_lock=lock,
+            finalize_fn=cc_runtime_lifecycle.finalize, held_lock=lock,
         )
         assert live is not None
         assert cc_runtime._LIVE.get("main") is live
@@ -275,6 +276,7 @@ async def _launch_over_prior_identity(
     """
     from registry.service import register_cc_session
     from subagents import cc_destination, cc_runtime, cc_startup_process
+    from subagents import cc_runtime_lifecycle
 
     child_db.execute(
         "INSERT INTO threads (id,user_id,model,created_at,updated_at) "
@@ -319,7 +321,7 @@ async def _launch_over_prior_identity(
         "main", target=target, binary="unused", current_user_text="hello",
         prepared_context=prepared, claude_dir=str(tmp_path / "claude"),
         broadcast=lambda *_args: None, surface_exit_error_fn=AsyncMock(),
-        finalize_fn=cc_runtime._finalize, held_lock=lock, **replacing,
+        finalize_fn=cc_runtime_lifecycle.finalize, held_lock=lock, **replacing,
     ))
     return launch, lock
 

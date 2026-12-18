@@ -345,6 +345,7 @@ class TestMainModeRobustness:
     ):
         from infra.corsia_agent import set_corsia_agent
         import subagents.cc_runtime as rt
+        from subagents import cc_runtime_lifecycle
 
         assert set_corsia_agent("main-1", db=main_db)
         home = tmp_path / "cc-home"
@@ -353,7 +354,7 @@ class TestMainModeRobustness:
                   broadcast=lambda sid, m: None)
         await _feed_main("main-1", "first", **kw)
         cc_sid = rt._LIVE.get("main-1").session.session_id
-        assert await rt._close_live("main-1") is True
+        assert await cc_runtime_lifecycle.retire_live("main-1") is True
         (home / "projects" / "-x" / f"{cc_sid}.jsonl").write_text(
             '{"type":"user","cwd":"/x","message":{"role":"user","content":"first"}}\n')
         await _feed_main("main-1", "second", **kw)
@@ -783,8 +784,6 @@ class TestModelSwitch:
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
         point_default_home("claude-code", home)
         from connections import models as cm
-        import subagents.cc_runtime as _rt
-        _rt._default_broadcast  # noqa: B018
         import unittest.mock as _m
         with _m.patch.object(cm, "get_connection",
                              lambda provider, db=None: {"config": {"binary": fake_claude}}):

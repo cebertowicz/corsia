@@ -80,12 +80,13 @@ async def _preempt_for_test(cc_preempt, thread_id, live, child_db, casts):
 async def test_stale_stop_cannot_close_replacement_behind_transition_lock():
     from core.turn_core import TurnIdentity
     from subagents import cc_runtime as rt
+    from subagents import cc_runtime_state
 
     thread_id = "cc-stale-stop-timeout"
     replacement_session = type("Session", (), {})()
     replacement_session.close = AsyncMock()
     replacement_session.terminate = AsyncMock()
-    replacement = rt._Live(
+    replacement = cc_runtime_state._Live(
         session=replacement_session,
         seed_file="/dev/null",
         parent_thread_id=None,
@@ -271,13 +272,14 @@ class TestGracefulPreempt:
     ):
         from core.turn_core import TurnIdentity
         from subagents import cc_runtime as rt
+        from subagents import cc_runtime_state
         from subagents import cc_feed, cc_feed_transition, cc_preempt
 
         thread_id = "cc-delayed-persist"
         _seed_parent(child_db, sid=thread_id)
         session = type("Session", (), {"returncode": None})()
         order: list[str] = []
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=session, parent_thread_id=None, name="cc",
             corsia_turn=TurnIdentity("predecessor", 1), turn_active=True,
             model="sonnet",
@@ -318,7 +320,7 @@ class TestGracefulPreempt:
 
     @pytest.mark.asyncio
     async def test_active_tool_reports_boundary_without_interrupt(self):
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_state
         from subagents import cc_preempt
 
         session = type("Session", (), {})()
@@ -333,7 +335,7 @@ class TestGracefulPreempt:
 
         session.interrupt = AsyncMock(side_effect=interrupt)
         session.terminate = AsyncMock()
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=session, parent_thread_id=None, name="cc",
             turn_active=True,
         )
@@ -361,7 +363,7 @@ class TestGracefulPreempt:
     async def test_real_tool_result_commits_before_interrupt_control(
         self, child_db,
     ):
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_state
         from subagents import cc_preempt
         from subagents.cc_runtime_events import _make_on_event
 
@@ -391,7 +393,7 @@ class TestGracefulPreempt:
         identity = _admit_active_turn(
             child_db, thread_id, "turn-safe-boundary",
         )
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=Session(), parent_thread_id=None, name="cc",
             corsia_turn=identity, turn_active=True,
         )
@@ -442,7 +444,7 @@ class TestGracefulPreempt:
     async def test_terminal_missing_result_is_surfaced_once_and_quarantines_context(
         self, child_db,
     ):
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_state
         from subagents.cc_runtime_events import _make_on_event
 
         thread_id = "cc-missing-result"
@@ -450,7 +452,7 @@ class TestGracefulPreempt:
         identity = _admit_active_turn(
             child_db, thread_id, "turn-missing-result",
         )
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=None, parent_thread_id=None, name="cc",
             corsia_turn=identity, turn_active=True,
         )
@@ -487,7 +489,7 @@ class TestGracefulPreempt:
         self, child_db,
     ):
         from core.message_display import llm_to_display
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_state
         from subagents.cc_runtime_events import _make_on_event
 
         thread_id = "cc-late-real-result"
@@ -495,7 +497,7 @@ class TestGracefulPreempt:
         identity = _admit_active_turn(
             child_db, thread_id, "turn-late-real-result",
         )
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=None, parent_thread_id=None, name="cc",
             corsia_turn=identity, turn_active=True,
         )
@@ -550,7 +552,8 @@ class TestGracefulPreempt:
     async def test_abnormal_exit_settles_active_tool_once_before_terminal(
         self, child_db,
     ):
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_lifecycle
+        from subagents import cc_runtime_state
         from subagents.cc_runtime_events import _make_on_event
 
         thread_id = "cc-exit-missing-result"
@@ -558,7 +561,7 @@ class TestGracefulPreempt:
         identity = _admit_active_turn(
             child_db, thread_id, "turn-exit-missing-result",
         )
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=None, parent_thread_id=None, name="cc",
             corsia_turn=identity, turn_active=True,
         )
@@ -574,10 +577,10 @@ class TestGracefulPreempt:
             }],
         })
 
-        first = await rt._finish_process_exit(
+        first = await cc_runtime_lifecycle.finish_process_exit(
             thread_id, live, 1, "provider exited", bcast, child_db,
         )
-        duplicate = await rt._finish_process_exit(
+        duplicate = await cc_runtime_lifecycle.finish_process_exit(
             thread_id, live, 1, "provider exited again", bcast, child_db,
         )
 
@@ -615,14 +618,15 @@ class TestGracefulPreempt:
         self,
         child_db,
     ):
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_lifecycle
+        from subagents import cc_runtime_state
 
         thread_id = "cc-boundary-marker-insert-failed"
         _seed_parent(child_db, sid=thread_id)
         identity = _admit_active_turn(
             child_db, thread_id, "turn-boundary-marker-insert-failed",
         )
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=None,
             parent_thread_id=None,
             name="cc",
@@ -633,7 +637,7 @@ class TestGracefulPreempt:
         )
         secret = "secret /Users/example/.ssh/id_ed25519 output"
 
-        result = await rt._finish_process_exit(
+        result = await cc_runtime_lifecycle.finish_process_exit(
             thread_id,
             live,
             1,
@@ -726,7 +730,7 @@ class TestNaturalCompletionRace:
 class TestHardPreempt:
     @pytest.mark.asyncio
     async def test_hard_interrupt_persists_last_call_occupancy_once(self, child_db):
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_state
         from subagents import cc_preempt
         from subagents.child_thread import persist_assistant_text
 
@@ -740,7 +744,7 @@ class TestHardPreempt:
             turn_id=identity.turn_id,
             db=child_db,
         )
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=SimpleNamespace(
                 session_id=thread_id,
                 transport_generation_id=(
@@ -809,7 +813,7 @@ class TestHardPreempt:
     async def test_hard_interrupt_marker_failure_still_publishes_and_clears_state(
         self, child_db, monkeypatch,
     ):
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_state
         from subagents import cc_preempt
         from subagents.child_thread import persist_assistant_text
 
@@ -824,7 +828,7 @@ class TestHardPreempt:
             db=child_db,
         )
         barrier = asyncio.Event()
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=SimpleNamespace(
                 session_id=thread_id,
                 transport_generation_id=(
@@ -904,6 +908,7 @@ class TestHardPreempt:
         self, child_db, monkeypatch,
     ):
         from subagents import cc_runtime as rt
+        from subagents import cc_runtime_state
         from subagents import cc_preempt
         from subagents.child_thread import persist_assistant_step
         from subagents.cc_runtime_state import PendingProcessExit
@@ -926,7 +931,7 @@ class TestHardPreempt:
         pending_exit = PendingProcessExit(
             identity, 7, "natural exit before hard preempt",
         )
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=AlreadyDeadSession(),
             parent_thread_id=None,
             name="cc",
@@ -977,7 +982,7 @@ class TestHardPreempt:
     async def test_hard_preempt_drains_buffered_steps_before_terminal(
         self, child_db, monkeypatch,
     ):
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_state
         from subagents import cc_preempt
         from subagents.cc_runtime_events import _make_on_event
 
@@ -1006,7 +1011,7 @@ class TestHardPreempt:
                 })
                 # No real result: the preempt fence closed the bridge before this call was declared.
 
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=BufferedSession(), parent_thread_id=None, name="cc",
             corsia_turn=identity, turn_active=True,
         )
@@ -1052,7 +1057,7 @@ class TestHardPreempt:
     async def test_hard_preempt_keeps_natural_terminal_drained_from_provider(
         self, child_db, monkeypatch,
     ):
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_state
         from subagents import cc_preempt
         from subagents.cc_runtime_events import _make_on_event
 
@@ -1085,7 +1090,7 @@ class TestHardPreempt:
                     "is_error": False, "stop_reason": "end_turn",
                 })
 
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=NaturallyFinishedSession(), parent_thread_id=None, name="cc",
             corsia_turn=identity, turn_active=True,
         )
