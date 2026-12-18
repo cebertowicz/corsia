@@ -34,7 +34,9 @@ def pin_memory(entry, monkeypatch):
 
 # The pinned live apply runs only after the save's history commit, which took
 # 2.3 s on a loaded CI runner (#4055). Wait on the point itself; the bound only
-# limits how long a regression that never reaches it takes to fail.
+# limits how long a regression that never reaches it takes to fail. 30 s is about
+# 13 times that slowest measured commit, so a slow runner never trips it, and a
+# hang still fails well inside the job's timeout.
 SAVE_BOUND = 30
 
 
