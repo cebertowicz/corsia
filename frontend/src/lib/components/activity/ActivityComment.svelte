@@ -142,5 +142,14 @@
 		.cmt-field { flex: 1 0 100%; order: 1; }
 		.cmt-actions { flex: 1 0 100%; order: 2; justify-content: flex-end; margin-left: 0; }
 	}
+	/* The same row, keyed on the band's own width rather than the window's: the item pane is narrow beside the list
+	   or with the Workspace panel open at any window width. `activity-band` is the container ReviewBarShell declares
+	   on Activity's dock. 22rem is 352px — the field's 12rem basis, this row's 8px gap, and Cancel, the 44px target
+	   gap and Send come to 343px — so the two stay side by side only where they fit. A window between about 448px and
+	   the phone breakpoint keeps the viewport rule above; only the band's own width decides here. */
+	@container activity-band (max-width: 22rem) {
+		.cmt-field { flex: 1 0 100%; order: 1; }
+		.cmt-actions { flex: 1 0 100%; order: 2; justify-content: flex-end; margin-left: 0; }
+	}
 	.cmt-failure { flex: 1 0 100%; margin: 0; text-align: right; color: var(--red-text); font-size: var(--text-footnote); }
 </style>

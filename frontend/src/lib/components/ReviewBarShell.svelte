@@ -219,6 +219,14 @@
 	.rb-dock.open .rb-dock-by { display: flex; min-width: 0; white-space: normal; }
 	/* Activity: at rest the asker leads the question on its one line. */
 	.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open) .rb-dock-sep { display: inline; }
+	/* Activity's band is a container of its own width, never the shared dock's: its item pane is narrow beside the
+	   list or with the Workspace panel open at any window width, so what it lays out cannot key on the viewport.
+	   Nothing else sets ASKER_AT_REST, so this reaches Activity's band and no other surface's. */
+	.rb-dock.asker { container-type: inline-size; container-name: activity-band; }
+	/* There the question is never cut to make room for the asker's name: it keeps its whole width and takes the
+	   line under it when the two do not fit together, so at most one of the two is ever shortened. */
+	.rb-dock.asker:not(.open) .rb-dock-text { display: flex; flex-wrap: wrap; align-items: baseline; }
+	.rb-dock.asker:not(.open) .rb-dock-q { flex: 0 1 auto; min-width: min(max-content, 100%); }
 	.rb-dock.open .rb-dock-who { display: block; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 	.rb-dock .rb-others { flex: 1 0 100%; padding-left: 0; }
 	.rb-dock.inline { position: relative; inset: auto; }

@@ -35,6 +35,7 @@ vi.mock('$lib/artifactTabClose', async (original) => {
 
 import ActivityView from './ActivityView.svelte';
 import shellSource from '$lib/components/ReviewBarShell.svelte?raw';
+import commentSource from './ActivityComment.svelte?raw';
 import paneSource from './ActivityItemPane.svelte?raw';
 import documentBarSource from './ActivityDocumentBar.svelte?raw';
 import listSource from './ActivityList.svelte?raw';
@@ -1705,6 +1706,24 @@ describe('Activity’s bottom band at rest', () => {
 		expect(band.classList.contains('asker')).toBe(true);
 		expect(band.querySelector('.rb-dock-who')?.textContent).toBe(agent);
 		expect(band.querySelector('.rb-dock-q')?.textContent).toBe(status);
+	});
+
+	it('keys Activity’s band on its own width, and only Activity’s', () => {
+		// The pane beside the list, or with the Workspace panel open, is narrow at any window width, so the band’s
+		// layout cannot key on the viewport. The container is the band itself, and only where Activity asks for it.
+		const start = shellSource.indexOf('.rb-dock.asker {');
+		expect(start).toBeGreaterThan(-1);
+		const container = shellSource.slice(start, shellSource.indexOf('}', start));
+		expect(container).toContain('container-type: inline-size;');
+		expect(container).toContain('container-name: activity-band;');
+		// The shared dock stays out of it: every other surface’s band sizes and lays out exactly as before.
+		expect(shellSource).not.toMatch(/\.rb-dock \{[^}]*container-type/);
+		// The question keeps its whole width and takes the line under it, so at most one of name and question is cut.
+		expect(shellSource).toContain(
+			'.rb-dock.asker:not(.open) .rb-dock-q { flex: 0 1 auto; min-width: min(max-content, 100%); }',
+		);
+		// The name of that container is what the band’s own field reads, so the two cannot drift apart.
+		expect(commentSource).toContain('@container activity-band (max-width:');
 	});
 
 	it('keeps the name and its separator shown on the resting line', () => {
