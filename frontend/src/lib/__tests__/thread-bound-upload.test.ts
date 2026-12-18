@@ -63,7 +63,7 @@ describe('thread-bound composer uploads', () => {
 
 		expect(result).toEqual({
 			attachment: null,
-			error: 'Could not create a conversation for this attachment',
+			error: 'Couldn’t create a conversation for this attachment',
 		});
 		expect(fetchMock).not.toHaveBeenCalled();
 	});

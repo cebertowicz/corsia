@@ -7,7 +7,7 @@ const figure = (value: number) => ({ value, unknown_records: 0 });
 const period = (total: number): KpiPeriod => ({ start: 's', end: 'e', from: '2026-09-28', to: '2026-10-04', tokens: { total: figure(total), input: figure(0), cache_write: figure(0), cache_read: figure(0), output: figure(0) } });
 const body = (total: number) => ({ kpi: { current: period(total), previous: period(0) } });
 const ok = (total: number) => ({ ok: true, json: async () => body(total) });
-const ERROR = "Couldn't load today's figures.";
+const ERROR = "Couldn’t load today's figures.";
 afterEach(() => { vi.unstubAllGlobals(); measurementScope.set({ project: 'all', agent: null }); });
 
 describe('key figures store', () => {

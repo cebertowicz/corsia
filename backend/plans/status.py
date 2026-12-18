@@ -29,7 +29,7 @@ stale, never wrong.
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from plans import (
@@ -37,7 +37,7 @@ from plans import (
 )
 from plans.close_next_bounds import bounded, json_bytes, title as _title
 from plans.errors import PlanError
-from plans.status_facts import facts as _facts, full_facts as _full_facts
+from plans.status_facts import facts as _facts
 from plans.status_cursor import STALE, decode as _decode, encode as _encode, token as _token
 from plans.status_time import ages as _ages, clock_at as _clock_at
 

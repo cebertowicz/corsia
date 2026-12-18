@@ -79,7 +79,7 @@ describe('a collapsed run the page left unloaded', () => {
 		onLoadRun.mockClear();
 
 		const retry = host.querySelector<HTMLButtonElement>('.fold-error .fold-action')!;
-		expect(host.querySelector('.fold-error')?.textContent).toContain("Couldn't load this work");
+		expect(host.querySelector('.fold-error')?.textContent).toContain("Couldn’t load this work");
 		retry.click();
 
 		expect(onLoadRun).toHaveBeenCalledWith(stub);

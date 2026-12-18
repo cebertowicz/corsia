@@ -149,15 +149,15 @@ describe('MeasurementWhereToLook', () => {
 
 	it('renders a failed first load as a failure with a retry', () => {
 		const retry = vi.fn();
-		render(state({ period: null, error: 'Could not load the biggest changes.' }), retry);
-		expect(host.querySelector('[role="alert"]')?.textContent).toContain('Could not load the biggest changes.');
+		render(state({ period: null, error: 'Couldn’t load the biggest changes.' }), retry);
+		expect(host.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t load the biggest changes.');
 		host.querySelector('button')?.click();
 		expect(retry).toHaveBeenCalledOnce();
 		expect(host.querySelectorAll('table')).toHaveLength(0);
 	});
 
 	it('keeps the served rows when a reload fails', () => {
-		render(state({ worse: [row()], error: 'Could not load the biggest changes.' }));
+		render(state({ worse: [row()], error: 'Couldn’t load the biggest changes.' }));
 		expect(host.querySelector('table')).not.toBeNull();
 		expect(host.querySelector('[role="alert"]')).not.toBeNull();
 	});

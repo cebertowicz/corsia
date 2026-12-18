@@ -26,8 +26,6 @@ from typing import TYPE_CHECKING, Any
 from tools.base import Tool
 from tools.connected_app_visibility import (
     connected_app_reach_refusal,
-    mcp_app_id,
-    mcp_tool_reaches_thread,
     mcp_tool_visible_here,
 )
 from tools.catalog import (

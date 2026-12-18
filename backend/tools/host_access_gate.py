@@ -28,7 +28,6 @@ from host_access.refusal_messages import (
     LITERAL_CREDENTIAL_REFUSAL,
     descriptor_refusal,
     normalization_refusal,
-    protected_scope_denial,
     reviewer_refusal,
 )
 from host_access.credential_sanitizer import sanitize_credential_data
@@ -45,7 +44,7 @@ from host_access.supervisor import (
     resolve_active_host_access_lease as _resolve_owned_lease,
 )
 from infra.db_async import run_in_db
-from tools.host_access_errors import HostAccessBlocked, HostAccessGateError, HostAccessRequired
+from tools.host_access_errors import HostAccessBlocked, HostAccessGateError
 from tools.host_action_admission import no_lease_authorization, host_lease_disabled
 from tools.host_action_types import ActionPermit as _ActionPermit, PreparedAction as _PreparedAction, HostActionAuthorization, ConsumedHostAction
 from tools.host_action_values import boolean as _boolean, integer as _integer, number as _number, text as _text, search_payload

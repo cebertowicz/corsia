@@ -199,7 +199,7 @@ describe('ContextSheet source owner actions', () => {
 			mountSheet({ usage: lastKnownUsage, loading: false, refreshFailed: 'Context preview failed (500)' });
 
 			expect(host.textContent).toContain('40%');
-			expect(host.querySelector('.ctx-updating')?.textContent).toContain('Could not refresh');
+			expect(host.querySelector('.ctx-updating')?.textContent).toContain('Couldn’t refresh');
 		});
 	});
 

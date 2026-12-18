@@ -23,11 +23,11 @@
 		error = '';
 		try {
 			const res = await apiFetch(`/api/projects/${encodeURIComponent(id)}`, { sessionInAddress: true });
-			if (!res.ok) throw new Error("Couldn't load this project's context");
+			if (!res.ok) throw new Error("Couldn’t load this project's context");
 			const body = await res.json();
 			files = Array.isArray(body.context_files) ? body.context_files.map(String) : [];
 		} catch (e) {
-			error = e instanceof Error ? e.message : "Couldn't load this project's context";
+			error = e instanceof Error ? e.message : "Couldn’t load this project's context";
 		} finally {
 			loading = false;
 		}
@@ -48,12 +48,12 @@
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ scope: 'project', project_id: projectId, path, content: `# ${path}\n` }),
 			});
-			if (!res.ok) throw new Error(await plainResponseError(res, 'Could not create that. Try again.'));
+			if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t create that. Try again.'));
 			const body = await res.json();
 			if (Array.isArray(body.files)) files = body.files.map(String);
 			return true;
 		} catch (e) {
-			error = e instanceof Error ? e.message : 'Could not create that. Try again.';
+			error = e instanceof Error ? e.message : 'Couldn’t create that. Try again.';
 			return false;
 		} finally {
 			busy = false;
