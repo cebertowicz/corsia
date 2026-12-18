@@ -1,0 +1,275 @@
+"""Tests for the `blocking-work-in-async` rule.
+
+Each shape here is one this repository has already fixed by hand: an `async def`
+reaching a synchronous database, filesystem, subprocess or process-scan call.
+The first four are the smallest form of the code #4014, #4064, #3984 and #3698
+changed.
+"""
+
+from __future__ import annotations
+
+_RULE = "blocking-work-in-async"
+
+
+def _run(run_engine, source, path="backend/example.py"):
+    return run_engine(path, source, rule_id=_RULE)
+
+
+def _lines(findings):
+    return [finding.line for finding in findings]
+
+
+# --- Direct calls on the loop ------------------------------------------------
+
+
+def test_get_db_in_async_code_fires(run_engine):
+    """The connection itself is the first blocking call."""
+    source = (
+        "import asyncio\n"
+        "from infra.database import get_db\n"
+        "\n"
+        "async def handler():\n"
+        "    db = get_db()\n"
+        "    return db\n"
+    )
+    assert _lines(_run(run_engine, source)) == [5]
+
+
+def test_connection_statement_in_async_code_fires(run_engine):
+    """A statement on the connection `get_db()` bound is blocking too."""
+    source = (
+        "from infra.database import get_db\n"
+        "\n"
+        "async def handler():\n"
+        "    db = get_db()\n"
+        "    row = db.execute('SELECT 1').fetchone()\n"
+        "    return row\n"
+    )
+    assert _lines(_run(run_engine, source)) == [4, 5]
+
+
+def test_statement_on_an_untracked_receiver_does_not_fire(run_engine):
+    """Without the `get_db()` binding the receiver is not known to be a connection."""
+    source = (
+        "async def handler(connection):\n"
+        "    return connection.execute('SELECT 1').fetchone()\n"
+    )
+    assert _run(run_engine, source) == []
+
+
+def test_write_transaction_in_async_code_fires(run_engine):
+    source = (
+        "from infra.database import write_transaction\n"
+        "\n"
+        "async def settle():\n"
+        "    with write_transaction(db):\n"
+        "        pass\n"
+    )
+    assert _lines(_run(run_engine, source)) == [4]
+
+
+def test_filesystem_and_process_calls_fire(run_engine):
+    """The four families: os traversal, shutil, subprocess and psutil."""
+    source = (
+        "import os, shutil, subprocess, psutil\n"
+        "\n"
+        "async def sweep():\n"
+        "    for path in os.walk('/tmp'):\n"
+        "        pass\n"
+        "    shutil.rmtree('/tmp/x')\n"
+        "    subprocess.run(['ls'])\n"
+        "    return psutil.process_iter(['pid'])\n"
+    )
+    assert _lines(_run(run_engine, source)) == [4, 6, 7, 8]
+
+
+def test_open_in_async_code_fires(run_engine):
+    source = (
+        "async def read_log(path):\n"
+        "    with open(path) as handle:\n"
+        "        return handle.read()\n"
+    )
+    assert _lines(_run(run_engine, source)) == [2]
+
+
+def test_subprocess_result_types_do_not_fire(run_engine):
+    """Building a result or an error is not running a process."""
+    source = (
+        "import subprocess\n"
+        "\n"
+        "async def report():\n"
+        "    raise subprocess.TimeoutExpired(cmd='rg', timeout=1)\n"
+    )
+    assert _run(run_engine, source) == []
+
+
+def test_popen_in_async_code_fires(run_engine):
+    source = (
+        "import subprocess\n"
+        "\n"
+        "async def spawn():\n"
+        "    return subprocess.Popen(['rg'])\n"
+    )
+    assert _lines(_run(run_engine, source)) == [4]
+
+
+# --- One level deep: a plain def the loop calls ------------------------------
+
+
+def test_async_call_to_a_plain_db_reader_fires(run_engine):
+    """#4014 and #4064: the loop called helpers that took the database."""
+    source = (
+        "from infra.database import get_db, write_transaction\n"
+        "\n"
+        "def _claim_today(run_date):\n"
+        "    db = get_db()\n"
+        "    with write_transaction(db):\n"
+        "        pass\n"
+        "    return True\n"
+        "\n"
+        "async def _run_job_safely():\n"
+        "    if not _claim_today('2026-12-18'):\n"
+        "        return\n"
+    )
+    assert _lines(_run(run_engine, source)) == [10]
+
+
+def test_kpi_window_shape_fires(run_engine):
+    """The nightly KPI step: one plain reader called straight from the loop."""
+    source = (
+        "from infra.database import get_db\n"
+        "\n"
+        "def _kpi_window(run_date):\n"
+        "    db = get_db()\n"
+        "    row = db.execute('SELECT MAX(ran_at) FROM runs').fetchone()\n"
+        "    db.close()\n"
+        "    return row\n"
+        "\n"
+        "async def _run_kpi_thresholds_safely(run_date):\n"
+        "    since, until = _kpi_window(run_date)\n"
+        "    return since, until\n"
+    )
+    assert _lines(_run(run_engine, source)) == [10]
+
+
+def test_method_reached_through_self_fires(run_engine):
+    """#3698's shape: a same-module method the async cleanup path calls."""
+    source = (
+        "import psutil\n"
+        "\n"
+        "class Owner:\n"
+        "    def _marker_processes(self):\n"
+        "        return list(psutil.process_iter(['pid']))\n"
+        "\n"
+        "    async def _terminate(self):\n"
+        "        return self._marker_processes()\n"
+    )
+    assert _lines(_run(run_engine, source)) == [8]
+
+
+def test_a_name_defined_both_ways_does_not_fire(run_engine):
+    """The call site cannot be told which definition runs, so it is not guessed."""
+    source = (
+        "from infra.database import get_db\n"
+        "\n"
+        "def read():\n"
+        "    return get_db()\n"
+        "\n"
+        "async def read():  # noqa: F811 — the async one is what runs here\n"
+        "    return None\n"
+        "\n"
+        "async def handler():\n"
+        "    return await read()\n"
+    )
+    assert _run(run_engine, source) == []
+
+
+def test_a_plain_def_chaining_further_is_not_followed(run_engine):
+    """One level only: the inner reader is not resolved through the outer one."""
+    source = (
+        "from infra.database import get_db\n"
+        "\n"
+        "def inner():\n"
+        "    return get_db()\n"
+        "\n"
+        "def outer():\n"
+        "    return inner()\n"
+        "\n"
+        "async def handler():\n"
+        "    return outer()\n"
+    )
+    assert _run(run_engine, source) == []
+
+
+# --- What is not on the loop -------------------------------------------------
+
+
+def test_work_handed_to_a_worker_does_not_fire(run_engine):
+    """Every off-ramp this repository uses takes the work off the loop."""
+    source = (
+        "import asyncio\n"
+        "from infra.database import get_db\n"
+        "from infra.db_async import run_bulk, run_in_db, run_off_db\n"
+        "\n"
+        "def heavy():\n"
+        "    return get_db()\n"
+        "\n"
+        "async def handler():\n"
+        "    await asyncio.to_thread(heavy)\n"
+        "    await run_in_db(heavy)\n"
+        "    await run_bulk(heavy)\n"
+        "    await run_off_db(heavy)\n"
+        "    await asyncio.get_running_loop().run_in_executor(None, heavy)\n"
+        "    return await asyncio.to_thread(_read, get_db())\n"
+        "\n"
+        "def _read(db):\n"
+        "    return db\n"
+    )
+    assert _run(run_engine, source) == []
+
+
+def test_a_nested_definition_is_not_read(run_engine):
+    """A nested `def` body runs when it is called, not when it is defined."""
+    source = (
+        "from infra.database import get_db\n"
+        "\n"
+        "async def handler():\n"
+        "    def claim():\n"
+        "        return get_db()\n"
+        "    return await run_in_db(claim)\n"
+    )
+    assert _run(run_engine, source) == []
+
+
+def test_synchronous_code_is_not_scanned(run_engine):
+    source = (
+        "from infra.database import get_db\n"
+        "\n"
+        "def job():\n"
+        "    return get_db()\n"
+    )
+    assert _run(run_engine, source) == []
+
+
+def test_test_code_is_not_scanned(run_engine):
+    source = (
+        "from infra.database import get_db\n"
+        "\n"
+        "async def test_handler():\n"
+        "    return get_db()\n"
+    )
+    assert _run(run_engine, source, path="backend/tests/test_example.py") == []
+
+
+def test_an_allowlisted_file_is_skipped(run_engine):
+    source = (
+        "from infra.database import get_db\n"
+        "\n"
+        "async def handler():\n"
+        "    return get_db()\n"
+    )
+    findings = run_engine(
+        "backend/example.py", source, rule_id=_RULE,
+        config_overlay={"rules": {_RULE: {"allow_files": ["backend/example.py"]}}},
+    )
+    assert findings == []
