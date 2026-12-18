@@ -6,6 +6,7 @@
 	import SubagentConversationLeaf from './SubagentConversationLeaf.svelte';
 	import LegacyPlanDiscussionLeaf from './LegacyPlanDiscussionLeaf.svelte';
 	import BrowserLeaf from './BrowserLeaf.svelte';
+	import DecisionLeaf from './DecisionLeaf.svelte';
 	import ArtifactTabStrip from './ArtifactTabStrip.svelte';
 	import DeliveryConfirmation from './attention/DeliveryConfirmation.svelte';
 	import LinkTabLoadState from './LinkTabLoadState.svelte';
@@ -262,6 +263,7 @@
 		<div class="leaf-body" class:document-canvas={!!target || !!linkTab} class:image-canvas={!!imageTarget} class:browser-canvas={activeTab?.kind === 'browser'} bind:this={leafBodyEl}>
 			{#if activeTab?.kind === 'browser' && activeTab.threadId}
 				<BrowserLeaf threadId={activeTab.threadId} />
+				{:else if activeTab?.kind === 'decision' && activeTab.externalId && threadId}<DecisionLeaf threadId={threadId} instanceId={activeTab.instanceId} externalId={activeTab.externalId} />
 				{:else if activeTab?.kind === 'subagent' && activeTab.threadId}
 				<SubagentConversationLeaf threadId={activeTab.threadId} {onOpenLightbox} />
 				{:else if activeTab?.kind === 'legacy-discussion' && activeTab.artifactId}

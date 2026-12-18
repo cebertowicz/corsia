@@ -9,6 +9,7 @@ import { resetObserversForTests } from "$lib/stores/planQuery.svelte";
 import { token } from "$lib/stores/auth";
 import { connectionState } from "$lib/stores/connection";
 import { activeThreadId } from "$lib/stores/threads";
+import { threadWorkspaces } from "$lib/stores/artifactWorkspace";
 import type { OperatorEnvelope } from "$lib/api/plans";
 import type { AttentionQueueItem } from "$lib/api/attentionQueue";
 import { SOURCE, decisionItem, queueBody } from "./fixtures/attentionQueue";
@@ -191,6 +192,8 @@ afterEach(() => {
   if (component) unmount(component);
   component = null;
   host.remove();
+  // A decision tab a case opened must not sit in the next case's lane.
+  threadWorkspaces.set({});
   resetObserversForTests();
   vi.restoreAllMocks();
 });
@@ -459,7 +462,7 @@ describe("ThreadPlanPane", () => {
     expect(host.textContent).not.toContain("t1");
   });
 
-  it("names genuine human decisions and hands off to Activity", async () => {
+  it("names genuine human decisions and hands off to Activity when the lane has none of its own", async () => {
     const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
     const { activityOpenRequest } = await import("$lib/stores/activityOpen");
     __reset();
@@ -489,13 +492,14 @@ describe("ThreadPlanPane", () => {
 
     indicator.click();
     await settle();
-    // The indicator opens Activity on its top to-do; a decision is answered there.
+    // Both counted decisions belong to child plans, so they stay in Activity: this lane opens none of them.
     expect(get(activityOpenRequest)).toEqual({ externalId: null });
+    expect(get(threadWorkspaces)["t1"]?.tabs ?? []).toHaveLength(0);
     expect(host.querySelector(".decision-chip")).toBeFalsy();
     activityOpenRequest.set(null);
   });
 
-  it("opens a refreshed non-head decision row in this thread", async () => {
+  it("opens a refreshed non-head decision row as a tab in this thread", async () => {
     const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
     const { activityOpenRequest } = await import("$lib/stores/activityOpen");
     __reset();
@@ -524,7 +528,43 @@ describe("ThreadPlanPane", () => {
 
     expect(network.calls.filter((url) => url.includes("/api/attention/queue"))).toHaveLength(1);
     expect(host.textContent).toContain("Refreshed tail decision");
-    expect(get(activityOpenRequest)).toEqual({ externalId: "decision-tail" });
+    // The decision opens here, beside the chat it came from: Activity is never asked.
+    expect(get(threadWorkspaces)["t1"]?.tabs.map((tab) => [tab.kind, tab.externalId])).toEqual([
+      ["decision", "decision-tail"],
+    ]);
+    expect(get(activityOpenRequest)).toBeNull();
+    activityOpenRequest.set(null);
+    __reset();
+  });
+
+  it("opens the first of the lane's own decisions from the count, and never Activity", async () => {
+    const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
+    const { activityOpenRequest } = await import("$lib/stores/activityOpen");
+    __reset();
+    activityOpenRequest.set(null);
+    activeThreadId.set("t1");
+    const source = { ...SOURCE, thread_id: "t1", thread_label: "This thread" };
+    const first = decisionItem({ id: "decision-first", title: "First decision", source });
+    const second = decisionItem({ id: "decision-second", title: "Second decision", source });
+    queue.set(queueBody(first, 3, [first, second]));
+    const payload = envelope("t1");
+    payload.attention = { awaiting_count: 3 };
+    routedFetch({
+      "/api/plans/operator": () => ok(payload, '"r1"'),
+      "/api/attention/queue": () => ok(queueBody(first, 3, [first, second])),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+
+    const indicator = host.querySelector<HTMLButtonElement>(".decision-indicator");
+    expect(indicator?.textContent).toContain("3 decisions in all");
+    indicator!.click();
+    await settle();
+
+    expect(get(threadWorkspaces)["t1"]?.tabs.map((tab) => [tab.kind, tab.externalId])).toEqual([
+      ["decision", "decision-first"],
+    ]);
+    expect(get(activityOpenRequest)).toBeNull();
     activityOpenRequest.set(null);
     __reset();
   });

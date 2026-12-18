@@ -19,7 +19,7 @@
 	import type { OperatorArtifactLink, OperatorNode, OperatorNodeAction } from '$lib/api/plans';
 	import type { OperatorKey } from '$lib/stores/planKeys';
 	import { registerNodeFocus } from '$lib/planNodeFocus';
-	import { openPlanAsk } from '$lib/planLeafReturn';
+	import { openPlanAsk, openPlanDecisionLeaf } from '$lib/planLeafReturn';
 
 	let {
 		threadId,
@@ -164,14 +164,14 @@
 		decisionMessage = 'The item couldn’t open. Try again.';
 	}
 
-	/** A decision is answered in Activity: a row still waiting opens Activity with that decision open. */
+	/** A decision is answered where it was raised: its own tab in this lane's pane, beside the chat it came from. */
 	async function openDecision(item: AttentionQueueItem): Promise<void> {
 		if (decisionBusy) return;
 		decisionBusy = true;
 		decisionMessage = null;
 		const outcome = await checkDecision(item.external_id);
 		decisionBusy = false;
-		if (outcome === 'live') openActivity(item.external_id);
+		if (outcome === 'live') openPlanDecisionLeaf(threadId, item.external_id, item.detail.title);
 		showDecisionOutcome(outcome);
 	}
 
@@ -181,7 +181,13 @@
 		decisionMessage = null;
 		const outcome = await checkDecision();
 		decisionBusy = false;
-		if (outcome === 'live') openActivity();
+		if (outcome === 'live') {
+			// This lane's own decisions open here, the top one when there are several. The count also spans child
+			// plans', and those belong to their own lanes, so with none of its own the count still opens Activity.
+			const first = activeDecisionItems[0];
+			if (first) openPlanDecisionLeaf(threadId, first.external_id, first.detail.title);
+			else openActivity();
+		}
 		showDecisionOutcome(outcome);
 	}
 

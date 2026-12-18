@@ -2,7 +2,8 @@ import { untrack } from 'svelte';
 import { writable } from 'svelte/store';
 
 /**
- * Another surface (a plan's decision row) asks Activity to open, with one of the person's to-dos open in it. The app
+ * Another surface asks Activity to open. A lane's own decisions open as a tab in that lane, so today's caller is a
+ * plan whose count spans child plans' decisions and has none of its own: those belong to their own lanes. The app
  * switches to Activity; Activity opens the named item once its list has it, then clears the request. `externalId` is
  * null to open Activity on its top to-do.
  */
