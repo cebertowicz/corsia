@@ -37,6 +37,7 @@ import ActivityView from './ActivityView.svelte';
 import shellSource from '$lib/components/ReviewBarShell.svelte?raw';
 import commentSource from './ActivityComment.svelte?raw';
 import paneSource from './ActivityItemPane.svelte?raw';
+import paneSource from './ActivityItemPane.svelte?raw';
 import documentBarSource from './ActivityDocumentBar.svelte?raw';
 import listSource from './ActivityList.svelte?raw';
 import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
@@ -1432,6 +1433,26 @@ describe('Activity’s bottom band at rest', () => {
 		);
 		// The name of that container is what the band’s own field reads, so the two cannot drift apart.
 		expect(commentSource).toContain('@container activity-band (max-width:');
+		// And the item’s own controls read it too, so the row’s gap narrows with the band rather than with the window.
+		expect(paneSource).toContain('@container activity-band (max-width: 22rem) { .rb-actions { column-gap: var(--space-3); } }');
+	});
+
+	it('grows the band’s field with its text, and caps it', () => {
+		// A note longer than two lines was typed into a window that showed its end and hid its start. The action fits
+		// the field to its own height, and the value goes to it first: effects run in attribute order, so fitting
+		// before the bound value is written would measure the old text.
+		const field = commentSource.slice(commentSource.indexOf('<textarea'), commentSource.indexOf('</textarea>'));
+		expect(field.indexOf('bind:value={text}')).toBeGreaterThan(-1);
+		expect(field.indexOf('use:autosize={text}')).toBeGreaterThan(field.indexOf('bind:value={text}'));
+		expect(commentSource).toContain("import { autosize } from '$lib/actions/autosize';");
+		// Two lines is the height the field had; six is where it stops growing and scrolls. `lh` means nothing without a
+		// line-height of the field’s own, so it sets one.
+		const css = commentSource.slice(commentSource.indexOf('.cmt-field {'), commentSource.indexOf('.cmt-field::placeholder'));
+		expect(css).toContain('min-height: calc(2lh + 2 * var(--space-2) + 0.125rem);');
+		expect(css).toContain('max-height: calc(6lh + 2 * var(--space-2) + 0.125rem);');
+		expect(css).toContain('line-height: var(--lh-tight);');
+		// The action writes the height, so a handle for doing it by hand is noise.
+		expect(css).not.toContain('resize:');
 	});
 
 	it('keeps the name and its separator shown on the resting line', () => {

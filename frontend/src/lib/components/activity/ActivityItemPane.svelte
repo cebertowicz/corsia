@@ -356,9 +356,7 @@
 <style>
 	.no-longer { margin: 0; padding: var(--space-2) var(--space-5); color: var(--text-secondary); font-size: var(--text-subhead); }
 	.doc-pane { position: relative; height: 100%; display: flex; flex-direction: column; min-width: 0; min-height: 0; --comment-jump-margin: var(--space-8); }
-	/* The document bar is in the leaf's notice slot, just below its tab strip. */
-	/* The document's bar: who replied, then where the person is in the replies with Done on the same line. Done's
-	   place keeps its height once the replies are read, so the document does not jump. */
+	/* The document's bar: who replied, then where the person is in the replies with Done on the same line. Done's place keeps its height once the replies are read. */
 	.task-bar { padding: var(--space-3) var(--space-5) 0; background: var(--bg-primary); }
 	:global(.activity.phone) .task-bar { padding-inline: var(--space-3); }
 	.task-bar .body { margin: 0 0 var(--space-3); }
@@ -388,10 +386,13 @@
 	.decision-reason dt { margin-bottom: var(--space-1); color: var(--text-tertiary); font-size: var(--text-footnote); font-weight: var(--fw-semibold); }
 	.decision-reason dd { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); line-height: var(--lh-normal); }
 	.other {
-		width: 100%; box-sizing: border-box; margin-top: var(--space-1); padding: var(--space-2);
-		border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-primary);
-		color: var(--text-primary); font: inherit; font-size: var(--text-subhead); resize: vertical;
+		width: 100%; box-sizing: border-box; margin-top: var(--space-1); padding: var(--space-2); border: 1px solid var(--border-subtle);
+		border-radius: var(--radius-sm); background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: var(--text-subhead); resize: vertical;
 	}
+	/* In a narrow band the item's controls keep one row. At the 320px item pane Product Experience is bringing the row's
+	   content width is 254px, Comment, Won't do and Done measure 76 + 72 + 51 = 199px, and the two gaps have 55px between
+	   them: --space-3 is 12px, leaving 31px, where the 44px target gap needs 287px. Above 22rem the 44px gap stays. */
+	@container activity-band (max-width: 22rem) { .rb-actions { column-gap: var(--space-3); } }
 	.act-failure-row { flex: 1 0 100%; order: 10; text-align: right; }
 	.offline-notice { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); }
 	.act-failure { margin: 0; color: var(--red-text); font-size: var(--text-footnote); }
