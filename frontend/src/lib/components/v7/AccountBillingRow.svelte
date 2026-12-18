@@ -48,7 +48,7 @@
 		const result = await recordVendorAccountOverage(account, { amount_cents: cents, month });
 		saving = false;
 		if (!result.ok) {
-			overageError = result.error ?? 'Could not save overage.';
+			overageError = result.error ?? 'Couldn’t save overage.';
 			return;
 		}
 		overageOpen = false;

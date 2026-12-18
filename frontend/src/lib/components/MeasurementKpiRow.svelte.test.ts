@@ -225,7 +225,7 @@ describe('MeasurementKpiRow', () => {
 		const fetched = vi.fn().mockResolvedValue({ ok: false });
 		vi.stubGlobal('fetch', fetched);
 		await render(state({ current: period(), previous: before }));
-		seedPanels(body, { 'first-try': { error: 'Could not load this measurement.', windows: undefined, period: undefined } });
+		seedPanels(body, { 'first-try': { error: 'Couldn’t load this measurement.', windows: undefined, period: undefined } });
 		flushSync(); await tick();
 		expect(tile('work')).toContain('92 h');
 		expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);

@@ -187,7 +187,7 @@
 				},
 				body: JSON.stringify(body),
 			});
-			if (!res.ok) throw new Error(await plainResponseError(res, 'Could not load your documents. Try again.'));
+			if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t load your documents. Try again.'));
 			const result = await res.json();
 			if (target.scope === 'thread' && target.threadId) {
 				updateThreadFiles(target.threadId, result.files ?? [e.abs]);

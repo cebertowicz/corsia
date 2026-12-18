@@ -48,12 +48,12 @@
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ scope: 'project', project_id: projectId, path, content: `# ${path}\n` }),
 			});
-			if (!res.ok) throw new Error(await plainResponseError(res, 'Could not create that. Try again.'));
+			if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t create that. Try again.'));
 			const body = await res.json();
 			if (Array.isArray(body.files)) files = body.files.map(String);
 			return true;
 		} catch (e) {
-			error = e instanceof Error ? e.message : 'Could not create that. Try again.';
+			error = e instanceof Error ? e.message : 'Couldn’t create that. Try again.';
 			return false;
 		} finally {
 			busy = false;

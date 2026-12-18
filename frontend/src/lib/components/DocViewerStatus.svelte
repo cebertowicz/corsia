@@ -179,7 +179,7 @@
 			await onMarkVerified();
 			if (artifactId === started) verificationNotice = 'Document marked verified.';
 		} catch (error) {
-			if (artifactId === started) verificationError = error instanceof Error ? error.message : 'Could not mark this document verified.';
+			if (artifactId === started) verificationError = error instanceof Error ? error.message : 'Couldn’t mark this document verified.';
 		} finally {
 			if (artifactId === started) verifying = false;
 		}

@@ -56,7 +56,7 @@
 		try {
 			await navigator.clipboard.writeText(text);
 			if (storeId) copied = [...copied, storeId];
-		} catch { actionError = 'Could not copy the text. Keep this tab open and select it to copy.'; }
+		} catch { actionError = 'Couldn’t copy the text. Keep this tab open and select it to copy.'; }
 	}
 	async function run(started: LiveDocumentSession, action: () => Promise<unknown>): Promise<void> {
 		if (busy || session !== started) return;

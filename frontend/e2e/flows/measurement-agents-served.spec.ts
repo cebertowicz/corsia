@@ -154,7 +154,7 @@ test.describe('@surface:measurement agents served by the producer', () => {
 		await openSeededProject(page);
 		// The panel can report the same failed load on more than one surface, so the claims are
 		// read from the first match and counted separately, never assumed unique.
-		await expect(panel.getByRole('alert').filter({ hasText: 'Could not load the agents table.' }).first()).toBeVisible();
+		await expect(panel.getByRole('alert').filter({ hasText: 'Couldn’t load the agents table.' }).first()).toBeVisible();
 		await expect(panel.getByRole('button', { name: 'Retry' }).first()).toBeVisible();
 		// The two claims a defaulted load would have made: an empty population and an
 		// ordering of rows that are not there.

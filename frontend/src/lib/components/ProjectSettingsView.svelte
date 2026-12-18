@@ -64,7 +64,7 @@
 			description = project.description;
 			void loadAgents(id);
 		} catch (e) {
-			toasts.show(e instanceof Error ? e.message : 'Could not load project', 'error');
+			toasts.show(e instanceof Error ? e.message : 'Couldn’t load project', 'error');
 		} finally {
 			loading = false;
 		}

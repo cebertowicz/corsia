@@ -68,7 +68,7 @@
 	}
 
 	function create(path: string): Promise<boolean> {
-		return request('/api/context/bootloader/file', 'POST', { scope: 'workspace', path, content: `# ${path}\n` }, 'Could not create that. Try again.');
+		return request('/api/context/bootloader/file', 'POST', { scope: 'workspace', path, content: `# ${path}\n` }, 'Couldn’t create that. Try again.');
 	}
 
 	function addExisting() {

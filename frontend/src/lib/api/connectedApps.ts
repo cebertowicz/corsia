@@ -159,7 +159,7 @@ export interface SignOutResult { id: string; had_sign_in: boolean; provider_told
 
 const accountFailure = (account: Pick<ConnectedAccount, 'provider_display_name'>): string => `Couldn't change this ${account.provider_display_name} account. Try again.`;
 
-async function response<T>(path: string, init?: RequestInit, fallback = 'Could not update this app. Try again.'): Promise<T> {
+async function response<T>(path: string, init?: RequestInit, fallback = 'Couldn’t update this app. Try again.'): Promise<T> {
 	const result = await apiFetch(path, { ...init, sessionInAddress: true });
 	if (!result.ok) throw new Error(await plainResponseError(result, fallback));
 	return result.json() as Promise<T>;

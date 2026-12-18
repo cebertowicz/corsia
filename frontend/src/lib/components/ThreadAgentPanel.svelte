@@ -104,7 +104,7 @@
 					active: true,
 				}),
 			});
-			if (!res.ok) throw new Error(await plainResponseError(res, 'Could not save this agent. Try again.'));
+			if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t save this agent. Try again.'));
 			updateLocalAgent({
 				agent_enabled: 1,
 				agent_responsibility: trimmed,
@@ -131,7 +131,7 @@
 				sessionInAddress: true,
 				method: 'DELETE',
 			});
-			if (!res.ok) throw new Error(await plainResponseError(res, 'Could not remove this agent. Try again.'));
+			if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t remove this agent. Try again.'));
 			demoteAgentLocally(id);
 			editing = false;
 		} catch (exc) {
