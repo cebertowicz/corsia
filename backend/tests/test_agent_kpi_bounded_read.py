@@ -1,11 +1,11 @@
 """The agent KPI read bounds its fetch per name and keeps the readings that need older facts.
 
-A name whose formula only reads rows inside the requested periods fetches from the earliest
-period on; a name a ``level``, ``latest``/``first``, ``match`` formula or a version label
-reads stays whole. These tests pin both halves: the bounded fetch (rows older than the
-earliest period never reach the read, counted deterministically), and, for every reading
-that must still see older facts, a test seeded through the real admission path that fails
-the moment that name is wrongly bounded.
+Only a built-in name that nothing declares and no formula reads before the earliest period
+fetches from that period on; every other name is read whole (a ``level``, ``latest``/``first``
+or ``match`` formula, a version label, any declaration of the name by any owner). These tests
+pin both halves: the bounded fetch (rows older than the earliest period never reach the read,
+counted deterministically), and, for every reading that must still see older facts, a test
+seeded through the real admission path that fails the moment that name is wrongly bounded.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.measurement_agent_kpis import router
-from core.agent_kpi_read import facts, history_events, lookback_names
+from core.agent_kpi_read import bounded_names, facts, history_events, lookback_names
 from core.correction_learning import OUTCOME_EVENT as LEARNING_OUTCOME_EVENT
 from infra.auth import require_user
 from infra.database import get_db
@@ -72,17 +72,19 @@ def client(isolated_db, monkeypatch, tmp_path):
         yield result, tmp_path
 
 
-def declare(db, tmp_path, events: dict, kpis: dict) -> None:
+def declare(db, tmp_path, events: dict, kpis: dict, event_owner: str = "owner") -> None:
     """Sync-equivalent declarations, then the registry rebuilt so admission sees them.
 
     Each event carries a generous ``keep_days`` so a pre-window row is inside admission's
-    keep window; ``version_attr`` names the attribute a row's version is read from.
+    keep window; ``version_attr`` names the attribute a row's version is read from. The KPIs
+    belong to ``owner``; the events belong to ``event_owner`` (another agent's, for a KPI that
+    reads an event it did not declare).
     """
     for name, (spec, version_attr) in events.items():
         spec = {**spec, "keep_days": 800}
         db.execute("""INSERT INTO measure_definitions(owner_thread_id,kind,name,version,spec_json,file_path,
-            file_sha256,synced_at,version_attr) VALUES ('owner','event',?,1,?, '/w/measures.yaml','h','t',?)""",
-                   (name, json.dumps(spec), version_attr))
+            file_sha256,synced_at,version_attr) VALUES (?,'event',?,1,?, '/w/measures.yaml','h','t',?)""",
+                   (event_owner, name, json.dumps(spec), version_attr))
     for name, spec in kpis.items():
         db.execute("""INSERT INTO measure_definitions(owner_thread_id,kind,name,version,spec_json,file_path,
             file_sha256,synced_at) VALUES ('owner','kpi',?,1,?, '/w/measures.yaml','h','t')""",
@@ -91,9 +93,10 @@ def declare(db, tmp_path, events: dict, kpis: dict) -> None:
     REGISTRY.rebuild(db)
 
 
-def record(db, name: str, ts: str, attrs: dict) -> None:
-    result = admit(db, owner_thread_id="owner", event_name=name, attributes=attrs, source="agent",
-                   provenance="agent_recorded", project_id="p", ts=ts)
+def record(db, name: str, ts: str, attrs: dict, agent: str = "owner", version: str | None = None) -> None:
+    """One admitted record from ``agent``, stamped with the workflow ``version`` as the server stamps it."""
+    result = admit(db, owner_thread_id=agent, event_name=name, attributes=attrs, source="agent",
+                   provenance="agent_recorded", project_id="p", ts=ts, workflow_version=version)
     assert result.result is not None, result.refusal
 
 
@@ -127,37 +130,66 @@ def any_period(result, name):
 
 
 class Recorder:
-    """Delegates to a connection and records every statement's SQL and fetched row count."""
+    """Delegates to a connection and records every statement's SQL and the rows it actually delivered."""
 
     def __init__(self, conn):
         self.conn = conn
-        self.statements: list[tuple[str, int]] = []
+        self.statements: list[list] = []
 
     def __getattr__(self, name):
         return getattr(self.conn, name)
 
     def execute(self, sql, *args, **kwargs):
-        cursor = self.conn.execute(sql, *args, **kwargs)
-        rows = cursor.fetchall()
-        self.statements.append((" ".join(sql.split()), len(rows)))
-        return _Replay(rows)
+        entry = [" ".join(sql.split()), 0]
+        self.statements.append(entry)
+        return _Counted(self.conn.execute(sql, *args, **kwargs), entry)
 
 
-class _Replay:
-    def __init__(self, rows):
-        self._rows = rows
+class _Counted:
+    """A cursor that counts the rows handed out, so a read that stops early is counted as stopped."""
+
+    def __init__(self, cursor, entry):
+        self._cursor = cursor
+        self._entry = entry
 
     def fetchall(self):
-        return self._rows
+        rows = self._cursor.fetchall()
+        self._entry[1] += len(rows)
+        return rows
 
     def fetchone(self):
-        return self._rows[0] if self._rows else None
+        row = self._cursor.fetchone()
+        self._entry[1] += row is not None
+        return row
 
     def __iter__(self):
-        return iter(self._rows)
+        for row in self._cursor:
+            self._entry[1] += 1
+            yield row
+
+
+def put(db, name: str, ts: str, *, project: str | None = "p", agent: str | None = "owner",
+        attrs: dict | None = None, key: str | None = None) -> None:
+    """One stored outcome row as written, with no admission in between."""
+    key = key or f"{name}:{ts}:{project}:{agent}"
+    db.execute("""INSERT OR IGNORE INTO outcome_events(id,dedupe_key,event_name,source,provenance,ts,observed_ts,
+        subject_key,project_id,agent_thread_id,attributes) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+               (key, key, name, "agent", "agent_recorded", ts, "2026-01-20T00:00:00+00:00", None,
+                project, agent, json.dumps(attrs or {})))
 
 
 # --------------------------------------------------------------------- the mechanism
+
+def _seed_owner(db) -> None:
+    _seed_thread(db, "owner", project_id="p", agent=True)
+    db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+
+
+def _declare_event_row(db, owner: str, name: str, *, version: int = 1, removed: int = 0) -> None:
+    db.execute("""INSERT INTO measure_definitions(owner_thread_id,kind,name,version,spec_json,file_path,
+        file_sha256,synced_at,removed) VALUES (?,'event',?,?,'{}','/w/measures.yaml','h','t',?)""",
+               (owner, name, version, removed))
+
 
 def test_lookback_names_classify_each_reading():
     kpis = [
@@ -170,37 +202,47 @@ def test_lookback_names_classify_each_reading():
         {"spec": {"formula": "level", "num": {"event": "demo.balance", "sum": "usd", "per": ["id"]},
                   "min_n": 1}},
     ]
-    # A match operand's own name joins with the whole history too, and so does every name
-    # whose allowlist carries a version (today the learning outcome alone).
-    assert lookback_names(kpis) == {"demo.done", "demo.item", "demo.partner", "demo.balance",
-                                    LEARNING_OUTCOME_EVENT}
+    # A match operand's own name joins with the whole history too.
+    assert lookback_names(kpis) == {"demo.done", "demo.item", "demo.partner", "demo.balance"}
+    assert lookback_names([{"spec": {"formula": "count", "num": {"event": "demo.done"}, "min_n": 1}}]) == set()
 
 
-def test_every_versioned_allowlist_name_is_always_unbounded(monkeypatch):
-    """The set is derived from the allowlist, not a name written here."""
-    assert LEARNING_OUTCOME_EVENT in lookback_names([])
-    assert "github.issue.closed" not in lookback_names([])
-    allowlist = {**ATTRIBUTE_ALLOWLISTS["github.issue.closed"], "workflow_version": id_attr()}
-    monkeypatch.setitem(ATTRIBUTE_ALLOWLISTS, "github.issue.closed", allowlist)
-    assert "github.issue.closed" in lookback_names([])
+def test_bounded_names_fail_closed(isolated_db, monkeypatch):
+    """A name is bounded only if it is a built-in with no version in its allowlist, no formula reads
+    its older rows, and no measure_definitions row of any owner, version or removed state declares it."""
+    plain = "test.outcome.recorded"
+    names = {plain, "github.issue.closed", LEARNING_OUTCOME_EVENT, "demo.free"}
+    db = Recorder(get_db())
+    assert bounded_names(db, names, set()) == {plain, "github.issue.closed"}, \
+        "not a built-in (demo.free) and a built-in whose allowlist carries workflow_version are read whole"
+    statements = [sql for sql, _ in db.statements if "measure_definitions" in sql]
+    assert len(statements) == 1, "one statement however many names are referenced"
+    assert bounded_names(db, names, {plain}) == {"github.issue.closed"}, "a name a formula reads whole"
+    with monkeypatch.context() as patch:
+        versioned = {**ATTRIBUTE_ALLOWLISTS["github.issue.closed"], "workflow_version": id_attr()}
+        patch.setitem(ATTRIBUTE_ALLOWLISTS, "github.issue.closed", versioned)
+        assert bounded_names(db, names, set()) == {plain}, "derived from the allowlist, not a name written here"
+
+    _declare_event_row(db, "somebody-else", plain)
+    assert bounded_names(db, names, set()) == {"github.issue.closed"}, "another agent's declaration"
+    _declare_event_row(db, "somebody-else", "github.issue.closed", removed=1)
+    assert bounded_names(db, names, set()) == set(), "a removed declaration still leaves versioned rows"
+    _declare_event_row(db, "owner", "github.issue.closed", version=2, removed=1)
+    assert bounded_names(db, names, set()) == set()
 
 
 def test_bounded_fetch_stops_at_the_earliest_period(isolated_db):
     db = get_db()
-    _seed_thread(db, "owner", project_id="p", agent=True)
-    db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+    _seed_owner(db)
     for name, ts in (("demo.done", "2025-06-01T12:00:00+00:00"), ("demo.done", "2026-01-06T12:00:00+00:00"),
                      ("demo.partner", "2025-06-01T12:00:00+00:00")):
-        db.execute("""INSERT INTO outcome_events(id,dedupe_key,event_name,source,provenance,ts,observed_ts,
-            subject_key,project_id,agent_thread_id,attributes) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                   (f"{name}:{ts}", f"{name}:{ts}", name, "agent", "agent_recorded", ts,
-                    "2026-01-20T00:00:00+00:00", None, "p", "owner", "{}"))
+        put(db, name, ts)
     db.commit()
     db.close()
 
     conn = Recorder(get_db())
     events = facts(conn, "owner", "p", [], {"demo.done", "demo.partner"}, set(),
-                   since=EARLIEST, unbounded={"demo.partner"})
+                   since=EARLIEST, bounded={"demo.done"})
     by_name = {}
     for event in events:
         by_name.setdefault(event.name, []).append(event.ts)
@@ -209,90 +251,142 @@ def test_bounded_fetch_stops_at_the_earliest_period(isolated_db):
     bounded = [sql for sql, _ in conn.statements if "outcome_events" in sql and "ts>=" in sql]
     assert bounded, "a bounded name must read from the earliest period on"
     unbounded = [sql for sql, _ in conn.statements if "outcome_events" in sql and "ts>=" not in sql]
-    assert len(unbounded) == 1, "only an unbounded name reads all time"
+    assert len(unbounded) == 1, "only a name that is not bounded reads all time"
 
 
 def test_bounded_read_fetches_each_name_once(isolated_db):
     db = get_db()
-    _seed_thread(db, "owner", project_id="p", agent=True)
-    db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+    _seed_owner(db)
     for day in ("02", "03", "04"):
-        db.execute("""INSERT INTO outcome_events(id,dedupe_key,event_name,source,provenance,ts,observed_ts,
-            subject_key,project_id,agent_thread_id,attributes) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                   (f"demo.done:{day}", f"demo.done:{day}", "demo.done", "agent", "agent_recorded",
-                    f"2026-01-{day}T12:00:00+00:00", "2026-01-20T00:00:00+00:00", None, "p", "owner", "{}"))
+        put(db, "demo.done", f"2026-01-{day}T12:00:00+00:00")
     db.commit()
     db.close()
 
     conn = Recorder(get_db())
-    events = facts(conn, "owner", "p", [], {"demo.done"}, set(), since=EARLIEST)
+    events = facts(conn, "owner", "p", [], {"demo.done"}, set(), since=EARLIEST, bounded={"demo.done"})
     assert len(events) == 3
     queries = [rows for sql, rows in conn.statements if "outcome_events" in sql]
     assert len(queries) == 1, "one index range per name, however many periods the page has"
 
 
-def _fetched_rows(old_rows: int) -> tuple[int, int]:
-    """Rows and statements one bounded read touches with ``old_rows`` rows before the earliest period."""
-    db = get_db()
-    for number in range(old_rows):
-        key = f"demo.done:old:{number}"
-        db.execute("""INSERT OR IGNORE INTO outcome_events(id,dedupe_key,event_name,source,provenance,ts,observed_ts,
-            subject_key,project_id,agent_thread_id,attributes) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                   (key, key, "demo.done", "agent", "agent_recorded",
-                    f"2025-{1 + number % 9:02d}-{1 + number % 27:02d}T12:00:00+00:00",
-                    "2026-01-20T00:00:00+00:00", None, "p", "owner", "{}"))
-    key = "demo.done:in-window"
-    db.execute("""INSERT OR IGNORE INTO outcome_events(id,dedupe_key,event_name,source,provenance,ts,observed_ts,
-        subject_key,project_id,agent_thread_id,attributes) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-               (key, key, "demo.done", "agent", "agent_recorded", "2026-01-06T12:00:00+00:00",
-                "2026-01-20T00:00:00+00:00", None, "p", "owner", "{}"))
-    db.commit()
-    db.close()
-
-    conn = Recorder(get_db())
-    facts(conn, "owner", "p", [], {"demo.done"}, set(), since=EARLIEST)
-    history_events(conn, "owner", "p", [], {"demo.done"}, set(), set())
-    touched = [rows for sql, rows in conn.statements if "outcome_events" in sql]
-    return sum(touched), len(touched)
+def _walk(conn, *, project="p", repositories=frozenset(), names=("demo.done",)):
+    """The rows the history walk pulls, in total and per statement, for the bounded ``names``."""
+    conn.statements.clear()
+    found = history_events(conn, "owner", project, set(names), set(repositories), set(names), EARLIEST)
+    return found, [rows for sql, rows in conn.statements if "outcome_events" in sql]
 
 
 def test_rows_read_stay_flat_as_the_store_grows(isolated_db):
     """A bounded read touches the same rows whether 5 or 500 rows sit before the earliest period.
 
-    Counted, not timed: the in-window row plus one restored oldest row, in two statements.
+    Counted, not timed: the in-window row from the fetch, one oldest row from the walk.
     """
     db = get_db()
-    _seed_thread(db, "owner", project_id="p", agent=True)
-    db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+    _seed_owner(db)
     db.commit()
     db.close()
 
-    small = _fetched_rows(5)
-    large = _fetched_rows(500)
-    assert small == large == (2, 2), "pre-window growth must not change the rows or statements a read touches"
+    def touched(old_rows: int) -> list[int]:
+        db = get_db()
+        for number in range(old_rows):
+            put(db, "demo.done", f"2025-{1 + number % 9:02d}-{1 + number % 27:02d}T12:{number % 60:02d}:00+00:00",
+                key=f"old:{number}")
+        put(db, "demo.done", "2026-01-06T12:00:00+00:00", key="in-window")
+        db.commit()
+        db.close()
+        conn = Recorder(get_db())
+        facts(conn, "owner", "p", [], {"demo.done"}, set(), since=EARLIEST, bounded={"demo.done"})
+        fetched = [rows for sql, rows in conn.statements if "ts>=" in sql]
+        _, walked = _walk(conn)
+        return fetched + walked
+
+    assert touched(5) == touched(500) == [1, 1]
 
 
 def test_history_events_restore_the_oldest_sighting(isolated_db):
     db = get_db()
-    _seed_thread(db, "owner", project_id="p", agent=True)
-    db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+    _seed_owner(db)
     for ts in ("2025-06-01T12:00:00+00:00", "2025-09-01T12:00:00+00:00", "2026-01-06T12:00:00+00:00"):
-        db.execute("""INSERT INTO outcome_events(id,dedupe_key,event_name,source,provenance,ts,observed_ts,
-            subject_key,project_id,agent_thread_id,attributes) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                   (f"demo.done:{ts}", f"demo.done:{ts}", "demo.done", "agent", "agent_recorded", ts,
-                    "2026-01-20T00:00:00+00:00", None, "p", "owner", "{}"))
-    db.execute("""INSERT INTO outcome_events(id,dedupe_key,event_name,source,provenance,ts,observed_ts,
-        subject_key,project_id,agent_thread_id,attributes) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-               ("demo.partner:old", "demo.partner:old", "demo.partner", "agent", "agent_recorded",
-                "2025-06-01T12:00:00+00:00", "2026-01-20T00:00:00+00:00", None, "p", "owner", "{}"))
+        put(db, "demo.done", ts)
+    put(db, "demo.partner", "2025-06-01T12:00:00+00:00")
     db.commit()
     db.close()
 
+    found, walked = _walk(Recorder(get_db()), names=("demo.done",))
+    assert [event.ts for event in found] == [datetime(2025, 6, 1, 12, tzinfo=timezone.utc)], \
+        "one oldest row of the bounded name; another name is not read"
     conn = Recorder(get_db())
-    events = history_events(conn, "owner", "p", [], {"demo.done", "demo.partner"}, set(),
-                            unbounded={"demo.partner"})
-    assert [event.ts for event in events] == [datetime(2025, 6, 1, 12, tzinfo=timezone.utc)], \
-        "one oldest row per bounded name, unbounded names skipped"
+    found = history_events(conn, "owner", "p", {"demo.done", "demo.partner"}, set(), {"demo.done"}, EARLIEST)
+    assert len(found) == 1 and len([1 for sql, _ in conn.statements if "outcome_events" in sql]) == 1, \
+        "a name that is not bounded is never walked"
+
+
+def test_history_walk_stops_at_the_first_in_scope_row(isolated_db):
+    """Out-of-scope rows older than the first in-scope row are read once; nothing after it is."""
+    db = get_db()
+    _seed_owner(db)
+    for number in range(4):
+        put(db, "demo.done", f"2025-02-0{1 + number}T00:00:00+00:00", project="other")
+    for number in range(300):
+        put(db, "demo.done", f"2025-04-{1 + number % 27:02d}T00:{number % 60:02d}:00+00:00", key=f"later:{number}")
+    db.commit()
+    db.close()
+
+    found, walked = _walk(Recorder(get_db()))
+    assert walked == [5], "four out-of-scope rows then the first in-scope row, however many in-scope rows follow"
+    assert found[0].ts == datetime(2025, 4, 1, 0, 0, tzinfo=timezone.utc)
+
+
+def test_history_walk_reads_only_that_names_older_rows(isolated_db):
+    """With nothing in scope the walk reads that name's rows older than the earliest period: never
+    another name's, a later row's, and never more than the whole-name read it replaces."""
+    db = get_db()
+    _seed_owner(db)
+    for number in range(7):
+        put(db, "demo.done", f"2025-03-{1 + number:02d}T00:00:00+00:00", project="other")
+    put(db, "demo.done", "2026-01-06T12:00:00+00:00", project="other")
+    for number in range(400):
+        put(db, "demo.other", f"2025-03-{1 + number % 27:02d}T00:{number % 60:02d}:00+00:00", key=f"o:{number}")
+    db.commit()
+    db.close()
+
+    found, walked = _walk(Recorder(get_db()))
+    whole = len(get_db().execute("SELECT 1 FROM outcome_events WHERE event_name='demo.done'").fetchall())
+    assert found == [] and walked == [7] and walked[0] <= whole == 8
+
+
+def test_history_walk_applies_the_scope_rule_to_github_names(isolated_db):
+    db = get_db()
+    _seed_owner(db)
+    put(db, "github.status", "2025-03-01T00:00:00+00:00", project=None, agent=None, attrs={"repo": "other/repo"})
+    put(db, "github.status", "2025-04-01T00:00:00+00:00", project=None, agent=None, attrs={"repo": "Org/Repo"})
+    db.commit()
+    db.close()
+
+    found, walked = _walk(Recorder(get_db()), repositories={"org/repo"}, names=("github.status",))
+    assert [event.ts.month for event in found] == [4] and walked == [2]
+    assert _walk(Recorder(get_db()), names=("github.status",))[1] == [], "no repository in scope: not read"
+    assert _walk(Recorder(get_db()), project=None, names=("demo.done",))[1] == [], \
+        "a project-scoped name with no project matches nothing: not read"
+
+
+def test_both_read_paths_fold_repository_names_the_same_way(isolated_db):
+    """One scope rule: a repository whose case folds differently in Python and in SQLite matches in both paths."""
+    db = get_db()
+    _seed_owner(db)
+    put(db, "github.status", "2025-03-01T00:00:00+00:00", project=None, agent=None, attrs={"repo": "ÉCOLE/Répo"})
+    put(db, "github.status", "2026-01-06T12:00:00+00:00", project=None, agent=None, attrs={"repo": "ÉCOLE/Répo"})
+    db.commit()
+    db.close()
+
+    conn = get_db()
+    repositories = {"école/répo"}
+    names = {"github.status"}
+    whole = facts(conn, "owner", "p", [], names, repositories)
+    bounded_read = facts(conn, "owner", "p", [], names, repositories, since=EARLIEST, bounded=names)
+    walked = history_events(conn, "owner", "p", names, repositories, names, EARLIEST)
+    assert [e.ts for e in whole] == [e.ts for e in walked + bounded_read]
+    assert len(whole) == 2 and len(walked) == 1 and len(bounded_read) == 1
 
 
 # --------------------------------------------------------------------- the readings that need older facts
@@ -482,3 +576,62 @@ def test_version_labels_read_full_history_for_a_declared_name(client):
                           "9c8d7e6f5a4b": "2025-09-01T05:00:00+00:00",
                           "": "2026-01-10T05:00:00+00:00"}, \
         "both pre-window versions and the unversioned group keep their full-history first sighting"
+
+
+# --------------------------------------------------------------------- a bound that fails closed
+
+V1, V2, V3 = "6f1a2b3c4d5e", "9c8d7e6f5a4b", "0a1b2c3d4e5f"
+THREE_VERSIONS = {V1: "2025-06-01T05:00:00+00:00", V2: "2025-09-01T05:00:00+00:00", V3: "2026-01-10T05:00:00+00:00"}
+
+
+def _first_seen(result, name):
+    return {entry["version"]: entry["first_seen"] for entry in item(result, name)["versions"]}
+
+
+def test_a_kpi_reading_another_agents_declared_event_keeps_every_version(client):
+    """Another agent's declared event carries the server's workflow_version stamp on every row, so a read
+    of it must see all history: two versions before the earliest period and a third inside the window."""
+    http, path = client
+    db = get_db()
+    _seed_thread(db, "other", project_id="p", agent=True)
+    declare(db, path, {"demo.shared": ({"attributes": {"id": "id"}, "dedupe": ["id"]}, None)},
+            {"seen": {"formula": "count", "min_n": 1, "num": {"event": "demo.shared"}}}, event_owner="other")
+    record(db, "demo.shared", PRE_WINDOW, {"id": "a"}, agent="other", version=V1)
+    record(db, "demo.shared", PRE_WINDOW_LATER, {"id": "b"}, agent="other", version=V2)
+    record(db, "demo.shared", IN_WINDOW, {"id": "c"}, agent="other", version=V3)
+    db.commit()
+    db.close()
+
+    assert _first_seen(read(http), "seen") == THREE_VERSIONS
+
+
+def test_an_owners_own_removed_declaration_still_reads_every_version(client):
+    """A removed declaration leaves its rows, version stamps included; the name is no longer declared
+    in the read but is still read whole."""
+    http, path = client
+    db = get_db()
+    declare(db, path, {"demo.gone": ({"attributes": {"id": "id"}, "dedupe": ["id"]}, None)},
+            {"seen": {"formula": "count", "min_n": 1, "num": {"event": "demo.gone"}}})
+    record(db, "demo.gone", PRE_WINDOW, {"id": "a"}, version=V1)
+    record(db, "demo.gone", PRE_WINDOW_LATER, {"id": "b"}, version=V2)
+    record(db, "demo.gone", IN_WINDOW, {"id": "c"}, version=V3)
+    db.execute("UPDATE measure_definitions SET removed=1 WHERE kind='event' AND name='demo.gone'")
+    db.commit()
+    db.close()
+
+    assert _first_seen(read(http), "seen") == THREE_VERSIONS
+
+
+def test_a_bounded_name_keeps_its_oldest_sighting_in_a_repository_folded_by_python(client, monkeypatch):
+    """The built-in github.status is bounded; its oldest row, in a repository whose upper-case letter SQLite's
+    lower() leaves alone, is still restored, because the walk applies the scope rule facts() applies."""
+    http, path = client
+    monkeypatch.setattr("api.measurement_agent_kpis._repositories", lambda db, project: {"école/répo"})
+    db = get_db()
+    declare(db, path, {}, {"checks": {"formula": "count", "min_n": 1, "num": {"event": "github.status"}}})
+    github_fact(db, "github.status", PRE_WINDOW, {"repo": "ÉCOLE/Répo", "sha": "a"})
+    github_fact(db, "github.status", IN_WINDOW, {"repo": "ÉCOLE/Répo", "sha": "b"})
+    db.commit()
+    db.close()
+
+    assert _first_seen(read(http), "checks") == {"": PRE_WINDOW}

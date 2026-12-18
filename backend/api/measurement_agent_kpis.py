@@ -12,7 +12,8 @@ from api.measurement_scope import MeasurementScope, resolve_grain, validate_scop
 from core.agent_kpi_eval import ActivityIndex, KpiRead
 from core.agent_kpi_formula import cost_ids, evaluate, prepare, unfit
 from core.agent_kpi_operands import Event, timestamp
-from core.agent_kpi_read import definitions, event_names, facts, history_events, lookback_names
+from core.agent_kpi_read import (bounded_names, definitions, event_names, facts, history_events,
+                                 lookback_names)
 from core.correction_attribution import attributed_facts
 from core.kpi_thread_cost import thread_costs
 from core.workflow_builtin_operands import Value, prepare_builtin, read_builtin, scoped_runs
@@ -128,14 +129,13 @@ def _read_scoped(db, user_id: str, scope: MeasurementScope, actual_project: str 
     names = set().union(*(event_names(item["spec"]) for item in kpis))
     repositories = _repositories(db, actual_project)
     boundaries = [grain_instant(start) for start in grain.starts] + [grain_instant(grain.current_end)]
-    # Names whose formulas read before the earliest period stay unbounded; the rest read from
-    # the earliest period on (#3210), with each bounded name's oldest row restored for the
-    # version labels' first sighting.
-    lookback = lookback_names(kpis)
+    # Only a built-in name that nothing declares and no formula reads before the earliest period
+    # is fetched from that period on (#3210); each such name's oldest older row is restored for
+    # the version labels' first sighting. Every other name is read whole.
+    bounded = bounded_names(db, names, lookback_names(kpis))
     events = facts(db, agent, actual_project, declarations, names, repositories,
-                   since=boundaries[0], unbounded=lookback)
-    events += [event for event in history_events(db, agent, actual_project, declarations, names,
-                                                 repositories, lookback) if event.ts < boundaries[0]]
+                   since=boundaries[0], bounded=bounded)
+    events += history_events(db, agent, actual_project, names, repositories, bounded, boundaries[0])
     # The page's calendar is the viewer's zone, so a KPI that names its own day is placed by these local dates.
     zone = ZoneInfo(grain.zone)
     now = datetime.now(timezone.utc)

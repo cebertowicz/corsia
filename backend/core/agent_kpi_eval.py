@@ -3,19 +3,19 @@
 ``KpiRead`` buckets one fitted KPI's selected facts once, so every period and workflow version
 reads from those buckets instead of re-scanning the facts per call the way ``evaluate`` does.
 ``ActivityIndex`` answers the per-period activity check by lookup over sorted times. Each result
-equals the ``evaluate`` call it replaces, on the same selected rows; ``evaluate`` stays in
-``agent_kpi_formula`` as the reference and the unfit-KPI fallback.
+equals the ``evaluate`` call it replaces, on the same selected rows, because both finish in
+``agent_kpi_formula.assemble``; ``evaluate`` stays the unfit-KPI fallback.
 """
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections.abc import Callable
 from datetime import date, datetime
 from functools import partial
 from typing import Any, Mapping, Sequence
 
-from core.agent_kpi_formula import _FORMULAS, _key, _labels, _level, _not_tracked, _version_ok
-from core.agent_kpi_operands import Event, attribute, day_of, distinct
+from core.agent_kpi_formula import _key, _version_ok, assemble, day_attr_of, preflight
+from core.agent_kpi_operands import Event, day_of
+
 
 class ActivityIndex:
     """Declared-owner activity times by workflow version, so the per-period activity check is
@@ -58,7 +58,7 @@ class KpiRead:
         self.spec = spec
         self.formula = spec["formula"]
         self.num_spec = spec["num"]
-        self.day_attr = self.num_spec.get("day") if self.formula == "level" else None
+        self.day_attr = day_attr_of(spec)
         self.selected = selected
         self.activity = activity
         self._windows = windows
@@ -116,59 +116,18 @@ class KpiRead:
     def value(self, index: int, version: str | None, builtins: Mapping[str, Any] | None = None,
               thread_costs: Mapping[str, float | None] | None = None,
               days: tuple[date, date] | None = None) -> dict[str, Any]:
-        """The same result ``evaluate`` returns for this period and version."""
-        spec = self.spec
-        formula = self.formula
-        if self.day_attr is not None and days is None:
-            return _not_tracked(f"level reads its period by the local dates of attribute {self.day_attr}, "
-                                "which this read did not supply; ask for it with the viewer's timezone")
+        """The same result ``evaluate`` returns for this period and version.
+
+        Both end in ``agent_kpi_formula.assemble``; this only finds the period's rows from the buckets.
+        """
         builtins = builtins or {}
+        refused = preflight(self.spec, builtins, days)
+        if refused:
+            return refused
         start, end = self._windows[index]
-        needed = [op['builtin'] for op in (self.num_spec, spec.get('den', {})) if 'builtin' in op]
-        if formula == 'rate_per_run' and 'runs' in builtins:
-            needed.append('runs')
-        reason = next((builtins[name].reason for name in needed if builtins[name].reason), None)
-        if reason:
-            return _not_tracked(reason)
-
-        bucket = partial(self._lookup, index=index, version=version,
-                         by_day=self.day_attr is not None)
-        raw_num = bucket(self.selected["num"])
-        numerator = distinct(raw_num, self.num_spec.get("distinct"))
-        # Coverage reads the period's rows before dedupe, exactly as evaluate's _coverage does.
-        coverage = self._coverage(index, version, raw_num)
-        num_builtin = builtins.get(self.num_spec.get('builtin'))
-        n = num_builtin.n if num_builtin else len(numerator)
-        unknown = num_builtin.unknown if num_builtin else 0
-        runner: Callable[..., tuple[Any, ...]] = _FORMULAS[formula][0]
-        if formula == "level":
-            since: Any = days[0] if self.day_attr is not None and days is not None else start
-            members = self._members_for(version)
-            runner = partial(_level, day_attr=self.day_attr, since=since, version=version, members=members)
-        outcome = runner(spec, numerator, self.selected, builtins, bucket, coverage, n, unknown,
-                         thread_costs or {})
-        value, n, unknown = outcome[0], outcome[1], outcome[2]
-        label, label_mix = _labels(numerator)
-        if num_builtin:
-            label, label_mix = 'Observed', {'Observed': num_builtin.n}
-        any_activity = self.activity.any(start, end, version)
-        no_activity = formula == "count" and not num_builtin and not numerator and not any_activity
-        too_few = n < spec["min_n"] or no_activity
-        count = value if formula == "count" and not no_activity else None
-        extra = {"as_of": outcome[3], "conflicted": outcome[4]} if formula == "level" else {}
-        return {"value": None if too_few else value, "count": count, "n": n, "coverage": coverage,
-                "label": label, "label_mix": label_mix, "unknown": unknown,
-                "status": "too few" if too_few else "ok", "partial": bool(unknown), **extra}
-
-    def _coverage(self, index: int, version: str | None,
-                  numerator: Sequence[Event]) -> dict[str, int] | None:
-        coverage = self.spec.get("coverage")
-        if not coverage:
-            return None
-        key = coverage["by"]
-        universe = self._lookup(self.selected["coverage_of"], index, version)
-        labels = self._lookup(self.selected["coverage_labelled"], index, version) \
-            if coverage.get("labelled") else numerator
-        eligible = {attribute(row, key) for row in universe} - {None, ""}
-        labelled = {attribute(row, key) for row in labels} - {None, ""}
-        return {"n": len(eligible), "k": len(eligible & labelled)}
+        return assemble(
+            self.spec, self.selected, builtins, thread_costs or {}, days, start=start, version=version,
+            bucket=partial(self._lookup, index=index, version=version, by_day=self.day_attr is not None),
+            coverage_rows=partial(self._lookup, index=index, version=version),
+            any_activity=lambda: self.activity.any(start, end, version),
+            members=self._members_for(version) if self.formula == "level" else None)
