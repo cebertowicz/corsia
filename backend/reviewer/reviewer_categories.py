@@ -2,23 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-SEVERITY_BLOCK = "block"
-SEVERITY_FLAG = "flag"
-SEVERITY_NIT = "nit"
 APPROACH_CHURN_CATEGORY = "review-process/approach-churn"
-
-
-def is_approach_reset_finding(finding: dict[str, Any]) -> bool:
-    """Whether one finding requires the author to stop and reset approach."""
-    return (
-        finding.get("category") == APPROACH_CHURN_CATEGORY
-        and finding.get("severity") == SEVERITY_BLOCK
-    )
-
-
-VALID_SEVERITIES = frozenset({SEVERITY_BLOCK, SEVERITY_FLAG, SEVERITY_NIT})
 
 VALID_CATEGORIES: tuple[str, ...] = (
     "anti-pattern/memorializing",
@@ -56,30 +40,20 @@ VALID_CATEGORIES: tuple[str, ...] = (
     "style/readability",
     "style/dead-code",
     APPROACH_CHURN_CATEGORY,
-    # Standards-contract violations — cite the obligation ID (EAS#/PS#/UX#/C#)
-    # in ``cited_section``. Block/Flag/Nit reuse the existing severities 1:1.
+    # Standards-contract violations, each tied to an obligation ID (EAS#/PS#/UX#/C#).
     "standards/eng-arch",
     "standards/product",
     "standards/ux-ia",
     "standards/copy",
-    # PRD-conformance — the diff vs the applicable approved PRD §0.0. Cite the
-    # PRD requirement ID (e.g. CONNECTIONS-FR1.1) in ``cited_section``, or the
-    # PRD slug + §0.0 heading when no stable ID exists.
+    # PRD-conformance: the diff against the applicable approved PRD, tied to a
+    # PRD requirement ID (e.g. CONNECTIONS-FR1.1) or the PRD slug and heading.
     "prd-conformance/missing-requirement",
     "prd-conformance/drift",
     "prd-conformance/scope-creep",
 )
 
-VALID_CATEGORIES_SET = frozenset(VALID_CATEGORIES)
-
-LABEL_REVIEW_LOCAL = "qa/review-local"
-LABEL_REVIEW_PARALLEL = "qa/review-parallel"
-LABEL_OVERRIDE = "qa/override-reviewer"
 # A maintainer adds it to approve the automated review of a fork pull request head.
 LABEL_REVIEW = "review"
 
 STATUS_CHECK_CONTEXT = "qa/llm-reviewer"
 STATUS_PRESENCE_CONTEXT = "qa/llm-reviewer-present"
-
-RETRY_BACKOFF_MINUTES = (1, 2, 4, 8, 16)
-MAX_RETRIES = len(RETRY_BACKOFF_MINUTES)

@@ -10,9 +10,6 @@ from infra.auth import require_user_header_only
 from infra.db_async import run_in_db, run_off_db
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
-LEGACY_IMPORT_REMEDY = (
-    "Bringing apps over from other apps isn't available in this build yet; add the app in Connected apps."
-)
 
 
 @router.get("/sources")

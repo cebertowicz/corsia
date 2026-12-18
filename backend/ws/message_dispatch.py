@@ -26,8 +26,6 @@ async def handle_message(
     get_thread_for_user_fn: Callable[..., Any],
     touch_thread_fn: Callable[..., Any],
     send_thread_input_fn: Callable[..., Awaitable[Any]],
-    handle_cc_main_message_fn: Callable[..., Awaitable[None]],
-    handle_codex_main_message_fn: Callable[..., Awaitable[None]],
     admission_complete: Callable[[], None] | None = None,
 ) -> None:
     admission_released = False

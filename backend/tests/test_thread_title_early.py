@@ -287,8 +287,6 @@ async def test_native_ws_defers_new_chat_title_until_send_acceptance(
         get_thread_for_user_fn=lambda *a, **k: session,
         touch_thread_fn=lambda *a, **k: None,
         send_thread_input_fn=_fake_send_thread_input,
-        handle_cc_main_message_fn=AsyncMock(),
-        handle_codex_main_message_fn=AsyncMock(),
     )
 
     await asyncio.sleep(0)  # let tasks run
@@ -359,8 +357,6 @@ async def test_native_ws_skips_early_title_for_retry(isolated_db, monkeypatch):
         get_thread_for_user_fn=lambda *a, **k: session,
         touch_thread_fn=lambda *a, **k: None,
         send_thread_input_fn=_fake_send_thread_input,
-        handle_cc_main_message_fn=AsyncMock(),
-        handle_codex_main_message_fn=AsyncMock(),
     )
 
     await asyncio.sleep(0)
