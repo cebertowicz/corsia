@@ -106,6 +106,7 @@ def _prepare_route(
 ) -> None:
     """Perform each canonical write in the original noninterleaved stage order."""
     from events import router
+    from events.connectors import github_pr_notice
     from events.connectors.github_rules import apply_routed_rules
     from events.github_mapper import label_wakes_nobody
     from events.identity import PrResolutionError
@@ -149,7 +150,7 @@ def _prepare_route(
         return
     facts = scope.envelope.facts if scope and scope.envelope else None
     summary, details = router._summarize(internal_event, payload, external_id, facts)
-    chip = router._chip_line(payload, external_id, summary)
+    chip = _chip_line(payload, external_id, summary)
     router._record_passive_change(
         routing_state=routing_state, wake_thread_id=thread_id,
         internal_event=internal_event, external_id=external_id,
@@ -157,7 +158,7 @@ def _prepare_route(
     )
     prepared.thread_id, prepared.identity = thread_id, identity
     prepared.summary, prepared.details, prepared.chip = summary, details, chip
-    prepared.notice = router.github_pr_notice.notice_for_routed_event(thread_id, identity)
+    prepared.notice = github_pr_notice.notice_for_routed_event(thread_id, identity)
     # Routing has decided; agent-written rules add recipients or drop or annotate this one.
     apply_routed_rules(prepared, internal_event, payload, selected_pr, routing_state, wake_reason,
                        scope, target_filter)

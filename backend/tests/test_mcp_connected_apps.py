@@ -175,7 +175,7 @@ def test_server_list_checks_all_key_presence_under_one_store_lock(connected_apps
 
 
 def test_agent_state_guidance_uses_the_persons_connected_apps_words():
-    from api.connected_apps import _agent_next_step
+    from api.connected_app_rows import _agent_next_step
 
     place = "Research's Connected apps"
     cases = {

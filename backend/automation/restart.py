@@ -6,10 +6,9 @@ import asyncio
 
 from loguru import logger
 
-from automation.restart_messages import RESTART_DRAIN_REFUSAL
 from automation.restart_settlement import (
     abort_restart_control as abort_restart_control,
-    release_restart_control as _release_restart_control,
+    release_restart_control as _release_restart_control,  # noqa: F401 — seam: restart_settlement/restart_startup call restart._release_restart_control at call time
 )
 from infra.database import get_db
 
