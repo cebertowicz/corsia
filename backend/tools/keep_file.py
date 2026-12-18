@@ -23,7 +23,7 @@ Checks run in this order, each refusing with nothing written:
    scope — a peer's files are refused;
 4. the caller could write it, on both checks a file write passes (skipped only
    when 3 passed on a worker's folder);
-5. the cleanup rollout date is readable, so the leave date can be answered.
+5. the cleanup start date reads, so the leave date can be answered.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import sqlite3
 from typing import Any
 
 from tools.base import Tool
@@ -49,9 +50,11 @@ NOT_YOURS = (
     "Error: You can keep work in your own folder or a direct worker's folder in "
     "the same scope. Ask the owning agent to keep {path}."
 )
-#: 5. The rollout date every leave date is floored by (FK9) is unreadable, so the
-#: tool cannot answer when the entry leaves. Same wording the reader raises.
-NO_ROLLOUT = "Error: cleanup rollout date is missing, so nothing was kept."
+#: 5. The cleanup start date cannot be read, so the leave date cannot be answered.
+#: Read before the mark, so this always means nothing was written.
+NO_ROLLOUT = "Error: Could not read the cleanup start date. No Keep was added."
+#: After the mark: the Keep landed, so the answer says so rather than rolling back.
+READBACK_FAILED = "Error: {entry} is kept. Its leave date could not be read: {error}"
 
 
 def _folder_thread(path: Path) -> str | None:
@@ -152,6 +155,7 @@ def keep_file(
     from infra.database import get_db
     from infra.queries import get_thread_project_id
     from registry.keep_areas import WorkAreas
+    from registry.keep_state import _date
     from registry.shared_documents import workspace_write_requires_review
     from tools.filesystem_gate import join_and_resolve, resolve_path
 
@@ -202,9 +206,19 @@ def keep_file(
         rollout = _rollout(db)
         if rollout is None:
             return NO_ROLLOUT
+        try:
+            # The reader's own parse, so a malformed date is refused before the
+            # mark instead of raised after it. One date rule stays the reader's.
+            _date(rollout)
+        except (AttributeError, TypeError, ValueError):
+            return NO_ROLLOUT
 
         _mark(target, thread_id=thread_id, db=db)
-        return _answer(path, location[1], db, rollout=rollout, areas=areas, location=location)
+        entry = location[1]
+        try:
+            return _answer(path, entry, db, rollout=rollout, areas=areas, location=location)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+            return READBACK_FAILED.format(entry=entry, error=error)
     finally:
         db.close()
 

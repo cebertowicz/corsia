@@ -404,3 +404,42 @@ async def test_a_workers_id_under_another_projects_folder_is_refused(
     assert result == NOT_YOURS.format(path=str(elsewhere))
     assert _marks(db) == []
 
+async def test_a_malformed_start_date_is_refused_and_nothing_is_written(
+    db, workspace, on_the_test_connection,
+):
+    """Round 1 wrote the mark and then raised on the date the reader could not parse."""
+    caller = _thread(db, "caller")
+    path = _file(workspace, caller)
+    db.execute("UPDATE file_cleanup_rollout SET rolled_out_at = 'not a date'")
+    db.commit()
+
+    from tools.keep_file import NO_ROLLOUT
+
+    result = await _keep(path, caller, workspace)
+
+    assert result == NO_ROLLOUT
+    assert _marks(db) == []
+
+
+async def test_a_readback_failure_still_says_the_entry_is_kept(
+    db, workspace, on_the_test_connection, monkeypatch,
+):
+    """The mark has committed by then, so the answer says what is stored."""
+    import registry.keep_state as keep_state_module
+
+    caller = _thread(db, "caller")
+    path = _file(workspace, caller, "scratch/notes.md")
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("entry could not be read")
+
+    monkeypatch.setattr(keep_state_module, "keep_state", refuse)
+
+    from tools.keep_file import READBACK_FAILED
+
+    result = await _keep(path, caller, workspace)
+
+    entry = workspace / ".threads" / caller / "scratch"
+    assert result == READBACK_FAILED.format(entry=entry, error="entry could not be read")
+    (mark,) = _marks(db)
+    assert mark["path"] == str(path.resolve())
