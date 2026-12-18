@@ -77,8 +77,16 @@ async def _endpoint(owner: Any, runtime: Any) -> str | None:
         if not runtime.chrome.endpoint:
             raise RuntimeError("browser endpoint unavailable")
         return runtime.chrome.endpoint
-    if browser_grant_effects.saved_profile_used() or runtime.record.binding is None:
+    if browser_grant_effects.saved_profile_used():
         return None
+    if runtime.record.binding is None:
+        # Never observed is not never started: a launch whose observation failed may have loaded the site.
+        if runtime.attempt is None:
+            return None
+        raise BrowserSessionError("browser endpoint unavailable")
+    # A dead daemon's command could start a new, unbound browser on the session; read only from a live one.
+    if not (await owner._observe(runtime)).alive:
+        raise BrowserSessionError("browser endpoint unavailable")
     from host_access import browser_cdp
 
     async def run(args: Sequence[str], timeout: float) -> CommandResult:

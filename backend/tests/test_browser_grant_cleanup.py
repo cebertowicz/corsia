@@ -249,13 +249,19 @@ def _throwaway(profile, session="first", started=True):
     return item
 
 
-def _linux_owner(*items, endpoints=None):
-    """An owner whose daemon answers `get cdp-url` per session from ``endpoints`` (a missing one fails)."""
+def _linux_owner(*items, endpoints=None, dead=()):
+    """An owner whose daemon answers `get cdp-url` per session from ``endpoints`` (a missing one fails); the
+    sessions in ``dead`` have a daemon that is no longer alive."""
     from host_access.browser_cli import CommandResult
     parent = owner(items[0])
     parent._sessions = {item.record.session: item for item in items}
     calls = []
     parent._session_argv = lambda item, args: ("agent-browser", "--session", item.record.session, *args)
+
+    async def observe(item):
+        calls.append((item.record.session, ("observe",)))
+        return SimpleNamespace(alive=item.record.session not in dead, binding=item.record.binding)
+    parent._observe = observe
 
     async def invoke(argv, *, timeout):
         calls.append((argv[2], tuple(argv[3:])))
@@ -286,7 +292,8 @@ async def test_where_no_browser_uses_the_saved_profile_a_grant_end_fences_and_cl
         cleared.append((endpoint, site))
     monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
     await cleanup.clear_running(parent, profile, "example.com", "revoked")
-    assert sorted(calls) == [("first", ("get", "cdp-url")), ("second", ("get", "cdp-url"))]
+    assert calls == [("first", ("observe",)), ("first", ("get", "cdp-url")),
+                     ("second", ("observe",)), ("second", ("get", "cdp-url"))]  # Read only from a daemon seen alive.
     assert sorted(cleared) == [("ws://first", "https://example.com"), ("ws://second", "https://example.com")]
     assert not records.pending(profile) and not records.fenced(profile)
     assert outcomes(reset_records) == ["cleared"]
@@ -306,6 +313,30 @@ async def test_where_no_browser_uses_the_saved_profile_an_unreadable_endpoint_cl
     await cleanup.clear_running(parent, profile, "example.com", "revoked")
     clear.assert_awaited_once_with("ws://first", "https://example.com")
     parent._close_one.assert_awaited_once_with(second)
+    assert "example.com" in records.pending(profile)
+    assert outcomes(reset_records) == ["clear_failed", "browser_closed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["launched_unobserved", "dead_daemon"])
+async def test_where_no_browser_uses_the_saved_profile_a_browser_that_may_hold_the_site_unreached_is_closed(
+        tmp_path, monkeypatch, reset_records, shape):
+    """Never skipped as holding nothing, and never asked a command that could start a new browser on the session:
+    a launch whose daemon was never observed may have loaded the site, and a dead daemon's command may start a
+    new one. Either is closed, and the record stays."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    profile = str(tmp_path / "profile")
+    records.end(profile, "https://example.com")
+    item = _throwaway(profile, started=shape == "dead_daemon")
+    if shape == "launched_unobserved":
+        from host_access.browser_cli import CommandResult
+        item.attempt = CommandResult(0, "", "", completion="exited")  # Settled; its observation failed before a binding.
+    parent, calls = _linux_owner(item, endpoints={"first": "ws://first"}, dead=("first",))
+    clear = AsyncMock()
+    monkeypatch.setattr(cleanup.browser_site_clear, "clear", clear)
+    await cleanup.clear_running(parent, profile, "example.com", "revoked")
+    assert ("first", ("get", "cdp-url")) not in calls and clear.await_count == 0
+    parent._close_one.assert_awaited_once_with(item)
     assert "example.com" in records.pending(profile)
     assert outcomes(reset_records) == ["clear_failed", "browser_closed"]
 
