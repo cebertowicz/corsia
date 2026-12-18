@@ -61,7 +61,7 @@ it('shows a long requesting-thread title in full at the top of the body', () => 
 	lease.root_thread_title = 'External-agent lease mobile-chromium-desktop-1791378425112';
 	show(lease);
 
-	const heading = host.querySelector('.decision-body > .lease-heading .lease-owner')!;
+	const heading = host.querySelector('.decision-body > .lease-heading .lease-owner .sr-only')!;
 	expect(heading.textContent).toBe(lease.root_thread_title);
 	expect(host.querySelector('.decision-head')).toBeNull();
 });

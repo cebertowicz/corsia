@@ -321,7 +321,7 @@ describe('HostAccessLeaseControl', () => {
 		// The drawer's own head carries the kind, and the agent heads the body, as the request sheets' do.
 		expect(activeDialog.querySelector('.drawer-head h2')?.textContent?.trim()).toBe('Sign in with a saved login');
 		expect(activeDialog.querySelector('.decision-head')).toBeNull();
-		expect(activeDialog.querySelector('.active-drawer-body > .lease-heading .lease-owner')?.textContent).toBe('Bookkeeper');
+		expect(activeDialog.querySelector('.active-drawer-body > .lease-heading .lease-owner .sr-only')?.textContent).toBe('Bookkeeper');
 		expect([...activeDialog.querySelectorAll('dt.section-label')].map((label) => label.textContent))
 			.toEqual(['Site', 'Username', 'Duration', 'Time remaining']);
 		expect([...activeDialog.querySelectorAll('dd')].slice(0, 2).map((value) => value.textContent))
@@ -1475,8 +1475,24 @@ describe('HostAccessLeaseControl', () => {
 		// and the sheet's status line stays out of the drawer, as on the script and host-access sheets.
 		expect(dialog.querySelector('.decision-head')).toBeNull();
 		expect(dialog.textContent).not.toContain('Needs approval');
-		expect(dialog.querySelector('.decision-body > .lease-heading .lease-owner')?.textContent).toBe('Bookkeeper');
+		expect(dialog.querySelector('.decision-body > .lease-heading .lease-owner .sr-only')?.textContent).toBe('Bookkeeper');
 		expect(document.activeElement).toBe(done);
+	});
+
+	it('draws a long agent name on one line, with the full name in the title and for screen readers', async () => {
+		const longName = 'Payroll follow-up and quarterly reconciliation review agent';
+		const longRequest: HostAccessFill = { ...fillRequest, id: 'fill-long', agent: longName, root_agent: longName };
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ leases: [longRequest] })));
+		component = mountControl();
+		flushSync();
+		const dialog = await openDrawerFor(longRequest);
+		const owner = dialog.querySelector('.decision-body > .lease-heading .lease-owner')!;
+		// The whole name is always available, however long it is: in the title and to a screen reader.
+		expect(owner.getAttribute('title')).toBe(longName);
+		expect(owner.querySelector('.sr-only')?.textContent).toBe(longName);
+		// What is drawn is the action's own span, hidden from screen readers so the name is announced once.
+		expect(owner.querySelector('[aria-hidden="true"]')).not.toBeNull();
+		// jsdom lays nothing out, so the middle-shortening itself cannot be measured here; the frame shows it.
 	});
 
 	it('keeps the fill request and decisions available when refresh fails', async () => {
@@ -1491,7 +1507,7 @@ describe('HostAccessLeaseControl', () => {
 		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 		await tick();
 		expect(host.textContent).not.toContain('Couldn’t check');
-		expect(dialog.querySelector('.decision-body > .lease-heading .lease-owner')?.textContent).toBe('Bookkeeper');
+		expect(dialog.querySelector('.decision-body > .lease-heading .lease-owner .sr-only')?.textContent).toBe('Bookkeeper');
 		expect(press(dialog, 'Reject').disabled).toBe(false);
 		expect(press(dialog, 'Approve').disabled).toBe(false);
 	});
@@ -1788,7 +1804,7 @@ describe('HostAccessLeaseControl — AdaptiveDrawer routing (#1123)', () => {
 		expect(dialog!.querySelector('.decision-head')).toBeNull();
 		const head = dialog!.querySelector('.drawer-head')!;
 		expect(head.querySelector('h2')?.textContent).toBe('Host access approval');
-		expect(dialog!.querySelector('.decision-body > .lease-heading .lease-owner')?.textContent).toBe('Home Assistant');
+		expect(dialog!.querySelector('.decision-body > .lease-heading .lease-owner .sr-only')?.textContent).toBe('Home Assistant');
 		const done = head.querySelector<HTMLButtonElement>('button.drawer-done')!;
 		expect(done.textContent?.trim()).toBe('Done');
 		expect(document.activeElement).toBe(done);
@@ -1831,7 +1847,7 @@ describe('HostAccessLeaseControl — AdaptiveDrawer routing (#1123)', () => {
 		// The drawer's own head carries the kind, and the agent heads the body, as the request sheets' do.
 		expect(dialog.querySelector('.drawer-head h2')?.textContent?.trim()).toBe('Temporary host access');
 		expect(dialog.querySelector('.decision-head')).toBeNull();
-		expect(dialog.querySelector('.active-drawer-body > .lease-heading .lease-owner')?.textContent).toBe('Home Assistant');
+		expect(dialog.querySelector('.active-drawer-body > .lease-heading .lease-owner .sr-only')?.textContent).toBe('Home Assistant');
 
 		dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 		flushSync();

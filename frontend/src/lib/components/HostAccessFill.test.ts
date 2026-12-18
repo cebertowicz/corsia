@@ -111,7 +111,7 @@ it('in a drawer draws no head: the drawer\'s own head carries the kind, and the 
 	expect(host.textContent).not.toContain('Needs approval');
 	expect([...host.querySelectorAll('button')].some((button) => button.textContent?.trim() === 'Done')).toBe(false);
 	// The agent's name heads the body, as the host-access sheet's body does.
-	expect(host.querySelector('.decision-body > .lease-heading .lease-owner')?.textContent).toBe('Bookkeeper');
+	expect(host.querySelector('.decision-body > .lease-heading .lease-owner .sr-only')?.textContent).toBe('Bookkeeper');
 	await unmount(component);
 });
 
@@ -411,7 +411,7 @@ it('names a saved item on its pending chip, its live grant and the grant chip', 
 	flushSync();
 	const text = drawerHost.textContent ?? '';
 	// The drawer's own head carries the kind (pinned through the control); the body opens on the agent's name.
-	expect(drawerHost.querySelector('.active-drawer-body > .lease-heading .lease-owner')?.textContent).toBe('Bookkeeper');
+	expect(drawerHost.querySelector('.active-drawer-body > .lease-heading .lease-owner .sr-only')?.textContent).toBe('Bookkeeper');
 	expect(text).toContain('CORSIA fills it in on this site for the agent. The agent never sees it.');
 	expect(text).toContain('Saved item');
 	expect(text).toContain('GitHub webhook secret');
