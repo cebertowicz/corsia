@@ -40,7 +40,8 @@ const askAt = (page: Page, form: 'docked' | 'header') =>
 
 async function shot(page: Page, request: Parameters<typeof seed>[1], info: TestInfo, width: number, which: 'person' | 'review') {
 	const form = width === 393 ? 'docked' : 'header';
-	const title = which === 'person' ? 'Person instructions' : 'Document review';
+	// A fixed name per width, so the pair renders the same text twice and no two seeded documents in one run share a path.
+	const title = `${which === 'person' ? 'Person instructions' : 'Document review'} ${width}`;
 	const doc: Doc = await seed(request, title, { title });
 	if (which === 'person') addPersonStep(doc.threadId, doc.artifactId);
 	else raiseAsk(doc.threadId, doc.artifactId, 'Is the rollout plan right?');
