@@ -26,18 +26,22 @@ from having no backup at all, and only becomes visible when it is needed.
 
 **A step writes the schema text it was written with.** A step never imports a
 live definition of a table, trigger or index; it carries its own frozen copy,
-byte-identical to the fresh-schema text of its day (SQLite stores statement
-text verbatim, and the full-install tests compare it exactly). A later change
-to a shared trigger or index definition ships with a new step that rebuilds
-it from that step's own frozen copy. Otherwise the ladder diverges two ways:
-a database that ran the step before the definition changed keeps the old
+byte-identical to the fresh-schema text of its day. SQLite stores statement
+text verbatim, so a difference stays in the database; the full-install tests
+normalize whitespace and ``IF NOT EXISTS`` and compare tables by their
+columns, so they do not catch a text-only difference. A later change to a
+shared trigger or index definition ships with a new step that rebuilds it
+from that step's own frozen copy. Otherwise the ladder diverges two ways: a
+database that ran the step before the definition changed keeps the old
 shape, which no fresh install has (#4147); and a database that runs the step
 afterwards gets today's shape early, ahead of the later steps written to
-produce it. About one step in five written before this rule, and two imports
-in this module, still import live definitions (the ``*_SCHEMA_SQL``,
-``*_INDEX_SQL`` and similar constants from the ``*_schema`` modules). Before
-one of those definitions changes, every step that imports it gets its own
-frozen copy.
+produce it. At least one step in five written before this rule, and two
+imports in this module, still use a live definition: schema text constants
+(``*_SCHEMA_SQL``, ``*_INDEX_SQL`` and similar), column lists (such as
+``NODE_AGGREGATE_COLUMNS``) or a function that creates the objects (such as
+``infra.db_fts._init_comment_fts``), imported from ``infra.schema``, the
+``*_schema`` modules, ``infra.db_fts`` and others. Before one of those
+definitions changes, every step that uses it gets its own frozen copy.
 
 Doctrine: category 5 — a new mechanism, which the first four cannot serve.
 
