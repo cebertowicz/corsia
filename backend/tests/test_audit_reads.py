@@ -798,6 +798,45 @@ def test_checkpoint_health_counts_limit_refusal_by_the_canonical_classifier(isol
     } for row in rows)
 
 
+def test_checkpoint_health_failure_recovered_after_the_window_counts_as_recovered(
+    isolated_db, monkeypatch
+):
+    """Recovery is looked up across the thread's history, not only inside the window."""
+    rows = _health_rows(isolated_db, monkeypatch, [
+        ("late-failure", "steve-p1", "failed", "warm", "2026-09-22T23:00:00", None, None, "claude-code"),
+        _installed("next-day-install", started="2026-09-23T01:00:00"),
+        ("still-failed", "steve-p2", "failed", "warm", "2026-09-22T23:00:00", None, None, "claude-code"),
+    ])
+    assert [(row["status"], row["n"], row["recovered"], row["unrecovered"]) for row in rows] == [
+        ("failed", 1, 1, 0),
+    ]
+
+
+def test_checkpoint_health_size_guards_decide_by_characters_not_bytes(isolated_db, monkeypatch):
+    """The byte guards in front of both tests never change which rows count.
+
+    A refusal of at most LIMIT_REFUSAL_MAX_CHARS characters can run to four bytes a
+    character, so it still counts when its bytes pass that many; a text past four
+    bytes a character is skipped unread. An empty list written with spacing is
+    still empty within the snapshot's byte bound.
+    """
+    from infra import audit_checkpoint_health
+
+    limit = audit_checkpoint_health.LIMIT_REFUSAL_MAX_CHARS
+    # Three bytes a character: under the character limit, over it in bytes.
+    multibyte_refusal = _USAGE_LIMIT_TEXT + " " + "再" * (limit - len(_USAGE_LIMIT_TEXT) - 1)
+    assert len(multibyte_refusal) == limit and len(multibyte_refusal.encode()) > 2 * limit
+    oversized = _USAGE_LIMIT_TEXT + " " + "x" * (4 * limit)
+    rows = _health_rows(isolated_db, monkeypatch, [
+        _installed("multibyte-refusal", raw=multibyte_refusal),
+        _installed("oversized-refusal", raw=oversized),
+        _installed("spaced-empty", snap="[ ]"),
+    ])
+    assert rows[0]["n"] == 3
+    assert rows[0]["limit_refusal"] == 1
+    assert rows[0]["zero_entry"] == 1
+
+
 def test_checkpoint_health_counts_only_the_window_and_caller_project(isolated_db, monkeypatch):
     rows = _health_rows(isolated_db, monkeypatch, [
         _installed("old", started="2026-08-01T00:00:00"),
@@ -847,14 +886,63 @@ def test_checkpoint_health_result_limit_still_holds(isolated_db, monkeypatch):
 
 def test_checkpoint_health_starts_reading_at_the_windows_first_checkpoint(isolated_db, monkeypatch):
     """The read skips older checkpoints by generation order, not by reading each one's started_at."""
-    from infra import audit_reads
+    from infra import audit_checkpoint_health
 
     _health_rows(isolated_db, monkeypatch, [
         _installed(f"day-{day}", started=f"2026-09-{day:02d}T12:00:00") for day in range(1, 31)
     ])
     with sqlite3.connect(isolated_db) as db:
-        first = audit_reads._first_order_in_window(db, "2026-09-22T00:00:00+00:00")
+        first = audit_checkpoint_health.first_order_in_window(db, "2026-09-22T00:00:00+00:00")
         day_21 = db.execute("SELECT generation_order FROM checkpoints WHERE id='day-21'").fetchone()[0]
         day_20 = db.execute("SELECT generation_order FROM checkpoints WHERE id='day-20'").fetchone()[0]
     # One day of margin: the day before the window is still read, the one before that is not.
     assert day_20 < first <= day_21
+
+
+def test_checkpoint_health_classifies_rows_in_a_block_that_does_not_group_them(
+    isolated_db, monkeypatch
+):
+    """Reading a long text inside a grouping costs the text's whole contents.
+
+    SQLite answers a column's length from the row's stored size only in a query
+    block without a GROUP BY: grouping drops that decode, so a checkpoint's
+    narrative is read however it is guarded once the block that names it groups.
+    The read therefore classifies each row in ``classified``, a block SQLite
+    materializes, and groups those small results instead. This holds that shape —
+    checkpoint rows are read inside the block, any other read of the table uses
+    only an index that covers it (the latest install of a thread with a failure),
+    and the grouping reads the block rather than the table. What the shape saves is measured, not asserted here:
+    a timing assertion in a suite is noise, and the cost only shows on a fixture
+    of gigabytes.
+    """
+    from infra import audit_checkpoint_health, audit_reads
+
+    statement = audit_checkpoint_health._CHECKPOINT_HEALTH_SQL
+    with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
+        audit_reads._register_functions(db)
+        # The plan's shape does not depend on the values, so the statement is
+        # planned with unbound parameters rather than a second copy of its own.
+        plan = db.execute(
+            "EXPLAIN QUERY PLAN " + statement, (None,) * statement.count("?")
+        ).fetchall()
+    details = [row["detail"] for row in plan]
+    blocks = [row["id"] for row in plan if row["detail"] == "MATERIALIZE classified"]
+    assert len(blocks) == 1, details
+    by_id = {row["id"]: row for row in plan}
+
+    def inside_block(row) -> bool:
+        parent = row["parent"]
+        while parent in by_id:
+            if parent == blocks[0]:
+                return True
+            parent = by_id[parent]["parent"]
+        return False
+
+    reading_table = [row for row in plan if "checkpoints" in row["detail"]]
+    assert reading_table, details
+    assert any(inside_block(row) for row in reading_table), details
+    assert all(
+        inside_block(row) or "USING COVERING INDEX" in row["detail"] for row in reading_table
+    ), details
+    assert "SCAN classified" in details, details

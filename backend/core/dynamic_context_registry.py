@@ -50,19 +50,6 @@ def provider_context_prompt(
     return "\n\n".join(chunks)
 
 
-def _table_exists(db, table: str) -> bool:
-    if db is None:
-        return False
-    try:
-        row = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-            (table,),
-        ).fetchone()
-    except sqlite3.Error:
-        return False
-    return row is not None
-
-
 def _thread_context_dir_entries(
     thread_id: str,
     project_id: str | None,

@@ -17,9 +17,6 @@ RESTART_PENDING_MESSAGE = (
     "A system restart is pending. Finish at the next safe boundary. If unfinished "
     "work must continue after startup, call restart_resume now."
 )
-RESTART_CANCELLED_MESSAGE = (
-    "The pending restart was cancelled. Continue on this instance."
-)
 STEER_TIMEOUT_SECONDS = 4.0
 
 # Detached resume tasks are held here only so the event loop cannot garbage

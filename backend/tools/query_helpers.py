@@ -164,16 +164,6 @@ def hydrate_history_matches(db, matches, reader, thread_id=None, sender=None, fe
     return result
 
 
-def get_thread_message_count(db, thread_id: str) -> int:
-    """Return the number of delivered messages in a thread."""
-    row = db.execute(
-        "SELECT COUNT(*) as cnt FROM messages WHERE thread_id = ? "
-        f"AND delivery_state = 'delivered' AND {not_replaced_sql()}",
-        (thread_id,),
-    ).fetchone()
-    return row["cnt"] if row else 0
-
-
 def thread_history_rows(
     db,
     thread_id: str,

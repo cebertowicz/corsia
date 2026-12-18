@@ -356,16 +356,6 @@ def _atomic_write(target: Path, raw: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _non_read_only(projection: Path, expected: tuple[PurePosixPath, ...]) -> set[PurePosixPath]:
-    """Return generated files whose permissions no longer match the projection."""
-    return {
-        path
-        for path in expected
-        if (projection / Path(*path.parts)).exists()
-        and (projection / Path(*path.parts)).stat().st_mode & 0o777 != 0o444
-    }
-
-
 def _has_undeclared(projection: Path, resources: set[_Resource]) -> bool:
     """Return whether package-owned directories contain a stale projected file."""
     expected = {item.path for item in resources}
