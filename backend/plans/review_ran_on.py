@@ -13,7 +13,9 @@ def reviewer_identity(connection, node_id: str, worker: str) -> dict:
     may reconcile or clamp) or anything the reviewer wrote, so a project's settle script can
     hold a pass to a bar on what the review actually ran on. ``ran_on`` lists each distinct
     pair once, in the order first used, from the step's latest hand-over on: a review that
-    switched models shows both. An effort the call could not know is ``None``; nothing here
+    switched models shows both. Only the reviewer's own turns count: side runs on its thread
+    (a checkpoint, its title, a comment or artifact side run) write no turn and are not the
+    review. An effort the call could not know is ``None``; nothing here
     guesses one. An empty list means no call was recorded. Bounded by the reviewer's thread
     and the hand-over time (``idx_llm_usage_session``).
     """
@@ -27,7 +29,7 @@ def reviewer_identity(connection, node_id: str, worker: str) -> dict:
         since = (at if at.tzinfo is None else at.astimezone(UTC).replace(tzinfo=None)).isoformat()
     rows = connection.execute(
         """SELECT model, NULLIF(reasoning_effort, '') AS effort, MIN(created_at) AS first_used
-           FROM llm_usage WHERE thread_id=? AND created_at>=?
+           FROM llm_usage WHERE thread_id=? AND created_at>=? AND turn_id IS NOT NULL
            GROUP BY model, NULLIF(reasoning_effort, '') ORDER BY first_used, model""",
         (worker, since),
     ).fetchall()

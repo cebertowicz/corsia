@@ -129,11 +129,16 @@ def workspace_queued(db, tmp_path, monkeypatch):
     }
 
 
-def _usage(db, at, model, effort):
-    """One ledger row for the reviewer: a call it ran on ``model`` at ``effort``."""
+def _usage(db, at, model, effort, turn="turn-1"):
+    """One ledger row for the reviewer: a call it ran on ``model`` at ``effort``.
+
+    ``turn`` None is a side run on its thread (a checkpoint or its title), which writes no turn.
+    """
+    source = "conversation" if turn else "checkpoint"
     db.execute(
-        "INSERT INTO llm_usage (id,thread_id,model,created_at,reasoning_effort) VALUES (?,?,?,?,?)",
-        (f"u-{at.isoformat()}-{model}", "reviewer", model, at.isoformat(), effort),
+        "INSERT INTO llm_usage (id,thread_id,turn_id,model,created_at,reasoning_effort,source)"
+        " VALUES (?,?,?,?,?,?,?)",
+        (f"u-{at.isoformat()}-{model}", "reviewer", turn, model, at.isoformat(), effort, source),
     )
 
 
@@ -152,17 +157,25 @@ def _usage(db, at, model, effort):
             ],
         ),
         ([("claude-code/opus", "")], [{"model": "claude-code/opus", "effort": None}]),
+        (
+            [("claude-code/opus", "high"), ("claude-code/sonnet", None, None)],
+            [{"model": "claude-code/opus", "effort": "high"}],
+        ),
         ([], []),
     ],
-    ids=["one-model-and-effort", "switched-mid-review", "effort-not-known", "nothing-recorded"],
+    ids=[
+        "one-model-and-effort", "switched-mid-review", "effort-not-known",
+        "side-run-not-the-review", "nothing-recorded",
+    ],
 )
 def test_the_script_reads_what_the_review_ran_on(db, tmp_path, monkeypatch, calls, expected):
     """The script gets every model and effort the reviewer's calls ran on since this hand-over.
 
     Read from the usage ledger, never from the reviewer's saved thread setting (here set to
     ``xhigh``, which no call ran on) nor from what it wrote. A call before the hand-over is
-    not this review's; a pair used twice is listed once, in the order first used; an effort
-    the call could not know is null, and no recorded call is an empty list.
+    not this review's, nor is a side run on its thread (a checkpoint), which writes no turn;
+    a pair used twice is listed once, in the order first used; an effort the call could not
+    know is null, and no recorded call is an empty list.
     """
     monkeypatch.setattr("infra.conductor.get_scope_coordinator", lambda scope, db=None: COORDINATOR)
     monkeypatch.setattr(public, "get_scope_coordinator", lambda scope, db=None: COORDINATOR)
@@ -182,8 +195,8 @@ def test_the_script_reads_what_the_review_ran_on(db, tmp_path, monkeypatch, call
     build_done(db, plan.id, steps["build"])
     hand(db, steps["review"], "reviewer", version="v1")
     after = datetime.now(timezone.utc).replace(tzinfo=None)
-    for seconds, (model, effort) in enumerate(calls, start=1):
-        _usage(db, after + timedelta(seconds=seconds), model, effort)
+    for seconds, call in enumerate(calls, start=1):
+        _usage(db, after + timedelta(seconds=seconds), *call)
     db.commit()
     submitted, _leaf = submit(db, "reviewer", verdict="pass")
     assert isinstance(submitted, dict), submitted
