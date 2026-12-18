@@ -91,30 +91,23 @@ def classify(series: store.Series, value: float) -> str:
     return "ok"
 
 
-#: The most of a script's error output any notice carries.
-_STDERR_CHARS = 300
-
-
 def _stderr_tail(run: ScriptRun) -> str:
     text = run.stderr.decode("utf-8", errors="replace").strip()
-    return sanitize_credential_text(text[-_STDERR_CHARS:]) if text else "no error output"
+    return sanitize_credential_text(text[-300:]) if text else "no error output"
 
 
 def _crash_cause(run: ScriptRun) -> str:
     """``crashed``, followed by the script's own last error line when it printed one.
 
     A step's author reads this in its no-result notice, so a script that refuses on purpose
-    (exit 1 with its reason on stderr) is told apart from one that broke. The line is
-    sanitized whole before it is cut, so no credential is split past the sanitizer.
+    (exit 1 with its reason on stderr) is told apart from one that broke. The whole stream is
+    sanitized before a line is taken from it, so a credential that spans lines (a private key,
+    one cut short by the stream's cap) is redacted as a whole. The line needs no cut of its
+    own: the sandbox already keeps at most ``STDERR_CAP_BYTES`` of stderr.
     """
-    lines = [line.strip() for line in run.stderr.decode("utf-8", errors="replace").splitlines()]
-    last = next((line for line in reversed(lines) if line), "")
-    if not last:
-        return "crashed"
-    reason = sanitize_credential_text(last)
-    if len(reason) > _STDERR_CHARS:
-        reason = reason[: _STDERR_CHARS - 1] + "\u2026"
-    return f"crashed: {reason}"
+    text = sanitize_credential_text(run.stderr.decode("utf-8", errors="replace"))
+    last = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
+    return f"crashed: {last}" if last else "crashed"
 
 
 def _failure(schedule: Schedule, kind: str, message: str, *, step_cause: str | None = None) -> RunReport:

@@ -142,12 +142,22 @@ def test_a_crash_tells_the_author_the_scripts_last_error_line(setup_run, stderr,
     assert report.step_cause == expected
 
 
-def test_the_crash_line_is_sanitized_whole_then_bounded(setup_run):
+def test_a_credential_in_the_crash_line_is_redacted(setup_run):
     _, _, schedule, run_id, _ = setup_run
     header = "Author" + "ization: " + "Bearer "
-    line = "x" * 280 + " " + header + FAKE_VALUE + " " + "y" * 200
-    run = ScriptRun(1, b"", line.encode(), False)
+    run = ScriptRun(1, b"", ("refused: " + header + FAKE_VALUE).encode(), False)
     cause = script_readings.build_report(schedule, run, run_id=run_id, step_run=True).step_cause
+    assert cause.startswith("crashed: refused:")
     assert FAKE_VALUE[:12] not in cause
-    assert cause.startswith("crashed: xxx")
-    assert len(cause) == len("crashed: ") + 300 and cause.endswith("\u2026")
+
+
+def test_a_key_cut_short_by_the_stream_cap_is_redacted_whole(setup_run):
+    # The sandbox keeps only the start of stderr, so a key printed near the cap ends mid-body;
+    # its last body line, read alone, is not credential-shaped.
+    _, _, schedule, run_id, _ = setup_run
+    begin = "-----BEGIN " + "PRIVATE KEY-----"
+    stderr = "\n".join(["dumping config", begin, FAKE_VALUE * 2, FAKE_VALUE.upper() * 2])
+    run = ScriptRun(1, b"", stderr.encode(), False)
+    cause = script_readings.build_report(schedule, run, run_id=run_id, step_run=True).step_cause
+    assert cause.startswith("crashed")
+    assert FAKE_VALUE[:12] not in cause and FAKE_VALUE.upper()[:12] not in cause
