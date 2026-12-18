@@ -293,6 +293,17 @@ def _tables(db: sqlite3.Connection) -> set[str]:
     return {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
 
+def _object_sql(sql) -> str:
+    """The text of a trigger, view or index, normalized for a fresh-vs-upgraded compare.
+
+    Only whitespace and ``IF NOT EXISTS`` are normalized away: a fresh install and an
+    upgrade step write the same object with and without it. Everything else is compared
+    as written, so a stale body or a missing clause fails.
+    """
+    text = " ".join(sql.split())
+    return " ".join(text.replace("IF NOT EXISTS", " ").split())
+
+
 def _whole_database_shape(db: sqlite3.Connection) -> dict:
     result = {}
     for name, sql in db.execute("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
@@ -300,6 +311,17 @@ def _whole_database_shape(db: sqlite3.Connection) -> dict:
         fks = sorted(tuple(row)[2:] for row in db.execute(f'PRAGMA foreign_key_list("{name}")'))
         indexes = sorted(tuple(row)[1:] for row in db.execute(f'PRAGMA index_list("{name}")'))
         result[name] = columns, fks, indexes, _checks(sql)
+    # Triggers, views and the SQL of every explicit index: a table's columns, keys and
+    # index list say nothing about them, so an upgrade that leaves a stale trigger body
+    # or drops a view would otherwise pass. Tuple keys cannot collide with a table name,
+    # and an index built by a UNIQUE or PRIMARY KEY has no SQL of its own to compare.
+    for name, tbl_name, sql in db.execute("SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger'"):
+        result["trigger", name] = tbl_name, _object_sql(sql)
+    for name, sql in db.execute("SELECT name,sql FROM sqlite_master WHERE type='view'"):
+        result["view", name] = _object_sql(sql)
+    for name, tbl_name, sql in db.execute(
+            "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"):
+        result["index", name] = tbl_name, _object_sql(sql)
     return result
 
 
@@ -927,6 +949,12 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 222 -> 223 adds the page claim table and the answered and edit-checked columns.
         from infra.migration_222_to_223_page_claims import migrate_222_to_223
         migrate_222_to_223(db)
+        # 223 -> 224 rebuilds the priceable-usage index for the fork-call sources.
+        from infra.migration_223_to_224_fork_usage_index import migrate_223_to_224
+        migrate_223_to_224(db)
+        # 224 -> 225 creates the four indexes only SCHEMA_SQL declares.
+        from infra.migration_224_to_225_declared_indexes import migrate_224_to_225
+        migrate_224_to_225(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
