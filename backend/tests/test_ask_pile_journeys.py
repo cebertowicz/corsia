@@ -294,32 +294,36 @@ def test_an_approval_after_the_ask_ended_is_refused(db):
     assert _in_pile(db, "proposal.md") == set()
 
 
-# A deferral belongs only to the hold it deferred.
+# The person's Later only places the ask in Activity: it stays raised everywhere, a watch on its
+# day has nothing to re-raise, and its row ends with the ask, so a new ask starts in Today.
 def test_defer_expiry_withdraw_and_reask_follow_the_open_hold(db):
     from automation import watches
     from registry import attention
 
     plan_id, node_id, artifact_id, hold_id = _asked(db)
     deadline = {"type": "deadline", "value": "2026-10-01T16:00:00+00:00"}
+    db.execute("INSERT INTO person_settings (user_id,time_zone,updated_at) VALUES ('user','America/Los_Angeles','t')")
+    db.commit()
 
     attention.clear_attention(artifact_id, outcome="defer", condition=deadline, db=db)
-    assert db.execute(
-        "SELECT hold_id FROM plan_ask_deferrals WHERE hold_id=?", (hold_id,),
-    ).fetchone()["hold_id"] == hold_id
-    assert _in_pile(db, "proposal.md") == set()
-    assert _needs_you(db) == []
+    row = db.execute("SELECT * FROM ask_places WHERE ask_key=?", (f"review:{artifact_id}",)).fetchone()
+    assert (row["user_id"], row["person_place"], row["person_until"], row["ask_instance"]) == (
+        "user", "later", "2026-10-01", hold_id)
+    assert _in_pile(db, "proposal.md") == OPEN_ASK_ROUTES
 
     watch = watches.arm_watch(artifact_id, deadline, owner_thread="owner", db=db)
     watches.expire_watch(watch.id, db=db)
-    assert db.execute(
-        "SELECT 1 FROM plan_ask_deferrals WHERE hold_id=?", (hold_id,),
-    ).fetchone() is None
     [item] = attention.list_raised(db=db)
     assert item["metadata"]["attention_state"] == "raised"
-    assert _in_pile(db, "proposal.md") == OPEN_ASK_ROUTES
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 1
 
     _withdraw(db, plan_id, node_id, hold_id)
     assert _in_pile(db, "proposal.md") == set()
+    assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
+    [exit_event] = db.execute(
+        "SELECT attributes FROM outcome_events WHERE event_name='activity.ask.exit'").fetchall()
+    attributes = json.loads(exit_event[0])
+    assert (attributes["person_place"], attributes["how"], attributes["by"]) == ("later", "withdrawn", "agent")
 
     second = _ask(db, plan_id, node_id, artifact_id)
     [item] = attention.list_raised(db=db)
@@ -527,7 +531,8 @@ def test_ask_attention_state_tracks_open_deferred_replacement_and_ended_holds(db
         condition={"type": "deadline", "value": "2026-10-01T16:00:00+00:00"},
         hold_ids=[first], db=db,
     )
-    assert attention.get_attention_state(artifact_id, db=db) == "deferred"
+    # The person's Later moves the ask only in Activity; only a paused plan defers its attention.
+    assert attention.get_attention_state(artifact_id, db=db) == "raised"
 
     second = _ask(db, plan_id, node_id, artifact_id, reason="Review the revised proposal")
     assert second != first
@@ -622,7 +627,8 @@ def test_open_requests_are_defined_once():
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         if re.search(r"\b(?:FROM|JOIN)\s+plan_ask_deferrals\b", line)
     ]
-    assert {site.split(":")[0] for site in deferral_reads} == {"plans/user_ask.py"}, deferral_reads
+    # Only the step that moves the old deferrals to ``ask_places`` still reads the old table.
+    assert {site.split(":")[0] for site in deferral_reads} == {"infra/migration_ask_places.py"}, deferral_reads
     assert "deferred_hold_id" not in "\n".join(
         path.read_text(encoding="utf-8")
         for path in backend.rglob("*.py")

@@ -1,0 +1,149 @@
+"""The asker's ``due`` and ``clear_due`` on the raise tools, and the line their results end with.
+
+``take`` runs before a plan mutation is dispatched, inside its write: it lifts ``due`` and
+``clear_due`` out of the parameters and refuses them on an operation that puts no ask on the
+person. ``placed`` runs after the dispatch, in the same write: it stores the asker's side through
+``plans.ask_place`` and adds the placement line to the result. The tool texts live here so each
+raise tool shows the same words.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from plans import ask_place
+from plans.errors import PlanInputError
+
+FIELDS = ("due", "clear_due")
+
+_DUE = (
+    "Optional. The day (YYYY-MM-DD, the person's time zone) the person needs to act on this, only when "
+    "they or someone outside set a date (a filing deadline, a date they gave you); never your own target. "
+    "If acting takes more than a day, give the day to start and put the deadline itself in the ask's text. "
+    "Until that day the ask waits in the person's Later (unless they placed it themselves); from it, it's in "
+    "Today, then overdue. Omit it for Today now. "
+)
+PLAN_APPLIES = (
+    "It applies only when you put an ask on the person: add or insert with assignee user, edit of a task "
+    "assigned to them, or block_node with owner_kind user."
+)
+DUE_PLAN_UPDATE = _DUE + PLAN_APPLIES + (
+    " When you edit that task or block again on the same document, leaving due out keeps the earlier date."
+)
+DUE_DECISION = _DUE + (
+    "It applies on draft or update; it takes effect when you raise the decision. "
+    "Updating a raised decision without due keeps the earlier date."
+)
+DUE_DRAFT = _DUE + "When you replace a draft (draft_id), leaving due out keeps the earlier date."
+_CLEAR_TAIL = "no longer applies; the ask then goes to Today unless the person placed it."
+CLEAR_PLAN_UPDATE = (
+    "Optional. Set true only when you edit a task assigned to the person, or block again on the same "
+    "document, and the deadline you gave earlier " + _CLEAR_TAIL
+)
+CLEAR_DECISION = (
+    "Optional. Set true only when you update a raised decision and the deadline you gave earlier " + _CLEAR_TAIL
+)
+CLEAR_DRAFT = (
+    "Optional. Set true only when you replace a draft (draft_id) and the date you gave earlier " + _CLEAR_TAIL
+)
+
+
+def schemas(due: str, clear: str) -> dict[str, dict[str, Any]]:
+    """The two parameters as a tool schema shows them."""
+    return {
+        "due": {"type": "string", "format": "date", "description": due},
+        "clear_due": {"type": "boolean", "description": clear},
+    }
+
+
+@dataclass(frozen=True)
+class Asked:
+    """A raise's asker side: the day given, or a clear, or neither (keep)."""
+
+    due: str | None
+    clear: bool
+    only: bool = False  # an edit that names nothing but the date
+
+
+def lift(params: dict[str, Any]) -> Asked:
+    """Take ``due``/``clear_due`` out of ``params`` and check their form."""
+    due, clear = params.pop("due", None), params.pop("clear_due", None)
+    if clear not in (None, True, False):
+        raise PlanInputError("`clear_due` must be true or false.")
+    if due is not None and clear:
+        raise PlanInputError("Pass either `due` or `clear_due`, not both.")
+    return Asked(ask_place.valid_date(due, "due") if due is not None else None, bool(clear))
+
+
+def take(db, operation: str, params: dict[str, Any], actor) -> Asked | None:
+    """Before dispatch: the asked side when this operation puts an ask on the person, else None."""
+    given = any(field in params for field in FIELDS)
+    asked = lift(params) if given else Asked(None, False)
+    if actor.kind != "thread" or not _raises(db, operation, params):
+        if given:
+            raise PlanInputError(f"`due` doesn't apply here. {PLAN_APPLIES}")
+        return None
+    if operation == "edit" and set(params) <= {"node_id", "expected_revision"}:
+        return Asked(asked.due, asked.clear, only=True)
+    return asked
+
+
+def _raises(db, operation: str, params: dict[str, Any]) -> bool:
+    if operation in ("add", "insert"):
+        return params.get("assignee") == "user"
+    if operation == "block_node":
+        return params.get("owner_kind") == "user"
+    if operation == "edit" and isinstance(params.get("node_id"), str):
+        row = db.execute("SELECT assignee FROM plan_nodes WHERE id=?", (params["node_id"],)).fetchone()
+        return row is not None and row["assignee"] == "user"
+    return False
+
+
+def placed(db, plan_id: str, operation: str, params: dict[str, Any], result: Any, asked: Asked | None) -> Any:
+    """After dispatch, in the same write: store the asker's side and end the result with its line."""
+    if asked is None:
+        return result
+    if not isinstance(result, dict):
+        from plans.boundary import node_projection
+
+        result = {"node": node_projection(result)}
+    key = _key(db, operation, params, result)
+    user_id = ask_place.person_for_plan(db, plan_id)
+    if key is None or user_id is None:
+        return result
+    owner = db.execute("SELECT owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
+    result["placement"] = ask_place.asker_due(
+        db, user_id, key, due=asked.due, clear_due=asked.clear, asker_id=owner["owner_id"] if owner else None,
+    )
+    return result
+
+
+def _key(db, operation: str, params: dict[str, Any], result: dict[str, Any]) -> str | None:
+    node = result.get("node")
+    node_id = params.get("node_id") or (node.get("id") if isinstance(node, dict) else None)
+    if not node_id:
+        return None
+    if operation != "block_node":
+        return f"task:{node_id}"
+    hold = db.execute(
+        "SELECT owner_id FROM plan_node_holds WHERE node_id=? AND kind='blocked' AND owner_kind='user'"
+        " AND cleared_at IS NULL ORDER BY created_at DESC LIMIT 1", (node_id,),
+    ).fetchone()
+    return f"review:{hold['owner_id']}" if hold and hold["owner_id"] else None
+
+
+def on_decision(db, plan: dict, result: dict, asked: Asked | None) -> dict:
+    """``plan_decision``. On draft or update (``asked``): store a given date or clear, and say
+    where it puts the ask once raised. On the raise (``asked`` None): say where the ask now sits."""
+    if asked is not None and asked.due is None and not asked.clear:
+        return result
+    user_id = ask_place.person_for_plan(db, plan["id"])
+    if user_id is None:
+        return result
+    asked = asked or Asked(None, False)
+    result["placement"] = ask_place.asker_due(
+        db, user_id, f"decision:{result['decision']['id']}", due=asked.due, clear_due=asked.clear,
+        asker_id=plan["owner_id"],
+    )
+    return result

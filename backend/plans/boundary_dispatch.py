@@ -6,6 +6,7 @@ from dataclasses import asdict
 from typing import Any
 
 import plans.admission as admission
+import plans.ask_due as ask_due
 import plans.boundary_after as after
 import plans.boundary_delegation as boundary_delegation
 import plans.boundary_edges as boundary_edges
@@ -334,7 +335,19 @@ def dispatch(
     pause or resume of a task takes the same path an agent's does;
     ``user_steering`` only fills and checks it first, moves the worker's plan
     instead for a delegated task, and tells the owner after.
+
+    A raise that puts an ask on the person also stores its asker's ``due`` and ends its
+    result with where the ask now sits (``plans.ask_due``), in the same write.
     """
+    asked = ask_due.take(db, operation, params, actor)
+    if asked is not None and asked.only:
+        result: Any = admission.result(params["node_id"], db=db)
+    else:
+        result = _dispatch(plan_id, operation, params, actor, provenance, db, workflow_version, workflow_steps)
+    return ask_due.placed(db, plan_id, operation, params, result, asked)
+
+
+def _dispatch(plan_id, operation, params, actor, provenance, db, workflow_version, workflow_steps):
     common = {"actor_id": actor.audit_id, "provenance": provenance, "db": db}
     workflow = (workflow_version, workflow_steps)
     if actor.kind != "user" or operation not in user_steering.STEERING_OPERATIONS:

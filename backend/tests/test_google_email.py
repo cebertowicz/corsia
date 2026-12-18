@@ -161,7 +161,7 @@ def _mime(body: dict):
 
 async def test_draft_writes_a_document_with_the_signature_and_records_its_bytes(mail):
     saved = await _draft(mail, cc=["pat@example.com"])
-    assert set(saved) == {"draft_id", "revision", "path", "from", "account_id", "next"}
+    assert set(saved) == {"draft_id", "revision", "path", "from", "account_id", "next", "placement"}
     assert saved["from"] == EMAIL and saved["account_id"] == mail.account
     document = mail.workspace / saved["path"]
     assert f".threads/{mail.thread}/working/email-drafts/" in str(document)

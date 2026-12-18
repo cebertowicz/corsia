@@ -1,0 +1,106 @@
+"""Label each Activity task with Today or Later at read time. Reads only; never writes.
+
+One select on ``ask_places`` by the person (primary-key prefix), one read of the stored zone, and
+one select for asks whose node sits in its own agent's Later (LP9). The placement rules
+(``plans.ask_place_rules``) run in memory. A row from an earlier instance of a per-document ask
+counts as no row. The lead side's standing is resolved only for rows that carry one.
+
+The list keeps its order inside each section; Today comes first, then Later with dated asks by
+date. Places come in the same read as the list, so a failure here fails the read (no flat list).
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+from plans import ask_place, ask_place_rules as rules
+from plans.ask_place_sources import probe, split_key
+
+
+def annotate(db, user_id: str, rows: list[dict], ranker: dict | None, *,
+             now: datetime | None = None) -> dict[str, Any]:
+    """Add ``place``, ``place_reason`` and ``overdue_days`` to each row, reorder by section, and
+    return the list-level fields: counts, ``next_change_at``, ``server_now`` and ``time_zone``."""
+    now = now or datetime.now(timezone.utc)
+    today, zone, zone_name = ask_place.person_today(db, user_id, now)
+    stored = {str(r["ask_key"]): dict(r) for r in db.execute("SELECT * FROM ask_places WHERE user_id=?", (user_id,))}
+    agent_later = _agent_later(db, rows)
+    lead_thread = ranker["thread_id"] if ranker else None
+    in_force: list[dict[str, Any]] = []
+    for row in rows:
+        place_row = _current_row(db, user_id, row, stored.get(row["key"]))
+        if place_row is not None:
+            in_force.append(place_row)
+        placed = rules.place_ask(
+            place_row, today, zone, lead=_lead_view(db, user_id, row["key"], place_row, lead_thread),
+            agent=agent_later.get(row["key"]),
+        )
+        row["place"] = placed.place
+        row["place_reason"] = placed.as_reason()
+        row["overdue_days"] = placed.overdue_days
+    rows.sort(key=_section_order)
+    later = sum(row["place"] == rules.LATER for row in rows)
+    change = rules.next_change_day(in_force, today)
+    return {
+        "today_count": len(rows) - later, "later_count": later,
+        "next_change_at": rules.day_start(change.isoformat(), zone).isoformat() if change else None,
+        "server_now": now.isoformat(), "time_zone": zone_name,
+    }
+
+
+def _section_order(row: dict) -> tuple:
+    if row["place"] == rules.TODAY:
+        return (0, "")
+    reason = row["place_reason"] or {}
+    dated = reason.get("by") == "asker" and reason.get("date")
+    return (1, reason["date"] if dated else "9999-99-99")
+
+
+def _current_row(db, user_id: str, row: dict, stored: dict | None) -> dict | None:
+    """The stored row, or None when it was written for an earlier instance of a per-document ask.
+
+    Only placed per-document rows pay a probe (one read by id), so the cost follows what was placed.
+    """
+    if stored is None or split_key(row["key"])[0] not in ask_place.PER_DOCUMENT:
+        return stored
+    return stored if stored.get("ask_instance") == probe(db, user_id, row["key"]).instance else None
+
+
+def _lead_view(db, user_id: str, key: str, place_row: dict | None, lead_thread: str | None) -> rules.LeadView | None:
+    if not place_row or place_row.get("lead_place") != rules.LATER:
+        return None
+    from plans.pause_authority import thread_paused_since
+
+    lead_id = place_row.get("lead_id")
+    current = bool(lead_id) and lead_id == lead_thread and thread_paused_since(db, lead_id) is None
+    marker = probe(db, user_id, key).marker if current else None
+    return rules.LeadView(current=current, marker_same=marker is not None and marker == place_row.get("lead_marker"))
+
+
+def _agent_later(db, rows: list[dict]) -> dict[str, rules.AgentLater]:
+    """Asks whose node sits in its own agent's Later: a task's node, a review's asking node."""
+    by_node: dict[str, list[str]] = {}
+    by_hold: dict[str, list[str]] = {}
+    for row in rows:
+        detail = row.get("detail") or {}
+        if row["kind"] == "task" and detail.get("node_id"):
+            by_node.setdefault(str(detail["node_id"]), []).append(row["key"])
+        elif row["kind"] == "review":
+            for hold in detail.get("hold_ids") or []:
+                by_hold.setdefault(str(hold), []).append(row["key"])
+    out: dict[str, rules.AgentLater] = {}
+    select = ("SELECT {key} AS id, t.title AS agent FROM plan_nodes n JOIN plans p ON p.id=n.plan_id"
+              " LEFT JOIN threads t ON t.id=p.owner_id AND p.owner_kind='thread' {join}"
+              " WHERE n.later=1 AND {key} IN (SELECT value FROM json_each(?))")
+    for keys, sql in (
+        (by_node, select.format(key="n.id", join="")),
+        (by_hold, select.format(key="h.id", join="JOIN plan_node_holds h ON h.node_id=n.id")),
+    ):
+        if not keys:
+            continue
+        for hit in db.execute(sql, (json.dumps(list(keys)),)).fetchall():
+            for key in keys.get(str(hit["id"]), []):
+                out[key] = rules.AgentLater(agent=str(hit["agent"] or "its agent"))
+    return out

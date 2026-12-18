@@ -81,7 +81,7 @@ def record_attention(db, identity_row: dict, patch: dict[str, Any]) -> None:
     state = patch.pop("attention_state", None)
     if ask_state is not None:
         if state == ATTENTION_DEFERRED:
-            plans_public.defer_asks(db, artifact_id)
+            plans_public.defer_asks(db, artifact_id, patch.get("defer_condition"))
         elif state == ATTENTION_RAISED:
             plans_public.undefer_asks(db, artifact_id)
     elif state is not None:
@@ -116,12 +116,12 @@ def get_attention_state(artifact_id: str, *, db=None) -> str | None:
 
 
 def list_raised(*, thread_id: str | None = None, db=None) -> list[dict[str, Any]]:
-    """Return metadata-raised non-asks and undeferred open asks, optionally by subscriber.
+    """Return metadata-raised non-asks and open asks no paused plan defers, optionally by subscriber.
 
     An ask is visible because its hold is open, not because mutable artifact
-    metadata happens to agree; the person's deferral of that hold takes it out
-    until the deferral ends. Non-ask attention (including decisions) keeps its
-    existing metadata-backed lifecycle.
+    metadata happens to agree. The person's Later keeps it here: it changes only
+    where the ask sits in Activity (``plans.ask_place``). Non-ask attention
+    (including decisions) keeps its existing metadata-backed lifecycle.
     """
     from plans import public as plans_public
 
@@ -254,6 +254,7 @@ def _clear_attention(
             patch["defer_condition"] = defer_condition  # S7 arms from this later
         record_attention(_db, row, patch)
         _record_closeout(identity, outcome, _db)
+        plans_public.ask_place_settle.attention_cleared(_db, identity, row, outcome)
         # Attention owns every way an ask stops being raised. Plans owns what
         # that lifecycle means for a linked task; its public hook is a no-op for
         # ordinary artifacts and decisions, and ``defer`` keeps the hold.

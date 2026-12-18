@@ -264,8 +264,10 @@ def _queue_response(user_id: str, project_id: str | None, view: str | None, *, d
             for row in rows:
                 if row['kind'] == 'approval':
                     row['detail'] = attach_user_decision_capability(row['detail'], user_id=user_id)
+        # Activity's tasks split into Today and Later at read; the badge counts Today only.
+        places = public.annotate_places(db, user_id, rows, ranker) if view == 'activity' else {}
         response = {'current': rows[0] if rows else None, 'count': len(rows),
-                    'items': rows[:QUEUE_ITEMS_CAP], 'ranker': ranker}
+                    'items': rows[:QUEUE_ITEMS_CAP], 'ranker': ranker, **places}
         if view == 'activity':
             page = notifications[:QUEUE_ITEMS_CAP]
             # Document rows take the page's cut before their title read: a poll pays at

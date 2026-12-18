@@ -65,7 +65,7 @@ def _registrations(db):
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 225
+    assert SCHEMA_VERSION == 226
 
 
 def test_migration_retires_only_rows_of_ended_pull_requests(tmp_path):

@@ -271,7 +271,7 @@ _CLOSING_FIELDS = {
     "pause_node": {"node_id", "reason", "expected_revision", "next_node_id"},
     "block_node": {
         "node_id", "reason_key", "reason", "owner_kind", "owner_id",
-        "condition", "ask_artifact_id", "expected_revision", "next_node_id",
+        "condition", "ask_artifact_id", "expected_revision", "next_node_id", "due", "clear_due",
     },
     "arm_watch": {
         "node_id", "condition", "artifact_id", "expected_event", "reason",

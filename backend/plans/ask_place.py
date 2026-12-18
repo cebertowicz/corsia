@@ -1,0 +1,240 @@
+"""The one writer of ``ask_places``: where each of the person's asks sits in Activity.
+
+Three writers share this module, each running in the caller's transaction and never committing:
+
+- the person (``person_move`` and ``person_restore``, his Undo), from his own session;
+- the asker (``asker_due``), from a raise tool's optional ``due``/``clear_due``;
+- the lead (``lead_place``), which is not available in this build and refuses.
+
+``end`` is called by each source's settle path: it records the exit event with the row's sides as
+stored and deletes the row. Every side write records ``activity.ask.placed``. After the caller
+commits, ``notify`` tells the person's open pages to re-read Activity.
+
+The store owns only the place, never the ask: whether it is open, and its text, stay with its
+source (``plans.ask_place_sources``). Today or Later is worked out at read time
+(``plans.ask_place_rules``); nothing here fires at a date.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime, timezone
+from typing import Any, Mapping
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from plans import ask_place_events as events
+from plans import ask_place_rules as rules
+from plans.ask_place_sources import probe, split_key
+from plans.errors import PlanInputError, PlanRefusal
+
+PERSON_SIDE = ("person_place", "person_until", "person_set_at")
+ASKER_SIDE = ("asker_due", "asker_id", "asker_set_at")
+LEAD_SIDE = ("lead_place", "lead_until", "lead_reason", "lead_id", "lead_marker", "lead_set_at")
+_ALL = PERSON_SIDE + LEAD_SIDE + ASKER_SIDE
+PER_DOCUMENT = ("review", "doc")
+
+NO_LONGER_WAITING = "This is no longer waiting on you."
+LEAD_NOT_AVAILABLE = "Placing an ask for the person is not available yet."
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def valid_date(value: Any, field: str) -> str:
+    """A calendar date ``YYYY-MM-DD``; refuses anything else with the field's name."""
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            date.fromisoformat(value)
+            return value
+        except ValueError:
+            pass
+    raise PlanInputError(f"`{field}` must be a calendar day written YYYY-MM-DD, for example 2026-12-21.")
+
+
+def stored_zone(db, user_id: str) -> str:
+    """The person's stored zone; before one is stored, the machine's, else UTC. Never writes."""
+    row = db.execute("SELECT time_zone FROM person_settings WHERE user_id=?", (user_id,)).fetchone()
+    if row is not None:
+        return str(row["time_zone"])
+    from infra.user_profile import mac_timezone
+
+    return mac_timezone() or "UTC"
+
+
+def zone_info(name: str) -> ZoneInfo:
+    """The stored zone; UTC (logged) if this machine's zone database no longer knows it."""
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logging.getLogger(__name__).warning("ask places: unknown stored time zone %r; reading the day in UTC", name)
+        return ZoneInfo("UTC")
+
+
+def person_today(db, user_id: str, now: datetime | None = None) -> tuple[date, ZoneInfo, str]:
+    """The person's calendar day now, with their zone and its stored name."""
+    name = stored_zone(db, user_id)
+    zone = zone_info(name)
+    return (now or datetime.now(timezone.utc)).astimezone(zone).date(), zone, name
+
+
+def _row(db, user_id: str, ask_key: str) -> dict[str, Any] | None:
+    row = db.execute("SELECT * FROM ask_places WHERE user_id=? AND ask_key=?", (user_id, ask_key)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _current(db, user_id: str, ask_key: str, instance: str | None) -> dict[str, Any]:
+    """The stored row, or an empty one when none exists or it was written for an earlier instance."""
+    row = _row(db, user_id, ask_key)
+    if row is None or (split_key(ask_key)[0] in PER_DOCUMENT and row.get("ask_instance") != instance):
+        return {"user_id": user_id, "ask_key": ask_key, **{column: None for column in _ALL}}
+    return row
+
+
+def _save(db, row: dict[str, Any], instance: str | None) -> dict[str, Any] | None:
+    """Upsert the row, or delete it once no side is left."""
+    row = {**row, "ask_instance": instance}
+    if all(row[column] is None for column in ("person_place", "lead_place", "asker_due")):
+        db.execute("DELETE FROM ask_places WHERE user_id=? AND ask_key=?", (row["user_id"], row["ask_key"]))
+        return None
+    columns = ("user_id", "ask_key", *_ALL, "ask_instance")
+    updates = ",".join(f"{column}=excluded.{column}" for column in columns[2:])
+    db.execute(
+        f"INSERT INTO ask_places ({','.join(columns)}) VALUES ({','.join('?' * len(columns))})"
+        f" ON CONFLICT(user_id, ask_key) DO UPDATE SET {updates}",
+        tuple(row[column] for column in columns),
+    )
+    return row
+
+
+def _open(db, user_id: str, ask_key: str):
+    source = probe(db, user_id, ask_key)
+    if not source.open:
+        raise PlanRefusal(NO_LONGER_WAITING)
+    return source
+
+
+def person_move(db, user_id: str, ask_key: str, place: str | None, until: str | None = None,
+                *, at: str | None = None) -> dict[str, Any]:
+    """Set the person's side: ``later`` (with an optional day), ``today``, or None (unset).
+
+    Returns the side it replaced, set time included, so ``person_restore`` can put it back exactly.
+    """
+    if place not in ("later", "today", None):
+        raise PlanInputError("place must be 'later', 'today' or null")
+    if until is not None:
+        if place != "later":
+            raise PlanInputError("a day goes only with place 'later'")
+        until = valid_date(until, "until")
+    source = _open(db, user_id, ask_key)
+    row = _current(db, user_id, ask_key, source.instance)
+    replaced = {column: row[column] for column in PERSON_SIDE}
+    at = at or _now()
+    row.update(person_place=place, person_until=until, person_set_at=at if place else None)
+    _write(db, row, source.instance, user_id, ask_key, "person", at)
+    return replaced
+
+
+def person_move_document(db, plan_id: str, artifact_id: str, place: str | None,
+                         condition: Mapping[str, Any] | None) -> None:
+    """The ``clear``/``defer`` path on a document's ask: his Later (a deadline gives its day) or a clear."""
+    user_id = person_for_plan(db, plan_id)
+    if user_id is None:
+        raise PlanRefusal("This ask's plan names no person, so it can't be placed in anyone's Activity.")
+    until = None
+    if place == "later" and condition and condition.get("type") == "deadline":
+        _, zone, _ = person_today(db, user_id)
+        until = datetime.fromisoformat(str(condition["value"])).astimezone(zone).date().isoformat()
+    person_move(db, user_id, f"review:{artifact_id}", place, until)
+
+
+def person_restore(db, user_id: str, ask_key: str, side: Mapping[str, Any], *, at: str | None = None) -> None:
+    """The person's Undo: write back exactly the side a move replaced, set time included."""
+    restored = {column: side.get(column) for column in PERSON_SIDE}
+    if restored["person_place"] not in ("later", "today", None):
+        raise PlanInputError("person_place must be 'later', 'today' or null")
+    if restored["person_until"] is not None:
+        if restored["person_place"] != "later":
+            raise PlanInputError("a day goes only with place 'later'")
+        valid_date(restored["person_until"], "person_until")
+    source = _open(db, user_id, ask_key)
+    row = _current(db, user_id, ask_key, source.instance)
+    row.update(restored)
+    _write(db, row, source.instance, user_id, ask_key, "person", at or _now())
+
+
+def asker_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: bool, asker_id: str | None,
+              at: str | None = None) -> str:
+    """Apply a raise tool's ``due``: a new day replaces, ``clear_due`` clears, neither keeps.
+
+    Never touches the person's side. Returns the raise result's placement line, worked out by the
+    placement rules after the write.
+    """
+    if due is not None and clear_due:
+        raise PlanInputError("Pass either `due` or `clear_due`, not both.")
+    if due is not None:
+        due = valid_date(due, "due")
+    source = probe(db, user_id, ask_key)
+    row = _current(db, user_id, ask_key, source.instance)
+    if due is not None or (clear_due and row["asker_due"] is not None):
+        at = at or _now()
+        row.update(asker_due=due, asker_id=asker_id, asker_set_at=at)
+        _write(db, row, source.instance, user_id, ask_key, "asker", at)
+    today, zone, _ = person_today(db, user_id)
+    return rules.raise_line(_current(db, user_id, ask_key, source.instance), today, zone)
+
+
+def lead_place(*_args: Any, **_kwargs: Any) -> None:
+    """The lead's one-ask placement comes with the ranking lead's review, in a later build."""
+    raise PlanRefusal(LEAD_NOT_AVAILABLE)
+
+
+def _write(db, row: dict[str, Any], instance: str | None, user_id: str, ask_key: str, writer: str, at: str) -> None:
+    saved = _save(db, row, instance)
+    events.record_placed(db, user_id=user_id, ask_key=ask_key, kind=split_key(ask_key)[0],
+                         writer=writer, at=at, row=saved)
+
+
+def end(db, ask_key: str, *, how: str, by: str, raised_at: str | None = None,
+        agent_later: bool | None = None, left_at: str | None = None) -> None:
+    """The ask left Activity: record one exit event per placed row (or one with no sides), delete them.
+
+    Runs in the settle path's own transaction; no placement rule runs here.
+    """
+    left_at = left_at or _now()
+    kind = split_key(ask_key)[0]
+    cause = {"how": how, "by": by, "raised_at": raised_at,
+             "agent_later": None if agent_later is None else ("true" if agent_later else "false")}
+    rows = db.execute("SELECT * FROM ask_places WHERE ask_key=?", (ask_key,)).fetchall()
+    if not rows:
+        events.record_exit(db, user_id=None, ask_key=ask_key, kind=kind, left_at=left_at, row=None, cause=cause)
+        return
+    for row in rows:
+        events.record_exit(db, user_id=str(row["user_id"]), ask_key=ask_key, kind=kind,
+                           left_at=left_at, row=row, cause=cause)
+    db.execute("DELETE FROM ask_places WHERE ask_key=?", (ask_key,))
+
+
+def notify(user_id: str | None, scope: str | None = None) -> None:
+    """After commit: the person's open Activity re-reads. Best effort, as every page push is."""
+    from infra import state
+
+    if user_id:
+        state.broadcast_to_user(user_id, {"type": "activity_places_changed", "scope": scope})
+
+
+def person_for_plan(db, plan_id: str) -> str | None:
+    """The person an ask on this plan waits on: its owner thread's person, else the only person."""
+    row = db.execute(
+        "SELECT t.user_id FROM plans p JOIN threads t ON t.id=p.owner_id AND p.owner_kind='thread'"
+        " WHERE p.id=?", (plan_id,),
+    ).fetchone()
+    if row is not None and row["user_id"]:
+        return str(row["user_id"])
+    return only_person(db)
+
+
+def only_person(db) -> str | None:
+    """The install's one person, or None when there are none or several."""
+    users = db.execute("SELECT id FROM users LIMIT 2").fetchall()
+    return str(users[0]["id"]) if len(users) == 1 else None
