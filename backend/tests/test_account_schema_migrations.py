@@ -305,7 +305,7 @@ def _object_sql(sql) -> str:
 
 
 def _whole_database_shape(db: sqlite3.Connection) -> dict:
-    result = {}
+    result: dict[object, object] = {}
     for name, sql in db.execute("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
         columns = sorted(tuple(row)[1:] for row in db.execute(f'PRAGMA table_info("{name}")'))
         fks = sorted(tuple(row)[2:] for row in db.execute(f'PRAGMA foreign_key_list("{name}")'))
