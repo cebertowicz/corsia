@@ -16,7 +16,6 @@ from __future__ import annotations
 from datetime import datetime
 
 # Errors and node vocabulary.
-from plans.decision_authz import DecisionClosed
 from plans.decision_fields import DecisionInputError
 from plans.operator_projection import OperatorNotFound
 from plans.pane_views import PaneViewInputError
@@ -115,7 +114,6 @@ from plans.user_ask import (
     ASK_ENDINGS,
     AskRelease,
     ask_attention_state,
-    ask_attention_state_sql,
     ask_linked_sql,
     cleared as ask_cleared,
     comment_tasks_changed,
@@ -129,7 +127,7 @@ from plans.user_ask import (
 )
 from plans.user_ask_cards import ask_holds
 from plans.decision_projection import DECISION_TYPE, identity_row as decision_identity_row
-from plans.node_states import blocked_on_user_sql, failure_asks_user_sql, open_user_block_sql
+from plans.node_states import blocked_on_user_sql, failure_asks_user_sql
 from plans.folded_reads import read_folded, read_path as read_folded_path
 from plans.operator_node_read import read_node as read_operator_node
 from plans.operator_chat_state import THREAD_STATE_LIMIT, read_thread_states
