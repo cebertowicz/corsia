@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+import errno
 import fnmatch
 from functools import lru_cache
 import hashlib
@@ -127,6 +128,10 @@ def _open_directory(path: Path, *, create: bool = False) -> int:
         return current_fd
     except OSError as exc:
         os.close(current_fd)
+        if not create and isinstance(exc, FileNotFoundError):
+            raise FileNotFoundError(
+                errno.ENOENT, os.strerror(errno.ENOENT), str(path)
+            ) from exc
         raise FilesystemBindingError(
             f"Authorized path changed before the filesystem effect: {path}"
         ) from exc

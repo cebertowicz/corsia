@@ -39,7 +39,7 @@
     "backend/subagents/codex_runtime.py": 2299,
     "backend/subagents/codex_runtime_events.py": 652,
     "backend/tools/delegation.py": 411,
-    "backend/tools/filesystem_effects.py": 658,
+    "backend/tools/filesystem_effects.py": 663,
     "backend/tools/host_access_gate.py": 884,
     "backend/tools/shell.py": 449,
     "backend/tools/shell_guard.py": 1155,
