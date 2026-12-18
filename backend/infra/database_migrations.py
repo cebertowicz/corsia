@@ -5,7 +5,7 @@ start until an operator ran a converter by hand against a stopped instance.
 That is the failure this removes: an existing database at an older schema is
 migrated forward in-process, so a deploy is a deploy.
 
-Three properties are load-bearing, and each exists because of a specific way
+Four properties are load-bearing, and each exists because of a specific way
 this can destroy a production database.
 
 **The transaction is explicit.** Python's ``sqlite3`` does not open one for
@@ -23,6 +23,26 @@ write lock, so the loser blocks, then re-reads and finds nothing to do.
 **The backup is bound to the open connection**, not to a re-resolved path.
 Backing up a different file than the one being changed is indistinguishable
 from having no backup at all, and only becomes visible when it is needed.
+
+**A step writes the schema text it was written with.** A step never imports a
+live definition of a table, trigger or index; it carries its own frozen copy,
+byte-identical to the fresh-schema text of its day. SQLite stores statement
+text verbatim, so a difference stays in the database; the full-install tests
+normalize whitespace and ``IF NOT EXISTS`` and compare tables by their
+columns, so they do not catch a text-only difference. A later change to a
+shared trigger or index definition ships with a new step that rebuilds it
+from that step's own frozen copy. Otherwise the ladder diverges two ways: a
+database that ran the step before the definition changed keeps the old
+shape, which no fresh install has (#4147); and a database that runs the step
+afterwards gets today's shape early, ahead of the later steps written to
+produce it. At least one step in five written before this rule, and five
+imports in this module (two inside step functions), still use a live
+definition: schema text constants (``*_SCHEMA_SQL``, ``*_INDEX_SQL`` and
+similar), column lists (such as
+``NODE_AGGREGATE_COLUMNS``) or a function that creates the objects (such as
+``infra.db_fts._init_comment_fts``), imported from ``infra.schema``, the
+``*_schema`` modules, ``infra.db_fts`` and others. Before one of those
+definitions changes, every step that uses it gets its own frozen copy.
 
 Doctrine: category 5 — a new mechanism, which the first four cannot serve.
 
