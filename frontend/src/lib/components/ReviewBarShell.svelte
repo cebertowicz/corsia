@@ -73,6 +73,20 @@
 	$effect(() => (details ? typingFold.watch() : undefined));
 	// With a collapsible `details` only it opens; the line keeps its height, so the page the bar sits under is never resized.
 	const lineOpen = $derived((cardOpen && !details) || noting);
+	// The line can't open, so when its text is cut the open details start with the whole of it.
+	let lineTextEl = $state<HTMLElement>();
+	let lineCut = $state(false);
+	$effect(() => {
+		const el = lineTextEl;
+		void (full || ask);
+		if (!el || !details) { lineCut = false; return; }
+		const measure = () => { lineCut = el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1; };
+		measure();
+		if (typeof ResizeObserver === 'undefined') return;
+		const observer = new ResizeObserver(measure);
+		observer.observe(el);
+		return () => observer.disconnect();
+	});
 	let receiptEl = $state<HTMLElement>();
 	let slotEl = $state<HTMLElement>();
 	let capsuleEl = $state<HTMLElement>();
@@ -122,15 +136,17 @@
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 	<section class="rb-dock" class:suppressed class:noting class:asker={askerAtRest} class:inline={placement === 'inline'} class:open={lineOpen} class:details-open={!!details && cardOpen} data-ask-card aria-label={askLabel} aria-busy={busy} bind:this={capsuleEl} in:swap={{ leaving: false }} onkeydown={(event) => { if (event.key === 'Escape' && details && cardOpen) { event.stopPropagation(); setOpen(false); askButton?.focus(); } }}>
 		<button type="button" class="rb-dock-ask" class:collapsible={!!details} bind:this={askButton} title={full || ask} aria-expanded={cardOpen} aria-controls={details ? detailsId : undefined} aria-label={lineLabel || `${who.name}${plus ? ` +${plus}` : ''}: ${full || ask}`} onclick={() => setOpen(!cardOpen)}>
-			<span class="rb-dock-text"><span class="rb-dock-by"><strong class="rb-dock-who">{#if lineOpen}{who.name}{:else}<MiddleName name={who.name} />{/if}</strong>{#if plus}<span class="rb-plus">+{plus}</span>{/if}</span><span class="rb-dock-sep" aria-hidden="true">·</span><span class="rb-dock-q">{full || ask}</span></span>{#if details}<ReviewBarChevron open={cardOpen} />{/if}
+			<span class="rb-dock-text" bind:this={lineTextEl}><span class="rb-dock-by"><strong class="rb-dock-who">{#if lineOpen}{who.name}{:else}<MiddleName name={who.name} />{/if}</strong>{#if plus}<span class="rb-plus">+{plus}</span>{/if}</span><span class="rb-dock-sep" aria-hidden="true">·</span><span class="rb-dock-q">{full || ask}</span></span>{#if details}<ReviewBarChevron open={cardOpen} />{/if}
 		</button>
-		{#if details}<ReviewBarDetails id={detailsId} label={`${askLabel}: ${detailsLabel}`} open={cardOpen}>{@render details()}</ReviewBarDetails>{/if}
+		{#if details}<ReviewBarDetails id={detailsId} label={`${askLabel}: ${detailsLabel}`} open={cardOpen} heading={lineCut ? full || ask : undefined}>{@render details()}</ReviewBarDetails>{/if}
 		{#if lineOpen && others.length}
 			<ul class="rb-others">
 				{#each others as other (other.name)}<li><strong>{other.name}</strong>: {other.reason}</li>{/each}
 			</ul>
 		{/if}
 		<span class="rb-status" class:busy role="status">{status}</span>
+		<!-- On a narrow screen the asker moves from the line onto the answers' row, so the line has room for the question. The line's name already says who asks. -->
+		{#if details}<span class="rb-dock-asker" aria-hidden="true"><MiddleName name={who.name} /></span>{/if}
 		{@render actions()}
 	</section>
 {:else if view === 'receipt' && receipt}
@@ -243,6 +259,13 @@
 	@media (any-pointer: coarse), (max-width: 48rem) {
 		.rb-dock :global(.btn) { min-height: var(--touch-target); }
 		.rb-dock .rb-dock-ask { margin-bottom: var(--space-3); }
+		/* The answers' tap areas start below the line's (its tap area ends 8px under it), so the two never overlap. */
+		.rb-dock :global(.rb-actions .btn::after) { top: calc(-1 * var(--space-2) + 1px); }
+	}
+	.rb-dock-asker { display: none; }
+	@media (max-width: 48rem) {
+		.rb-dock.asker:not(.open) .rb-dock-ask.collapsible .rb-dock-by, .rb-dock.asker:not(.open) .rb-dock-ask.collapsible .rb-dock-sep { display: none; }
+		.rb-dock.asker:not(.open) .rb-dock-asker { display: block; flex: 1 1 0; min-width: 0; font-weight: var(--fw-semibold); color: var(--text-primary); }
 	}
 	.rb-dock.receipt, .rb-dock.stale { flex-wrap: nowrap; column-gap: var(--space-2); padding-top: var(--space-2); }
 	.rb-dock .rb-receipt { flex: 1 1 0; min-width: 0; color: var(--text-secondary); }
