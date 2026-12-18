@@ -8,6 +8,7 @@ the earlier line instead of adding another.
 
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
+- A chat on an account whose login has ended, or that you signed out, now moves to another ready account of the same provider when Roll over when an account hits its limit is on, with the usual "Moved to" line, as it does for a usage limit. Before, it waited until that account was signed in again. With no other ready account, it still waits for the sign-in.
 - A chat that hits a Claude Code limit for one model, such as "You've hit your Fable limit", now moves to another account, or waits for that model's reset, as it does for other usage limits, and other models on the same account keep working. Before, each new message started a turn that failed on the same limit until the reset.
 - A document you have on screen now shows a change made to its file outside CORSIA (by a shell command, git or another app) as soon as the file is saved, and a document in a tab you aren't looking at catches up when you look at it again. Before, the open document kept showing the old text with nothing to say it had changed.
 - A model server you added by address with an API key now shows its download progress and cache status, and its downloads can be cancelled. Before, those requests went out without the key and came back empty.
