@@ -124,9 +124,11 @@
 	}
 
 	async function close(): Promise<void> {
-		closeArtifactTab(threadId, instanceId);
+		// Read before closing: once the tab is gone, the pane that passed these props has nothing left to pass.
+		const [lane, decision] = [threadId, externalId];
+		closeArtifactTab(lane, instanceId);
 		await tick();
-		returnDecisionFocus(threadId, externalId);
+		returnDecisionFocus(lane, decision);
 	}
 </script>
 
