@@ -38,6 +38,9 @@ vi.mock('$lib/stores/attentionAnswer.svelte', () => ({
 	sendAnswer,
 }));
 vi.mock('$lib/product_events', () => ({ emitProductEvent: emit }));
+const reloadQueue = vi.hoisted(() => vi.fn());
+// The shared queue is what the plan pane’s rows read, so the re-read after an answer is asserted, not run.
+vi.mock('$lib/stores/attentionQueueState.svelte', () => ({ reload: reloadQueue }));
 
 function decisionRow(over: Partial<DecisionDetail> = {}): ActivityQueueItem {
 	const detail = decisionDetail({
@@ -163,6 +166,25 @@ describe('a decision leaf in its own lane', () => {
 
 		expect(host.textContent).toContain('This decision couldn’t load.');
 		expect(host.textContent).not.toContain('This decision is closed.');
+	});
+
+	it('takes the decision off the plan after the answer, by re-reading the shared queue', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow()]);
+		sendAnswer.mockResolvedValue({ status: 'ok' });
+		mountLeaf(instanceId);
+		await settled();
+		reloadQueue.mockClear();
+
+		host.querySelector<HTMLInputElement>('input[type="radio"][value="B"]')!.click();
+		await settled();
+		answerQueue([]);
+		buttonNamed('Answer')!.click();
+		await settled();
+		await settled();
+
+		// The plan pane’s rows read that same store, so this re-read is what leaves the row empty.
+		expect(reloadQueue).toHaveBeenCalledOnce();
 	});
 
 	it('shows the band’s receipt once the answer lands and the item leaves', async () => {

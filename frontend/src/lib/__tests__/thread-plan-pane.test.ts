@@ -74,6 +74,18 @@ function envelope(
   };
 }
 
+/** The step hands its work to a child thread, so rows that thread raises are this plan's to open. */
+function withChildThread(payload: OperatorEnvelope): OperatorEnvelope {
+  const node = payload.plans[0].nodes[0];
+  node.child = {
+    available: true,
+    plan_id: "plan-child-worker",
+    thread_id: "child-worker",
+    progress: { done: 0, total: 1, open: 1, open_above: 1, liveness: "advancing", distribution: { ...EMPTY_DISTRIBUTION } },
+  };
+  return payload;
+}
+
 function routedFetch(routes: Record<string, () => unknown>) {
   const calls: string[] = [];
   const fn = vi.fn(async (url: string) => {
@@ -624,6 +636,98 @@ describe("ThreadPlanPane", () => {
     const indicator = host.querySelector(".decision-indicator");
     expect(indicator?.textContent?.replace(/\s+/g, " ").trim()).toBe("2 decisions in all Open");
     expect(host.textContent).not.toContain("Decision for another thread");
+    __reset();
+  });
+
+  it("opens a direct child’s decision as a tab in this lane, and never Activity", async () => {
+    const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
+    const { activityOpenRequest } = await import("$lib/stores/activityOpen");
+    __reset();
+    activityOpenRequest.set(null);
+    activeThreadId.set("t1");
+    // The lane holds no decision of its own: its step handed its work to a child, which raised this one.
+    const child = decisionItem({
+      id: "decision-child",
+      title: "Child decision",
+      source: { ...SOURCE, thread_id: "child-worker", thread_label: "Worker" },
+    });
+    const payload = withChildThread(envelope("t1"));
+    payload.attention = { awaiting_count: 1 };
+    queue.set(queueBody(child, 1, [child]));
+    routedFetch({
+      "/api/plans/operator": () => ok(payload, '"r1"'),
+      "/api/attention/queue": () => ok(queueBody(child, 1, [child])),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+    // Nothing of this lane’s own is listed, so the lane shows the count and waits.
+    expect(host.querySelector(".decision-row")).toBeNull();
+
+    host.querySelector<HTMLButtonElement>(".decision-indicator")!.click();
+    await settle();
+
+    expect(get(threadWorkspaces)["t1"]?.tabs.map((tab) => [tab.kind, tab.externalId])).toEqual([
+      ["decision", "decision-child"],
+    ]);
+    expect(get(activityOpenRequest)).toBeNull();
+    activityOpenRequest.set(null);
+    __reset();
+  });
+
+  it("still opens Activity for a decision no part of this plan raised", async () => {
+    const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
+    const { activityOpenRequest } = await import("$lib/stores/activityOpen");
+    __reset();
+    activityOpenRequest.set(null);
+    activeThreadId.set("t1");
+    // A row two levels down belongs to no plan here can name, so Activity is the only place to reach it.
+    const deeper = decisionItem({
+      id: "decision-deeper",
+      title: "Deeper decision",
+      source: { ...SOURCE, thread_id: "grandchild-worker" },
+    });
+    const payload = envelope("t1");
+    payload.attention = { awaiting_count: 1 };
+    queue.set(queueBody(deeper, 1, [deeper]));
+    routedFetch({
+      "/api/plans/operator": () => ok(payload, '"r1"'),
+      "/api/attention/queue": () => ok(queueBody(deeper, 1, [deeper])),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+
+    host.querySelector<HTMLButtonElement>(".decision-indicator")!.click();
+    await settle();
+
+    expect(get(activityOpenRequest)).not.toBeNull();
+    expect(get(threadWorkspaces)["t1"]?.tabs ?? []).toEqual([]);
+    activityOpenRequest.set(null);
+    __reset();
+  });
+
+  it("leaves nothing to open once the answered decision is gone from the queue", async () => {
+    const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
+    __reset();
+    activeThreadId.set("t1");
+    const row = decisionItem({
+      id: "decision-one",
+      source: { ...SOURCE, thread_id: "t1", thread_label: "This thread" },
+    });
+    queue.set(queueBody(row, 1, [row]));
+    routedFetch({
+      "/api/plans/operator": () => ok(envelope("t1"), '"r1"'),
+      "/api/attention/queue": () => ok(queueBody(null, 0)),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+    expect(host.querySelector(".decision-row")).not.toBeNull();
+
+    // Answering re-reads the queue this store holds; the answered item is no longer in it.
+    queue.set(queueBody(null, 0));
+    await settle();
+
+    expect(host.querySelector(".decision-row")).toBeNull();
+    expect(host.querySelector(".decision-indicator")).toBeNull();
     __reset();
   });
 

@@ -40,9 +40,12 @@ function detail(threadId: string) {
 	};
 }
 
-/** The pane's own view of the queue: the item this lane is waiting on. */
-function paneQueue(threadId: string) {
-	return { current: null, count: 1, items: [{ external_id: EXTERNAL_ID, renderer: 'decision', detail: detail(threadId) }] };
+/** The pane's own view of the queue: the item this lane is waiting on, and nothing once it is answered. */
+function paneQueue(threadId: string, answered: () => boolean) {
+	const items = answered()
+		? []
+		: [{ external_id: EXTERNAL_ID, renderer: 'decision', detail: detail(threadId) }];
+	return { current: null, count: items.length, items };
 }
 
 /** Activity's view of the same queue, which is what the leaf reads. */
@@ -111,7 +114,9 @@ async function laneWithADecision(page: Page, request: APIRequestContext, answere
 	await page.route(new RegExp(`/api/plans/operator/threads/${threadId}(\\?.*)?$`), (route) => route.fulfill({ json: envelope }));
 	await page.route('**/api/attention/queue**', (route) => {
 		const url = route.request().url();
-		return route.fulfill({ json: url.includes('view=activity') ? activityQueue(threadId, answered) : paneQueue(threadId) });
+		return route.fulfill({
+			json: url.includes('view=activity') ? activityQueue(threadId, answered) : paneQueue(threadId, answered),
+		});
 	});
 	await openAppPastLanding(page);
 	await page.locator('aside.sidebar').getByText(LANE, { exact: true }).first().click({ timeout: 10_000 });
@@ -157,7 +162,11 @@ test('the same press on a phone shows the decision in the lane, not in Activity 
 	await expect(page.getByRole('radio', { name: /Riverside hall/ })).toBeVisible();
 	// The lane's own chat is still the surface behind it: its header, in the main surface, not Activity.
 	await expect(page.locator('main.main').getByText(LANE, { exact: true }).first()).toBeVisible();
-	await shot(page, 'after-open-phone');
+	// The drawer stepped aside, the way it does for a child chat, so the decision shows whole.
+	await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 20_000 });
+	await shot(page, 'after-open-phone-dark');
+	await view(page, 393, 852, 'light');
+	await shot(page, 'after-open-phone-light');
 });
 
 test('answering it in the lane leaves the receipt there @surface:plans', async ({ page, request }) => {
@@ -176,5 +185,7 @@ test('answering it in the lane leaves the receipt there @surface:plans', async (
 
 	await expect(page.getByRole('region', { name: 'Decision answered' })).toBeVisible({ timeout: 20_000 });
 	await expect(page.getByText('Answered.')).toBeVisible();
+	// Answering re-read the queue the plan pane's rows read, so the settled decision is no longer offered there.
+	await expect(row).toBeHidden({ timeout: 20_000 });
 	await shot(page, 'after-answered');
 });

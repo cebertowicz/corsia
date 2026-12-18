@@ -99,6 +99,7 @@
 				{threadId}
 				onOpenChild={openChild}
 				onOpenLegacyDiscussion={openLegacyDiscussion}
+				onDecisionOpened={() => (open = false)}
 			/>
 		</div>
 	</AdaptiveDrawer>

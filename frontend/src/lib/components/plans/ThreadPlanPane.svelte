@@ -25,10 +25,13 @@
 		threadId,
 		onOpenChild = () => {},
 		onOpenLegacyDiscussion = () => {},
+		onDecisionOpened = () => {},
 	}: {
 		threadId: string;
 		onOpenChild?: (nodeId: string, threadId: string, title: string, stepId?: string) => void;
 		onOpenLegacyDiscussion?: (artifactId: string, title: string) => void;
+		/** Called once a decision opened here, so a surface holding it away (a phone's sheet) can step back. */
+		onDecisionOpened?: () => void;
 	} = $props();
 
 	const key: OperatorKey = $derived({ kind: 'thread', id: threadId });
@@ -46,6 +49,21 @@
 		$activeThreadId === threadId
 			? $visibleQueue.items.filter((item) => item.detail.source?.thread_id === threadId)
 			: [],
+	);
+	/** The threads this plan's own steps hand work to: the rows they raise are this plan's to open. */
+	const childThreadIds = $derived(
+		new Set(
+			(plan?.nodes ?? [])
+				.map((node) => node.child?.thread_id)
+				.filter((id): id is string => !!id),
+		),
+	);
+	/** Every decision this plan's count can stand for: this lane's own rows, then its direct children's. */
+	const countedDecisions = $derived(
+		$visibleQueue.items.filter((item) => {
+			const from = item.detail.source?.thread_id;
+			return from != null && (from === threadId || childThreadIds.has(from));
+		}),
 	);
 	/**
 	 * Every step finished and folded (FW7): the empty state's calm, plus the
@@ -171,7 +189,10 @@
 		decisionMessage = null;
 		const outcome = await checkDecision(item.external_id);
 		decisionBusy = false;
-		if (outcome === 'live') openPlanDecisionLeaf(threadId, item.external_id, item.detail.title);
+		if (outcome === 'live') {
+			openPlanDecisionLeaf(threadId, item.external_id, item.detail.title);
+			onDecisionOpened();
+		}
 		showDecisionOutcome(outcome);
 	}
 
@@ -182,11 +203,15 @@
 		const outcome = await checkDecision();
 		decisionBusy = false;
 		if (outcome === 'live') {
-			// This lane's own decisions open here, the top one when there are several. The count also spans child
-			// plans', and those belong to their own lanes, so with none of its own the count still opens Activity.
-			const first = activeDecisionItems[0];
-			if (first) openPlanDecisionLeaf(threadId, first.external_id, first.detail.title);
-			else openActivity();
+			// The plan widget never takes the person to Activity: this plan's own top decision opens here, and with
+			// none of its own a direct child's does too, since it was raised from this plan's work. A row this client
+			// cannot tie to the plan at all — a deeper descendant's, say — has no lane here to open in, so that one
+			// case still goes to Activity.
+			const first = activeDecisionItems[0] ?? countedDecisions[0];
+			if (first) {
+				openPlanDecisionLeaf(threadId, first.external_id, first.detail.title);
+				onDecisionOpened();
+			} else openActivity();
 		}
 		showDecisionOutcome(outcome);
 	}

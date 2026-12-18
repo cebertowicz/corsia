@@ -6,6 +6,7 @@
 	import { fetchActivityQueue, type ActivityQueueItem } from '$lib/api/activityQueue';
 	import { uiScope } from '$lib/stores/uiScope';
 	import { closeArtifactTab } from '$lib/stores/artifactWorkspace';
+	import { reload } from '$lib/stores/attentionQueueState.svelte';
 	import type { DecisionDraft } from './activity/activityItems';
 
 	/**
@@ -57,6 +58,8 @@
 
 	/** Re-read after an act. An item that left the queue was settled, so the leaf stops offering to settle it. */
 	async function acted(): Promise<void> {
+		// The plan pane's rows read that same queue, so answering here takes the row off the plan too.
+		void reload();
 		try {
 			const found = await read();
 			item = found;
