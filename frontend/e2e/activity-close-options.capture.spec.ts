@@ -91,10 +91,26 @@ async function openField(page: Page, info: TestInfo, prefix: string, width: numb
 	await field.fill('The permit office moved online; renew it there.');
 	await capture(page, info, `task-comment-field-${prefix}`);
 
-	// Sending it shows where the words went, and settles nothing.
+	// Sending it settles nothing: the band's own line says it went, and Open chat takes Comment's place, focused.
 	await page.getByRole('button', { name: 'Send' }).click();
-	await expect(page.locator('.cmt.sent')).toContainText('Sent to Reviewer');
+	await expect(page.getByText('Comment sent')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Open chat' })).toBeFocused();
+	expect(await bandLabels(page)).toEqual(['Open chat', 'Won’t do', 'Done']);
 	await capture(page, info, `task-comment-sent-${prefix}`);
+}
+
+/** A decision's comment field open and empty: its placeholder says a comment is not an answer. */
+async function openDecisionField(page: Page, info: TestInfo, prefix: string, width: number, scheme: 'light' | 'dark') {
+	await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
+	await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+	await openItem(page, width, decisionItem, decisionDetail.title);
+	await page.getByRole('button', { name: 'Comment' }).first().click();
+	const field = page.locator('.cmt-field');
+	await expect(field).toBeFocused();
+	await expect(field).toHaveAttribute('placeholder', 'Ask or tell the agent something. This doesn’t answer the decision.');
+	// Send is the band's one filled button while the field is up; Answer drops back.
+	await expect(page.locator('.rb-actions button', { hasText: 'Answer' })).not.toHaveClass(/primary/);
+	await capture(page, info, `decision-comment-field-${prefix}`);
 }
 
 test('@surface:attention a task’s close options (1440 light)', async ({ page }, info) => {
@@ -151,4 +167,14 @@ test('@surface:attention a decision’s Comment beside Answer (393 dark)', async
 	test.skip(info.project.name !== 'chromium-desktop');
 	await openBand(page, info, 'decision-band-393-dark', decisionItem, decisionDetail.title, 393, 'dark');
 	await expect(page.locator('.rb-actions button')).toHaveCount(2);
+});
+
+test('@surface:attention a decision’s comment field (1440 light)', async ({ page }, info) => {
+	test.skip(info.project.name !== 'chromium-desktop');
+	await openDecisionField(page, info, '1440', 1440, 'light');
+});
+
+test('@surface:attention a decision’s comment field (393 light)', async ({ page }, info) => {
+	test.skip(info.project.name !== 'chromium-desktop');
+	await openDecisionField(page, info, '393', 393, 'light');
 });
