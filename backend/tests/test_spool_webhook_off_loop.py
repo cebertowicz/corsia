@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+import threading
 import time
 
 import pytest
@@ -290,3 +291,107 @@ async def test_webhook_burst_does_not_hold_the_event_loop(monkeypatch):
         assert [answer.status_code for answer in answers] == [401] * deliveries
     finally:
         _REGISTRY.pop("burst", None)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_spool_joins_its_in_flight_write(tmp_path, monkeypatch):
+    """A cancel while a chunk's write is in flight must not abandon the writer.
+
+    ``asyncio.to_thread`` only cancels the awaiting wrapper; the worker thread
+    keeps running, so a cancelled spool could close the log handles under a
+    still-writing emit. ``infra.db_async.run_off_db`` shields the worker, joins
+    it on cancellation and then re-raises: the in-flight write finishes before
+    any file closes, and no second emit can race the first.
+    """
+    from host_access import managed_log, managed_runtime
+
+    events: list[tuple] = []
+    write_started = threading.Event()
+    release_write = threading.Event()
+    real_open_new_log = managed_log.open_new_log
+    real_path_open = Path.open
+
+    class GatedFile:
+        """A log file whose first write blocks until the test releases it."""
+
+        def __init__(self, inner, kind):
+            self._inner = inner
+            self._kind = kind
+
+        def write(self, data):
+            if not write_started.is_set():
+                events.append(("write-start", self._kind))
+                write_started.set()
+                release_write.wait(5.0)
+            try:
+                self._inner.write(data)
+            except BaseException as exc:
+                events.append(("write-error", self._kind, type(exc).__name__))
+                raise
+            events.append(("write", self._kind))
+            return len(data)
+
+        def flush(self):
+            self._inner.flush()
+
+        def close(self):
+            events.append(("close", self._kind))
+            self._inner.close()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+            return False
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    def _kind(path) -> str:
+        return "tail" if path.name.endswith(".tail.log") else "head"
+
+    monkeypatch.setattr(
+        managed_runtime, "open_new_log",
+        lambda path: GatedFile(real_open_new_log(path), _kind(path)),
+    )
+    monkeypatch.setattr(
+        Path, "open",
+        lambda path, mode="r", *a, **k: GatedFile(real_path_open(path, mode, *a, **k), _kind(path)),
+    )
+
+    owner = _owner(tmp_path, long_running_tail_bytes=8 * CHUNK)
+    runtime = _runtime(tmp_path)
+    chunks = [bytes([index % 251]) * CHUNK for index in range(8)]
+    reader, feeder = _streaming_reader(chunks)
+    spool = asyncio.create_task(owner._spool_head_and_tail(runtime, reader))
+    try:
+        for _ in range(500):
+            if write_started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert write_started.is_set(), "the spool never reached a file write"
+
+        spool.cancel()
+        # The task must not finish while its writer is still in flight:
+        # cancellation joins the writer instead of abandoning it.
+        done, _pending = await asyncio.wait({spool}, timeout=0.3)
+        release_write.set()
+        with pytest.raises(asyncio.CancelledError):
+            await spool
+    finally:
+        release_write.set()
+        feeder.cancel()
+        await asyncio.gather(feeder, return_exceptions=True)
+
+    assert not done, "the spool task finished while its write was still in flight"
+    assert not any(event[0] == "write-error" for event in events)
+    last_write = max(index for index, event in enumerate(events) if event[0] == "write")
+    first_close = next(index for index, event in enumerate(events) if event[0] == "close")
+    # The in-flight write finishes before any file closes, and both handles
+    # close exactly once, after that write.
+    assert first_close > last_write
+    assert [event[1] for event in events if event[0] == "close"] == ["head", "tail"]
+    # The chunk whose write was joined is fully in both files, in order.
+    assert (tmp_path / "spool.log").read_bytes() == chunks[0]
+    assert tail_log_path(tmp_path / "spool.log").read_bytes() == chunks[0]

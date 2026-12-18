@@ -15,6 +15,7 @@ from host_access.managed_log import (
     tail_log_path,
 )
 from host_access.process_launch import close_fd, discard_refused_launch
+from infra.db_async import run_off_db
 
 if TYPE_CHECKING:
     from host_access.processes import BackgroundProcessResult, ProcessRecord, _RuntimeProcess
@@ -318,7 +319,11 @@ class ManagedRuntimeMixin:
                     self._touch_output(runtime, truncated=written + len(data) > cap)
 
             def emit(data: bytes) -> None:
-                """The blocking file writes, off the loop (``asyncio.to_thread``)."""
+                """The blocking file writes, off the loop (``run_off_db``).
+
+                ``run_off_db`` joins the writer on cancellation, so a cancelled
+                spool never closes these handles under a running write.
+                """
                 nonlocal written
                 accepted = data[: max(0, cap - written)]
                 log_file.write(accepted)
@@ -329,11 +334,11 @@ class ManagedRuntimeMixin:
                 while chunk := await stdout.read(64 * 1024):
                     data = redactor.feed(chunk)
                     touch(data, output=True)
-                    await asyncio.to_thread(emit, data)
+                    await run_off_db(emit, data)
             finally:
                 held = redactor.flush()
                 touch(held, output=False)
-                await asyncio.to_thread(emit, held)
+                await run_off_db(emit, held)
 
     async def _spool_head_and_tail(
         self,
@@ -351,7 +356,7 @@ class ManagedRuntimeMixin:
             with open_new_log(head_path) as head:
 
                 def emit(chunk: bytes, *, output: bool) -> None:
-                    """One chunk's blocking file writes, off the loop (``asyncio.to_thread``).
+                    """One chunk's blocking file writes, off the loop (``run_off_db``).
 
                     The tail is rewritten only once it would pass twice its cap, back to
                     its last cap bytes: every reader reads from the end, so the last cap
@@ -382,12 +387,12 @@ class ManagedRuntimeMixin:
                         data = redactor.feed(raw)
                         # Each chunk's writes are awaited before the next read, so
                         # chunks stay in order and output cannot pile up in memory.
-                        await asyncio.to_thread(emit, data, output=True)
+                        await run_off_db(emit, data, output=True)
                         self._touch_output(runtime, truncated=truncated)
                 finally:
                     held = redactor.flush()
                     if held:
-                        await asyncio.to_thread(emit, held, output=False)
+                        await run_off_db(emit, held, output=False)
                         self._touch_output(runtime, truncated=truncated)
         finally:
             tail.close()
