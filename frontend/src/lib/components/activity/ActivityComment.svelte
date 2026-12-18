@@ -121,6 +121,9 @@
 	:global(.rb-dock .rb-actions:has(.cmt)), :global(.rb-capsule .rb-actions:has(.cmt)) { flex-wrap: wrap; width: 100%; }
 	/* Comment, Won't do and Done (or Comment and Answer) do different things, so they sit one target apart. */
 	:global(.rb-actions.rb-actions:has(.cmt-ctl, .cmt)) { column-gap: var(--touch-target); }
+	/* Where the item pane is narrow (beside the list, or with the Workspace panel open), the row wraps instead of pushing
+	   Won't do and Done past the band's edge; the closing control stays last, at the trailing edge. */
+	:global(.rb-dock .rb-actions.rb-actions:has(.cmt-ctl, .cmt)) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%; row-gap: var(--space-2); }
 	.cmt-ctl { display: contents; }
 	.cmt { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2); }
 	/* The field's own look is the Decision pane's free-text field: one hairline, one radius, the same tokens. */
