@@ -59,3 +59,25 @@ export function createViewerSuggestionHistory(source: {
 	}
 	return { get busy() { return busy; }, change, showAccepted };
 }
+
+/**
+ * Whether a suggestion decision is still running in the viewer, and which suggestion it marks busy.
+ *
+ * Decisions overlap: a second Accept can start before the first answers, and Accept all or an undo of an accept can
+ * run beside a card's. Each takes a hold and gives back that same hold when it ends, so the editor stays read-only
+ * until the last one ends, not the first. The marked suggestion is the latest still-running Accept; '' marks none
+ * (a Reject, Accept all, an undo).
+ */
+export function createSuggestionBusy() {
+	let holds = $state<string[]>([]);
+	return {
+		/** null when nothing is running. */
+		get id(): string | null { return holds.length ? holds[holds.length - 1] : null; },
+		/** Take a hold (`busy`), or give back one taken with the same `id`. */
+		hold(busy: boolean, id = '') {
+			if (busy) { holds = [...holds, id]; return; }
+			const at = holds.lastIndexOf(id);
+			if (at >= 0) holds = holds.filter((_, index) => index !== at);
+		},
+	};
+}
