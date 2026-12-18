@@ -24,7 +24,6 @@ from infra.config import (
     MAX_UPLOAD_BYTES,
     MAX_VIDEO_UPLOAD_BYTES,
     UPLOADS_DIR,
-    VIDEO_MIME_TYPES,
 )
 from infra.database import get_db
 from infra.db_async import run_in_db

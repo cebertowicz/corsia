@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
-
-from loguru import logger
 
 from core.agent_context_sources import AgentRosterTool
 from tools.agent_roster_update import AgentRosterEntryTool, AgentRosterUpdateTool
@@ -17,7 +14,6 @@ from infra import state
 from infra.config import WORKSPACE
 from infra.settings import get_agent_defaults, get_tool_config
 from core.context_builder import ContextBuilder
-from tools.base import Tool
 from tools.registry import ToolRegistry
 
 

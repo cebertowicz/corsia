@@ -40,10 +40,10 @@ from infra import database, llm_usage, queries
 from infra.database import get_db, write_transaction
 from infra.llm_usage import (
     PlanUsagePersistenceError,
-    reconcile_pending_turn_usage,
     record_llm_usage,
     UsageReceiptConflictError,
 )
+from infra.turn_usage_receipts import reconcile_pending_turn_usage
 from infra.provider_usage import from_codex
 from infra.schema import SCHEMA_SQL
 from infra.thread_driver import finish_turn, TerminalResult

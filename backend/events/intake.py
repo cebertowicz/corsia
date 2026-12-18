@@ -5,7 +5,7 @@ import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -16,7 +16,7 @@ from events.connectors import EventTypeDecl
 from events.envelope import EventEnvelope
 from events.platform import deliver_envelope_sync
 from events.resolve import resolve_targets
-from infra.database import get_db, write_transaction
+from infra.database import write_transaction
 from infra.measure_admission import admit as admit_measure
 from infra.measure_admission import count_unversioned
 

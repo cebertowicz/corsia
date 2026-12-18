@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from auth_fixtures import OWNER_TOKEN, OWNER_USER
 from doc_feedback_helpers import add_comment, batches, seed_document, seed_thread
 from doceditor import feedback_batches
+from doceditor import feedback_batch_core
 from infra.database import get_db
 
 HEADERS = {"Authorization": f"Bearer {OWNER_TOKEN}"}
@@ -61,7 +62,7 @@ def test_document_projection_counts_each_held_lane_apart(client, owner_thread):
     try:
         artifact = seed_document(db, owner_thread)
         _held(db, artifact, feedback_batches.DOCUMENT_HELD, 2)
-        _held(db, artifact, feedback_batches.IMAGE_HELD, 3)
+        _held(db, artifact, feedback_batch_core.IMAGE_HELD, 3)
     finally:
         db.close()
 
@@ -75,7 +76,7 @@ def test_image_send_closes_only_the_image_lane_and_reports_what_remains(client, 
     try:
         artifact = seed_document(db, owner_thread)
         _held(db, artifact, feedback_batches.DOCUMENT_HELD, 2)
-        _held(db, artifact, feedback_batches.IMAGE_HELD, 3)
+        _held(db, artifact, feedback_batch_core.IMAGE_HELD, 3)
     finally:
         db.close()
 
@@ -100,7 +101,7 @@ def test_retry_is_scoped_to_its_held_lane_and_keeps_the_other_failure(client, ow
     try:
         artifact = seed_document(db, owner_thread)
         _held(db, artifact, feedback_batches.DOCUMENT_HELD)
-        _held(db, artifact, feedback_batches.IMAGE_HELD)
+        _held(db, artifact, feedback_batch_core.IMAGE_HELD)
         db.execute("UPDATE threads SET model='missing/model' WHERE id=?", (owner_thread,))
         db.commit()
     finally:
@@ -169,7 +170,7 @@ def test_document_send_leaves_the_image_lane_for_its_viewer(client, owner_thread
     try:
         artifact = seed_document(db, owner_thread)
         _held(db, artifact, feedback_batches.DOCUMENT_HELD, 1)
-        _held(db, artifact, feedback_batches.IMAGE_HELD, 2)
+        _held(db, artifact, feedback_batch_core.IMAGE_HELD, 2)
     finally:
         db.close()
 
@@ -184,7 +185,7 @@ def test_overlapping_lane_sends_deliver_once_and_the_loser_reports_nothing_sent(
     db = get_db()
     try:
         artifact = seed_document(db, owner_thread)
-        _held(db, artifact, feedback_batches.IMAGE_HELD, 3)
+        _held(db, artifact, feedback_batch_core.IMAGE_HELD, 3)
     finally:
         db.close()
     payload = {"artifact_id": artifact, "delivery_policy": "image-held"}
@@ -210,7 +211,7 @@ def test_thread_projection_is_document_held_only_with_a_row_per_artifact(client,
         second = seed_document(db, owner_thread, name="second.md")
         _held(db, first, feedback_batches.DOCUMENT_HELD, 2)
         _held(db, second, feedback_batches.DOCUMENT_HELD, 2)
-        _held(db, second, feedback_batches.IMAGE_HELD, 4)
+        _held(db, second, feedback_batch_core.IMAGE_HELD, 4)
     finally:
         db.close()
 
@@ -268,7 +269,7 @@ def test_thread_send_delivers_only_document_held_and_leaves_image_held(client, o
     try:
         artifact = seed_document(db, owner_thread)
         _held(db, artifact, feedback_batches.DOCUMENT_HELD, 2)
-        _held(db, artifact, feedback_batches.IMAGE_HELD, 3)
+        _held(db, artifact, feedback_batch_core.IMAGE_HELD, 3)
     finally:
         db.close()
 

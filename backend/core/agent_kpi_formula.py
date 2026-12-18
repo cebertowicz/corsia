@@ -67,18 +67,28 @@ def _seen_before(day_attr: str | None, rows: Sequence[Event], since: Any) -> boo
     return False
 
 
+def group_members(rows: Sequence[Event], keys: Sequence[str],
+                  version: str | None) -> dict[tuple[Any, ...], list[Event]]:
+    """A level's grouping of ``rows`` in ``version`` (None: every version) by its ``per`` keys."""
+    grouped: dict[tuple[Any, ...], list[Event]] = {}
+    for row in rows:
+        if _version_ok(row, version):
+            grouped.setdefault(_key(row, keys), []).append(row)
+    return grouped
+
+
 def _key(row: Event, keys: Sequence[str]) -> tuple[Any, ...]:
     return tuple(attribute(row, key) for key in keys)
 
 
 def _coverage(spec: Mapping[str, Any], numerator: Sequence[Event], selected: Mapping[str, Sequence[Event]],
-              start: datetime, end: datetime, version: str | None) -> dict[str, int] | None:
+              coverage_rows: Callable[[Sequence[Event]], Sequence[Event]]) -> dict[str, int] | None:
     coverage = spec.get("coverage")
     if not coverage:
         return None
     key = coverage["by"]
-    universe = _in_bucket(selected["coverage_of"], start, end, version)
-    labels = _in_bucket(selected["coverage_labelled"], start, end, version) if coverage.get("labelled") else numerator
+    universe = coverage_rows(selected["coverage_of"])
+    labels = coverage_rows(selected["coverage_labelled"]) if coverage.get("labelled") else numerator
     eligible = {attribute(row, key) for row in universe} - {None, ""}
     labelled = {attribute(row, key) for row in labels} - {None, ""}
     return {"n": len(eligible), "k": len(eligible & labelled)}
@@ -176,7 +186,8 @@ def _percentile(spec, numerator, selected, builtins, in_bucket, coverage, n, unk
 
 
 def _level(spec, numerator, selected, builtins, in_bucket, coverage, n, unknown, costs, *,
-           day_attr: str | None, since: Any, version: str | None):
+           day_attr: str | None, since: Any, version: str | None,
+           members: Mapping[tuple[Any, ...], list[Event]] | None = None):
     """Each key's newest value in the period, summed, and what could not be known about it.
 
     The newest row in a group is its top. Four readings give that group no value and count one unknown:
@@ -187,16 +198,16 @@ def _level(spec, numerator, selected, builtins, in_bucket, coverage, n, unknown,
     never 0). ``n`` counts the groups with a candidate, so min_n reads the same as elsewhere.
 
     Returns value, n, unknown, plus the oldest source time among the tops used and the conflicted keys.
+    ``members`` is the version's grouping of every selected numerator row, which a multi-period read
+    computes once; without it this call groups them itself, with the same result.
     """
     num_spec = spec["num"]
     keys = list(num_spec.get("per") or [])
     inside: dict[tuple[Any, ...], list[Event]] = {}
     for row in numerator:
         inside.setdefault(_key(row, keys), []).append(row)
-    members: dict[tuple[Any, ...], list[Event]] = {}
-    for row in selected["num"]:
-        if _version_ok(row, version):
-            members.setdefault(_key(row, keys), []).append(row)
+    if members is None:
+        members = group_members(selected["num"], keys, version)
     contributions: list[Any] = []
     conflicted: list[list[Any]] = []
     as_of: datetime | None = None
@@ -284,6 +295,74 @@ def _not_tracked(reason: str) -> dict[str, Any]:
             'unknown': 0, 'status': 'not tracked', 'reason': reason, 'partial': False}
 
 
+def day_attr_of(spec: Mapping[str, Any]) -> str | None:
+    """The attribute a ``level`` KPI reads its period's local day from, if it names one."""
+    return spec["num"].get("day") if spec["formula"] == "level" else None
+
+
+def preflight(spec: Mapping[str, Any], builtins: Mapping[str, Any], days: tuple[date, date] | None) -> dict[str, Any] | None:
+    """The not-tracked answer a fit KPI gets before any row is read, or None to go on."""
+    day_attr = day_attr_of(spec)
+    if day_attr is not None and days is None:
+        return _not_tracked(f"level reads its period by the local dates of attribute {day_attr}, which this read "
+                            "did not supply; ask for it with the viewer's timezone")
+    needed = [op['builtin'] for op in (spec["num"], spec.get('den', {})) if 'builtin' in op]
+    if spec["formula"] == 'rate_per_run' and 'runs' in builtins:
+        needed.append('runs')
+    reason = next((builtins[name].reason for name in needed if builtins[name].reason), None)
+    return _not_tracked(reason) if reason else None
+
+
+def _runner(formula: str, day_attr: str | None, days: tuple[date, date] | None, *, start: datetime,
+            version: str | None,
+            members: Mapping[tuple[Any, ...], list[Event]] | None) -> Callable[..., tuple[Any, ...]]:
+    """The formula's function, with a level's period, day attribute, version and grouping bound."""
+    if formula != "level":
+        return _FORMULAS[formula][0]
+    # A level needs the period itself to see a key it observed earlier, and the day it reads when set.
+    since: Any = days[0] if day_attr is not None and days is not None else start
+    return partial(_level, day_attr=day_attr, since=since, version=version, members=members)
+
+
+def assemble(spec: Mapping[str, Any], selected: Mapping[str, Sequence[Event]], builtins: Mapping[str, Any],
+             thread_costs: Mapping[str, float | None], days: tuple[date, date] | None, *, start: datetime,
+             version: str | None, bucket: Callable[[Sequence[Event]], Sequence[Event]],
+             coverage_rows: Callable[[Sequence[Event]], Sequence[Event]], any_activity: Callable[[], bool],
+             members: Mapping[tuple[Any, ...], list[Event]] | None = None) -> dict[str, Any]:
+    """One KPI's result for one period and version: the one place formula semantics live.
+
+    ``evaluate`` and the route's per-KPI read (``agent_kpi_eval.KpiRead``) both end here and differ only in
+    how they find a period's rows: ``bucket`` picks an operand's rows (by the viewer's local day when the
+    operand names its own), ``coverage_rows`` picks a coverage operand's rows by time, ``any_activity``
+    says whether the declaring owner was active in the period (asked only when a count needs it), and
+    ``members`` is a level's version grouping of every selected row when the caller has it already.
+    """
+    formula = spec["formula"]
+    num_spec = spec["num"]
+    day_attr = day_attr_of(spec)
+    raw_num = bucket(selected["num"])
+    numerator = distinct(raw_num, num_spec.get("distinct"))
+    coverage = _coverage(spec, raw_num, selected, coverage_rows)
+    num_builtin = builtins.get(num_spec.get('builtin'))
+    n = num_builtin.n if num_builtin else len(numerator)
+    unknown = num_builtin.unknown if num_builtin else 0
+    runner = _runner(formula, day_attr, days, start=start, version=version, members=members)
+    outcome = runner(spec, numerator, selected, builtins, bucket, coverage, n, unknown, thread_costs)
+    value, n, unknown = outcome[0], outcome[1], outcome[2]
+    label, label_mix = _labels(numerator)
+    if num_builtin:
+        label, label_mix = 'Observed', {'Observed': num_builtin.n}
+    no_activity = formula == "count" and not num_builtin and not numerator and not any_activity()
+    too_few = n < spec["min_n"] or no_activity
+    # The raw count, for judging a lower-is-better count below min_n (its n counts a base, not these rows).
+    count = value if formula == "count" and not no_activity else None
+    # A level period is only as fresh as its oldest top, and a conflicted key is named rather than hidden.
+    extra = {"as_of": outcome[3], "conflicted": outcome[4]} if formula == "level" else {}
+    return {"value": None if too_few else value, "count": count, "n": n, "coverage": coverage,
+            "label": label, "label_mix": label_mix, "unknown": unknown,
+            "status": "too few" if too_few else "ok", "partial": bool(unknown), **extra}
+
+
 def evaluate(spec: Mapping[str, Any], facts: Sequence[Event], start: datetime, end: datetime,
              version: str | None = None, builtins: Mapping[str, Any] | None = None,
              selected: Mapping[str, Sequence[Event]] | None = None,
@@ -298,46 +377,15 @@ def evaluate(spec: Mapping[str, Any], facts: Sequence[Event], start: datetime, e
     problem = unfit(spec)
     if problem:
         return _not_tracked(f"{problem} in the measures file, then run measure_sync")
-    formula = spec["formula"]
-    num_spec = spec["num"]
-    day_attr = num_spec.get("day") if formula == "level" else None
-    if day_attr is not None and days is None:
-        return _not_tracked(f"level reads its period by the local dates of attribute {day_attr}, which this read "
-                            "did not supply; ask for it with the viewer's timezone")
-    selected = selected if selected is not None else prepare(spec, facts)
     builtins = builtins or {}
-    needed = [op['builtin'] for op in (num_spec, spec.get('den', {})) if 'builtin' in op]
-    if formula == 'rate_per_run' and 'runs' in builtins:
-        needed.append('runs')
-    reason = next((builtins[name].reason for name in needed if builtins[name].reason), None)
-    if reason:
-        return _not_tracked(reason)
-
-    bucket = partial(_bucketed, start=start, end=end, version=version, day_attr=day_attr, days=days)
-    raw_num = bucket(selected["num"])
-    numerator = distinct(raw_num, num_spec.get("distinct"))
-    coverage = _coverage(spec, raw_num, selected, start, end, version)
-    num_builtin = builtins.get(num_spec.get('builtin'))
-    n = num_builtin.n if num_builtin else len(numerator)
-    unknown = num_builtin.unknown if num_builtin else 0
-    runner: Callable[..., tuple[Any, ...]] = _FORMULAS[formula][0]
-    if formula == "level":
-        # A level needs the period itself to see a key it observed earlier, and the day it reads when set.
-        since: Any = days[0] if day_attr is not None and days is not None else start
-        runner = partial(_level, day_attr=day_attr, since=since, version=version)
-    outcome = runner(spec, numerator, selected, builtins, bucket, coverage, n, unknown, thread_costs or {})
-    value, n, unknown = outcome[0], outcome[1], outcome[2]
-    label, label_mix = _labels(numerator)
-    if num_builtin:
-        label, label_mix = 'Observed', {'Observed': num_builtin.n}
-    any_activity = any(start <= row.ts < end and (version is None or (row.version or "") == version)
-                       and row.attrs.get("_declared_by_owner", False) for row in facts)
-    no_activity = formula == "count" and not num_builtin and not numerator and not any_activity
-    too_few = n < spec["min_n"] or no_activity
-    # The raw count, for judging a lower-is-better count below min_n (its n counts a base, not these rows).
-    count = value if formula == "count" and not no_activity else None
-    # A level period is only as fresh as its oldest top, and a conflicted key is named rather than hidden.
-    extra = {"as_of": outcome[3], "conflicted": outcome[4]} if formula == "level" else {}
-    return {"value": None if too_few else value, "count": count, "n": n, "coverage": coverage,
-            "label": label, "label_mix": label_mix, "unknown": unknown,
-            "status": "too few" if too_few else "ok", "partial": bool(unknown), **extra}
+    refused = preflight(spec, builtins, days)
+    if refused:
+        return refused
+    day_attr = day_attr_of(spec)
+    return assemble(
+        spec, selected if selected is not None else prepare(spec, facts), builtins, thread_costs or {}, days,
+        start=start, version=version,
+        bucket=partial(_bucketed, start=start, end=end, version=version, day_attr=day_attr, days=days),
+        coverage_rows=partial(_in_bucket, start=start, end=end, version=version),
+        any_activity=lambda: any(start <= row.ts < end and (version is None or (row.version or "") == version)
+                                 and row.attrs.get("_declared_by_owner", False) for row in facts))

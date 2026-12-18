@@ -124,7 +124,7 @@ for (const viewport of viewports) {
 				id: 'files', name: 'Files', state: 'failed', failure_class: 'timed_out', revision: 1,
 				reach: { mode: 'all', project_ids: [], outside_projects: true },
 			} });
-			await expect(dialog.getByText("Couldn't connect: no response")).toBeVisible();
+			await expect(dialog.getByText("Couldn’t connect: no response")).toBeVisible();
 			await expect(dialog.getByText("The app didn't respond within 10 seconds. Go back and compare What it runs with the app's setup instructions, then try again. It may also need something that isn't installed on your computer; its setup instructions say what.")).toBeVisible();
 			await capture(page, testInfo, `mac-no-answer-${viewport.name}-${theme}`, { fullPage: false });
 

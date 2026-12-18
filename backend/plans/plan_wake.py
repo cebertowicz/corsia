@@ -270,7 +270,7 @@ def notify_revision(
     while the revision is the worker's open, unheld step (#1731).
     """
     from plans import handoff_brief, service
-    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES as cap, bounded, title as bounded_title
+    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES as cap, title as bounded_title
     from prompts import plan_wakes as wakes
 
     with service._connection(db) as connection:

@@ -17,7 +17,6 @@ import anyio
 from fastapi import APIRouter, Header, HTTPException, Request
 from starlette.responses import StreamingResponse
 
-from infra import state
 from infra.db_async import run_in_db
 from infra.local_connection import is_direct_loopback
 from subagents.cc_runtime_state import (

@@ -17,6 +17,10 @@ Python ones. Issue #1260 tracks doing it properly through the frontend's own
 toolchain (TypeScript compiler API or an ESLint rule), reporting into this
 same baseline. File sizes for .ts and .svelte are unaffected and still
 enforced here.
+
+The function walk takes the value to record per function as a parameter, so
+the complexity ratchet (``complexity_limits.py``) measures through this same
+walk and one function has one key in both ratchets.
 """
 
 from __future__ import annotations
@@ -25,10 +29,17 @@ import ast
 import pathlib
 import subprocess
 from collections import Counter
+from typing import Callable
 
-# The code-health standards these entries are being worked down toward.
+# The code-health standards these entries are being worked down toward
+# (EAS24's health budgets).
 STANDARDS = {".py": 400, ".ts": 300, ".svelte": 400}
 FUNCTION_STANDARD = 80
+# EAS24's complexity budget is "< 15": cyclomatic complexity above 14 is over
+# standard. Measured by complexity_limits.py, which needs radon.
+COMPLEXITY_STANDARD = 14
+
+FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 _SKIP_PARTS = frozenset(
     {
@@ -121,8 +132,18 @@ def tracked_paths(root: pathlib.Path) -> list[str]:
     ]
 
 
-def python_functions(relative: str, text: str) -> tuple[dict[str, int], str | None]:
-    """Parse Python strictly; malformed source is a gate failure, not a skip."""
+def span(node: FunctionNode) -> int:
+    """Return a function's line span, from its def line to its last line."""
+    return node.end_lineno - node.lineno + 1
+
+
+def python_functions(
+    relative: str, text: str, value: Callable[[FunctionNode], int] = span
+) -> tuple[dict[str, int], str | None]:
+    """Parse Python strictly; malformed source is a gate failure, not a skip.
+
+    Records ``value(node)`` for every function: its span by default.
+    """
     try:
         tree = ast.parse(text, filename=relative)
     except SyntaxError as exc:
@@ -140,7 +161,7 @@ def python_functions(relative: str, text: str) -> tuple[dict[str, int], str | No
                 base = ".".join([*scope, child.name])
                 seen[base] += 1
                 key = base if seen[base] == 1 else f"{base}#{seen[base]}"
-                values[f"{relative}::{key}"] = child.end_lineno - child.lineno + 1
+                values[f"{relative}::{key}"] = value(child)
                 walk(child, [*scope, child.name])
             else:
                 walk(child, scope)
@@ -149,21 +170,25 @@ def python_functions(relative: str, text: str) -> tuple[dict[str, int], str | No
     return values, None
 
 
-def functions_in(relative: str, text: str) -> tuple[dict[str, int], str | None]:
-    """Return function spans for one source file, or an explicit parse failure.
+def functions_in(
+    relative: str, text: str, value: Callable[[FunctionNode], int] = span
+) -> tuple[dict[str, int], str | None]:
+    """Return function values for one source file, or an explicit parse failure.
 
     Only Python is parsed. A non-Python file contributes no function entries
     and no error: an absent measurement is honest, where a guessed one is not.
     """
     if relative.endswith(".py"):
-        return python_functions(relative, text)
+        return python_functions(relative, text, value)
     return {}, None
 
 
 def measure(
-    root: pathlib.Path,
+    root: pathlib.Path, value: Callable[[FunctionNode], int] = span
 ) -> tuple[dict[str, int], dict[str, int], list[str], list[tuple[str, str]]]:
-    """Return (file sizes, function sizes, unreadable paths, parse failures).
+    """Return (file sizes, function values, unreadable paths, parse failures).
+
+    Function values are ``value(node)`` per function: spans by default.
 
     A file that cannot be read or decoded is never silently dropped: it is
     reported separately so the caller can fail loudly instead of letting an
@@ -193,7 +218,7 @@ def measure(
         except UnicodeDecodeError:
             unreadable.append(relative)
             continue
-        found, error = functions_in(relative, text)
+        found, error = functions_in(relative, text, value)
         functions.update(found)
         if error:
             parse_errors.append((relative, error))

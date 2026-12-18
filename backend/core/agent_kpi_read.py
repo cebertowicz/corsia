@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timezone
+from collections.abc import Set as AbstractSet
 from typing import Any, Mapping
 
 from core.agent_kpi_operands import Event, timestamp
 from core.measurement_scope import MeasurementScope, scope_cte
 from infra.measure_registry import workflow_for_file
+from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS
 from tools.workflow_owners import thread_workflow_owners
 
 
@@ -53,33 +56,150 @@ def _label(row: sqlite3.Row, owner: str, workers: set[str]) -> str:
     return "Self-reported" if emitter == owner or emitter in workers else "Reported by another agent"
 
 
-def facts(db: sqlite3.Connection, owner: str, project: str | None, declarations: list[dict[str, Any]],
-          names: set[str], repositories: set[str]) -> list[Event]:
-    """Load owner/worker facts and platform facts in the project's repository scope."""
+def _operand_event_names(operand: Any) -> set[str]:
+    """The event names one operand reads, including its match clauses' partners."""
+    result: set[str] = set()
+    if not isinstance(operand, Mapping):
+        return result
+    for entry in [operand, *operand.get("match", [])]:
+        name = entry.get("event")
+        if isinstance(name, str):
+            result.add(name)
+        elif isinstance(name, list):
+            result.update(name)
+    return result
+
+
+def lookback_names(kpis: list[dict[str, Any]]) -> set[str]:
+    """Event names a KPI's formula reads from before the first period: they must be read whole.
+
+    Three readings need those rows: a ``level`` formula (a key seen before the period is unknown,
+    not absent, and its day bucketing reads the declared day whatever the source time says), a
+    ``latest``/``first`` operand (the pick is across all history), and a ``match`` clause (a
+    partner anywhere counts for exists/absent/exactly_one, and ``anchor`` moves a row to its
+    newest partner). A name no KPI reads this way can still be read whole for another reason;
+    ``bounded_names`` decides that.
+    """
+    result: set[str] = set()
+    for item in kpis:
+        spec = item["spec"]
+        level = spec.get("formula") == "level"
+        coverage = spec.get("coverage") or {}
+        operands = [spec.get("num"), spec.get("den"), coverage.get("of"), coverage.get("labelled")]
+        for operand in operands:
+            if not isinstance(operand, Mapping):
+                continue
+            if level or "latest" in operand or "first" in operand or "match" in operand:
+                result |= _operand_event_names(operand)
+    return result
+
+
+def bounded_names(db: sqlite3.Connection, names: AbstractSet[str], lookback: AbstractSet[str]) -> set[str]:
+    """The names whose fetch may start at the earliest period without changing any result.
+
+    Fail closed: a name is bounded only if all of these hold, and every other name is read whole.
+    It is a built-in platform event (it has an entry in ``ATTRIBUTE_ALLOWLISTS``), so its stored
+    attributes are exactly that allowlist; the allowlist carries no ``workflow_version``, so its
+    rows are all unversioned and an older row can add nothing to the version labels beyond the
+    oldest sighting ``history_events`` restores; no formula in the read needs its older rows
+    (``lookback``); and no ``measure_definitions`` row of any owner, version or removed state
+    declares the name. A declaration puts ``workflow_version`` and the file's own version
+    attribute on every row of that name, whoever wrote it, and a removed one leaves its rows.
+    """
+    candidates = {name for name in names - lookback
+                  if name in ATTRIBUTE_ALLOWLISTS and "workflow_version" not in ATTRIBUTE_ALLOWLISTS[name]}
+    if not candidates:
+        return set()
+    declared = db.execute("""SELECT DISTINCT name FROM measure_definitions
+        WHERE kind='event' AND name IN (SELECT value FROM json_each(?))""",
+                          (json.dumps(sorted(candidates)),))
+    return candidates - {row[0] for row in declared}
+
+
+def _scope_ok(row: sqlite3.Row, attrs: dict[str, Any], definition: dict[str, Any] | None,
+              workers: set[str], project: str | None, user_threads: set[str],
+              repositories: set[str]) -> bool:
+    """The one scope test facts() applies, shared with the history walk."""
+    if definition is not None:
+        return row["agent_thread_id"] in workers and row["project_id"] == project
+    if row["event_name"].startswith("github."):
+        return str(attrs.get("repo", "")).lower() in repositories
+    return project is not None and row["project_id"] == project and row["agent_thread_id"] in user_threads
+
+
+def _event(row: sqlite3.Row, owner: str, workers: set[str],
+           declared: dict[str, Any], attrs: dict[str, Any]) -> Event:
+    """One stored row as an Event, with the owner flag and version facts() reads onto it."""
+    definition = declared.get(row["event_name"])
+    attrs["_declared_by_owner"] = definition is not None and row["agent_thread_id"] in workers
+    version = attrs.get("workflow_version")
+    if not version and definition and definition["version_attr"]:
+        version = attrs.get(definition["version_attr"])
+    return Event(row["event_name"], timestamp(row["ts"]), attrs, row["subject_key"], version,
+                 _label(row, owner, workers))
+
+
+_SELECT = """SELECT event_name,ts,subject_key,project_id,agent_thread_id,attributes,provenance,corroborated_by
+        FROM outcome_events WHERE event_name=?{} AND retracted_at IS NULL"""
+
+
+def _owner_scope(db: sqlite3.Connection, owner: str) -> tuple[set[str], set[str]]:
+    """The owner's thread scope (itself and its workers) and every thread of the owner's user."""
     user_id = db.execute("SELECT user_id FROM threads WHERE id=?", (owner,)).fetchone()[0]
     params = MeasurementScope(project="all", agent=owner).params(user_id)
     workers = {r[0] for r in db.execute(scope_cte() + "SELECT id FROM scope_threads", params)}
+    return workers, {r[0] for r in db.execute("SELECT id FROM threads WHERE user_id=?", (user_id,))}
+
+
+def facts(db: sqlite3.Connection, owner: str, project: str | None, declarations: list[dict[str, Any]],
+          names: set[str], repositories: set[str], since: datetime | None = None,
+          bounded: AbstractSet[str] = frozenset()) -> list[Event]:
+    """Load owner/worker facts and platform facts in the project's repository scope.
+
+    With ``since``, a name in ``bounded`` (see ``bounded_names``, which never lets a declared name
+    in) reads only rows from that instant on, one index range on (event_name, ts); every other
+    name reads all time. Names are read in sorted order so the result keeps the order one
+    unbounded query returned. Each row is kept by ``_scope_ok``, the one scope rule.
+    """
+    workers, user_threads = _owner_scope(db, owner)
     declared = {d["name"]: d for d in declarations if d["kind"] == "event"}
-    user_threads = {r[0] for r in db.execute("SELECT id FROM threads WHERE user_id=?", (user_id,))}
-    rows = db.execute("""SELECT event_name,ts,subject_key,project_id,agent_thread_id,attributes,provenance,corroborated_by
-        FROM outcome_events WHERE event_name IN (SELECT value FROM json_each(?)) AND retracted_at IS NULL""",
-        (json.dumps(sorted(names | set(declared))),)).fetchall()
+    cut = since.astimezone(timezone.utc).isoformat() if since is not None else None
+    rows: list[sqlite3.Row] = []
+    for name in sorted(names | set(declared)):
+        if cut is not None and name in bounded:
+            rows.extend(db.execute(_SELECT.format(" AND ts>=?"), (name, cut)).fetchall())
+        else:
+            rows.extend(db.execute(_SELECT.format(""), (name,)).fetchall())
     result = []
     for row in rows:
         attrs = json.loads(row["attributes"])
         definition = declared.get(row["event_name"])
-        if definition is not None:
-            if row["agent_thread_id"] not in workers or row["project_id"] != project:
-                continue
-        elif row["event_name"].startswith("github."):
-            if str(attrs.get("repo", "")).lower() not in repositories:
-                continue
-        elif project is None or row["project_id"] != project or row["agent_thread_id"] not in user_threads:
+        if not _scope_ok(row, attrs, definition, workers, project, user_threads, repositories):
             continue
-        attrs["_declared_by_owner"] = definition is not None and row["agent_thread_id"] in workers
-        version = attrs.get("workflow_version")
-        if not version and definition and definition["version_attr"]:
-            version = attrs.get(definition["version_attr"])
-        result.append(Event(row["event_name"], timestamp(row["ts"]), attrs, row["subject_key"], version,
-                            _label(row, owner, workers)))
+        result.append(_event(row, owner, workers, declared, attrs))
+    return result
+
+
+def history_events(db: sqlite3.Connection, owner: str, project: str | None, names: set[str],
+                   repositories: set[str], bounded: AbstractSet[str], before: datetime) -> list[Event]:
+    """The oldest in-scope row older than ``before`` of every bounded name.
+
+    A bounded name's rows all carry no version (see ``bounded_names``), so the only thing older
+    rows add is the unversioned group's first sighting, and that is the oldest row. This reads
+    each name's rows oldest first, on (event_name, ts), and stops at the first one ``_scope_ok``
+    keeps: the same rule facts() applies, applied to the rows themselves, with no scope restated
+    in SQL. A name with no in-scope row older than ``before`` reads every older row of that name,
+    never more than the whole-name read it replaces; a name that can match nothing is not read.
+    """
+    workers, user_threads = _owner_scope(db, owner)
+    cut = before.astimezone(timezone.utc).isoformat()
+    result = []
+    for name in sorted(names & bounded):
+        if not (repositories if name.startswith("github.") else project is not None and user_threads):
+            continue
+        for row in db.execute(_SELECT.format(" AND ts<?") + " ORDER BY ts", (name, cut)):
+            attrs = json.loads(row["attributes"])
+            if _scope_ok(row, attrs, None, workers, project, user_threads, repositories):
+                result.append(_event(row, owner, workers, {}, attrs))
+                break
     return result

@@ -101,7 +101,7 @@ describe('SystemBulletinsSetting', () => {
 
 		expect(toggle().disabled).toBe(true);
 		const alert = host.querySelector('[role="alert"]');
-		expect(alert?.textContent).toContain('Could not read this setting.');
+		expect(alert?.textContent).toContain('Couldn’t read this setting.');
 		alert!.querySelector('button')!.click();
 
 		await vi.waitFor(() => {
@@ -148,7 +148,7 @@ describe('SystemBulletinsSetting', () => {
 
 			await vi.waitFor(() => {
 				flushSync();
-				expect(host.querySelector('[role="alert"]')?.textContent).toContain('Could not refresh this setting.');
+				expect(host.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t refresh this setting.');
 			});
 			expect(toggle().getAttribute('aria-pressed')).toBe(String(to));
 			expect(toggle().disabled).toBe(false);
@@ -164,7 +164,7 @@ describe('SystemBulletinsSetting', () => {
 
 		await vi.waitFor(() => {
 			flushSync();
-			expect(host.querySelector('[role="alert"]')?.textContent).toContain('Could not refresh this setting.');
+			expect(host.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t refresh this setting.');
 		});
 		expect(toggle().getAttribute('aria-pressed')).toBe('true');
 	});

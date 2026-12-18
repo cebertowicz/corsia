@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from doceditor import comments as store, image_regions
+from doceditor import image_regions
 from doceditor.comment_anchoring import anchored_threads
 from doceditor.comment_recipients import visible_comment_threads
 from doceditor import agent_comment_writes
@@ -19,12 +19,9 @@ from doceditor.comment_action_errors import decision_only_error
 from doceditor.comment_resolve_rule import PERSON_COMMENT_RESOLVE_RULE
 from doceditor.comments import CrossArtifactIdError
 from doceditor.quote_anchor import QuoteResolveError
-from infra.auth import may_access_artifact
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
-from registry import models as registry_models
-from registry import service as registry_service
 from tools.artifact_tool_helpers import default_workspace, tool_path
 from tools.base import Tool
 from tools.delegation import _require_context, _tool_schema

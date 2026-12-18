@@ -284,8 +284,6 @@ async def _handle_message(
         get_thread_for_user_fn=get_thread_for_user,
         touch_thread_fn=touch_thread,
         send_thread_input_fn=send_thread_input,
-        handle_cc_main_message_fn=_handle_cc_main_message,
-        handle_codex_main_message_fn=_handle_codex_main_message,
         admission_complete=admission_complete,
     )
 

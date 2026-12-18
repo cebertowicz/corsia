@@ -150,9 +150,3 @@ def install() -> None:
     if not _installed:
         logger.configure(patcher=_loguru_patch)
         _installed = True
-
-
-def attach_handler(handler: logging.Handler) -> None:
-    """Scrub records on a handler added after :func:`install` (tests; late log sinks)."""
-    if _filter not in handler.filters:
-        handler.addFilter(_filter)

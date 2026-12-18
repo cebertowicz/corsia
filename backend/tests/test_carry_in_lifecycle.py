@@ -952,7 +952,7 @@ def test_ordered_scoring(calls, passes):
 
 
 def test_the_prompt_carries_the_situation_and_target_never_the_right_call():
-    from infra.carry_in_drain import sample_prompt
+    from infra.carry_in_arm import sample_prompt
 
     case = {"what_happened": "It closed.", "right_call": "Read first.", "does_not_apply": "x", "actions": ACTIONS}
     prompt = sample_prompt(case, TARGET, b"```inner```\n")

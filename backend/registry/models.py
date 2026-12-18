@@ -18,13 +18,13 @@ from registry.registration_events import (
     _now,
     resolve,  # noqa: F401 — re-exported for callers
     resolve_upload,  # noqa: F401 — re-exported for callers
-    routing_registrations,
+    routing_registrations as routing_registrations,
 )
 from registry.listing import (
-    find_for_thread,
-    list_for_project,
-    list_for_thread,
-    project_sentinel,
+    find_for_thread as find_for_thread,
+    list_for_project as list_for_project,
+    list_for_thread as list_for_thread,
+    project_sentinel as project_sentinel,
 )
 
 from registry.ownership import (  # noqa: F401 — re-exported for callers
@@ -36,10 +36,10 @@ from registry.registration_writer import (  # noqa: F401 — compatibility re-ex
     RETENTION_DURABLE,
     RETENTION_EPHEMERAL,
     RegistrationOrigin,
-    RetentionChangeDenied,
     register_artifact,
     upsert_identity,
 )
+from registry.retention import RetentionChangeDenied as RetentionChangeDenied
 from registry.retirement_state import (  # noqa: F401 - re-exported for callers
     identity_state,
     live_identity,

@@ -9,7 +9,6 @@ from collections.abc import Sequence
 import infra.config as config
 import plans.decision_projection as decision_projection
 import plans.delegation_harvest as delegation_harvest
-import plans.hierarchy as hierarchy
 import plans.operator_display_state as operator_display_state
 import plans.open_folds as open_folds
 import plans.open_rollup as open_rollup

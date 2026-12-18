@@ -1118,7 +1118,7 @@ async def approve_and_activate(
                 return approved
             try:
                 binding = reviewer_target.reviewer_binding(approved)
-                target = await reviewer_target.resolve_bound_reviewer_target(
+                await reviewer_target.resolve_bound_reviewer_target(
                     approved["reviewer_model"],
                     binding,
                     approved["root_thread_id"],

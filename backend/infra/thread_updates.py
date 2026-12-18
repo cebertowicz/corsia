@@ -44,8 +44,6 @@ PLAN_UPDATE_KINDS: frozenset[str] = frozenset(get_args(PlanUpdateKind))
 THREAD_LIMIT = 200
 #: The most cards a transcript read retains; one extra row proves older omission.
 CARD_WINDOW_LIMIT = 1_000
-#: The most cards an internal forward page returns.
-PAGE_LIMIT = 100
 
 CHANGED_EVENT = "thread_updates_changed"
 

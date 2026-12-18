@@ -93,16 +93,6 @@ def running_checkpoint_for_thread(
     return row is not None
 
 
-def staged_edit_count(db: sqlite3.Connection, checkpoint_id: str) -> int:
-    """Count edits successfully staged by one checkpoint execution."""
-    return int(
-        db.execute(
-            "SELECT COUNT(*) FROM checkpoint_staged_edits WHERE checkpoint_id=?",
-            (checkpoint_id,),
-        ).fetchone()[0]
-    )
-
-
 def freeze_continuity(
     db: sqlite3.Connection, thread_id: str, history_epoch: int
 ) -> tuple[int, str]:

@@ -113,7 +113,7 @@ describe('MeasurementOutcomeRates', () => {
 		const [minutes, firstTry] = [...host.querySelectorAll('section.card')];
 		expect(minutes.querySelector('[aria-label="Loading Your minutes per outcome"]')).not.toBeNull();
 		expect(text(minutes.querySelector('.asks'))).toBe('');
-		(firstTry.querySelector('.panel-error button') as HTMLButtonElement).click();
+		(firstTry.querySelector('[role="alert"] button') as HTMLButtonElement).click();
 		expect(retried).toEqual(['first-try']);
 	});
 });

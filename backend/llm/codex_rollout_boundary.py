@@ -52,24 +52,6 @@ def _is_token_count(record: object) -> bool:
     )
 
 
-def _item_text(item: dict[str, Any]) -> str | None:
-    item_type = item.get("type")
-    if item_type == "agentMessage":
-        text = item.get("text")
-        return text if isinstance(text, str) else None
-    if item_type != "userMessage":
-        return None
-    content = item.get("content")
-    if not isinstance(content, list) or any(
-        not isinstance(part, dict)
-        or part.get("type") != "text"
-        or not isinstance(part.get("text"), str)
-        for part in content
-    ):
-        return None
-    return "".join(part["text"] for part in content)
-
-
 def _rollout_message_id(boundary: CodexRolloutBoundary) -> str | None:
     """The one id the rollout names this row by.
 

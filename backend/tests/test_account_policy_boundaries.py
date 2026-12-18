@@ -650,7 +650,6 @@ def test_creation_applies_both_scopes_and_refusal_creates_nothing(accounts, deni
 
 
 def test_creation_binds_intersecting_explicit_account(accounts):
-    from connections.account_policy import set_policy
     from infra.fresh_threads import create_fresh_thread
 
     db, legacy, second, third = accounts
@@ -677,7 +676,7 @@ def test_agent_switch_request_refused_by_actor_scope_leaves_no_switch(other_mode
 
 
 def test_activation_race_commits_model_and_holds_instead_of_failing_settlement(other_model):
-    from connections.account_policy import AccountAdmissionError, require_launch, set_policy
+    from connections.account_policy import AccountAdmissionError, require_launch
     from infra.database import write_transaction
     from infra.model_switches import activate_ready_switch, request_switch
 
@@ -974,7 +973,7 @@ async def test_feed_refuses_when_the_threads_account_moved_during_the_turn(claud
 @pytest.mark.parametrize("restricted", ["actor-project", "destination-project"])
 @pytest.mark.parametrize("writer", ["direct", "checkpoint", "turn"])
 def test_frozen_unknown_writer_denied_by_any_nonempty_policy(accounts, restricted, writer):
-    from connections.account_policy import AccountAdmissionError, require_launch, set_policy
+    from connections.account_policy import AccountAdmissionError, require_launch
 
     db, legacy, second, third = accounts
     set_legacy_policy(restricted, "codex", allowlist=[second["id"]], default_account_id=second["id"], db=db)
@@ -997,7 +996,7 @@ def test_frozen_unknown_writer_denied_by_any_nonempty_policy(accounts, restricte
 
 
 def test_unrestricted_frozen_unknown_remains_unknown_and_native_ignores_vendor_policy(accounts):
-    from connections.account_policy import AccountAdmissionError, require_launch, set_policy
+    from connections.account_policy import AccountAdmissionError, require_launch
     from connections.account_selection import bind_model_account
 
     db, legacy, second, third = accounts
