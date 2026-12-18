@@ -125,7 +125,7 @@
 	   Won't do and Done past the band's edge; the closing control stays last, at the trailing edge. */
 	:global(.rb-dock .rb-actions.rb-actions:has(.cmt-ctl, .cmt)) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%; row-gap: var(--space-2); }
 	.cmt-ctl { display: contents; }
-	.cmt { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2); }
+	.cmt { flex: 1 0 100%; min-width: 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2); }
 	/* The field's own look is the Decision pane's free-text field: one hairline, one radius, the same tokens. */
 	.cmt-field {
 		flex: 1 1 12rem; min-width: 0; box-sizing: border-box; padding: var(--space-2);
@@ -134,7 +134,8 @@
 	}
 	.cmt-field::placeholder { color: var(--text-tertiary); }
 	.cmt-field:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
-	.cmt-actions { display: flex; align-items: center; column-gap: var(--touch-target); margin-left: auto; }
+	/* In a pane too narrow for Cancel and Send side by side, Send wraps under Cancel, both at the trailing edge. */
+	.cmt-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; min-width: 0; column-gap: var(--touch-target); row-gap: var(--space-2); margin-left: auto; }
 	/* Below the band's own narrow breakpoint the field takes the row's whole width and Cancel and Send the row under
 	   it, right-aligned, as the band's own note does there. 48rem is the app's 768px phone breakpoint. */
 	@media (max-width: 48rem) {
