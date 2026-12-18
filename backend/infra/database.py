@@ -128,7 +128,14 @@ class TransactionOwnershipError(RuntimeError):
 
 
 class SchemaVersionError(RuntimeError):
-    """The database is at a version this build cannot create or migrate to the current schema."""
+    """The database could not be brought to the current schema.
+
+    Raised when an empty database carries a non-zero version other than the current one, and
+    for every ``MigrationError`` from the upgrade: no migration path from its version, a
+    version newer than this build, or a migration that failed and was rolled back (no room or
+    an existing path for the backup, a busy connection, a step that raised, or a failed
+    post-migration ``foreign_key_check`` or ``integrity_check``).
+    """
 
 
 def _rollback_thread_transaction() -> bool:
