@@ -15,7 +15,7 @@ from loguru import logger
 from core.placement_decide import Decision, Destination, ThreadPlace
 from core.placement_plan import ALREADY, commit_plan, relative_path
 from core.placement_room import Operation, Room
-from infra.placement_marks import log_outcome
+from infra.placement_marks import log_outcome, clear_mark, current_entry, set_mark
 
 
 def log(entry: dict[str, Any], outcome: str, reason: str, **extra: str) -> None:
@@ -59,7 +59,6 @@ def settle(
     """Record one final outcome: a mark (or cleared mark) and a log line."""
     from infra.continuity_store import retire_entry
     from infra.database import get_db, write_transaction
-    from infra.placement_marks import clear_mark, current_entry, set_mark
 
     common = {
         "thread_id": entry["thread_id"],

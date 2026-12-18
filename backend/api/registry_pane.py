@@ -28,7 +28,7 @@ from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
 from registry import models, service, view
 from registry.doc_freshness import mark_verified
-from registry.identity_bridge import PANE_REGISTRATION_STATES
+from registry.identity_bridge import PANE_REGISTRATION_STATES, normalized_row_by_id
 from registry.shared_principals import UI_PRINCIPAL
 
 router = APIRouter(prefix="/api", tags=["registry"])
@@ -101,7 +101,6 @@ async def patch_artifact_keep(artifact_id: str, token: str, body: ArtifactKeepPa
         raise HTTPException(400, "thread_id is required")
 
     def _keep() -> dict | None:
-        from registry.identity_bridge import normalized_row_by_id
         from registry.keep_store import keep_artifact
 
         db = get_db()

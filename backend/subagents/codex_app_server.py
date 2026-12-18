@@ -20,6 +20,7 @@ from subagents.codex_app_server_reader import read_app_server
 from subagents.codex_tool_requests import ToolRequests
 from subagents.codex_process import CodexProcessGroup, cancel_reader_bounded, signal_process
 from subagents.codex_dynamic_tools import dynamic_tool_values as _dynamic_tool_values
+from subagents.codex_dynamic_tools import execute_dynamic_tool
 from subagents.codex_dynamic_tools import dynamic_tool_response as _dynamic_tool_rejection
 from subagents.managed_launch import (
     codex_developer_instructions_with_write_path,
@@ -798,7 +799,6 @@ class CodexAppServerSession:
         if error is not None:
             return None, error
         assert name is not None and arguments is not None
-        from subagents.codex_dynamic_tools import execute_dynamic_tool
 
         return await execute_dynamic_tool(self, name, arguments, params)
 

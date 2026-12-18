@@ -32,7 +32,7 @@ from subagents.codex_runtime_errors import (
     surface_exit_error,
 )
 from subagents.codex_runtime_support import require_owned_accept_db
-from subagents.codex_runtime_events import record_terminal_marker
+from subagents.codex_runtime_events import record_terminal_marker, settle_missing_tool_results
 from subagents.codex_shutdown_error import record_and_broadcast_shutdown_marker
 from subagents.codex_retirement import retire_if_current as retire_if_current
 from subagents.codex_runtime_event_delivery import (
@@ -546,7 +546,6 @@ async def _settle_live_tool_debt(
         raise RuntimeError(
             f"Codex live {thread_id!r} has tools without a turn identity"
         )
-    from subagents.codex_runtime_events import settle_missing_tool_results
 
     await settle_missing_tool_results(
         live=live,
