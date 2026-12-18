@@ -7,20 +7,22 @@ route to the same writer, ``registry.keep_store.write_keep``, with no second mar
 table or reader.
 
 It adds no permission of its own. Whose files these are comes from the thread that
-owns the folder and the parent test delegation already uses, and whether the caller
-may reach the path comes from the ordinary write boundary every file tool applies.
-The work areas are read from the root every scope resolves from, so a project
-agent's own files are its own, and what stays and when it leaves is read back from
-the one reader the Files list uses (``registry.keep_state``), never computed a
-second way.
+owns the folder and the parent test delegation already uses. Whether the caller may
+reach the path comes from the two checks a file write already passes: the sandbox
+boundary and the scope's shared write policy. The work areas are read from the root
+every scope resolves from, so a project agent's own files are its own, and what
+stays and when it leaves is read back from the one reader the Files list uses
+(``registry.keep_state``), never computed a second way.
 
 Checks run in this order, each refusing with nothing written:
 
 1. the path exists;
 2. the work areas are readable, and the path is an entry cleanup can remove
    (``registry.keep_areas.WorkAreas.entry_for``);
-3. it is the caller's own folder, or a direct child's — a peer's files are refused;
-4. the caller could write it (skipped only when 3 passed on a child's folder);
+3. it is the caller's own folder, or a direct worker's folder in the caller's own
+   scope — a peer's files are refused;
+4. the caller could write it, on both checks a file write passes (skipped only
+   when 3 passed on a worker's folder);
 5. the cleanup rollout date is readable, so the leave date can be answered.
 """
 
@@ -42,10 +44,10 @@ INVENTORY_UNAVAILABLE = (
 )
 #: 2b. Cleanup never reaches this path, so there is no Keep period to restart.
 NOT_AN_ENTRY = "Error: Keep does not apply to {path}. No mark was added."
-#: 3. Another thread's files. Only the thread that spawned it may keep them.
+#: 3. Another thread's files, or a worker outside the caller's own scope.
 NOT_YOURS = (
-    "Error: {path} is in another thread's work area. Only the thread that "
-    "spawned it can Keep its files."
+    "Error: You can keep work in your own folder or a direct worker's folder in "
+    "the same scope. Ask the owning agent to keep {path}."
 )
 #: 5. The rollout date every leave date is floored by (FK9) is unreadable, so the
 #: tool cannot answer when the entry leaves. Same wording the reader raises.
@@ -79,6 +81,31 @@ def _is_child_of(db, thread_id: str, parent_id: str | None) -> bool:
         (thread_id, parent_id),
     ).fetchone()
     return row is not None
+
+
+def _is_direct_worker(db, target: Path, owner: str, caller: str | None) -> bool:
+    """Whether ``owner`` is a direct worker of ``caller`` whose own folder holds this path.
+
+    Both folders come from the one layout owner, ``core.thread_lifecycle_paths.thread_dir``,
+    resolved from the root every scope resolves from. So a worker registered under
+    another project, or the same worker id under another project's folder, is not
+    this caller's: the folder has to be the caller's own scope's ``.threads/<id>``.
+    """
+    if not _is_child_of(db, owner, caller):
+        return False
+    from core.thread_lifecycle_paths import thread_dir
+    from infra import config
+    from infra.queries import get_thread_project_id
+
+    root = config.WORKSPACE
+    worker_folder = thread_dir(db, owner, get_thread_project_id(owner, db), root)
+    caller_folder = thread_dir(db, caller, get_thread_project_id(caller, db), root)
+    return (
+        worker_folder is not None
+        and caller_folder is not None
+        and worker_folder.parent == caller_folder.parent
+        and target.is_relative_to(worker_folder)
+    )
 
 
 def _rollout(db) -> str | None:
@@ -121,8 +148,11 @@ def keep_file(
     Runs on the database lane: the write boundary reads repository policy, and
     every check here reads the same connection.
     """
+    from infra import config
     from infra.database import get_db
+    from infra.queries import get_thread_project_id
     from registry.keep_areas import WorkAreas
+    from registry.shared_documents import workspace_write_requires_review
     from tools.filesystem_gate import join_and_resolve, resolve_path
 
     db = get_db()
@@ -144,13 +174,13 @@ def keep_file(
             return NOT_AN_ENTRY.format(path=path)
 
         # Whose files these are. The caller's own folder passes to the write
-        # boundary; a direct child's folder passes on the parent test alone;
-        # anything else is another thread's work, and a peer's files are not the
-        # caller's to keep.
+        # boundary; a direct worker's folder in this same scope passes on the
+        # parent test and the layout alone; anything else is another thread's
+        # work, and a peer's files are not the caller's to keep.
         owner = _folder_thread(target)
         in_child_folder = False
         if owner is not None and owner != thread_id:
-            if not _is_child_of(db, owner, thread_id):
+            if not _is_direct_worker(db, target, owner, thread_id):
                 return NOT_YOURS.format(path=path)
             in_child_folder = True
 
@@ -159,6 +189,13 @@ def keep_file(
                 resolve_path(
                     str(target), workspace, allowed_dir, for_write=True, thread_id=thread_id,
                 )
+                # The scope's own write policy, the one a file write passes: a
+                # caller that could not write here cannot Keep it either.
+                if workspace_write_requires_review(
+                    target, thread_id=thread_id or "", project_id=get_thread_project_id(thread_id, db)
+                    if thread_id else None, workspace=config.WORKSPACE,
+                ):
+                    return NOT_YOURS.format(path=path)
             except PermissionError as error:
                 return f"Error: {error}"
 

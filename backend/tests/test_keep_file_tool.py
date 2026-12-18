@@ -125,7 +125,16 @@ async def test_an_agent_keeps_its_own_file(db, workspace, on_the_test_connection
 
 
 async def test_an_agent_keeps_an_entry_directly_under_working(db, workspace, on_the_test_connection):
+    """A file directly under ``working/`` is one entry of its own, kept on its own.
+
+    The caller is this scope's agent, the thread that may write there: Keep applies
+    the same write authority a file write does, so a caller that could not write
+    this file cannot keep it either (the next test is that caller).
+    """
+    from infra.corsia_agent import set_corsia_agent
+
     caller = _thread(db, "caller")
+    set_corsia_agent(caller, db=db)
     shared = workspace / "working"
     shared.mkdir()
     path = shared / "report.md"
@@ -343,5 +352,55 @@ async def test_an_unreadable_work_area_says_so_rather_than_denying(
     result = await _keep(path, caller, workspace)
 
     assert result == INVENTORY_UNAVAILABLE.format(path=str(path))
+    assert _marks(db) == []
+
+async def test_a_shared_entry_the_caller_cannot_write_is_refused(db, workspace, on_the_test_connection):
+    """A caller ``write_file`` would refuse cannot Keep it: one write authority."""
+    caller = _thread(db, "caller")
+    shared = workspace / "working"
+    shared.mkdir()
+    path = shared / "list.csv"
+    path.write_text("a,b\n")
+
+    from tools.keep_file import NOT_YOURS
+
+    result = await _keep(path, caller, workspace)
+
+    assert result == NOT_YOURS.format(path=str(path))
+    assert _marks(db) == []
+
+
+async def test_a_workers_file_under_another_projects_folder_is_refused(
+    db, workspace, on_the_test_connection,
+):
+    """A parent link across projects is not a worker of this caller."""
+    caller = _thread(db, "caller")
+    other = _project(db, workspace, "beta")
+    worker = _thread(db, "worker", parent=caller, project="beta")
+    path = _file(other, worker)
+
+    from tools.keep_file import NOT_YOURS
+
+    result = await _keep(path, caller, workspace)
+
+    assert result == NOT_YOURS.format(path=str(path))
+    assert _marks(db) == []
+
+
+async def test_a_workers_id_under_another_projects_folder_is_refused(
+    db, workspace, on_the_test_connection,
+):
+    """The same worker id in this caller's scope says nothing about another project's folder."""
+    caller = _thread(db, "caller")
+    _project(db, workspace, "alpha")
+    _project(db, workspace, "beta")
+    worker = _thread(db, "worker", parent=caller, project="alpha")
+    elsewhere = _file(workspace / "projects" / "beta", worker)
+
+    from tools.keep_file import NOT_YOURS
+
+    result = await _keep(elsewhere, caller, workspace)
+
+    assert result == NOT_YOURS.format(path=str(elsewhere))
     assert _marks(db) == []
 
