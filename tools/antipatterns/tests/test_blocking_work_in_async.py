@@ -323,12 +323,49 @@ def test_work_handed_to_a_worker_does_not_fire(run_engine):
         "    await run_bulk(heavy)\n"
         "    await run_off_db(heavy)\n"
         "    await asyncio.get_running_loop().run_in_executor(None, heavy)\n"
-        "    return await asyncio.to_thread(_read, get_db())\n"
+        "    return await asyncio.to_thread(_read, heavy)\n"
         "\n"
         "def _read(db):\n"
         "    return db\n"
     )
     assert _run(run_engine, source) == []
+
+
+def test_an_offloaders_arguments_run_on_the_loop(run_engine):
+    """The work handed over runs off the loop; what builds it does not.
+
+    `asyncio.to_thread(f)` only references `f`, but `asyncio.to_thread(f())` and
+    `asyncio.to_thread(len, open(path))` evaluate on the loop before any worker
+    starts, so all three stop it.
+    """
+    source = (
+        "import asyncio\n"
+        "from infra.database import get_db\n"
+        "\n"
+        "def heavy():\n"
+        "    return get_db()\n"
+        "\n"
+        "async def handler():\n"
+        "    await asyncio.to_thread(heavy())\n"
+        "    await asyncio.to_thread(len, open('/tmp/never-exists'))\n"
+        "    return await asyncio.to_thread(_read, get_db())\n"
+        "\n"
+        "def _read(db):\n"
+        "    return db\n"
+    )
+    assert _lines(_run(run_engine, source)) == [8, 9, 10]
+
+
+def test_an_offloaders_keyword_argument_runs_on_the_loop(run_engine):
+    """Same for a keyword argument, which is evaluated here too."""
+    source = (
+        "import asyncio\n"
+        "import subprocess\n"
+        "\n"
+        "async def handler():\n"
+        "    return await asyncio.to_thread(sorted, subprocess.run(['true']).stdout)\n"
+    )
+    assert _lines(_run(run_engine, source)) == [5]
 
 
 def test_a_nested_definition_is_not_read(run_engine):
@@ -428,7 +465,7 @@ def test_every_baseline_entry_still_matches_a_call(run_engine):
             )
 
 
-def test_a_baselined_product_file_passes_as_it_stand(run_engine):
+def test_a_baselined_product_file_passes_as_it_stands(run_engine):
     """The entries for this file cover exactly its blocking calls."""
     assert _run(run_engine, _real(_BASELINED), path=_BASELINED) == []
 

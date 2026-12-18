@@ -47,8 +47,8 @@ enabled = true
 severity = "error"
 # Only harness is exempted per file: these run a script or an eval, not a request,
 # so a blocking call in one is the point. Product code is baselined per call in
-# the rule's own `_EXCEPTIONS` (file, function, call), so a new blocking call in a
-# file that already has one is still flagged.
+# `allow_calls` in this section, keyed by (file, qualified scope, call), so a new
+# blocking call in a file that already has one is still flagged.
 allow_files = [
     # E2E seeding script: it builds a live workspace before the app answers.
     "frontend/e2e/support/workflow-live-seed.py",

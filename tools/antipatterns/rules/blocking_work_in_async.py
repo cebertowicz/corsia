@@ -7,10 +7,14 @@ it stops all of them for as long it takes — the class behind #4014, #4064,
 else: hand the work to a worker with `asyncio.to_thread`, or to the database
 helpers `run_in_db`/`run_bulk`/`run_off_db`.
 
-What is not followed: a call on a receiver other than `get_db()` in the same
-function or `self`/`cls`; a nested definition's body; a decorator or an argument
-default, both of which run when the module is imported. A plain `def` the loop
-calls is followed through any number of further definitions, to a fixed point.
+Work handed to an off-loader runs off the loop; its arguments do not, because
+they are evaluated before the hand-off. `asyncio.to_thread(heavy())` and
+`asyncio.to_thread(read, open(path))` both stop the loop first.
+
+Not followed: a call on a receiver other than `get_db()` in the same function or
+`self`/`cls`; a nested definition's body; a decorator or an argument default,
+which run when the module is imported. A plain `def` the loop calls is followed
+through any number of further definitions, to a fixed point.
 
 Resolution is by scope, not by name: a bare name is a def of this module or one
 nested in the scope the call sits in, and `self.x` is that class's own method.
@@ -30,8 +34,9 @@ from ._base import Rule, RuleContext
 
 _RULE_ID = "blocking-work-in-async"
 
-#: The off-ramps this repository already uses. A call handed to one of these
-#: runs off the loop, so nothing inside it is judged here.
+#: The off-ramps this repository already uses. The work a call hands to one of
+#: these runs off the loop, but the callee expression and the arguments are still
+#: evaluated on the loop first, so they are judged here.
 _OFFLOADERS = frozenset({
     "to_thread",          # asyncio.to_thread
     "run_in_executor",    # loop.run_in_executor
@@ -73,28 +78,51 @@ _NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDe
 def _own_body(root: ast.AST) -> list[ast.AST]:
     """Every node in `root`'s own body.
 
-    A nested `def`, lambda or class has its own scope, a call handed to an
-    off-loader runs off the loop, and a decorator or an argument default runs when
-    the module is imported: none of them is part of `root`'s body.
+    A nested `def`, lambda or class has its own scope, and a decorator or an
+    argument default runs when the module is imported: none is part of this body.
+    A call handed to an off-loader does run off the loop, but its callee and its
+    arguments are evaluated on the loop first, so both are part of it.
     """
     own: list[ast.AST] = []
 
-    def visit(node: ast.AST) -> None:
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, _NESTED_SCOPES) or isinstance(child, ast.arguments):
-                continue
-            if (
-                isinstance(root, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and any(child is deco for deco in root.decorator_list)
-            ):
-                continue
-            own.append(child)
-            if isinstance(child, ast.Call) and _is_offloader(child):
-                visit(child.func)
-                continue
-            visit(child)
+    def elsewhere(child: ast.AST) -> bool:
+        """True when `child` belongs to a scope or a moment that is not this body."""
+        if isinstance(child, _NESTED_SCOPES) or isinstance(child, ast.arguments):
+            return True
+        return (
+            isinstance(root, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any(child is deco for deco in root.decorator_list)
+        )
 
-    visit(root)
+    def emit_argument(argument: ast.AST) -> None:
+        """An argument runs on the loop, unless it only *defines* something.
+
+        `to_thread(f())` runs `f()` here. `to_thread(lambda: f())` evaluates to a
+        lambda object whose body runs in the worker, so that body is not this one.
+        """
+        own.append(argument)
+        if isinstance(argument, _NESTED_SCOPES):
+            return
+        for child in ast.iter_child_nodes(argument):
+            if not elsewhere(child):
+                emit(child)
+
+    def emit(node: ast.AST) -> None:
+        own.append(node)
+        if isinstance(node, ast.Call) and _is_offloader(node):
+            emit(node.func)
+            for argument in node.args:
+                emit_argument(argument)
+            for keyword in node.keywords:
+                emit_argument(keyword.value)
+            return
+        for child in ast.iter_child_nodes(node):
+            if not elsewhere(child):
+                emit(child)
+
+    for child in ast.iter_child_nodes(root):
+        if not elsewhere(child):
+            emit(child)
     return own
 
 
@@ -215,9 +243,11 @@ def _definitions(
     fixed point: the loop calls the outer name, and what stops it is whatever the
     innermost one does. #3698's shape is exactly that chain.
 
-    A path defined by both a plain `def` and an `async def`, or by two plain
-    `def`s that disagree, is left out: the call site cannot be told which runs, so
-    guessing would flag the wrong one.
+    A path defined by both a plain `def` and an `async def` is left out, and so is
+    one whose plain `def`s do two different kinds of blocking work: the call site
+    cannot be told which runs. Two that agree resolve to that kind, and a `def`
+    doing no blocking work does not cancel one that does — the path resolves to
+    the blocking kind and is flagged, erring toward a false alarm over a miss.
     """
     async_paths = {
         ".".join(scopes[id(node)][0])
