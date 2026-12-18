@@ -10,9 +10,6 @@ from __future__ import annotations
 
 from core.continuity_accounting import with_continuity
 from infra import provider_usage
-from infra.context_receipts import (
-    unavailable_context_usage,
-)
 from infra.context_usage_attribution import merge_context_usage_with_snapshot
 from subagents.codex_runtime_state import (
     _LiveCodex,

@@ -4,8 +4,6 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
-from connections.account_policy import require_launch
-
 
 def validate_request(system_prompt, user_prompt, output_schema, max_output_tokens, timeout_seconds):
     from llm.isolated_structured import _strict_json_loads

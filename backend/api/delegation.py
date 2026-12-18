@@ -13,7 +13,6 @@ from api.locality_refusal import agent_locality_refused_response
 from infra.auth import authenticate, owns_thread
 from infra.database import get_db
 from infra.db_async import run_in_db
-from infra.conductor import get_coordination_scopes
 from infra.delegation import DelegationModelRequired, require_explicit_thread_model
 from infra.delegation_scope import target_scope_authority, validate_send_target_scope
 from infra.execution_class import is_subagent

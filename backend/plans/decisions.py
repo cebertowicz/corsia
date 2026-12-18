@@ -32,7 +32,6 @@ from plans.decision_writes import (
     _commit,
     _create,
     _perform,
-    _touch_plan,
     create_raised,
     raise_decision,
 )

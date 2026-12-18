@@ -16,7 +16,6 @@ import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Header, Request, Response
-from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from api import setup_account
