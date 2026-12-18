@@ -23,7 +23,7 @@
 </script>
 
 <div class="wake-retry" data-wake-retry>
-	<span class="text">Couldn't deliver: {wakeSummary(msg)} ·</span>
+	<span class="text">Couldn’t deliver: {wakeSummary(msg)} ·</span>
 	<button
 		type="button"
 		class="retry"

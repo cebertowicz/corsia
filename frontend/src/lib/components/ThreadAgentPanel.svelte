@@ -114,7 +114,7 @@
 			});
 			editing = false;
 		} catch (exc) {
-			error = exc instanceof Error ? exc.message : "Couldn't save Agent";
+			error = exc instanceof Error ? exc.message : "Couldn’t save Agent";
 		} finally {
 			busy = false;
 		}
@@ -135,7 +135,7 @@
 			demoteAgentLocally(id);
 			editing = false;
 		} catch (exc) {
-			error = exc instanceof Error ? exc.message : "Couldn't remove Agent";
+			error = exc instanceof Error ? exc.message : "Couldn’t remove Agent";
 		} finally {
 			busy = false;
 		}

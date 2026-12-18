@@ -66,7 +66,7 @@
 		loading = true;
 		try {
 			const res = await apiFetch(`/api/projects/${project}/repos`, { sessionInAddress: true });
-			if (!res.ok) throw new Error(`Couldn't load repos (${res.status})`);
+			if (!res.ok) throw new Error(`Couldn’t load repos (${res.status})`);
 			const nextRepos = ((await res.json()).repos ?? []) as Repo[];
 			if (isCurrent(generation)) repos = nextRepos;
 		} catch (e) {
@@ -150,7 +150,7 @@
 			if (isCurrent(generation)) toasts.show(`Detached ${repo.name}`, 'success');
 		} catch (e) {
 			if (isCurrent(generation)) {
-				toasts.show(e instanceof Error ? e.message : "Couldn't detach repository", 'error');
+				toasts.show(e instanceof Error ? e.message : "Couldn’t detach repository", 'error');
 			}
 		}
 	}

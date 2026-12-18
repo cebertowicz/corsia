@@ -23,11 +23,11 @@
 		error = '';
 		try {
 			const res = await apiFetch(`/api/projects/${encodeURIComponent(id)}`, { sessionInAddress: true });
-			if (!res.ok) throw new Error("Couldn't load this project's context");
+			if (!res.ok) throw new Error("Couldn’t load this project's context");
 			const body = await res.json();
 			files = Array.isArray(body.context_files) ? body.context_files.map(String) : [];
 		} catch (e) {
-			error = e instanceof Error ? e.message : "Couldn't load this project's context";
+			error = e instanceof Error ? e.message : "Couldn’t load this project's context";
 		} finally {
 			loading = false;
 		}

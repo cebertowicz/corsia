@@ -85,7 +85,7 @@ test.describe('@surface:settings scheduled updates parity', () => {
 			await openSystem(page, cell.theme, cell.width);
 			await expect(page.getByLabel('Automatic update time')).toHaveValue('03:30');
 			await page.getByRole('button', { name: 'Automatically install updates overnight' }).click();
-			await expect(page.getByText("Couldn't save the schedule")).toBeVisible();
+			await expect(page.getByText("Couldn’t save the schedule")).toBeVisible();
 			await expect(page.getByLabel('Automatic update time')).toHaveValue('03:30');
 			await saveEvidenceScreenshot(page, testInfo, `retry-toast-${cell.suffix}`);
 		}

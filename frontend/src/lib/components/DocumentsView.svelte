@@ -209,7 +209,7 @@
 			toasts.show('Added to context', 'success');
 		} catch (err) {
 			console.error('attach context file failed', err);
-			toasts.show(err instanceof Error ? err.message : "Couldn't add context file", 'error');
+			toasts.show(err instanceof Error ? err.message : "Couldn’t add context file", 'error');
 		} finally {
 			attachingPath = null;
 		}
@@ -273,7 +273,7 @@
 	<div class="body">
 		{#if $libraryError}
 			<div class="lib-error">
-				<span>Couldn't load the library.</span>
+				<span>Couldn’t load the library.</span>
 				<code>{$libraryError}</code>
 				<button onclick={() => void loadLibrary()}>Retry</button>
 			</div>

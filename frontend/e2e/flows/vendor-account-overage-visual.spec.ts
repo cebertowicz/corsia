@@ -73,7 +73,7 @@ test.describe('@surface:providers accounts live in settings modal', () => {
 			await openHarnessAccounts(page, 'codex', 'Plus account 1');
 			await expect(page.getByText('Plus account 1')).toBeVisible();
 			await expect(page.getByText('Usage limit reached · reset time unknown')).toBeVisible();
-			await expect(page.getByText("Couldn't verify account")).toBeVisible();
+			await expect(page.getByText("Couldn’t verify account")).toBeVisible();
 			await expect(page.getByText('Work · work@example.test')).toBeVisible();
 			await expect(page.getByRole('button', { name: 'Spend past usage limit for Plus account 1' })).toHaveAttribute('aria-pressed', 'false');
 			await expect(page.getByRole('button', { name: 'Spend past usage limit for Work · work@example.test' })).toHaveAttribute('aria-pressed', 'true');
@@ -110,7 +110,7 @@ test.describe('@surface:providers accounts live in settings modal', () => {
 			await page.emulateMedia({ colorScheme });
 			await openHarnessAccounts(page, 'claude-code', 'account 1');
 			await expect(page.getByText('Usage limit reached · reset time unknown')).toBeVisible();
-			await expect(page.getByText("Couldn't verify account")).toBeVisible();
+			await expect(page.getByText("Couldn’t verify account")).toBeVisible();
 			await page.screenshot({ path: testInfo.outputPath(`${name}.png`), fullPage: true, animations: 'disabled' });
 			await page.getByRole('button', { name: 'Overview' }).click();
 			await page.screenshot({ path: testInfo.outputPath(`${name.replace('accounts', 'overview')}.png`), fullPage: true, animations: 'disabled' });
