@@ -205,8 +205,10 @@ async function bandNumbers(page: Page) {
 			container: `${style.containerType}/${style.containerName}`,
 			actionsFlex: actions ? getComputedStyle(actions).flex : null,
 			actionsGap: actions ? getComputedStyle(actions).columnGap : null,
-			// Each control's own width, so the gap that keeps them on one row is arithmetic and not a guess.
-			controls: [...band.querySelectorAll<HTMLElement>('.rb-actions > *')]
+			// Each control's own width and the row's own content width, so the gap that keeps them on one row is
+			// arithmetic and not a guess.
+			row: actions ? Math.round(actions.clientWidth) : null,
+			controls: [...band.querySelectorAll<HTMLElement>('.rb-actions button')]
 				.map((node) => `${node.textContent?.trim().slice(0, 12) ?? node.className}:${Math.round(node.getBoundingClientRect().width)}`),
 			fieldLine: (() => {
 				const node = band.querySelector<HTMLElement>('.cmt-field');
