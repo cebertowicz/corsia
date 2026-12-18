@@ -173,6 +173,8 @@ export const states = ['lane-row', 'count-only-child', 'tab-open', 'pending', 'a
 export const scrollAnchor = '.messages';
 
 let threadId: string | null = null;
+// The chat the closed-behind-tab state visits and leaves, made once like the lane so the sidebar lists it once.
+let otherLaneId: string | null = null;
 
 export async function seed(page: Page, request: APIRequestContext) {
 	async function open(target: Page, state: string = states[0]) {
@@ -327,7 +329,7 @@ export async function seed(page: Page, request: APIRequestContext) {
 				await expect(target.getByText('That decision no longer needs you.')).toBeVisible({ timeout: 20_000 });
 				return;
 			}
-			await createSession(request, OTHER_LANE);
+			otherLaneId ??= await createSession(request, OTHER_LANE);
 			await choose(sidebar.getByText(OTHER_LANE, { exact: true }).first());
 			await expect(target.locator('main.main').getByText(OTHER_LANE, { exact: true }).first()).toBeVisible({ timeout: 20_000 });
 			await choose(sidebar.getByText(LANE, { exact: true }).first());
