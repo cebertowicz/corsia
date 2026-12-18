@@ -360,7 +360,7 @@
 	.decision-mark { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: none; border: 1px solid var(--amber); border-radius: var(--radius-circle); color: var(--amber); font-size: var(--text-caption); font-weight: var(--fw-bold); }
 	.decision-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: var(--text-subhead); font-weight: var(--fw-medium); }
 	.decision-open { flex: none; color: var(--text-tertiary); font-size: var(--text-caption); }
-	.decision-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	.decision-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; } /* inside: the Plan card clips */
 	/* The count button beside it is a full touch target; so is the row. */
 	@media (any-pointer: coarse) { .decision-row { min-height: var(--touch-target); } }
 	.decision-gone { margin: 0; cursor: default; }
@@ -375,7 +375,7 @@
 	@media (any-pointer: coarse) { .decision-indicator { min-height: 44px; } }
 	.decision-indicator b { margin-right: 0.3em; color: var(--amber-text); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 	.decision-indicator span { margin-left: auto; padding: 0 2px 0 var(--space-1); color: var(--text-tertiary); font-size: var(--text-caption); }
-	.decision-indicator:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	.decision-indicator:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 	.decision-indicator:disabled { cursor: wait; opacity: 0.72; }
 	.decision-message { margin: 0; padding: 0 var(--space-2); color: var(--text-tertiary); font-size: var(--text-caption); }
 	.plan-state {
