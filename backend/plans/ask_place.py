@@ -167,8 +167,10 @@ def asker_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: boo
               at: str | None = None) -> str:
     """Apply a raise tool's ``due``: a new day replaces, ``clear_due`` clears, neither keeps.
 
-    Never touches the person's side. Returns the raise result's placement line, worked out by the
-    placement rules after the write.
+    A new day is one that differs from the stored one: repeating it writes nothing, so it can't
+    outrank a later set-aside by the person (rules 3 and 4 compare ``asker_set_at``). Never touches
+    the person's side. Returns the raise result's placement line, worked out by the placement rules
+    after the write.
     """
     if due is not None and clear_due:
         raise PlanInputError("Pass either `due` or `clear_due`, not both.")
@@ -176,7 +178,7 @@ def asker_due(db, user_id: str, ask_key: str, *, due: str | None, clear_due: boo
         due = valid_date(due, "due")
     source = probe(db, user_id, ask_key)
     row = _current(db, user_id, ask_key, source.instance)
-    if due is not None or (clear_due and row["asker_due"] is not None):
+    if (due is not None and due != row["asker_due"]) or (clear_due and row["asker_due"] is not None):
         at = at or _now()
         row.update(asker_due=due, asker_id=asker_id, asker_set_at=at)
         _write(db, row, source.instance, user_id, ask_key, "asker", at)

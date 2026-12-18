@@ -291,6 +291,20 @@ def test_an_edit_that_names_only_the_date_moves_the_ask_not_the_task(db, person)
     assert db.execute("SELECT COUNT(*) FROM ask_places").fetchone()[0] == 0
 
 
+def test_repeating_the_same_date_changes_nothing(db, person):
+    plan = service.ensure_plan("thread", "owner", db=db)
+    node = _add_user_task(db, plan.id, due="2020-01-05")["node"]
+    key = f"task:{node['id']}"
+    ask_place.person_move(db, "user", key, "later")  # he sets the overdue ask aside after its day
+    placed = "SELECT COUNT(*) FROM outcome_events WHERE event_name='activity.ask.placed'"
+    events_before = db.execute(placed).fetchone()[0]
+    revision = service._node_row(db, node["id"])["revision"]
+    result = mutate(plan.id, "edit", {"node_id": node["id"], "expected_revision": revision, "due": "2020-01-05"},
+                    actor=AGENT, provenance="test", mutation_id=uuid.uuid4().hex, db=db).result
+    assert result["placement"].startswith("The person set this aside in their Later themselves")
+    assert db.execute(placed).fetchone()[0] == events_before
+
+
 def test_a_document_ask_takes_its_date_from_block_node(db, person, monkeypatch):
     from tests.test_ask_pile_journeys import _document, _plan_op
 
