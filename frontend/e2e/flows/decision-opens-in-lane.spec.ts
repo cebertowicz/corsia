@@ -3,8 +3,8 @@
  * instead of switching the app to Activity.
  *
  * The real app on the disposable mock E2E instance: a real thread, and the conductor's real plan envelope used as
- * the template. The plan read and both attention-queue views are supplied at the wire shape the pane and the leaf
- * read, because a mock instance holds no raised decision. Run through `scripts/e2e-local` in mock mode.
+ * the template. The plan read and the attention queue are supplied at the wire shape the pane reads, because a mock
+ * instance holds no raised decision; the leaf opens on the row the pane's press just read. Run through `scripts/e2e-local` in mock mode.
  * Frames go to DECISION_IN_LANE_OUT; without it the spec asserts and writes nothing into the checkout.
  */
 import { execSync } from 'node:child_process';
@@ -46,17 +46,6 @@ function paneQueue(threadId: string, answered: () => boolean) {
 		? []
 		: [{ external_id: EXTERNAL_ID, renderer: 'decision', detail: detail(threadId) }];
 	return { current: null, count: items.length, items };
-}
-
-/** Activity's view of the same queue, which is what the leaf reads. */
-function activityQueue(threadId: string, answered: () => boolean) {
-	const item = answered() ? [] : [{
-		key: `decision:${EXTERNAL_ID}`, external_id: EXTERNAL_ID, renderer: 'decision', kind: 'decision',
-		title: TITLE, raised_at: '2026-12-17T18:00:00Z',
-		source: { thread_id: threadId, thread_label: LANE, project_id: null, project_label: null, parent_reviewed: false },
-		open: null, rank: null, detail: detail(threadId),
-	}];
-	return { count: item.length, items: item, ranker: null, notifications: { count: 0, items: [] } };
 }
 
 /** The conductor's real plan envelope, re-pointed at this lane and holding one open task. */
@@ -112,12 +101,7 @@ async function laneWithADecision(page: Page, request: APIRequestContext, answere
 	const threadId = await createSession(request, LANE);
 	const envelope = await planFor(request, threadId);
 	await page.route(new RegExp(`/api/plans/operator/threads/${threadId}(\\?.*)?$`), (route) => route.fulfill({ json: envelope }));
-	await page.route('**/api/attention/queue**', (route) => {
-		const url = route.request().url();
-		return route.fulfill({
-			json: url.includes('view=activity') ? activityQueue(threadId, answered) : paneQueue(threadId, answered),
-		});
-	});
+	await page.route('**/api/attention/queue**', (route) => route.fulfill({ json: paneQueue(threadId, answered) }));
 	await openAppPastLanding(page);
 	await page.locator('aside.sidebar').getByText(LANE, { exact: true }).first().click({ timeout: 10_000 });
 	await expect(chatComposer(page)).toBeVisible({ timeout: 20_000 });
@@ -143,6 +127,8 @@ test('a decision opens as a tab in the lane that raised it @surface:plans', asyn
 	// The decision is a tab in this lane's pane, and the chat it came from is still here.
 	await expect(page.getByRole('tab', { name: TITLE })).toBeVisible({ timeout: 20_000 });
 	await expect(page.getByRole('heading', { name: TITLE })).toBeVisible();
+	// Focus went with the press: the decision's heading holds it, so a keyboard or screen reader starts there.
+	await expect(page.getByRole('heading', { name: TITLE })).toBeFocused();
 	await expect(page.getByRole('radio', { name: 'Riverside hall' })).toBeVisible();
 	await expect(chatComposer(page)).toBeVisible();
 	// The lane's own document tabs are untouched by a decision opening beside them.
@@ -184,8 +170,17 @@ test('answering it in the lane leaves the receipt there @surface:plans', async (
 	await page.getByRole('button', { name: 'Answer', exact: true }).click();
 
 	await expect(page.getByRole('region', { name: 'Decision answered' })).toBeVisible({ timeout: 20_000 });
-	await expect(page.getByText('Answered.')).toBeVisible();
+	await expect(page.getByText('Answered: Riverside hall.')).toBeVisible();
+	// The receipt replaced the ask, so its Close tab, the next thing to do, holds focus.
+	await expect(page.getByRole('button', { name: 'Close tab' })).toBeFocused();
 	// Answering re-read the queue the plan pane's rows read, so the settled decision is no longer offered there.
 	await expect(row).toBeHidden({ timeout: 20_000 });
 	await shot(page, 'after-answered');
+
+	// Its row is gone, so closing hands focus to the next opener the lane still shows: the count, else the composer.
+	await page.getByRole('button', { name: 'Close tab' }).click();
+	await expect(page.getByRole('tab', { name: TITLE })).toHaveCount(0);
+	await expect
+		.poll(() => page.evaluate(() => document.activeElement?.matches('[data-decision-count], [role="textbox"][aria-label="Message CORSIA"]') ?? false))
+		.toBe(true);
 });

@@ -179,6 +179,38 @@ describe('a decision leaf in its own lane', () => {
 		expect(reloadQueue).not.toHaveBeenCalled();
 	});
 
+	it('reads the queue once when its tab comes back without a press, before calling the decision gone', async () => {
+		const instanceId = laneWithADocument();
+		// The app reopened with the tab: nobody has read the queue yet, and the server still lists the decision.
+		answerQueue([]);
+		nextRead([decisionRow()]);
+		mountLeaf(instanceId);
+		await settled();
+		await settled();
+
+		expect(reloadQueue).toHaveBeenCalledOnce();
+		expect(host.textContent).not.toContain('This decision no longer needs you.');
+		expect(buttonNamed('Answer')).toBeTruthy();
+	});
+
+	it('does not call a failed read on a returning tab a closed decision', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([]);
+		shared.failNext = true;
+		mountLeaf(instanceId);
+		await settled();
+		await settled();
+
+		expect(host.textContent).toContain('This decision couldn’t load. Try again.');
+		expect(host.textContent).not.toContain('This decision no longer needs you.');
+		shared.failNext = false;
+		nextRead([decisionRow()]);
+		buttonNamed('Retry')!.click();
+		await settled();
+		await settled();
+		expect(buttonNamed('Answer')).toBeTruthy();
+	});
+
 	it('takes the decision off the plan after the answer, by re-reading the shared queue', async () => {
 		const instanceId = laneWithADocument();
 		answerQueue([decisionRow()]);

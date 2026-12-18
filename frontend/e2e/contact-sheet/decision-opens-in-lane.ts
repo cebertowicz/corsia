@@ -8,10 +8,11 @@ import { createSession, openAppPastLanding, TEST_TOKEN } from '../support/corsia
 /**
  * A lane whose plan widget raises a decision, through every state that screen takes: the row and the count, a count
  * that belongs to the lane's own child, the decision open as a tab beside the chat, that tab crowded by documents the
- * lane already had open, the receipt after the answer, and the press when the decision is gone by the time it is read.
+ * lane already had open, the answer in flight, the receipt after it, the press when the decision is gone by the time it
+ * is read, and the tab that comes back after its decision closed behind it.
  *
- * The plan read and both attention-queue views are route mocks of the shapes the pane and the leaf read, because a
- * disposable mock instance holds no raised decision. Every press is a real click on the control a person presses.
+ * The plan read and the attention queue are route mocks of the shape the pane reads, because a disposable mock
+ * instance holds no raised decision; the leaf opens on the row the pane's press read. Every press is a real click on the control a person presses.
  */
 const LANE = 'Meetup lane';
 const TITLE = 'Which venue for the spring meetup?';
@@ -83,27 +84,6 @@ function paneQueue(item: Decision, gone: () => boolean) {
 		? []
 		: [{ external_id: item.id, renderer: 'decision', detail: item }];
 	return { current: items[0] ?? null, count: items.length, items };
-}
-
-/** Activity's view of the same queue, which is what the decision's own pane reads. */
-function activityQueue(item: Decision, gone: () => boolean) {
-	const items = gone()
-		? []
-		: [
-				{
-					key: `decision:${item.id}`,
-					external_id: item.id,
-					renderer: 'decision',
-					kind: 'decision',
-					title: item.title,
-					raised_at: RAISED,
-					source: item.source,
-					open: null,
-					rank: null,
-					detail: item,
-				},
-			];
-	return { count: items.length, items, ranker: null, notifications: { count: 0, items: [] } };
 }
 
 /** The conductor's real plan envelope, re-pointed at this lane, holding one open task. */
@@ -183,8 +163,8 @@ async function seedDocuments(request: APIRequestContext, threadId: string) {
 }
 
 // Shot in this order because the harness stops at the first failure: the crowded strip, which seeds documents of its
-// own, comes last so the other five land even if it does not.
-export const states = ['lane-row', 'count-only-child', 'tab-open', 'answered', 'unavailable', 'tab-open-long'];
+// own, comes last so the others land even if it does not.
+export const states = ['lane-row', 'count-only-child', 'tab-open', 'pending', 'answered', 'unavailable', 'closed-behind-tab', 'tab-open-long'];
 // The lane's own surface: the chat the decision opens beside, in every state.
 // The lane's own transcript: the one scroller every state has, whether the plan pane, the decision's tab or the
 // phone's plan sheet is what the screen shows.
@@ -227,12 +207,7 @@ export async function seed(page: Page, request: APIRequestContext) {
 		await target.route(new RegExp(`/api/plans/operator/threads/${lane}(\\?.*)?$`), (route) =>
 			route.fulfill({ json: envelope }),
 		);
-		await target.route('**/api/attention/queue**', (route) => {
-			const url = route.request().url();
-			return route.fulfill({
-				json: url.includes('view=activity') ? activityQueue(counted, () => gone) : paneQueue(counted, () => gone),
-			});
-		});
+		await target.route('**/api/attention/queue**', (route) => route.fulfill({ json: paneQueue(counted, () => gone) }));
 
 		await openAppPastLanding(target);
 		const narrow = (target.viewportSize()?.width ?? 0) <= 768;
@@ -291,7 +266,7 @@ export async function seed(page: Page, request: APIRequestContext) {
 			await expect(row).toBeVisible({ timeout: 20_000 });
 			gone = true;
 			await row.click();
-			await expect(target.getByText('That decision is closed. Refreshing the plan.')).toBeVisible({ timeout: 20_000 });
+			await expect(target.getByText('That decision no longer needs you.')).toBeVisible({ timeout: 20_000 });
 			return;
 		}
 
@@ -313,6 +288,13 @@ export async function seed(page: Page, request: APIRequestContext) {
 				)
 				.toBeGreaterThanOrEqual(3);
 		}
+		if (state === 'pending') {
+			// The answer is on its way and has not landed: the band holds it, busy, and nothing else moves.
+			await target.route('**/api/plans/decisions/*/answer', () => new Promise<void>(() => {}));
+			await target.getByRole('radio', { name: 'Riverside hall' }).check();
+			await target.getByRole('button', { name: 'Answer', exact: true }).click();
+			await expect(target.locator('[aria-label="Decision"][aria-busy="true"]')).toBeVisible({ timeout: 20_000 });
+		}
 		if (state === 'answered') {
 			await target.route('**/api/plans/decisions/*/answer', (route) => {
 				gone = true;
@@ -321,8 +303,21 @@ export async function seed(page: Page, request: APIRequestContext) {
 			await target.getByRole('radio', { name: 'Riverside hall' }).check();
 			await target.getByRole('button', { name: 'Answer', exact: true }).click();
 			await expect(target.getByRole('region', { name: 'Decision answered' })).toBeVisible({ timeout: 20_000 });
-			await expect(target.getByText('Answered.')).toBeVisible();
+			await expect(target.getByText('Answered: Riverside hall.')).toBeVisible();
 			await expect(row).toHaveCount(0);
+		}
+		if (state === 'closed-behind-tab') {
+			// Answered somewhere else while its tab stayed open: the app comes back with the tab, reads the queue once,
+			// and says the decision no longer needs the person rather than offering to answer it.
+			gone = true;
+			await target.reload();
+			await expect(composer).toBeVisible({ timeout: 20_000 });
+			const note = target.getByText('This decision no longer needs you.');
+			if (!(await note.isVisible())) {
+				const tab = target.getByRole('tab', { name: TITLE });
+				if (await tab.isVisible()) await tab.click();
+			}
+			await expect(note).toBeVisible({ timeout: 20_000 });
 		}
 	}
 	await open(page);
