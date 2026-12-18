@@ -221,6 +221,47 @@ def test_bounded_read_fetches_each_name_once(isolated_db):
     assert len(queries) == 1, "one index range per name, however many periods the page has"
 
 
+def _fetched_rows(old_rows: int) -> tuple[int, int]:
+    """Rows and statements one bounded read touches with ``old_rows`` rows before the earliest period."""
+    db = get_db()
+    for number in range(old_rows):
+        key = f"demo.done:old:{number}"
+        db.execute("""INSERT OR IGNORE INTO outcome_events(id,dedupe_key,event_name,source,provenance,ts,observed_ts,
+            subject_key,project_id,agent_thread_id,attributes) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                   (key, key, "demo.done", "agent", "agent_recorded",
+                    f"2025-{1 + number % 9:02d}-{1 + number % 27:02d}T12:00:00+00:00",
+                    "2026-01-20T00:00:00+00:00", None, "p", "owner", "{}"))
+    key = "demo.done:in-window"
+    db.execute("""INSERT OR IGNORE INTO outcome_events(id,dedupe_key,event_name,source,provenance,ts,observed_ts,
+        subject_key,project_id,agent_thread_id,attributes) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+               (key, key, "demo.done", "agent", "agent_recorded", "2026-01-06T12:00:00+00:00",
+                "2026-01-20T00:00:00+00:00", None, "p", "owner", "{}"))
+    db.commit()
+    db.close()
+
+    conn = Recorder(get_db())
+    facts(conn, "owner", "p", [], {"demo.done"}, set(), since=EARLIEST)
+    history_events(conn, "owner", "p", [], {"demo.done"}, set(), set())
+    touched = [rows for sql, rows in conn.statements if "outcome_events" in sql]
+    return sum(touched), len(touched)
+
+
+def test_rows_read_stay_flat_as_the_store_grows(isolated_db):
+    """A bounded read touches the same rows whether 5 or 500 rows sit before the earliest period.
+
+    Counted, not timed: the in-window row plus one restored oldest row, in two statements.
+    """
+    db = get_db()
+    _seed_thread(db, "owner", project_id="p", agent=True)
+    db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+    db.commit()
+    db.close()
+
+    small = _fetched_rows(5)
+    large = _fetched_rows(500)
+    assert small == large == (2, 2), "pre-window growth must not change the rows or statements a read touches"
+
+
 def test_history_events_restore_the_oldest_sighting(isolated_db):
     db = get_db()
     _seed_thread(db, "owner", project_id="p", agent=True)
