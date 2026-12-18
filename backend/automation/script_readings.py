@@ -91,9 +91,30 @@ def classify(series: store.Series, value: float) -> str:
     return "ok"
 
 
+#: The most of a script's error output any notice carries.
+_STDERR_CHARS = 300
+
+
 def _stderr_tail(run: ScriptRun) -> str:
     text = run.stderr.decode("utf-8", errors="replace").strip()
-    return sanitize_credential_text(text[-300:]) if text else "no error output"
+    return sanitize_credential_text(text[-_STDERR_CHARS:]) if text else "no error output"
+
+
+def _crash_cause(run: ScriptRun) -> str:
+    """``crashed``, followed by the script's own last error line when it printed one.
+
+    A step's author reads this in its no-result notice, so a script that refuses on purpose
+    (exit 1 with its reason on stderr) is told apart from one that broke. The line is
+    sanitized whole before it is cut, so no credential is split past the sanitizer.
+    """
+    lines = [line.strip() for line in run.stderr.decode("utf-8", errors="replace").splitlines()]
+    last = next((line for line in reversed(lines) if line), "")
+    if not last:
+        return "crashed"
+    reason = sanitize_credential_text(last)
+    if len(reason) > _STDERR_CHARS:
+        reason = reason[: _STDERR_CHARS - 1] + "\u2026"
+    return f"crashed: {reason}"
 
 
 def _failure(schedule: Schedule, kind: str, message: str, *, step_cause: str | None = None) -> RunReport:
@@ -122,10 +143,10 @@ def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str, step_run: b
             f"printed more than {STDOUT_CAP_BYTES // 1024} KB; print only readings",
         )
     if run.returncode != 0:
-        # A step's author hears ``crashed``: the stderr tail stays with the script's owner.
+        # The script's owner gets the stderr tail; the step's author, its last line.
         return _failure(
             schedule, "error",
-            f"exited with code {run.returncode}: {_stderr_tail(run)}", step_cause="crashed",
+            f"exited with code {run.returncode}: {_stderr_tail(run)}", step_cause=_crash_cause(run),
         )
     registered = {s.key: s for s in store.series_of(schedule)}
     parsed = parse_output(run.stdout, registered, step_run=step_run)

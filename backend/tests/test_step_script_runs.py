@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 import plans.public
-from automation import public, script_runner, step_script_runs
+from automation import public, script_readings, script_runner, step_script_runs
 from automation import script_schedules as store
 from automation.script_sandbox import ScriptRun, ScriptSandboxError
 from infra.database import write_transaction
@@ -123,3 +123,31 @@ def test_lost_and_paused(setup_run, monkeypatch):
     assert not step_script_runs.claim(NOW, 0, set(), db)
     assert calls[0]["cause"] == "stopped"
     assert calls[0]["run_id"] == run_id
+
+
+# A made-up credential-shaped value, so the test can see the sanitizer took it out.
+FAKE_VALUE = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+
+@pytest.mark.parametrize("stderr,expected", [
+    (b"", "crashed"),
+    (b"Traceback (most recent call last):\n  File \"settle.py\", line 9\n"
+     b"review-gate settle: the head is not ready for review yet\n\n",
+     "crashed: review-gate settle: the head is not ready for review yet"),
+])
+def test_a_crash_tells_the_author_the_scripts_last_error_line(setup_run, stderr, expected):
+    _, _, schedule, run_id, _ = setup_run
+    run = ScriptRun(1, b"", stderr, False)
+    report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
+    assert report.step_cause == expected
+
+
+def test_the_crash_line_is_sanitized_whole_then_bounded(setup_run):
+    _, _, schedule, run_id, _ = setup_run
+    header = "Author" + "ization: " + "Bearer "
+    line = "x" * 280 + " " + header + FAKE_VALUE + " " + "y" * 200
+    run = ScriptRun(1, b"", line.encode(), False)
+    cause = script_readings.build_report(schedule, run, run_id=run_id, step_run=True).step_cause
+    assert FAKE_VALUE[:12] not in cause
+    assert cause.startswith("crashed: xxx")
+    assert len(cause) == len("crashed: ") + 300 and cause.endswith("\u2026")
