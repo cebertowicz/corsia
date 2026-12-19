@@ -42,7 +42,7 @@ def _warm_suppressed(suppression: str) -> dict:
         "ok": False,
         "skipped": True,
         "reason": suppression,
-        "message": "Warm suppressed while the session has active delivery work",
+        "message": "Warm suppressed while the thread has active delivery work",
     }
 
 

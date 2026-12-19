@@ -1,4 +1,4 @@
-"""Canonical parsing and public projection for session message rows."""
+"""Canonical parsing and public projection for thread message rows."""
 
 from __future__ import annotations
 

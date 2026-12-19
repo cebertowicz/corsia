@@ -100,10 +100,10 @@ def _thread_upload_root(thread_id: str, user_id: str) -> Path | None:
     """Return the authenticated owner's durable uploads root for one thread."""
     db = get_db()
     try:
-        session = get_thread_for_user(thread_id, user_id, db=db)
-        if session is None:
+        thread = get_thread_for_user(thread_id, user_id, db=db)
+        if thread is None:
             return None
-        project_id = session["project_id"]
+        project_id = thread["project_id"]
         scope = (
             resolve_project_root(config.WORKSPACE, project_id, db=db)
             if project_id

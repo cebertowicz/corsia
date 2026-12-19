@@ -279,12 +279,12 @@ def is_grace_tool_token(
     return compare_digest(token, record.token)
 
 
-def session_recently_rotated(
+def thread_recently_rotated(
     thread_id: str,
     *,
     now: float | None = None,
 ) -> bool:
-    """Whether this session holds an unexpired tool-token rotation record."""
+    """Whether this thread holds an unexpired tool-token rotation record."""
     _sweep_expired_tool_tokens(time.monotonic() if now is None else now)
     return thread_id in _TOOL_TOKEN_GRACE
 

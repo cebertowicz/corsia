@@ -1,7 +1,7 @@
-"""Session list, creation, and system-message endpoints.
+"""Thread list, creation, and system-message endpoints.
 
 Message routes live in thread_messages.py.
-Session metadata, model-selection, and deletion routes are in thread_mutations.py.
+Thread metadata, model-selection, and deletion routes are in thread_mutations.py.
 Runtime-state routes (KV-cache warm, active-turn snapshot) are in
 thread_runtime.py.
 """
@@ -157,7 +157,7 @@ async def create_thread(token: str, body: dict):
 
 @router.post("/threads/{thread_id}/system-message")
 async def add_system_message(thread_id: str, token: str, body: dict):
-    """Insert a system message (e.g. model switch log) into a session."""
+    """Insert a system message (e.g. model switch log) into a thread."""
     user = authenticate(token)
     if not user:
         raise HTTPException(401)
