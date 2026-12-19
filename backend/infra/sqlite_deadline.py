@@ -12,8 +12,10 @@ scanned rows, so the handler alone lets a read run for as long as those rows tak
 which is seconds when their pages are not in memory (#4049).
 
 So whoever awaits the read also holds a :class:`Deadline`. Its event loop schedules the
-interrupt for the deadline itself, which stops the read's statement however long one step
-takes, and reaches the reader's own Python, where no progress handler runs at all.
+interrupt for the deadline itself, which stops the statement running when the deadline
+passes, however long that statement's steps take. An interrupt that lands between two
+statements is a no-op in SQLite, so the next statement keeps that one window of checks and
+then the reader's own deadline check, as before.
 """
 
 from __future__ import annotations
