@@ -12,6 +12,11 @@ a whole batch of paths, and acts on three answers:
 The periods, the 90 days and the rollout floor belong to the reader
 (``registry.keep_state``); this module adds no number of its own and never raises
 for a read that fails.
+
+The repository inventory is not read. In the reader a registered repository only
+turns an entry into a non-entry, which here means ``NOT_KEPT``: it can never spare
+anything. So a deleter that only spares on this answer needs no inventory, and a
+repository registration that cannot be read does not stop the cleanup.
 """
 
 from __future__ import annotations
@@ -45,7 +50,7 @@ def keep_verdicts(db, workspace: Path, now: datetime,
     if not paths:
         return {}
     try:
-        areas = WorkAreas(db, workspace=workspace)
+        areas = WorkAreas(db, workspace=workspace, policies=[])
         if not areas.valid:
             return _unknown(paths)
         locations = areas.entries_for(list(paths))

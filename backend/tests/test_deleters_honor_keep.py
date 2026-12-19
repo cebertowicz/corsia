@@ -147,19 +147,29 @@ def _break_collect_marks(monkeypatch) -> None:
 
 
 def _break_work_areas(monkeypatch):
-    """Make the work-area inventory unreadable, so ``WorkAreas`` is invalid.
+    """Make the work-area snapshot fail to build, so ``WorkAreas`` is invalid.
 
     Returns the real function, so a case can put it back for its next sweep.
     """
     import registry.keep_areas as areas_module
 
-    real = areas_module.list_registered_repo_policies
+    real = areas_module._repo_inventory
+
+    def fail(*_args, **_kwargs):
+        raise OSError("the work areas cannot be read")
+
+    monkeypatch.setattr(areas_module, "_repo_inventory", fail)
+    return real
+
+
+def _break_repo_registrations(monkeypatch) -> None:
+    """Make the registered repositories unreadable, as a moved repository does."""
+    import registry.keep_areas as areas_module
 
     def fail(**_kwargs):
-        raise OSError("the repository inventory cannot be read")
+        raise OSError("the repository registrations cannot be read")
 
     monkeypatch.setattr(areas_module, "list_registered_repo_policies", fail)
-    return real
 
 
 def _count_work_areas(monkeypatch) -> list:
@@ -275,6 +285,23 @@ async def test_s6_work_areas_that_cannot_be_read_keep_every_stale_unit(
     assert kept.parent.is_dir(), "an unanswered entry is never read as unkept"
     assert control.exists(), "an unanswered entry is never read as unkept"
     assert report.working_trim_errors == 2, "one count per unit left unanswered"
+
+
+async def test_s6_unreadable_repo_registrations_do_not_stop_the_sweep(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    owner = _thread(db, "owner")
+    kept = _file(workspace, owner, "working/trip/notes.md")
+    control = _file(workspace, owner, "working/control/notes.md")
+    await _keep(kept, owner, workspace)
+    _break_repo_registrations(monkeypatch)
+
+    report = _sweep(db, workspace)
+
+    assert kept.parent.is_dir(), "the Keep mark is still read"
+    assert not control.exists(), "an unkept unit goes as it did before the repair"
+    assert report.working_trim_errors == 0
+    assert report.working_files_trimmed == 1
 
 
 async def test_s7_nothing_stale_reads_nothing(db, workspace, on_the_test_connection, monkeypatch):
@@ -438,7 +465,7 @@ async def test_p5_a_reader_error_keeps_the_folder_until_it_reads(
     # Two candidates: the loose file and the folder under ``working/``, one count each.
     assert report.purge_cleanup_errors == 2
 
-    monkeypatch.setattr(areas_module, "list_registered_repo_policies", real)
+    monkeypatch.setattr(areas_module, "_repo_inventory", real)
     _sweep(db, workspace, days=1)
     assert not loose.exists(), "a later sweep with the reader working finishes it"
     assert not root.exists()
