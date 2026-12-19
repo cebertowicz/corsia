@@ -1,8 +1,10 @@
 """Remove ``ask_places`` rows that have been orphans for 30 days (the design's handoff item L10).
 
 Runs once a day inside the nightly retention run (``core.thread_lifecycle_trims.run_trims``); the
-Activity read stays read-only. For each person with stored rows it reads Activity as a full
-unscoped read does (every kind, no project filter) and finds the orphans:
+Activity read stays read-only. For each person with stored rows it takes every key Activity lists
+from the caller's ``list_keys`` (the nightly run passes a full unscoped Activity read: every kind,
+no project filter, ``core.thread_lifecycle_ask_places.activity_keys``), so this module never
+imports the API layer, and finds the orphans:
 
 - a stored key that Activity no longer lists: its ask left without its source calling ``end()``
   (a fill approval dropped on restart, a deleted reply, a released document, lost access, a
@@ -20,7 +22,7 @@ event, because its ask's exit was never seen.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 from loguru import logger
 
@@ -33,6 +35,9 @@ ORPHAN_DAYS = 30
 # A mark lands only on the row as read: a place write in between changes one of these.
 _AS_READ = " AND person_set_at IS ? AND lead_set_at IS ? AND asker_set_at IS ? AND ask_instance IS ?"
 
+#: Every key Activity lists for one person, tasks and notifications: ``list_keys(db, user_id)``.
+ListKeys = Callable[[Any, str], set[str]]
+
 
 class OrphanPass(NamedTuple):
     """What one pass did: rows removed, and people whose part of the pass failed."""
@@ -41,7 +46,7 @@ class OrphanPass(NamedTuple):
     errors: int
 
 
-def remove_orphans(db, *, now: datetime | None = None) -> OrphanPass:
+def remove_orphans(db, list_keys: ListKeys, *, now: datetime | None = None) -> OrphanPass:
     """One pass over every person with stored rows.
 
     One person's failure is logged, counted in ``errors``, and the pass goes on to the next.
@@ -50,7 +55,7 @@ def remove_orphans(db, *, now: datetime | None = None) -> OrphanPass:
     removed = errors = 0
     for (user_id,) in db.execute("SELECT DISTINCT user_id FROM ask_places").fetchall():
         try:
-            removed += _sweep_person(db, str(user_id), now)
+            removed += _sweep_person(db, str(user_id), now, list_keys)
         except Exception:  # noqa: BLE001 - one person's read must not stop the others
             errors += 1
             logger.exception("ask places: orphan pass failed for one person; the others go on")
@@ -67,12 +72,10 @@ def orphans(db, user_id: str, stored: dict[str, dict[str, Any]], listed: set[str
     }
 
 
-def _sweep_person(db, user_id: str, now: datetime) -> int:
-    from api.attention import activity_lists
+def _sweep_person(db, user_id: str, now: datetime, list_keys: ListKeys) -> int:
     from infra.database import write_transaction
 
-    rows, notifications, _, _ = activity_lists(db, user_id, view="activity")
-    listed = {str(row["key"]) for row in rows} | {str(row["key"]) for row in notifications}
+    listed = list_keys(db, user_id)
     stored = {str(r["ask_key"]): dict(r) for r in db.execute("SELECT * FROM ask_places WHERE user_id=?", (user_id,))}
     found = orphans(db, user_id, stored, listed)
     cutoff = now - timedelta(days=ORPHAN_DAYS)

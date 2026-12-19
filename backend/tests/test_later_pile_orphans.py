@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from core.thread_lifecycle_ask_places import activity_keys
 from plans import ask_place, ask_place_retention, service
 from tests.test_ask_pile_journeys import _asked
 from tests.test_later_pile_places import _activity, _add_user_task, _client, db, person  # noqa: F401
@@ -33,7 +34,7 @@ def _kept(db, key: str) -> bool:
 
 
 def _pass(db, days: float = 0) -> int:
-    removed, errors = ask_place_retention.remove_orphans(db, now=NOW + timedelta(days=days))
+    removed, errors = ask_place_retention.remove_orphans(db, activity_keys, now=NOW + timedelta(days=days))
     assert errors == 0
     return removed
 
@@ -176,10 +177,10 @@ def test_one_persons_failed_orphan_pass_is_counted_and_the_others_go_on(db, pers
     gone = _orphan(db, "other", "task:other-gone-node")
     sweep = ask_place_retention._sweep_person
 
-    def failing_for_person(conn, user_id, now):
+    def failing_for_person(conn, user_id, now, list_keys):
         if user_id == person:
             raise RuntimeError("this person's read failed")
-        return sweep(conn, user_id, now)
+        return sweep(conn, user_id, now, list_keys)
 
     monkeypatch.setattr(ask_place_retention, "_sweep_person", failing_for_person)
     thread_lifecycle.run_retention_sweep(db, now=NOW, workspace=tmp_path)
