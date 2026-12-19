@@ -224,21 +224,7 @@ def test_a_rejected_pick_says_who_can_be_picked(owned_document):
     assert (single.status_code, single.json()["detail"]) == (400, PERSON_OR_AGENT_CHOICE_REFUSAL)
 
 
-@pytest.mark.parametrize("owner", ["ui", "project:p1"])
-def test_shared_owner_cannot_be_given_to_an_agent_on_a_two_person_install(owned_document, owner):
-    client, artifact_id = owned_document
-    _set_owner(artifact_id, owner)
-    url = f"/api/artifacts/{artifact_id}/ownership"
-    sentence = "Giving it to an agent would hide it from the other people who use CORSIA here."
-    view = _view(artifact_id)
-    assert view["multi_person_refusal"] == sentence
-    assert any(choice["id"] == "agent-1" for choice in view["choices"])  # supervisor choices remain available
-    refused = client.put(url, json={"owner": "agent-1"})
-    assert (refused.status_code, refused.json()["detail"]) == (409, sentence)
-    assert client.put(url, json={"supervisor_thread_id": "agent-1"}).status_code == 200
-    assert client.put(url, json={"owner": "user"}).status_code == 200
-    _one_person_account()
-    assert client.put(url, json={"owner": "agent-1"}).status_code == 200
+# Shared-access ownership cases are in test_document_shared_access.py.
 
 
 @pytest.mark.asyncio

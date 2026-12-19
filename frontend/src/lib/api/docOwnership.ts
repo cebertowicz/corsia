@@ -5,7 +5,8 @@ export interface DocOwnership {
 	supervisor: { id: string; name: string; source: string; status: string } | null;
 	can_act: boolean;
 	multi_person: boolean;
-	multi_person_refusal: string | null;
+	shared_access_note: string | null;
+	other_accounts: string[];
 	/** Where the picker's agents come from; null when the server couldn't resolve the document's scope. */
 	scope: 'project' | 'workspace' | null;
 	choices: { id: string; name: string; status: string; responsibility: string }[];
@@ -19,8 +20,8 @@ export class OwnershipChangeError extends Error {
 }
 
 /** Sends only the field being changed; the server keeps the other as it is. */
-export async function changeOwnership(artifactId: string, change: { owner: string } | { supervisor: string }): Promise<DocOwnership> {
-	const body = 'owner' in change ? { owner: change.owner } : { supervisor_thread_id: change.supervisor };
+export async function changeOwnership(artifactId: string, change: { owner: string; hide_from_others?: boolean } | { supervisor: string }): Promise<DocOwnership> {
+	const body = 'owner' in change ? change : { supervisor_thread_id: change.supervisor };
 	const response = await apiFetch(`/api/artifacts/${encodeURIComponent(artifactId)}/ownership`, {
 		method: 'PUT',
 		headers: { 'Content-Type': 'application/json' },

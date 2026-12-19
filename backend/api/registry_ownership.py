@@ -246,14 +246,14 @@ def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
         multi_person = is_multi_person(db)
         view = ownership(db, artifact, user_id=user["id"], workspace=config.WORKSPACE, multi_person=multi_person,
                          owner_agents=owner_agents)
-        refusal = _refusal_for(body, current, multi_person, {choice["id"] for choice in view["choices"]})
+        refusal = _refusal_for(body, current, view["other_accounts"], {choice["id"] for choice in view["choices"]})
         if refusal is None and judged and body.owner != current:
             if check.moved(artifact.get("path")):
                 return (404, NOT_FOUND_REFUSAL), None
             refusal = (409, check.refusal) if check.refusal else None
         if refusal:
             return (*refusal, view), None
-        changed, events, _rehome = _apply_change(db, artifact, body, current, owner_user_id=user["id"])
+        changed, events, _rehome = _apply_change(db, artifact, body, current, owner_user_id=user["id"], hidden_accounts=view["other_accounts"])
         return None, (changed, ownership(db, changed, user_id=user["id"], workspace=config.WORKSPACE,
                                          multi_person=multi_person, owner_agents=owner_agents), events)
 

@@ -141,7 +141,28 @@ def is_multi_person(db) -> bool:
     return person_accounts(db) > 1
 
 
-SHARED_ACCESS_REFUSAL = "Giving it to an agent would hide it from the other people who use CORSIA here."
+SHARED_ACCESS_NOTE = "Giving it to an agent hides it from {names}."
+SHARED_ACCESS_REFUSAL_SUFFIX = " Choose Give it anyway to go ahead."
+
+
+def other_accounts(db, user_id: str) -> list[str]:
+    """List every other account in case-insensitive order."""
+    return sorted((str(row[0]) for row in db.execute("SELECT id FROM users WHERE id != ?", (user_id,)).fetchall()), key=str.casefold)
+
+
+def shared_access_note(accounts: list[str]) -> str | None:
+    """Name the accounts that would lose access in the shared warning."""
+    if not accounts:
+        return None
+    if len(accounts) == 1:
+        names = accounts[0]
+    elif len(accounts) == 2:
+        names = f"{accounts[0]} and {accounts[1]}"
+    elif len(accounts) == 3:
+        names = f"{accounts[0]}, {accounts[1]} and {accounts[2]}"
+    else:
+        names = f"{accounts[0]}, {accounts[1]} and {len(accounts) - 2} others"
+    return SHARED_ACCESS_NOTE.format(names=names)
 # Who may own an instruction or standards file: registry.instruction_owners.check_owner_change picks one.
 # The owner picker shows the person this one; the others answer an agent's tool call or the rehome API.
 PERSON_OWNER_REFUSAL = (
@@ -179,11 +200,9 @@ AGENT_FILE_REFUSAL = (
 )
 
 
-def change_refusal(current: str | None, new_owner: str | None, multi_person: bool) -> str | None:
-    """Preserve shared access when a multi-person document would move to an agent."""
-    if multi_person and current and is_owner_sentinel(current) and new_owner and not is_owner_sentinel(new_owner):
-        return SHARED_ACCESS_REFUSAL
-    return None
+def hides_shared_access(current: str | None, new_owner: str | None, accounts: list[str]) -> bool:
+    """Whether this change hides a shared document from other accounts."""
+    return bool(accounts and current and is_owner_sentinel(current) and new_owner and not is_owner_sentinel(new_owner))
 
 
 def ownership(
@@ -196,6 +215,7 @@ def ownership(
     the caller before any write transaction: the agents the Owner picker offers, or None for all.
     """
     owner = artifact_owner(str(artifact["id"]), db=db)
+    accounts = other_accounts(db, user_id)
     display_owner = (scope_conductor(owner.removeprefix("project:"), db=db)
                      if owner and owner.startswith("project:") else owner)
     kind = owner_kind(display_owner)
@@ -223,7 +243,8 @@ def ownership(
         "supervisor": supervisor,
         "can_act": status == "ready",
         "multi_person": multi_person,
-        "multi_person_refusal": change_refusal(owner, "agent", multi_person),
+        "shared_access_note": shared_access_note(accounts) if hides_shared_access(owner, "agent", accounts) else None,
+        "other_accounts": accounts,
         # None when the scope couldn't be resolved, so the picker says it couldn't load rather than "no agents".
         "scope": None if scope is None else "project" if scope[0] is not None else "workspace",
         "choices": choices,
