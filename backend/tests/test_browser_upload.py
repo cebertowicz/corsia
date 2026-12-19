@@ -456,7 +456,7 @@ async def test_the_result_names_what_shows_after_the_attach_if_the_document_chan
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("gone", ["unmark", "DOM.setFileInputFiles"])
+@pytest.mark.parametrize("gone", ["field", "unmark", "DOM.setFileInputFiles"])
 async def test_a_field_whose_document_went_away_before_the_attach_reports_nothing_uploaded(monkeypatch, refusals,
                                                                                            gone):
     page = _Page(("L1", PAGE), gone=gone)
