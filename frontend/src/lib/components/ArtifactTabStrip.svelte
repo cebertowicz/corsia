@@ -144,7 +144,7 @@
 						{/if}
 					<span class="tab-title" {title}><MiddleName name={title} tail={extensionOf(title)} /></span>
 					{#if t.status === 'error'}
-						<span class="tab-err" title="Couldn't load this document">!</span>
+						<span class="tab-err" title="Couldn’t load this document">!</span>
 					{:else if t.status === 'unavailable'}
 						<span class="tab-err" title="This document is unavailable">!</span>
 					{:else if t.status === 'readonly'}

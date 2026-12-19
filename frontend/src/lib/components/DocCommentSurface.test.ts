@@ -566,7 +566,7 @@ describe('DocCommentSurface suggestions', () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		render({ state: { kind: 'list' }, comments: [], load: { state: 'error', error: 'Failed to fetch' }, onRetry });
 		// It says what to do; the raw transport error goes to the log.
-		expect(document.body.textContent).toContain("Couldn't load comments. Check the connection and retry.");
+		expect(document.body.textContent).toContain("Couldn’t load comments. Check the connection and retry.");
 		expect(document.body.textContent).not.toContain('Failed to fetch');
 		expect(warn).toHaveBeenCalledWith('Could not load comments', 'Failed to fetch');
 		warn.mockRestore();

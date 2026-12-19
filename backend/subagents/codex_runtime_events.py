@@ -21,13 +21,14 @@ from infra.plan_limit_continue import rerun_queued
 from infra.queries import insert_message
 from infra.send_broadcast import broadcast_message_rows, broadcast_stored_message
 from llm.error_cause import codex_failure_meta
-from registry.observer import observe_settled_tool_result
+from registry.observation_result import observe_settled_tool_result
 from registry.registration_writer import RegistrationOrigin
 from registry.service import notify_changed, register_codex_thread
 from subagents.assistant_step_display import assistant_step_payload
 from subagents.codex_runtime_support import (
     CodexOnEventContext as _CodexOnEventContext,
     reasoning_representation_kind as _reasoning_representation_kind,
+    thread_registration_metadata,
 )
 from tools.tool_display import SettledResult, tool_done_frame, tool_start_frame
 from subagents.codex_runtime_terminal import (
@@ -37,6 +38,7 @@ from subagents.codex_runtime_terminal import (
     settle_failed_turn_usage as _settle_failed_turn_usage,
 )
 from subagents.codex_runtime_state import release_and_drive_terminal
+from subagents.codex_runtime_state import mark_provider_context_untrusted
 from subagents.codex_usage_calls import on_call_usage as _on_call_usage
 from subagents import terminal_marker_writer
 
@@ -299,7 +301,6 @@ async def _on_thread_started(ctx, ev: dict) -> None:
     log.info(
         "codex_runtime: thread_id=%s captured for session=%s (rollout=%s)",
         codex_thread_id, ctx.thread_id, rollout_path)
-    from subagents.codex_runtime_support import thread_registration_metadata
 
     artifact = await run_in_db(
         register_codex_thread, ctx.thread_id, codex_thread_id,
@@ -570,8 +571,6 @@ async def _on_turn_failed(ctx, ev: dict) -> None:
         if cause in ("quota_exhausted", "auth_failed"):
             ctx.dead_set.add(ctx.thread_id)
         if overflow:
-            from subagents.codex_runtime_state import mark_provider_context_untrusted
-
             mark_provider_context_untrusted(ctx.thread_id)
             ctx.thread_registry.pop(ctx.thread_id, None)
         meta_f = {

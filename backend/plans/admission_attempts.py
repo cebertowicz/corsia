@@ -320,7 +320,6 @@ def _after_break(db, executor: str, node_id: str, kind: str) -> None:
     A transition written in a transaction no ``write_transaction`` owns has no commit to wait for, so
     its break is skipped with a warning, never the transition: claims and news rows wait for the next.
     """
-    import logging
 
     from infra.database import TransactionOwnershipError
     from infra.write_effects import after_commit

@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
-from core.lesson_files import raw_sha256, read_trial
+from core.lesson_files import raw_sha256
 from core.lesson_trials import lesson_block, offer_refusal
 from core.skill_registry_types import SkillRow
 from core.skill_scanning import omitted_row

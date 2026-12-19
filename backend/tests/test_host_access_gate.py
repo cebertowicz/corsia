@@ -311,6 +311,7 @@ async def test_outside_path_without_active_lease_requires_host_access(
     monkeypatch,
 ):
     from tools import host_access_gate as gate
+    from tools import host_access_errors
 
     monkeypatch.setattr(gate, "is_path_allowed", lambda *_a, **_k: False)
     monkeypatch.setattr(gate, "check_repo_write_path", lambda _path: None)
@@ -320,7 +321,7 @@ async def test_outside_path_without_active_lease_requires_host_access(
 
     monkeypatch.setattr(gate, "_resolve_active_lease", no_lease)
 
-    with pytest.raises(gate.HostAccessRequired) as raised:
+    with pytest.raises(host_access_errors.HostAccessRequired) as raised:
         await gate.authorize_host_action(
             thread_id="thread-1",
             project_id=None,
@@ -644,6 +645,7 @@ async def test_host_true_bash_without_lease_is_denied_with_variant_a(
     denial that steers the agent to request a lease first, never the reviewer.
     """
     from tools import host_access_gate as gate
+    from tools import host_access_errors
 
     async def resolve(_thread_id):
         return None
@@ -655,7 +657,7 @@ async def test_host_true_bash_without_lease_is_denied_with_variant_a(
     monkeypatch.setattr(gate, "_review_host_action", review)
     tool = _tool(working_dir=str(tmp_path))
 
-    with pytest.raises(gate.HostAccessRequired) as excinfo:
+    with pytest.raises(host_access_errors.HostAccessRequired) as excinfo:
         await gate.authorize_host_action(
             thread_id="thread-1",
             project_id=None,

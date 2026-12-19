@@ -293,7 +293,7 @@
 	{#if !margin}<DocCommentDrawerHeading count={headerCount} meta={switchInHeading ? statusSwitch : undefined} filtered={!!image} {commentTaskBar} bind:filter bind:filterOpen onClose={closeDrawer} />{/if}
 	{#if !isImage && !openedComment && !switchInHeading}{@render statusSwitch()}{/if}
 	{#if load?.state === 'loading'}<p class="drawer-status">Loading comments…</p>{/if}
-	{#if load?.state === 'error'}<div class="drawer-status drawer-error" role="status"><span>Couldn't load comments. Check the connection and retry.</span><Button size="sm" onclick={onRetry}>Retry</Button></div>{/if}
+	{#if load?.state === 'error'}<div class="drawer-status drawer-error" role="status"><span>Couldn’t load comments. Check the connection and retry.</span><Button size="sm" onclick={onRetry}>Retry</Button></div>{/if}
 	{#if navigationNotice}<p class="drawer-status">{navigationNotice}</p>{/if}
 	<!-- Accept suggestions sits above the one scroller in every list form outside the margin (there it is the column's head card), so it is never scrolled away; it takes no room unless there is something to say. On the phone sheet it is the scroller's first row, pinned to its top, so it looks and stays where it was; under the keyboard the footer scrolls to give the list room (documentFooterRoom) and the row scrolls with it. The thread view gives that room to its one thread. -->
 	{#if acceptAllShown && !acceptInScroller}<div class="list-accept-all">{@render acceptAllBar()}</div>{/if}

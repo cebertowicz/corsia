@@ -17,7 +17,6 @@ from infra.config import WORKSPACE
 from infra.database import get_db
 from infra.git_state_cache import cached_current_branch, cached_layout_error
 from infra.project_repo_binding import (
-    persisted_repo_path as _persisted_repo_path,
     source_binding_error,
     valid_repo_name as _valid_repo_name,
 )

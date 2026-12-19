@@ -6,7 +6,7 @@ from fastapi import HTTPException
 
 from api.files_revision import _writable
 from api.files_roots import scope_bases
-from doceditor.document_scope import MAX_TEXT_BYTES, revision
+from doceditor.document_scope import MAX_TEXT_BYTES, revision, UI_THREAD
 from infra import config
 from infra.auth import owns_thread
 from infra.database import get_db
@@ -32,7 +32,6 @@ def _live_open_setup(p: Path, project_id: str | None, thread_id: str | None, db)
     """
     from infra import config
     from infra.guidance_targets import guidance_target
-    from doceditor.document_scope import UI_THREAD
     from doceditor.live_admission import OpenRefused
     from doceditor.live_publication_record import WriteActor
     from doceditor.live_runtime import get_documents

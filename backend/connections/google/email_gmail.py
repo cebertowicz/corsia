@@ -5,11 +5,10 @@ Every URL is a fixed template with ids URL-encoded, and no message body is ever 
 
 from __future__ import annotations
 
-import json
 from urllib.parse import quote
 
 from connections.google import client as google_client
-from connections.google.client import GoogleError, GoogleRequestFailed
+from connections.google.client import GoogleRequestFailed
 from connections.mail.email_document import DraftRefused, signature_text
 
 GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"

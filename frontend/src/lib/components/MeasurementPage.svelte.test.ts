@@ -147,7 +147,8 @@ describe('MeasurementPage headlines', () => {
 		await loadMeasurementPanel('size');
 		flushSync();
 		expect(sizing.querySelector('.stat')?.textContent).toContain('135 h of work per hour you spend');
-		expect(sizing.querySelector('[role="alert"] button')?.textContent).toBe('Retry');
+		// The shared Button keeps the whitespace of its own template around its label.
+		expect(sizing.querySelector('[role="alert"] button')?.textContent?.trim()).toBe('Retry');
 	});
 
 	it('keeps the URL the app owns and records its own selection beside it', async () => {
@@ -235,7 +236,7 @@ describe('MeasurementPage values belong to the selection that loaded them', () =
 		await vi.waitFor(() => expect(outcomesPanel()?.querySelector('[role="alert"]')).not.toBeNull());
 		flushSync();
 		expect(outcomesPanel()?.querySelector('svg .bar')).toBeNull();
-		expect(outcomesPanel()?.querySelector('[role="alert"] button')?.textContent).toBe('Retry');
+		expect(outcomesPanel()?.querySelector('[role="alert"] button')?.textContent?.trim()).toBe('Retry');
 
 		failing = false;
 		measurementScope.set({ project: 'prj-atlas', agent: null });
@@ -244,7 +245,7 @@ describe('MeasurementPage values belong to the selection that loaded them', () =
 		await loadMeasurementPanel('outcomes');
 		flushSync();
 		expect(outcomesPanel()?.querySelector('svg .bar')).not.toBeNull();
-		expect(outcomesPanel()?.querySelector('[role="alert"] button')?.textContent).toBe('Retry');
+		expect(outcomesPanel()?.querySelector('[role="alert"] button')?.textContent?.trim()).toBe('Retry');
 	});
 });
 

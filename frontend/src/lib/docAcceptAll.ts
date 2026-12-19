@@ -17,7 +17,7 @@ export async function acceptAllOpen(
 	target: DocViewerTarget | null, artifactId: string,
 	hooks: { onText: (text: string, history?: { eventId: string; ids: string[] }) => void; onDocumentChanged: () => void },
 ): Promise<number> {
-	if (!target || !await flushDraft(target)) throw new Error("Couldn't save the document before accepting the suggestions");
+	if (!target || !await flushDraft(target)) throw new Error("Couldn’t save the document before accepting the suggestions");
 	let accepted = 0;
 	try {
 		const result = await acceptAllSuggestions(artifactId);

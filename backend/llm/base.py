@@ -7,7 +7,7 @@ Used for the managed engine (oMLX) and External openai-dialect providers
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import json_repair
 from litellm import acompletion
@@ -16,6 +16,9 @@ from loguru import logger
 from infra import provider_usage
 from infra.constants import LLM_MAX_RETRIES as _MAX_RETRIES, LLM_RETRY_DELAYS as _RETRY_DELAYS
 from llm.base_streaming import streaming_completion as _streaming_completion_impl
+
+if TYPE_CHECKING:
+    from llm.router import LLMResponse
 
 _ALLOWED_MSG_KEYS = frozenset({"role", "content", "tool_calls", "tool_call_id", "name"})
 

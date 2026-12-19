@@ -19,6 +19,7 @@ from llm.omlx_release import OMLX_VERSION
 from llm.providers import omlx_process as process
 from llm.providers import omlx_restart as restart
 from llm.providers.omlx_endpoints import _resolve_endpoint as _resolve_endpoint_via_freshness
+from llm.providers.omlx_endpoints import health_url
 from llm.providers.omlx_supervisor_endpoints import mark_endpoint_alive as _mark_endpoint_alive
 from llm.providers.omlx_supervisor_config import (
     client_host as _client_host,
@@ -108,7 +109,6 @@ async def _wait_for_healthy(
 ) -> str:
     """Return whether oMLX became healthy, its child exited, or the timeout elapsed."""
     if require_preload:
-        from llm.providers.omlx_endpoints import health_url
         url = health_url(host, port)
     else:
         url = models_probe_url(lan_base(host, port))

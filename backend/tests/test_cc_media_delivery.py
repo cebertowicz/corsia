@@ -160,6 +160,7 @@ async def test_cc_dispatch_forwards_same_projection(
 @pytest.mark.asyncio
 async def test_cc_runtime_cold_and_live_paths_forward_fresh_projection(monkeypatch) -> None:
     from subagents import cc_runtime as runtime
+    from subagents import cc_runtime_state
     from subagents import cc_feed, cc_feed_transition
 
     runtime._LIVE.reset()
@@ -173,7 +174,7 @@ async def test_cc_runtime_cold_and_live_paths_forward_fresh_projection(monkeypat
         return SimpleNamespace(turn_text=text)
 
     async def resume(thread_id: str, **_kwargs):
-        live = runtime._Live(
+        live = cc_runtime_state._Live(
             session=SimpleNamespace(working_dir=None, returncode=None),
             parent_thread_id=None,
             name="cc",

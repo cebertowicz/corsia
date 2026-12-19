@@ -9,7 +9,7 @@ from typing import Any, cast
 from loguru import logger
 
 from infra.database import TransactionOwnershipError, get_db, write_transaction
-from registry import file_identity_reads, models, priorities_ownership, registration_events, registration_writer
+from registry import file_identity_reads, models, priorities_ownership, registration_writer
 from registry.cc_session import notify_cc_session, persist_cc_session
 from registry.file_identity import FileIdentity, PreparedFileWrite, external_identity_for_path
 from registry.file_types import extension_type, image_media_type

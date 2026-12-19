@@ -13,6 +13,7 @@ from subagents.cc_runtime_state import (
     _LIVE,
     _Live,
     record_tool_token_rotation,
+    PendingProcessExit,
 )
 
 log = logging.getLogger("subagents.cc_runtime")
@@ -84,8 +85,6 @@ def fence_tool_failure(
         )
 
         if pending.identity == identity and isinstance(error, CompletedToolFailure):
-            from subagents.cc_runtime_state import PendingProcessExit
-
             live.pending_process_exit = PendingProcessExit(
                 pending.identity,
                 pending.code,

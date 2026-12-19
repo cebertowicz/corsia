@@ -113,7 +113,7 @@
 			// Keep the last successful rows in component state for an offline retry.
 		} catch {
 			if (rows.length) offline = true;
-			else error = "Couldn't load connected apps.";
+			else error = "Couldn’t load connected apps.";
 		} finally { loading = false; }
 	}
 	async function refresh(): Promise<void> {
@@ -134,7 +134,7 @@
 				if (next.removed) rows = rows.filter((row) => row.id !== app.id); else replaceApp(next);
 			} else if (action === 'reconnect') { replaceApp(await reconnectConnectedApp(app.id)); void refresh(); }
 			else { await removeConnectedApp(app.id); rows = rows.filter((row) => row.id !== app.id); }
-		} catch (cause) { actionError = cause instanceof Error ? cause.message : "Couldn't update this app. Try again."; }
+		} catch (cause) { actionError = cause instanceof Error ? cause.message : "Couldn’t update this app. Try again."; }
 		finally { setBusy(app.id, action, false); }
 	}
 	async function startSignIn(account: ConnectedAccount): Promise<void> {
@@ -144,11 +144,11 @@
 		try {
 			const started = await startAccountSignIn(account);
 			if (!started.url) { page?.close(); await refresh(); }
-			else if (page?.desktop) { if (!await page.open(started.url)) actionError = "Couldn't open your browser. Try again."; }
+			else if (page?.desktop) { if (!await page.open(started.url)) actionError = "Couldn’t open your browser. Try again."; }
 			else if (!(page && await page.open(started.url))) window.location.assign(started.url);
 		} catch (cause) {
 			page?.close();
-			actionError = cause instanceof Error ? cause.message : "Couldn't start the sign-in. Try again.";
+			actionError = cause instanceof Error ? cause.message : "Couldn’t start the sign-in. Try again.";
 		} finally { actionId = null; }
 	}
 	function adminApprovalMessage(account: ConnectedAccount): string {
@@ -164,7 +164,7 @@
 			copiedAdminMessageId = account.id;
 		} catch {
 			errorId = account.id;
-			actionError = "Couldn't copy the message. Try again.";
+			actionError = "Couldn’t copy the message. Try again.";
 		}
 	}
 	async function signOut(account: ConnectedAccount): Promise<void> {
@@ -174,7 +174,7 @@
 			const row = { ...result.row, kind: 'account' as const };
 			replace(row); signedOut = new Set(signedOut).add(account.id);
 			manualStep = needsManualAccountStep(row, result.revocation) ? row : null;
-		} catch (cause) { actionError = cause instanceof Error ? cause.message : `Couldn't change this ${account.provider_display_name} account. Try again.`; }
+		} catch (cause) { actionError = cause instanceof Error ? cause.message : `Couldn’t change this ${account.provider_display_name} account. Try again.`; }
 		finally { confirmingOut = null; actionId = null; }
 	}
 	async function remove(account: ConnectedAccount): Promise<void> {
@@ -184,7 +184,7 @@
 			rows = rows.filter((row) => row.id !== account.id);
 			removedManualStep = needsManualAccountStep(account, result.revocation) ? account : null;
 		}
-		catch (cause) { actionError = cause instanceof Error ? cause.message : `Couldn't change this ${account.provider_display_name} account. Try again.`; }
+		catch (cause) { actionError = cause instanceof Error ? cause.message : `Couldn’t change this ${account.provider_display_name} account. Try again.`; }
 		finally { confirmingRemove = null; actionId = null; }
 	}
 	function capabilityLabels(account: ConnectedAccount): string { return account.capabilities.map((capability) => ({ mail: 'Email', calendar: 'Calendar', files: 'Files', messages: 'Texts' }[capability])).join(', '); }

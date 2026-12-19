@@ -15,7 +15,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from automation.restart import RESTART_DRAIN_REFUSAL
+from automation.restart_messages import RESTART_DRAIN_REFUSAL
 import infra.database as database
 from infra.database import get_db
 from tests.event_routing_helpers import mk_session

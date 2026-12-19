@@ -11,7 +11,7 @@ from infra.database import get_db, is_lock_refusal, write_transaction
 from infra.db_async import run_in_db
 from infra.lock_retry import LockRefused, retry_until_committed
 from infra.thread_driver import TerminalResult, TerminalSettlement, finish_turn
-from infra.thread_inputs import TurnIdentity
+from infra.thread_input_types import TurnIdentity
 from infra.time import utc_now_iso
 
 from core.thread_identity import visible_root_or_none

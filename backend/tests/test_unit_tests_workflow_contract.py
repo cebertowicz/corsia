@@ -252,6 +252,20 @@ def test_blocking_contexts_are_created_for_every_pull_request() -> None:
         assert workflow.count("\n    needs: relevance\n") == expected_consumer_jobs, filename
 
 
+# Whole-tree baselines two PRs can break together while each passes on its own merge ref (#2972).
+DEV_COMMIT_BASELINE_WORKFLOWS = ("antipatterns.yml", "code-health.yml", "lint.yml")
+
+
+def test_baseline_gates_also_run_on_each_dev_commit() -> None:
+    for filename in DEV_COMMIT_BASELINE_WORKFLOWS:
+        workflow = (REPO_ROOT / ".github/workflows" / filename).read_text()
+        triggers = workflow.split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
+        assert "\n  push:\n    branches: [dev]\n" in triggers, filename
+        concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        # A shared group would let a later merge cancel an earlier merge's run, losing which merge broke it.
+        assert "github.event_name == 'push' && github.sha" in concurrency, filename
+
+
 def test_live_reviewer_proof_is_a_separate_static_workflow_dispatch_job() -> None:
     workflow = (REPO_ROOT / ".github/workflows/integration.yml").read_text()
     integration = _workflow_job(workflow, "integration")

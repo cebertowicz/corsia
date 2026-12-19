@@ -23,6 +23,7 @@ from infra.time import utc_now_iso
 from infra.thread_titles import write_thread_title
 from llm.catalog import dispatch_form_error, is_dispatchable_model
 from plans import public
+from plans.public import rehome
 from thread import runtime_boundary
 from thread.model import switch_model
 from thread.model_state import (
@@ -124,7 +125,6 @@ async def _patch_model(thread_id: str, user_id: str, body: dict):
 def _write_project_patch(db, thread_id, project_id, old_project_id, now):
     """Commit project truth, binding holds and plan rehome together."""
     from connections.account_holds import refresh_thread_holds
-    from plans.public import rehome
 
     if project_id and not db.execute("SELECT id FROM projects WHERE id=?", (project_id,)).fetchone():
         return {"error": "bad_project_id", "detail": f"Project not found: {project_id}"}

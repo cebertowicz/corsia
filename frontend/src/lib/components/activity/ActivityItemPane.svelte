@@ -26,7 +26,7 @@
 		agentsLabel, decisionOf, documentDetailOf, documentOf, heldOf, replyPosition, reviewOf, taskOf, taskSteps, answerIsReady,
 		type DecisionDraft, type DocumentLookup,
 	} from './activityItems';
-	import { answerPressed, decideHeldPress, markTaskDonePress, SUCCEEDED, type PressAction, type Pressed } from './activityPress';
+	import { answerPressed, decideHeldPress, keepingFocus, markTaskDonePress, SUCCEEDED, type PressAction, type Pressed } from './activityPress';
 
 	/**
 	 * The open item, in the pane the chat uses for documents. A document opens in Activity's own workspace (never a
@@ -112,7 +112,7 @@
 	 * Runs one press: busy while it runs, then the list re-reads, or the reason shows under the buttons. A refusal
 	 * re-reads too, since the item changed or left; one that left stays open here until the person moves on.
 	 */
-	async function press(action: PressAction, verb: string, run: () => Promise<Pressed>) {
+	const press = keepingFocus(async (action: PressAction, verb: string, run: () => Promise<Pressed>) => {
 		if (sending) return;
 		sending = true;
 		failure = null;
@@ -138,7 +138,7 @@
 		} finally {
 			sending = false;
 		}
-	}
+	});
 
 	const answerReady = $derived(answerIsReady(decision, selected, other));
 
@@ -234,8 +234,9 @@
 	{:else}<svelte:element this={steps.kind === 'numbered' ? 'ol' : 'ul'} class="body steps" start={steps.kind === 'numbered' ? steps.start : undefined}>{#each steps.items as step, i (i)}<li>{step}</li>{/each}</svelte:element>{/if}
 {/snippet}
 
-{#snippet taskBand(docked: boolean)}
-	<ReviewBarShell view="ask" {who} full="A step only you can do" askLabel="Task for you" {docked} busy={sending}>
+<!-- With a browser the bar sits in the flow under it, its steps collapsed into the bar, and its line names the task (nothing else on a phone does while the steps are folded); alone, it docks to the canvas's bottom edge under the task's own title. -->
+{#snippet taskBand(browser: boolean)}
+	<ReviewBarShell view="ask" {who} full={browser ? item.title : 'A step only you can do'} askLabel="Task for you" detailsLabel="steps" docked placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
 		{#snippet actions()}
 			<div class="rb-actions">
 				<Button size="sm" variant="primary" loading={sending} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>
@@ -245,14 +246,14 @@
 	</ReviewBarShell>
 {/snippet}
 
-<!-- Beside the browser, in the document's notice slot: the item's notices, then the task's instructions and band. -->
-{#snippet taskNotice()}
-	{@render itemNotice()}
-	{#if task}<section class="task-bar" aria-label="Your step">{#if task.description}{@render taskInstructions(task.description)}{/if}{@render taskBand(false)}</section>{/if}
+<!-- Beside the browser the steps collapse into the bar under it, so nothing of the task sits above the browser. -->
+{#snippet stepsDetails()}
+	{#if task?.description}{@render taskInstructions(task.description)}{/if}
 {/snippet}
+{#snippet taskBottom()}{@render taskBand(true)}{/snippet}
 
 {#if browserShown}
-	<div class="doc-pane"><ArtifactLeaf threadId={workspaceKey} notice={taskNotice} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
+	<div class="doc-pane"><ArtifactLeaf threadId={workspaceKey} notice={noLonger || stale ? itemNotice : undefined} bottom={task ? taskBottom : undefined} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
 {:else if doc}
 	{#if lookupFailed}
 		<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label={item.title}>
@@ -321,7 +322,7 @@
 			{#if task.description}{@render taskInstructions(task.description)}{/if}
 		{/snippet}
 		{#snippet band()}
-			{@render taskBand(true)}
+			{@render taskBand(false)}
 		{/snippet}
 	</ActivityKindPanel>
 {:else if item.kind === 'approval'}
@@ -360,9 +361,6 @@
 	/* The document bar is in the leaf's notice slot, just below its tab strip. */
 	/* The document's bar: who replied, then where the person is in the replies with Done on the same line. Done's
 	   place keeps its height once the replies are read, so the document does not jump. */
-	.task-bar { padding: var(--space-3) var(--space-5) 0; background: var(--bg-primary); }
-	:global(.activity.phone) .task-bar { padding-inline: var(--space-3); }
-	.task-bar .body { margin: 0 0 var(--space-3); }
 	.dh { margin: 0 0 var(--space-3); font-size: var(--text-title3); line-height: 1.35; color: var(--text-primary); }
 	/* Every kind's body reads at the document body's size and spacing (cm/theme.ts: 15px = --text-body; --text-input on a phone). */
 	.dctx, .body, blockquote, .opt { font-size: var(--text-body); line-height: var(--lh-relaxed); }

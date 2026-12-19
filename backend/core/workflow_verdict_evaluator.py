@@ -16,7 +16,7 @@ from loguru import logger
 
 from core.workflow_verdict_read import PLANNED_EVENT, REACHED_EVENT, json_ids
 from core.workflow_verdict_rules import Evaluation, Verdict
-from core.workflow_verdict_types import split_subject
+from core.workflow_verdict_types import PlanTooLong, split_subject
 from infra.outcome_events import record_outcome_event
 from infra.queries import thread_available_sql
 from infra.send_types import SendRejected
@@ -85,15 +85,22 @@ def reached_detail(db: sqlite3.Connection, subjects: Iterable[str]) -> dict[str,
 def write_verdicts(connection: sqlite3.Connection, evaluations: Iterable[Evaluation]) -> int:
     """Record new frozen plans and reached verdicts; :func:`wake_owners` tells their owners.
 
-    Idempotent through each record's dedupe key, so a reached verdict is never replaced (VR-3).
+    Idempotent through each record's dedupe key, so a reached verdict is never replaced (VR-3). A new plan too long
+    for its record is logged and that subject skipped, plan and verdict both; the rest of the batch is recorded and
+    the skipped subject is tried again next run.
     """
     now, recorded = datetime.now(timezone.utc).isoformat(), 0
     for evaluation in evaluations:
         plan, verdict = evaluation.plan, evaluation.verdict
         if evaluation.plan_is_new:
+            try:
+                text = plan.encoded()
+            except PlanTooLong as too_long:
+                logger.warning("verdict_plan: {} not recorded: {}", plan.subject, too_long)
+                continue
             record_outcome_event(connection, dedupe_key=f"verdict:planned:{plan.subject}", event_name=PLANNED_EVENT,
                                  source="corsia", provenance="instrumented", ts=now, subject_key=plan.subject,
-                                 agent_thread_id=evaluation.owner, attributes={"plan": plan.encoded()})
+                                 agent_thread_id=evaluation.owner, attributes={"plan": text})
         if verdict.word in STORED:
             result = record_outcome_event(connection, dedupe_key=f"verdict:reached:{plan.subject}",
                                           event_name=REACHED_EVENT, source="corsia", provenance="instrumented",

@@ -48,8 +48,8 @@ _UV_VERSION = "0.13.2"
 _GH_VERSION = "2.102.0"
 # The agents' Claude Code and Codex: each maker's own per-platform npm package, fetched
 # directly (no npm at run time). Move a version only after the vendor-dependency check.
-_CLAUDE_CODE_VERSION = "2.1.351"
-_CODEX_VERSION = "0.178.0"
+_CLAUDE_CODE_VERSION = "2.1.353"
+_CODEX_VERSION = "0.179.0"
 _NPM = "https:" "//registry.npmjs.org"
 
 
@@ -81,16 +81,16 @@ RUNTIME_PINS: dict[str, dict[str, RuntimePin]] = {
         "x86_64": RuntimePin(_GH_VERSION, f"https://github.com/cli/cli/releases/download/v{_GH_VERSION}/gh_{_GH_VERSION}_macOS_amd64.zip", "b245f24eb2bf5f75b426b4c26da3651a107f8d5b6f4fddfbfccc5679041378b3", "zip", f"gh_{_GH_VERSION}_macOS_amd64/bin/gh"),
     },
     "claude-code": {
-        "arm64": _claude_pin("darwin-arm64", "48ec8c4e0b4f6ebe489369f399657e738fd9b88fa28caec8efb3f472eb4a6827ac6b1fb7233ec5e64e13a73465859f28b2c902ff27792d664eb1eb200c155a9e"),
-        "x86_64": _claude_pin("darwin-x64", "5f75d9292d992e5dac7e67a2bef76d6f834f6fc40b4693367550a6bb946d5fa41d31cb8a6686a566e2983fe1e43a17299e256721360703e9e311a29aa327893f"),
-        "linux-x86_64": _claude_pin("linux-x64", "fcfdd92c01520c37de12cd94a371d267f83544f39d349e099799fe68636215bbc3c9acf3065523ec03fe097f3bea84700a07d3ba04af473e401bbe202fb25d62"),
-        "linux-arm64": _claude_pin("linux-arm64", "13424b1205cfc5ea9522e9304fb3f346779c603004adf43e3bc49c3518c963615f1f88fa6f6fdbf8e693defacf6ac20be88a17e2258f6fbf5d7bc390b5931a81"),
+        "arm64": _claude_pin("darwin-arm64", "a39bf37fd54a8303c697933797d385a20cf6e8023fc68f9b2fe8e37385b18b3233db0cbf8062288d3dde6b59d7dd46860caf5acb9525d46d292a127bf35784d6"),
+        "x86_64": _claude_pin("darwin-x64", "c7de6dc1664b8190f725b9c3e190ab7aeb191a307a5f73cf536d23f4b3390053de7b304e729e4cbf52414a3f9196b264822b2f9f2843b0ceb7284d2620c87327"),
+        "linux-x86_64": _claude_pin("linux-x64", "2cb56b6e8e49e03e3fffa23b7488230728966b5d5c2934b852b8fad4bc84e39e0f47ca1ae239e9f719835ea4e2859f6a77ab6f1a155ac701ef501b0cda1b6a72"),
+        "linux-arm64": _claude_pin("linux-arm64", "88c792e0d4dd8cdca9a2a31447e9bfb6b23bd90155685b4dc4a3ba5ac38792c0d4dcaf982cd05cef9f40dddc62cf9a9f200c6ca651257f396a31073e194eea9d"),
     },
     "codex": {
-        "arm64": _codex_pin("darwin-arm64", "aarch64-apple-darwin", "ab6f1ae74e3925727be970be6244ff61d060dd46bd564c9c5f184ad9810ee3515e4d6a0503f572a6c776c697e9ebfffe93ca10a7d73e1278646f421eb01d3242"),
-        "x86_64": _codex_pin("darwin-x64", "x86_64-apple-darwin", "989fc33290b952a96a70ee386f4c79d1d35bebbe0c978519038e1be429aaa829be3c570751d40b930a6b5c5fe6a23fba1f43056a93ca3780d7e9e177904eb9b0"),
-        "linux-x86_64": _codex_pin("linux-x64", "x86_64-unknown-linux-musl", "07ffab9d71aa0bae5324edbd3c4dfc4765bfabe7dd51ede5ffe10cb52b4c2f9976fb444758efbef14da7398333dba09821e5cee1bfe6e9e425b866e2f54a5bfa"),
-        "linux-arm64": _codex_pin("linux-arm64", "aarch64-unknown-linux-musl", "8162b46c4e431956e38a14b0a7f802eb48a111d131f92772b61d6647cc688f31642c88c6db8a8ffb9c0a1cf0a6d7cff262fb9d40a89ecb4cfd2b10be66c63991"),
+        "arm64": _codex_pin("darwin-arm64", "aarch64-apple-darwin", "24eccc6bfb92c02d471f8aa7c8db5617d32be5cc23175644c82f8995a8488dad77681c3c2b5ac429d48985849475d1b66a9ad4c256883c702d8ecf104908e732"),
+        "x86_64": _codex_pin("darwin-x64", "x86_64-apple-darwin", "93451c379f9835c383eccb1148ff2686129189df36feb46bb08460126c51bf6ae6ea97a4eeb3905457bbbb05b208ba503d0b7e1f6c69282faed686121da35291"),
+        "linux-x86_64": _codex_pin("linux-x64", "x86_64-unknown-linux-musl", "e3edec707b872f22e4c2f7ae20489f4ef05e349abe3fae98d52fdefdbe83849d3b7a0a1bb34ca37cba83b7878b82b287a868e364e6463c2ec3e84c6519604ca8"),
+        "linux-arm64": _codex_pin("linux-arm64", "aarch64-unknown-linux-musl", "942f2bbbbf41aac338e4c812e460fba1160ab9c469ecaacaad23e493d58c79c3993c9d8cf4741cfd10079fb92e8ef7af4b9503406d5df9e04013102f2fd8d3ce"),
     },
     "gws": {
         "arm64": RuntimePin(_GWS_VERSION, f"https://github.com/googleworkspace/cli/releases/download/v{_GWS_VERSION}/google-workspace-cli-aarch64-apple-darwin.tar.gz", GWS_MAC_ARM64_SHA256, "tar.gz", "gws"),

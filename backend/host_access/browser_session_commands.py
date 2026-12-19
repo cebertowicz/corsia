@@ -159,7 +159,7 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
         args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
     if (saved_sign_in := bool(runtime.record.profile or runtime.record.copy_of)) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
         if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2")):
-            raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
+            raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted, launch_scripts=scripted and not pane) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
     await browser_grant_cleanup.lift_stranded_fence(owner, runtime, pane=pane)
     browser_grant_cleanup.require_unfenced(runtime, pane=pane)
     owner._queued_actions += 1
@@ -242,16 +242,16 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
                 # browser_agent_verbs), never as a fill turned into one here.
                 raise BrowserSessionError(_SAVED_DROPDOWN_REFUSAL)
             args = ("select", args[1], args[2])
-        landing = None
-        if args[0] == "upload":
-            if not guarded:
-                raise BrowserSessionError("there is no page open to upload to")
-            landing = await browser_upload.require_top_document_field(command, endpoint, args[1], timeout, thread_id)
+        if args[0] == "upload" and not guarded:
+            raise BrowserSessionError("there is no page open to upload to")
         history = saved_sign_in and not pane and args[0] in {"back", "forward"}
         browser_pane_state.page_command_starting(thread_id, tuple(args))
         async with browser_history.after_history_move(owner, runtime, thread_id, command, active=history):
             try:
-                result, unfinished = await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
+                if args[0] == "upload":  # attached on the checked page's own target, never by agent-browser
+                    result, unfinished = browser_cli.CommandResult(0, await browser_upload.attach(command, endpoint, args[1], args[2:], timeout, thread_id), ""), False
+                else:
+                    result, unfinished = await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
                 finished(not unfinished and not result.timed_out)
             finally:
                 # Rule 7's marks land before the held pane restarts, and it restarts however the command ends.
@@ -268,9 +268,8 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
     rendered = owner._model_result(result, runtime.record)
     if saved_sign_in and not pane:
         rendered = browser_agent_verbs.saved_result(args, rendered, unfinished)
-    if landing is not None and not unfinished and not rendered.startswith("Error:"):
-        # The site the reply names comes from the document the check marked, confirmed still showing after the upload.
-        rendered = await browser_upload.landed(command, landing)
+    if args[0] == "upload":
+        rendered = result.stdout  # the checked document's address, and what shows now if it changed
     if args[0] == "tab" and len(args) == 2 and args[1] != "list" and not unfinished and not rendered.startswith("Error:"):
         browser_pane_state.target_changed(thread_id)
     # Only the open that starts a session reveals the pane tab, so a tab the person closed stays shut until
