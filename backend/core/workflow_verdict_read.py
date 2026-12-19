@@ -19,7 +19,6 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from core.cost_identity import IdentityResolver
-from api.model_groups import LOCAL
 from api.measurement_model_cost import (MODEL_GROUPS_SQL, clear_chain, materialize_chain, query_model_costs,
                                         query_recording_gaps)
 from core.correction_attribution import attributed_facts, run_parents, run_roots, served_step_sql, workflow_run_of
@@ -27,6 +26,7 @@ from core.measurement_scope import Grain
 from infra.measure_registry import workflow_for_file
 from infra.packed_rows import fetch_all
 from plans.public import run_end_records
+from core.workflow_run_work import sort_costs, turned, worked
 from core.workflow_verdict_rules import Definition, FrozenPlan, Snapshot, WorkflowHistory
 from core.workflow_verdict_types import split_subject, subject_of
 from core.workflow_verdicts import MIXED, OUTCOME_STATES, TERMINAL_STATES, CorrectionFact, KpiRow, Run, parse_ts
@@ -312,19 +312,6 @@ def _subtrees(nodes: Sequence[Mapping[str, Any]], run_ids: Iterable[str],
     return trees
 
 
-def _sort_costs(rows: Iterable[Mapping[str, Any]], local: set[str], unknown: set[str], priced: set[str],
-                dollars: defaultdict[str, float]) -> None:
-    """Each cost row's task: local (no API price), unknown (can't be priced) or priced, adding its dollars."""
-    for row in rows:
-        if row["outcome"] == LOCAL:
-            local.add(row["task_id"])
-        elif row["dollars"] is None:
-            unknown.add(row["task_id"])
-        else:
-            priced.add(row["task_id"])
-            dollars[row["task_id"]] += float(row["dollars"])
-
-
 def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterable[Run] = ()) -> Snapshot:
     """Each settled run's cost: the API-equivalent price of the chains held by the tasks in its subtree.
 
@@ -342,6 +329,9 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
     Unknown (None), never 0, when the run has no tasks, when any call in a chain counted for it can't be priced or
     failed to reach the ledger, when its plan's owner is unknown, or when a task in the subtree is held by no chain
     of the subtree (still open, a revision still open, or reached by an accepted step of another run).
+
+    ``worked`` is False for a run with no recorded work: no call, recording gap or turn on any node its tasks'
+    chains hold. Its cost is a true 0, but the per-run resource averages leave it out (``measures``).
 
     ``among`` names the larger set of runs this snapshot is one part of, for a reader that prices a part at a
     time: each subtree stops at those runs too, and the price chain's weeks start at the first of them, so a
@@ -372,13 +362,17 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
         params = {"user_id": user_id, "scope_project": "all", "scope_agent": None, "grain": grain}
         chain = materialize_chain(db, params, tasks, seeded=True)
         try:
-            _sort_costs(query_model_costs(db, params, IdentityResolver(db), task_ids=tasks, chain_rows=chain),
+            sort_costs(query_model_costs(db, params, IdentityResolver(db), task_ids=tasks, chain_rows=chain),
                         local, unknown, priced, dollars)
             unknown |= query_recording_gaps(db, params, task_ids=tasks, chain_rows=chain)
             for row in db.execute(f"SELECT task_id, node_id FROM {chain}").fetchall():
                 held[row["task_id"]].add(row["node_id"])
         finally:
             clear_chain(db)
+    turned_ids = turned(db, set().union(*held.values()))
+
+    def did_work(run: Run) -> bool:
+        return worked({node["id"] for node in trees.get(run.run_id, ())}, held, local | priced | unknown, turned_ids)
 
     def cost(run: Run) -> float | None:
         ids = {node["id"] for node in trees.get(run.run_id, ())}
@@ -393,7 +387,7 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
     def priced_run(run: Run) -> Run:
         value = cost(run)
         without_local = value is not None and any(node["id"] in local for node in trees.get(run.run_id, ()))
-        return replace(run, cost=value, cost_without_local=without_local)
+        return replace(run, cost=value, cost_without_local=without_local, worked=did_work(run))
 
     return replace(snapshot, workflows=tuple(
         replace(history, runs=tuple(priced_run(run) if run.terminal_at else run for run in history.runs))

@@ -39,6 +39,7 @@ def run_row(run: Run, record: Mapping[str, Any] | None, titles: Mapping[str, str
         "agent": agent,
         "cost": run.cost,
         "cost_without_local": run.cost_without_local,  # dollars cover the priced calls; local calls have no list price
+        "worked": run.worked,  # False: ended with no recorded work, so left out of the cost and time averages
         "minutes": None if working is None else round(working / 60, 1),
         "failed_step": _failed_step(record, titles),
         "focus_node_id": _failed_step_id(record) or run.run_id,

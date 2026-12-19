@@ -12,7 +12,7 @@ from api.measurement_workflow_table import ROW_MEASURES
 from core.measurement_scope import MeasurementScope
 from tests.plan_writer_authorizer import raw_plan_seed
 from tests.test_measurement_workflows import (  # noqa: F401  (fixtures)
-    CLOSE, INVOICE, NOW, V3, db, end_run, measured_owners, read, rows_by_id, seed, step, table, usage,
+    CLOSE, INVOICE, NOW, V3, V4, db, end_run, measured_owners, phase, read, rows_by_id, seed, step, table, usage,
 )
 from tests.test_workflow_verdict_read import LOCAL_MODEL, correction
 
@@ -170,3 +170,36 @@ def test_an_opened_workflow_the_scope_never_ran_is_empty(db) -> None:
     seed()
     assert table(MeasurementScope("alpha", "billing"), workflow=CLOSE)["workflows"] == []
     assert "coverage" not in table(workflow=CLOSE)
+
+
+def test_a_run_that_ended_with_no_recorded_work_is_a_run_but_not_in_the_cost_or_time_averages(db) -> None:
+    """A run whose first step failed before anything ran costs a true 0 and worked 0 minutes. It is still a run and
+    still a failure in the outcome measures, but the cost and time averages describe what runs spent, so it is left
+    out of them instead of pulling them toward 0."""
+    from infra.database import get_db
+
+    seed()
+    before = table()["workflows"][0]
+    before_entry = table(workflow=CLOSE)["workflows"][0]
+    connection = get_db()
+    try:
+        phase(connection, "close-v4-idle", "plan-root", version=V4, created="2026-10-17T09:00:00Z", state="closed")
+        step(connection, "idle-gather", "plan-root", "close-v4-idle", "gather", title="Gather statements", order=0,
+             state="failed", created="2026-10-17T09:00:00Z", ended="2026-10-17T09:00:00Z")
+        step(connection, "idle-reconcile", "plan-root", "close-v4-idle", "reconcile", title="Reconcile accounts",
+             order=1, gate="acceptance", state="closed", closed_by_run=True,
+             created="2026-10-17T09:00:00Z", ended="2026-10-17T09:00:00Z")
+        end_run(connection, "idle-gather", "failed")
+    finally:
+        connection.close()
+    after = table()["workflows"][0]
+    entry = table(workflow=CLOSE)["workflows"][0]
+    idle = rows_by_id({"workflows": [entry]})["close-v4-idle"]
+    assert (idle["cost"], idle["worked"], idle["first_try"], idle["minutes"]) == (0.0, False, False, 0.0)
+    assert before["ref"] == after["ref"] == CLOSE and after["runs"] == before["runs"] + 1
+    assert after["measures"]["cost"] == before["measures"]["cost"] and before["measures"]["cost"]["n"] > 0
+    assert entry["measures"]["minutes"] == before_entry["measures"]["minutes"]
+    assert after["measures"]["first_try"]["n"] == before["measures"]["first_try"]["n"] + 1
+    assert after["cost_partial"] == before["cost_partial"]
+    # close-v3-d had a turn and no call: it worked, so its 0 stays in the average.
+    assert rows_by_id({"workflows": [entry]})["close-v3-d"]["worked"] is True
