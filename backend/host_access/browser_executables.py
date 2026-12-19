@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 from host_access import browser_identity as identity, browser_launch
+from infra.fs_durability import write_atomic
 from infra.platform_paths import app_bundle_root
 
 # Upstream v0.31.2 asset digests; packaged macOS dependencies are re-signed by the app.
@@ -44,14 +45,7 @@ def private_native(source: str) -> str:
         raise identity.BrowserIdentityError("agent-browser must match the pinned native 0.31.2 release; reinstall agent-browser 0.31.2")
     target = runtime_root() / f"agent-browser-{expected}"
     if target.is_symlink() or not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != expected:
-        with tempfile.NamedTemporaryFile(prefix="agent-browser-copy-", dir=runtime_root(), delete=False) as output:
-            staged = Path(output.name)
-        try:
-            staged.write_bytes(content)
-            staged.chmod(0o700)
-            staged.replace(target)
-        finally:
-            staged.unlink(missing_ok=True)
+        write_atomic(target, content, mode=0o700)
     if target.is_symlink() or hashlib.sha256(target.read_bytes()).hexdigest() != expected:
         raise identity.BrowserIdentityError("the private agent-browser executable failed integrity verification")
     return str(target)
@@ -74,14 +68,7 @@ def _packaged_native(source: Path, bundle: Path) -> str:
     target = runtime_root() / f"agent-browser-bundled-{hashlib.sha256(content).hexdigest()}"
     try:
         if target.is_symlink() or not target.is_file() or target.read_bytes() != content:
-            with tempfile.NamedTemporaryFile(prefix="agent-browser-copy-", dir=runtime_root(), delete=False) as output:
-                staged = Path(output.name)
-            try:
-                staged.write_bytes(content)
-                staged.chmod(0o700)
-                staged.replace(target)
-            finally:
-                staged.unlink(missing_ok=True)
+            write_atomic(target, content, mode=0o700)
         requirement = f'anchor apple generic and certificate leaf[subject.OU] = "{team}"'
         verified = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", f"-R={requirement}", str(target)],
                                   capture_output=True, text=True, timeout=30)
