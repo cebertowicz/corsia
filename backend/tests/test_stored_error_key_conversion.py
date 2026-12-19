@@ -1,0 +1,225 @@
+# Stored script errors that hold a private key's body (#4212, converted under #4247): the
+# code before the fix cut a failed run's stderr before sanitizing it, so a row written then
+# can hold a key's body with its END line and no BEGIN line. A startup pass redacts them.
+
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from automation import script_schedules as store
+from automation.stored_error_key_conversion import (
+    convert_stored_key_errors,
+    redact_headless_key,
+)
+from host_access.credential_sanitizer import sanitize_credential_text
+from infra.schema import SCHEMA_SQL
+
+NOW = "2026-01-01T12:00:00+00:00"
+# A made-up credential-shaped value, so the test can see the sanitizer took it out.
+FAKE_VALUE = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def stored_by_old_code(stderr, code=1):
+    # What the code before the fix stored: the last 300 characters of stderr, sanitized.
+    tail = sanitize_credential_text(stderr.strip()[-300:])
+    return sanitize_credential_text(f"exited with code {code}: {tail}")[:500]
+
+
+def key(label="PRIVATE KEY", body_lines=10):
+    # The markers are built in two pieces, as the other script tests do.
+    begin = "-----BEGIN " + label + "-----"
+    end = "-----END " + label + "-----"
+    body = "\n".join(FAKE_VALUE.upper() + str(i) * 30 for i in range(body_lines))
+    return begin, end, body
+
+
+def headless_stderr(label="PRIVATE KEY"):
+    # The key starts before the last 300 characters, so the old cut falls inside its body.
+    begin, end, body = key(label)
+    return "starting\n" + begin + "\n" + body + "\n" + end + "\nboom: it failed"
+
+
+def test_a_headless_key_body_is_converted():
+    stored = stored_by_old_code(headless_stderr())
+    # The fixture reproduces the defect: the old cut left the body in the stored error.
+    assert FAKE_VALUE.upper()[:12] in stored
+    assert "-----BEGIN PRIVATE KEY-----" not in stored
+
+    new = redact_headless_key(stored)
+
+    assert new is not None
+    assert FAKE_VALUE.upper()[:12] not in new
+    assert new.startswith("exited with code 1: ")
+    assert new.endswith("boom: it failed")
+    assert "[REDACTED]" in new
+
+
+@pytest.mark.parametrize("label", [
+    "PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY",
+])
+def test_every_key_label_is_converted(label):
+    new = redact_headless_key(stored_by_old_code(headless_stderr(label)))
+
+    assert new is not None
+    assert FAKE_VALUE.upper()[:12] not in new
+    assert new.startswith("exited with code 1: ")
+
+
+def test_a_killed_run_converts_too():
+    new = redact_headless_key(stored_by_old_code(headless_stderr(), code=-9))
+
+    assert new is not None
+    assert FAKE_VALUE.upper()[:12] not in new
+    assert new.startswith("exited with code -9: ")
+
+
+def whole_key_stderr():
+    # A key short enough to sit inside the last 300 characters: the old code redacted it.
+    begin, end, body = key(body_lines=2)
+    return "starting\n" + begin + "\n" + body + "\n" + end + "\nboom: it failed"
+
+
+def test_a_key_the_old_code_already_redacted_is_left_alone():
+    assert redact_headless_key(stored_by_old_code(whole_key_stderr())) is None
+
+
+def test_an_ordinary_error_is_left_alone():
+    assert redact_headless_key("exited with code 1: boom: no such file") is None
+
+
+def test_a_body_with_no_end_line_is_left_alone():
+    # Unrecognized: nothing marks the body's end, so nothing says where the key stopped.
+    begin, _end, body = key()
+    stored = stored_by_old_code("starting\n" + begin + "\n" + body)
+    assert redact_headless_key(stored) is None
+
+
+def test_text_with_no_run_prefix_is_left_alone():
+    begin, end, body = key()
+    assert redact_headless_key("the script printed " + body + "\n" + end) is None
+
+
+def test_a_converted_row_no_longer_matches():
+    new = redact_headless_key(stored_by_old_code(headless_stderr()))
+    assert new is not None
+    assert redact_headless_key(new) is None
+
+
+def test_a_second_key_in_the_same_error_is_converted_too():
+    begin, end, body = key()
+    second_begin, second_end, second_body = key(body_lines=2)
+    stderr = (
+        "starting\n" + begin + "\n" + body + "\n" + end + "\n"
+        + second_begin + "\n" + second_body + "\n" + second_end + "\nboom: it failed"
+    )
+    stored = stored_by_old_code(stderr)
+    # The cut left the first key's later body lines and the whole second key.
+    left = [line for line in body.split("\n") if line in stored]
+    assert left
+
+    new = redact_headless_key(stored)
+
+    assert new is not None
+    assert new.endswith("boom: it failed")
+    for line in left:
+        assert line not in new
+    assert FAKE_VALUE[:12] not in new
+
+
+def make_script(connection, tmp_path, name):
+    path = tmp_path / name
+    path.write_text("pass")
+    return store.create_script(
+        "owner", "__workspace__", script_path=path, script_sha256=store.file_sha256(path),
+        cadence_seconds=None, series=[], timeout_seconds=5, now=NOW, db=connection,
+        settle_name="review",
+    )
+
+
+@pytest.fixture
+def setup_db(tmp_path, monkeypatch):
+    # An in-memory database with one script schedule, as the runner's own tests build one.
+    connection = sqlite3.connect(":memory:", isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    connection.executescript(SCHEMA_SQL)
+    connection.execute(
+        "INSERT INTO threads (id,user_id,created_at,updated_at) VALUES ('owner','user','t','t')"
+    )
+    monkeypatch.setattr(
+        "infra.conductor.get_scope_coordinator", lambda scope, db=None: "owner",
+    )
+    schedule = make_script(connection, tmp_path, "run.py")
+    yield connection, schedule
+    connection.close()
+
+
+def set_error(connection, schedule_id, error):
+    connection.execute(
+        "UPDATE automation_schedules SET last_error=? WHERE id=?", (error, schedule_id),
+    )
+
+
+def read_error(connection, schedule_id):
+    row = connection.execute(
+        "SELECT last_error FROM automation_schedules WHERE id=?", (schedule_id,),
+    ).fetchone()
+    return None if row is None else row["last_error"]
+
+
+def test_a_stored_headless_key_converts_once(setup_db):
+    connection, schedule = setup_db
+    set_error(connection, schedule.id, stored_by_old_code(headless_stderr()))
+
+    assert convert_stored_key_errors(db=connection) == 1
+
+    converted = read_error(connection, schedule.id)
+    assert FAKE_VALUE.upper()[:12] not in converted
+    assert converted.endswith("boom: it failed")
+    assert convert_stored_key_errors(db=connection) == 0
+    assert read_error(connection, schedule.id) == converted
+
+
+def test_rows_with_nothing_to_convert_stay(setup_db, tmp_path):
+    connection, schedule = setup_db
+    ordinary = "exited with code 1: boom: no such file"
+    whole = stored_by_old_code(whole_key_stderr())
+    set_error(connection, schedule.id, ordinary)
+    second = make_script(connection, tmp_path, "second.py")
+    set_error(connection, second.id, whole)
+
+    assert convert_stored_key_errors(db=connection) == 0
+    assert read_error(connection, schedule.id) == ordinary
+    assert read_error(connection, second.id) == whole
+
+
+def test_a_row_that_no_longer_holds_the_stored_text_is_not_replaced(setup_db):
+    connection, schedule = setup_db
+    set_error(connection, schedule.id, "exited with code 1: boom: no such file")
+
+    assert store.replace_last_error(schedule.id, "not what is stored", "x", db=connection) is False
+    assert read_error(connection, schedule.id) == "exited with code 1: boom: no such file"
+
+
+class FakeLogger:
+    def __init__(self):
+        self.exceptions = []
+
+    def exception(self, message, *args):
+        self.exceptions.append(message)
+
+
+def test_a_failed_conversion_is_logged_and_does_not_stop_the_start(monkeypatch):
+    import automation.stored_error_key_conversion as conversion
+    import app_startup_init
+
+    def boom(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(conversion, "convert_stored_key_errors", boom)
+    fake = FakeLogger()
+
+    app_startup_init._convert_stored_key_errors(fake)
+
+    assert len(fake.exceptions) == 1
