@@ -192,6 +192,7 @@ async def attach(run: RunCommand, endpoint: str, selector: str, files: Sequence[
             await _refused(thread_id, "no_website", NO_WEBSITE)
         context = await isolated_context(cdp)
         await _call(cdp, context, _MARK_FIELDS, token)
+        lost = False
         try:
             mark = read_attribute(await run(("get", "attr", selector, _MARK), timeout))
             attach_by = asyncio.get_running_loop().time() + timeout
@@ -200,9 +201,11 @@ async def attach(run: RunCommand, endpoint: str, selector: str, files: Sequence[
                     field = await _field(cdp, context, mark) if mark and mark.startswith(f"{token} ") else None
             except TimeoutError:
                 raise BrowserSessionError(browser_cli.BROWSER_BUSY) from None
+            except BrowserSessionError:  # the checked document, and the world the field was taken in, went away
+                lost = True
         finally:
             unmarked = await _unmarked(cdp, context)
-        if not unmarked:  # the checked document went away (its marks with it) before anything was attached
+        if lost or not unmarked:  # the checked document went away (its marks with it) before anything was attached
             await _refused(thread_id, "page_changed", PAGE_CHANGED)
         if field is None:
             await _refused(thread_id, "not_top_document", NOT_TOP_DOCUMENT)

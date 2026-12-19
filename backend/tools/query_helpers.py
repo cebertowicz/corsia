@@ -7,9 +7,9 @@ from __future__ import annotations
 # use it without importing back up into the tool layer.
 from core.reply_context import with_comment_lines
 from infra.db_fts import comment_words_like_sql, fts5_escape
-from infra.project_fence import HistoryFence
+from infra.project_fence import HistoryFence, thread_refusal
 from infra.message_update_schema import not_replaced_sql
-from infra.thread_confinement import Reader, hidden_clause
+from infra.thread_confinement import Reader, hidden_clause, transcript_restriction
 
 __all__ = ["fts5_escape"]
 
@@ -185,8 +185,6 @@ def thread_history_rows(
     whichever one arrived. A thread that left a Local only project serves only the
     messages above its cut.
     """
-    from infra.project_fence import thread_refusal
-    from infra.thread_confinement import transcript_restriction
 
     thread_row = db.execute(
         "SELECT id, title, confinement, local_only_cut_seq FROM threads WHERE id = ?",

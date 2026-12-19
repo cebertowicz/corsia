@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import logging
 from typing import TypeGuard
 
-from connections.vendor_accounts import get_account, resolve_account_id
+from connections.vendor_accounts import get_account, resolve_account_id, AccountError
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +60,6 @@ def receipt_is_current(receipt: ReceiptFence | None, *, db) -> bool:
     """A lost historical receipt cannot borrow current same-row login evidence."""
     if receipt is None:
         return False
-    from connections.vendor_accounts import AccountError
 
     try:
         return receipt == account_receipt(get_account(receipt.account_id, db=db))
@@ -70,7 +69,6 @@ def receipt_is_current(receipt: ReceiptFence | None, *, db) -> bool:
 
 def write_account(provider: str, receipt: ReceiptFence | None, *, db) -> str | None:
     """The account a fenced write may change, or ``None`` (logged) when its login is gone."""
-    from connections.vendor_accounts import AccountError
 
     try:
         account = get_account(receipt.account_id, db=db) if receipt is not None else None

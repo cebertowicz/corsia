@@ -247,5 +247,7 @@ def test_where_to_look_probes_each_chain_node_by_key_on_both_paths(db):
         assert reads == [
             "SEARCH g USING PRIMARY KEY (plan_node_id=?)",
             "SEARCH l USING PRIMARY KEY (plan_node_id=?)",
-            "SEARCH u USING INDEX idx_llm_usage_plan_node (plan_node_id=?)",
+            # Unforced, the planner prefers the covering node index (migration 226 -> 227) over the
+            # narrow one; both are partial on the same key, so this stays one key probe per chain row.
+            "SEARCH u USING INDEX idx_llm_usage_node_usage (plan_node_id=?)",
         ], details

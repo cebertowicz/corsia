@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass
 
 from connections.usage_verdicts import LimitSubject
+from connections.usage_verdicts import effective_verdict, parse_time, release_marker, scope_key
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +45,6 @@ ScopeSettlement = Settled | NothingDue | Failed
 def _expired(connection, model: str, settled_at: str, *, account_id: str):
     """The model's account and every expired limit candidate at the terminal."""
     from connections.harness_usage import stored_usage
-    from connections.usage_verdicts import effective_verdict, parse_time
     from llm.model_status import harness_connection_for_model
 
     provider = harness_connection_for_model(model, db=connection)
@@ -61,7 +61,6 @@ def settle_expired_scope(
 ) -> ScopeSettlement:
     """Settle each expired scope of the Turn's own login in its own savepoint of the terminal."""
     from connections.account_receipts import receipt_is_current
-    from connections.usage_verdicts import parse_time
     from infra.database import write_transaction
     from infra.vendor_login import read_turn_receipt
 
@@ -93,7 +92,6 @@ def _settle(
 ) -> Settled:
     from connections.account_receipts import limit_subject
     from connections.harness_usage import record_allowed, write_release
-    from connections.usage_verdicts import parse_time, release_marker, scope_key
 
     started = parse_time(started_at)
     released, retried = [], []
@@ -131,7 +129,6 @@ def _mark_failed(model: str, thread_id: str, settled_at: str, error: str, *, rec
     """
     from connections.account_receipts import limit_subject
     from connections.harness_usage import write_release
-    from connections.usage_verdicts import scope_key
     from infra.database import write_transaction
 
     reason = None

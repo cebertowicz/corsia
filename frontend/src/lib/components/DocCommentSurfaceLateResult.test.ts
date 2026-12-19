@@ -62,7 +62,8 @@ function pendingDecision() {
 	return { succeed: (result: unknown) => succeed(result), fail: (error: Error) => fail(error) };
 }
 async function settled() {
-	await vi.waitFor(() => expect(onSuggestionBusy).toHaveBeenLastCalledWith(false));
+	// Settled means no longer busy; the call also names the suggestion it held, which these cases don't check.
+	await vi.waitFor(() => expect(onSuggestionBusy.mock.lastCall?.[0]).toBe(false));
 	await new Promise((done) => setTimeout(done));
 	flushSync();
 }

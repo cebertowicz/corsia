@@ -4,7 +4,7 @@ from pathlib import Path
 
 from doceditor.document_save_errors import DocumentSaveError, FileChangedOutside, MISSING_DOCUMENT_MESSAGE
 from registry.identity_metadata import sha256_file
-from tools.filesystem_effects import restore_claimed_file
+from tools.filesystem_effects import restore_claimed_file, bound_file_mode, replace_bound_file
 
 
 def check_expected_content(path: Path, expected_sha256: str | None) -> None:
@@ -26,7 +26,6 @@ def replace_if_expected(stage: Path, target: Path, expected_sha256: str | None) 
 
     Any writer can still change the target between the check and rename.
     """
-    from tools.filesystem_effects import replace_bound_file
 
     check_expected_content(target, expected_sha256)
     replace_bound_file(stage, target)
@@ -44,7 +43,6 @@ def restore_if_owned(stage: Path, target: Path, content_hash: str) -> None:
 
 def checked_file_mode(path: Path, expected_sha256: str | None) -> int:
     """Get target mode, preserving the missing-target refusal for conditional writes."""
-    from tools.filesystem_effects import bound_file_mode
 
     try:
         return bound_file_mode(path)

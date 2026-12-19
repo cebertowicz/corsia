@@ -145,7 +145,7 @@ describe('worker composer reads and changes its own thread', () => {
 		_resetThreadModelTruthForTests();
 		mountControls({});
 
-		expect(host.querySelector('button.model-chip .model-chip-name')?.textContent?.trim()).toBe('Select Model');
+		expect(host.querySelector('button.model-chip .model-chip-name')?.textContent?.trim()).toBe('Select model');
 	});
 
 	it("choosing a model switches the worker's thread, not the open thread's", async () => {

@@ -15,6 +15,13 @@ from typing import Any
 
 from core.effective_context import ContextSourceEntry
 from core.installed_context import InstalledDelivery
+from core.installed_context import (
+    ADOPTION_RETAINED,
+    ROLE_FACTS,
+    read_boundary,
+    restore_sources,
+    serialize_sources,
+)
 
 log = logging.getLogger(__name__)
 
@@ -250,10 +257,6 @@ def collect_context_sources(
     (``core.installed_context``); collection itself never writes.
     """
     from core.agent_context_sources import installed_owner_map
-    from core.installed_context import (
-        ADOPTION_RETAINED, ROLE_FACTS, read_boundary, restore_sources,
-        serialize_sources,
-    )
 
     try:
         boundary_id, stored = (
