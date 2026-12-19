@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import faulthandler
 import functools
 import gc
 import os
@@ -258,6 +259,29 @@ def isolated_db(tmp_path, monkeypatch):
     yield db_path
 
     _reset_db_pool(db_mod)
+
+
+@pytest.fixture
+def unfinished_statement_refusal(tmp_path):
+    """The refusal SQLite really raises when a commit meets one of the writer's own statements
+    still running (#3725): SQLITE_BUSY, and no other writer holding anything, so waiting it out
+    clears nothing. Returns the error; each call makes its own database."""
+
+    def refusal() -> sqlite3.OperationalError:
+        db = sqlite3.connect(tmp_path / "unfinished-statement.db")
+        try:
+            db.execute("CREATE TABLE unfinished_rows (id INTEGER PRIMARY KEY)")
+            db.executemany("INSERT INTO unfinished_rows VALUES (?)", [(1,), (2,)])
+            db.commit()
+            cursor = db.execute("UPDATE unfinished_rows SET id=id RETURNING id")
+            assert cursor.fetchone() is not None  # a row is left, so the statement is still running
+            with pytest.raises(sqlite3.OperationalError, match="SQL statements in progress") as refused:
+                db.commit()
+        finally:
+            db.close()
+        return refused.value
+
+    return refusal
 
 
 @pytest.fixture
@@ -596,7 +620,11 @@ _TEARDOWN_LIMIT_SECONDS = 180.0
 
 
 def _report_stuck_teardown(item) -> None:
-    """Name the stuck test and its pending tasks, then interrupt the run."""
+    """Name the stuck test, its pending tasks and every thread's stack, then interrupt the run.
+
+    A teardown stuck in a blocking call or a thread join has no pending task to
+    show, so the thread stacks are what name the stuck call (#4223).
+    """
     capture = item.config.pluginmanager.getplugin("capturemanager")
     try:
         # Teardown output is captured; the report must reach the real stderr.
@@ -607,7 +635,9 @@ def _report_stuck_teardown(item) -> None:
                          if isinstance(obj, asyncio.Task) and not obj.done()]:
                 print(f"--- {task!r}", file=sys.stderr)
                 task.print_stack(file=sys.stderr)
+            print("thread stacks:", file=sys.stderr)
             sys.stderr.flush()
+            faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
     finally:
         signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
 

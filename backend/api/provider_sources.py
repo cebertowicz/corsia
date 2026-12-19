@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from connections import harness_usage
+from connections import harness_usage, refresh_github_connection
 from connections.source_state import HARNESS_PROVIDERS, check_harness_source, harness_state
 from infra.auth import require_user, require_user_header_only
 from infra.db_async import run_in_db, run_off_db
@@ -92,7 +92,6 @@ async def _recheck() -> None:
     request failure, not another source store.
     """
     from api.external_connection_check import check_external_server
-    from connections import refresh_github_connection
 
     servers = await run_in_db(network_discovery.get_servers)
     live = [s for s in servers if s.get("status") != "disabled"]

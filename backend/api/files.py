@@ -18,6 +18,7 @@ from api.files_roots import (
 )
 from doceditor.document_save import DocumentSave, DocumentSaveError, save_document_text
 from doceditor.document_save_errors import EDITOR_STALE_CODE, EDITOR_STALE_MESSAGE
+from doceditor.document_save_errors import MISSING_SAVE_MESSAGE
 from doceditor.document_scope import UI_THREAD
 from infra import config
 from infra.auth import authenticate, owns_thread
@@ -201,8 +202,6 @@ async def write_content(token: str, body: WriteBody):
         return await save_document_text(DocumentSave(**fields), user["id"], expected_sha256=expected_sha256)
     except DocumentSaveError as exc:
         if exc.kind == "no_such_file":
-            from doceditor.document_save_errors import MISSING_SAVE_MESSAGE
-
             raise HTTPException(404, MISSING_SAVE_MESSAGE) from exc
         if exc.kind == "stale":
             # The writer's own stale lines are worded for suggestion batches and live writes.

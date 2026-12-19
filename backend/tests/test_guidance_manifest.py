@@ -482,6 +482,7 @@ def test_migration_adds_the_tables_and_columns_once(tmp_path):
         db.execute("DROP TABLE context_manifests")
         db.execute("DROP TABLE guidance_loads")
         db.execute("DROP INDEX idx_llm_usage_context_manifest")
+        db.execute("DROP INDEX idx_llm_usage_node_usage")
         db.execute("ALTER TABLE llm_usage DROP COLUMN reasoning_effort")
         db.execute("ALTER TABLE llm_usage DROP COLUMN context_manifest_id")
         db.execute("ALTER TABLE active_turns DROP COLUMN context_manifest_id")

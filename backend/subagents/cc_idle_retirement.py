@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from infra.database import get_db
-from subagents.cc_runtime_state import _LIVE, _Live
+from subagents.cc_runtime_state import _LIVE, _Live, purge_tool_token_grace
 
 log = logging.getLogger("subagents.cc_runtime")
 
@@ -181,7 +181,6 @@ async def retire_candidate(candidate: IdleCandidate) -> bool:
     """Silently close one handle if it is still exactly the idle candidate."""
     from subagents.cc_handle_close import close_and_finalize
     from subagents.cc_runtime_helpers import _default_broadcast
-    from subagents.cc_runtime_state import purge_tool_token_grace
     from subagents.live_registry import StaleTransition
 
     thread_id, live = candidate.thread_id, candidate.live
