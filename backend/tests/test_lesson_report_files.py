@@ -259,6 +259,12 @@ def test_watchdog_callback_never_outlives_its_read(tmp_path, monkeypatch):
             super().__init__(*args, **kwargs)
             timers.append(self)
 
+        def start(self):
+            super().start()
+            # Hold the read until its callback is in flight: a Timer(0) thread that first runs
+            # after the read's cancel() never calls back, and the read would never wait on it.
+            assert entered.wait(timeout=10), "the watchdog callback never started"
+
         def join(self, timeout=None):
             joining.set()  # the read is now waiting for the in-flight callback
             super().join(timeout)
@@ -269,12 +275,11 @@ def test_watchdog_callback_never_outlives_its_read(tmp_path, monkeypatch):
         finished.set()
 
     def releaser():
-        entered.wait()
-        # The callback stays in flight until the read itself starts waiting on it.
-        if joining.wait(timeout=10):
-            release.set()
-        else:
-            release.set()  # unblock the stuck callback so a failing run still ends
+        # The callback stays in flight until the read itself starts waiting on it. Every wait is
+        # bounded and release is always set, so a failing run ends instead of hanging the shard.
+        if entered.wait(timeout=10):
+            joining.wait(timeout=10)
+        release.set()
 
     monkeypatch.setattr(guidance_blob.threading, "Timer", ObservedTimer)
     monkeypatch.setattr(BatchBlobReader, "_kill", staticmethod(blocked_kill))
