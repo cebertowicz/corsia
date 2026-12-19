@@ -634,9 +634,11 @@ service_stop() {
         drain_attempted=true
         DRAIN_FAILURE_ACTION=hold drain_and_wait "service stop" "$port" \
             || warn "Drain did not complete; stopping anyway"
-        # Opt-in (--stop-local-model): stop the local model CORSIA started only
-        # once in-flight turns have finished, while the service can still
-        # answer. A failure here aborts with the service up and accepting turns.
+        # Opt-in (--stop-local-model): stop the local model CORSIA started
+        # after the drain, while the service can still answer. This runs even
+        # when the drain did not complete, so turns may still be in flight;
+        # the bootout below ends them either way. A failure here cancels the
+        # drain and aborts with the service up and accepting turns.
         if [ "${STOP_LOCAL_MODEL:-false}" = true ] && ! stop_local_model_before_bootout "$port"; then
             cancel_failed_drain "$(current_drain_url "$port")" "$CORSIA_RESTART_OPERATION_ID" || :
             fail "Could not stop the local model; $label is still running"

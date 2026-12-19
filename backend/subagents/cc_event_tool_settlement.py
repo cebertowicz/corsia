@@ -11,7 +11,7 @@ from infra.delivery_states import (
     UNDISPATCHED_TOOL_REASON,
 )
 from core.turn_core import TurnIdentity
-from infra.db_async import run_in_db, run_in_db_unless_owned
+from infra.db_async import run_in_db_unless_owned
 # Registry observation is imported lazily at the non-gating seam below.
 from registry.registration_writer import RegistrationOrigin
 from tools.tool_display import SettledResult, tool_done_frame

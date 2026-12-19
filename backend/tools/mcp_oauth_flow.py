@@ -30,7 +30,7 @@ import tools.mcp_oauth_protocol as protocol
 import tools.mcp_oauth_secrets as mcp_oauth_secrets
 import tools.mcp_oauth_store as store
 from tools.mcp_config import MCPConfigError, url_origin
-from tools.mcp_oauth_errors import SignInError
+from tools.mcp_oauth_errors import SignInError, from_provider_error
 from tools.mcp_oauth_listener import CallbackListener, allowed_hosts, oauth_settings
 
 EXPIRY_SECONDS = 300.0
@@ -305,8 +305,6 @@ async def _callback(flow: Flow, query: dict[str, str]) -> tuple[int, str, bool, 
 
 
 def protocol_error(query: dict[str, str]) -> SignInError:
-    from tools.mcp_oauth_errors import from_provider_error
-
     return from_provider_error(query.get("error"), query.get("error_description"))
 
 

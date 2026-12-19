@@ -258,7 +258,7 @@ def _path_action(
             _text(params.get("old_string"), "old_string")
         )
         payload["new_string"] = _sha256_text(
-            _text(params.get("new_string"), "new_string")
+            _text(params.get("new_string"), "new_string", allow_empty=True)
         )
         payload["replace_all"] = _boolean(params.get("replace_all"))
     elif canonical == "multi_edit":
@@ -268,7 +268,7 @@ def _path_action(
         payload["edits"] = [
             {
                 "old_string": _sha256_text(_text(edit.get("old_string"), "old_string")),
-                "new_string": _sha256_text(_text(edit.get("new_string"), "new_string")),
+                "new_string": _sha256_text(_text(edit.get("new_string"), "new_string", allow_empty=True)),
                 "replace_all": _boolean(edit.get("replace_all")),
             }
             for edit in edits

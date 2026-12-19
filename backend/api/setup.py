@@ -27,7 +27,7 @@ from infra.auth import authenticate, is_person_session, require_user, token_from
 from infra.db_async import run_in_db
 from infra.local_connection import is_direct_loopback
 from infra.settings import usage_sharing_default
-from onboarding.app_first_run import SetupOwnerError
+from onboarding.app_first_run import SetupOwnerError, complete_app_setup
 
 router = APIRouter(prefix="/api/setup", tags=["setup"])
 
@@ -219,8 +219,6 @@ async def setup_progress_update(request: Request, authorization: str | None = He
         return Response(status_code=422)
     try:
         if signed_in and body.completed:
-            from onboarding.app_first_run import complete_app_setup
-
             handled = await complete_app_setup(
                 user["id"], step=body.step, local_ai=body.local_ai, picks=body.picks,
                 handoff=body.handoff.model_dump(exclude_none=True) if body.handoff is not None else None,

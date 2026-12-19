@@ -25,7 +25,7 @@ test('a decision draft does not follow a different signed-in person', async ({ p
 	await note.fill('Private draft from the first person');
 	await openSettings(page);
 	await openSettingsSection(page, 'System');
-	await page.getByRole('button', { name: 'Log out' }).click();
+	await page.getByRole('button', { name: 'Sign out' }).click();
 	await page.getByRole('button', { name: 'Confirm', exact: true }).click();
 	await page.getByPlaceholder('Username').fill('second-person');
 	await page.getByPlaceholder('Password').fill('disposable-test-passphrase');

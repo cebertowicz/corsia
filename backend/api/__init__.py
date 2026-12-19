@@ -85,6 +85,7 @@ __all__ = [
     "cc_attach_router",
     "conductor_router",
     "corsia_agent_router",
+    "context_bootloader_router",
     "delegation_router",
     "delegation_docs_router",
     "delegation_model_router",

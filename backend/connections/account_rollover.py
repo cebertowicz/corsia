@@ -7,7 +7,7 @@ import uuid
 from connections.account_policy import account_reason, chosen_account_id, thread_scope
 from connections.account_receipts import account_receipt
 from connections.harness_usage import stored_usage
-from connections.provider_policy import effective_policy
+from connections.provider_policy import effective_policy, ordered_accounts
 from connections.vendor_accounts import get_account
 
 
@@ -44,7 +44,6 @@ def rollover_accounts(provider: str, project: str | None, policy: dict, *, db) -
     """The permitted signed-in accounts, or ``None`` when rollover is off."""
     if not policy['rollover']:
         return None
-    from connections.provider_policy import ordered_accounts
 
     return [item['id'] for item in ordered_accounts(provider, policy, db=db)
             if item['state'] == 'signed_in']
@@ -257,7 +256,6 @@ def offer_destination(provider: str, account_id: str, *, db) -> None:
     Each project that permits ``account_id`` offers its limit-held heads;
     ``plan_rollover`` alone decides a move.
     """
-    from connections.provider_policy import effective_policy
     from infra.connection_limit_release import limited_project_threads, limited_workspace_threads
     from infra.connection_limit_drive import schedule_limited_heads
     from infra.write_effects import after_commit_merged

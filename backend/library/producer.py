@@ -18,7 +18,7 @@ from events.connectors.library import (
     LIBRARY_INTEGRATION,
 )
 from infra.db_async import run_off_db
-from library.installed import local_edits, read_origin
+from library.installed import local_edits, read_origin, follow_conductor
 from library.items import corsia_authored, item_manifest, source_ref
 
 
@@ -81,7 +81,6 @@ def produce_once() -> int:
 def _follow_conductors(rows: list[dict[str, Any]]) -> None:
     """Notices route to a copy's owner, so a project's copies go to its current conductor first."""
     from infra.database import get_db, write_transaction
-    from library.installed import follow_conductor
 
     projects = {row["external_id"].split("/")[1] for row in rows
                 if isinstance(row.get("external_id"), str) and row["external_id"].startswith("project/")}

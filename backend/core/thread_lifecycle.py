@@ -60,6 +60,7 @@ from core.thread_lifecycle_workers import (  # noqa: F401 - this module is the o
     reactivate_retired_worker,
 )
 from core.thread_lifecycle_paths import remove_tree as _remove_tree, thread_dir as _thread_dir
+from core.thread_lifecycle_paths import remove_worker_start_dirs
 from core.thread_lifecycle_plans import (
     announce_lifecycle as _announce_lifecycle, on_archived as _on_archived,
     wake_parent_of_ended_child as _wake_parent_of_ended_child,
@@ -351,7 +352,6 @@ def _evaluate_candidate(
             state = _evaluate_thread(db, row, now, cfg, report)
 
     if state == "purged":
-        from core.thread_lifecycle_paths import remove_worker_start_dirs
         from registry import service as registry_service
 
         remove_worker_start_dirs(db, sid)

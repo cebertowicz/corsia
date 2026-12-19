@@ -15,7 +15,7 @@ from functools import partial
 from loguru import logger
 
 from infra import cpu_sampler
-from infra.db_connection import mark_thread_lane
+from infra.db_connection import mark_thread_lane, job_cursors
 
 def _lane_workers(default: int) -> int:
     """Worker threads for one lane: ``default``, or the measurement override when it is set.
@@ -60,7 +60,6 @@ class _TimedResult:
 
 def _run_db_job(fn, scope: str, rows: list[int] | None = None):
     from infra.database import db_job_boundary
-    from infra.db_connection import job_cursors
 
     global _active_jobs
     with _admission:

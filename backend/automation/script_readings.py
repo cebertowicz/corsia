@@ -96,6 +96,20 @@ def _stderr_tail(run: ScriptRun) -> str:
     return sanitize_credential_text(text[-300:]) if text else "no error output"
 
 
+def _crash_cause(run: ScriptRun) -> str:
+    """``crashed``, followed by the script's own last error line when it printed one.
+
+    A step's author reads this in its no-result notice, so a script that refuses on purpose
+    (exit 1 with its reason on stderr) is told apart from one that broke. The whole stream is
+    sanitized before a line is taken from it, so a credential that spans lines (a private key,
+    one cut short by the stream's cap) is redacted as a whole. The line needs no cut of its
+    own: the sandbox already keeps at most ``STDERR_CAP_BYTES`` of stderr.
+    """
+    text = sanitize_credential_text(run.stderr.decode("utf-8", errors="replace"))
+    last = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
+    return f"crashed: {last}" if last else "crashed"
+
+
 def _failure(schedule: Schedule, kind: str, message: str, *, step_cause: str | None = None) -> RunReport:
     name = _script_name(schedule)
     return RunReport(
@@ -122,10 +136,10 @@ def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str, step_run: b
             f"printed more than {STDOUT_CAP_BYTES // 1024} KB; print only readings",
         )
     if run.returncode != 0:
-        # A step's author hears ``crashed``: the stderr tail stays with the script's owner.
+        # The script's owner gets the stderr tail; the step's author, its last line.
         return _failure(
             schedule, "error",
-            f"exited with code {run.returncode}: {_stderr_tail(run)}", step_cause="crashed",
+            f"exited with code {run.returncode}: {_stderr_tail(run)}", step_cause=_crash_cause(run),
         )
     registered = {s.key: s for s in store.series_of(schedule)}
     parsed = parse_output(run.stdout, registered, step_run=step_run)

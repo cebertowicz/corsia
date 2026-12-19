@@ -1,4 +1,4 @@
 # Pinned oMLX release shared by the source installer and macOS bundle.
 
-OMLX_VERSION="0.8.5"
-OMLX_SHA256="31e217f4b90f3902066298c1f9e03b3f7213b31051259c25a3061a5ed0477698"
+OMLX_VERSION="0.8.7"
+OMLX_SHA256="86043e1b8485bba83dcbd6c58f407eb517c7be899b008beace631931f077854f"

@@ -13,12 +13,12 @@ from llm.resolution import ExecutionTarget
 from subagents.cc_context_reconstruction import (
     CCPreparedDestination,
     CCPreparedTranscript,
-    _transcript_path_for_cwd,
     build_cc_context_reconstruction,
     build_cc_user_frame_reconstruction,
     cc_snapshot_history,
     prepare_cc_transcript_from_corsia,
 )
+from subagents.cc_transcript_store import _transcript_path_for_cwd
 from subagents.cc_confinement import launch_confinement, launch_tools
 from subagents.cc_invocation import LaunchConfinement
 from subagents.cc_destination_consume import build_cc_user_frame as build_cc_user_frame

@@ -48,7 +48,7 @@ _UV_VERSION = "0.13.2"
 _GH_VERSION = "2.102.0"
 # The agents' Claude Code and Codex: each maker's own per-platform npm package, fetched
 # directly (no npm at run time). Move a version only after the vendor-dependency check.
-_CLAUDE_CODE_VERSION = "2.1.352"
+_CLAUDE_CODE_VERSION = "2.1.353"
 _CODEX_VERSION = "0.179.0"
 _NPM = "https:" "//registry.npmjs.org"
 
@@ -81,10 +81,10 @@ RUNTIME_PINS: dict[str, dict[str, RuntimePin]] = {
         "x86_64": RuntimePin(_GH_VERSION, f"https://github.com/cli/cli/releases/download/v{_GH_VERSION}/gh_{_GH_VERSION}_macOS_amd64.zip", "b245f24eb2bf5f75b426b4c26da3651a107f8d5b6f4fddfbfccc5679041378b3", "zip", f"gh_{_GH_VERSION}_macOS_amd64/bin/gh"),
     },
     "claude-code": {
-        "arm64": _claude_pin("darwin-arm64", "9c5413ffc0ca4e2f62b2700219b63369a7a8911f419605265471a9c3e7fb5c83413ed813cf8481b6170f1f6c221d60e84d53922280be36c0664daad566f8b66c"),
-        "x86_64": _claude_pin("darwin-x64", "64de72b3592f2f7cac807ba611dc2c653bc284b9a6c106f610d444f68d08d2114fa7f9689b8209fc001f1bfc958c84773078d35b6a7849c59254a67fbd3fd493"),
-        "linux-x86_64": _claude_pin("linux-x64", "bd0c72932e224c66c13e4f54f08e0b18ced347b336a6a7f186e32d1a9e676990a3041ea73de08eb3ad4480c98fadc1b0abcf7f43d123367395f54d6b0955b305"),
-        "linux-arm64": _claude_pin("linux-arm64", "3bcd73e440d6cc2ac9e9d1c5e77a8348e0eb0f7636c275f62e435a9efaf24bd7b79245d76101e25f891d5101200f3e5a8c34fffac2f55d94a98b0ee7048b7b11"),
+        "arm64": _claude_pin("darwin-arm64", "a39bf37fd54a8303c697933797d385a20cf6e8023fc68f9b2fe8e37385b18b3233db0cbf8062288d3dde6b59d7dd46860caf5acb9525d46d292a127bf35784d6"),
+        "x86_64": _claude_pin("darwin-x64", "c7de6dc1664b8190f725b9c3e190ab7aeb191a307a5f73cf536d23f4b3390053de7b304e729e4cbf52414a3f9196b264822b2f9f2843b0ceb7284d2620c87327"),
+        "linux-x86_64": _claude_pin("linux-x64", "2cb56b6e8e49e03e3fffa23b7488230728966b5d5c2934b852b8fad4bc84e39e0f47ca1ae239e9f719835ea4e2859f6a77ab6f1a155ac701ef501b0cda1b6a72"),
+        "linux-arm64": _claude_pin("linux-arm64", "88c792e0d4dd8cdca9a2a31447e9bfb6b23bd90155685b4dc4a3ba5ac38792c0d4dcaf982cd05cef9f40dddc62cf9a9f200c6ca651257f396a31073e194eea9d"),
     },
     "codex": {
         "arm64": _codex_pin("darwin-arm64", "aarch64-apple-darwin", "24eccc6bfb92c02d471f8aa7c8db5617d32be5cc23175644c82f8995a8488dad77681c3c2b5ac429d48985849475d1b66a9ad4c256883c702d8ecf104908e732"),
