@@ -72,9 +72,11 @@ class BrowserUploadTool(Tool):
             await asyncio.to_thread(browser_upload.discard, staged)
             raise
         landing = _landing(result)
-        if landing is None:  # only attach() attaches, and it answers with its landing; anything else attached nothing
+        if landing is None:
+            # Only attach() answers with a landing. Anything else is an error, an answer withheld by blanking (whose
+            # files may have been attached), or one no path gives: none of them confirms an attach.
             await asyncio.to_thread(browser_upload.discard, staged)
-            return result
+            return result if result.startswith("Error") else _unconfirmed(result)
         # Copies stay from here on: Chrome reads an attached file only when the page sends it.
         await _event(thread_id, "agent_upload_attached", files=len(staged))
         attached = "; ".join(f"{item.name} ({_size(item.size)})" for item in staged)
@@ -108,11 +110,18 @@ class BrowserUploadTool(Tool):
 
 def _landing(result: str) -> dict | None:
     """attach()'s landing on the result's first line, ``{"url": str}`` with an optional ``"now"`` (str or None),
-    or None for any other result, which never reads as a page that changed (#3830)."""
+    or None for any other result, which never reads as an attach or a page that changed (#3830)."""
     landing = browser_cli.json_object(result.partition("\n")[0])
     if not isinstance(landing.get("url"), str) or not isinstance(landing.get("now", ""), (str, type(None))):
         return None
     return landing
+
+
+def _unconfirmed(result: str) -> str:
+    """An answer that is neither attach()'s landing nor an error says so, rather than reading as an attach (#3830)."""
+    said = f"\nThe browser answered: {result.strip()}" if result.strip() else ""
+    return ("Error: the browser's answer to the upload isn't one that confirms the files were attached. "
+            f"Check the file field on the page before going on.{said}")
 
 
 def _reply(landing: dict, rest: str, attached: str) -> str:
