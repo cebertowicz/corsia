@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from auth_fixtures import OWNER_TOKEN
 from doc_feedback_helpers import add_comment, seed_document, seed_thread
 from doceditor import comment_snapshots, health_records, live_comments, snapshot_reanchor, writer_line
 from infra.database import get_db, write_transaction
+from tests.test_shared_document_ownership import ownership_scope as ownership_scope
 
 FIELDS = snapshot_reanchor._ANCHOR_FIELDS
 #: Keys that would carry document content into a row.
@@ -189,25 +191,20 @@ def test_a_comment_left_where_it_was_records_nothing(db):
     assert stayed_id not in rows, "a comment left where it was is no evidence it moved"
 
 
-def test_a_live_publication_keeps_only_the_roots_whose_offsets_moved(db):
+def test_roots_that_moved_are_only_the_ones_whose_offsets_changed(db):
+    """The publisher's own test of that set; what a publication records is proved on the live lane below."""
     artifact_id = _document(db)
-    text = _version(db, "words here and words there")
-    moved_id, _moved = _anchored(db, artifact_id, text, start=0, end=5)
-    stayed_id, _stayed = _anchored(db, artifact_id, text, start=15, end=20)
-    with write_transaction(db, scope="test_health_live_moved") as connection:
-        rows = {row[0]: tuple(row[1:]) for row in connection.execute(
-            f"SELECT id, snapshot_id, {', '.join(FIELDS)} FROM doc_comments WHERE artifact_id=?",
-            (artifact_id,))}
-        applied = [{"id": moved_id, "from_off": 1, "to_off": 6},
-                   {"id": stayed_id, "from_off": 15, "to_off": 20}]
-        gone = comment_snapshots.pair_published_positions(connection, artifact_id, "words here and words there")
-        placed = comment_snapshots.roots_that_moved(rows, applied) - {row[0] for row in gone}
-        health_records.reanchored(connection, artifact_id, "live_edit",
-                                  list(gone) + [(identifier, rows[identifier][0], "kept", None)
-                                                for identifier in sorted(placed)])
-    results = {attrs["comment_id"]: attrs["result"] for attrs in events(db, "document.comment.reanchored")}
-    assert results == {moved_id: "kept"}
-    assert stayed_id not in results, "the live path must not count a root left where it was either"
+    snapshot = _version(db, "words here and words there")
+    moved_id, _moved = _anchored(db, artifact_id, snapshot, start=0, end=5)
+    stayed_id, _stayed = _anchored(db, artifact_id, snapshot, start=15, end=20)
+    requoted_id, _requoted = _anchored(db, artifact_id, snapshot, start=0, end=5)
+    rows = {row[0]: tuple(row[1:]) for row in db.execute(
+        f"SELECT id, snapshot_id, {', '.join(FIELDS)} FROM doc_comments WHERE artifact_id=?", (artifact_id,))}
+    applied = [{"id": moved_id, "from_off": 1, "to_off": 6},
+               {"id": stayed_id, "from_off": 15, "to_off": 20},
+               # An update can ride along because only its quote changed.
+               {"id": requoted_id, "from_off": 0, "to_off": 5, "anchor_text": "other words"}]
+    assert comment_snapshots.roots_that_moved(rows, applied) == {moved_id}
 
 
 def test_a_page_of_fifty_comments_writes_one_row_per_comment_that_moved(db):
@@ -225,42 +222,131 @@ def test_a_page_of_fifty_comments_writes_one_row_per_comment_that_moved(db):
     _no_free_text(rows)
 
 
-def test_a_publication_of_fifty_moved_comments_writes_fifty_rows_on_the_live_path(db):
+def test_pairing_reports_only_the_roots_whose_words_no_longer_hold(db):
+    """That function's own answer; what a publication records is proved on the live lane below."""
     artifact_id = _document(db)
-    document = "words " * 200
-    snapshot = _version(db, document)
-    anchors = [(index * 6, index * 6 + 5) for index in range(50)]  # each span holds the word _anchored quotes
-    comments = [_anchored(db, artifact_id, snapshot, start=start, end=end) for start, end in anchors]
-    with write_transaction(db, scope="test_health_fifty_live") as connection:
-        rows = {row[0]: tuple(row[1:]) for row in connection.execute(
-            f"SELECT id, snapshot_id, {', '.join(FIELDS)} FROM doc_comments WHERE artifact_id=?",
-            (artifact_id,))}
-        applied = [{"id": entry[1]["id"], "from_off": start + 3, "to_off": end + 3}
-                   for entry, (start, end) in zip(comments, anchors)]
-        gone = comment_snapshots.pair_published_positions(connection, artifact_id, document)
-        placed = comment_snapshots.roots_that_moved(rows, applied) - {row[0] for row in gone}
-        health_records.reanchored(connection, artifact_id, "live_edit",
-                                  list(gone) + [(identifier, rows[identifier][0], "kept", None)
-                                                for identifier in sorted(placed)])
-    written = events(db, "document.comment.reanchored")
-    assert not gone, "every quote still holds, so nothing is text gone here"
-    assert len(written) == 50, "one row per root that moved in this publication"
-    assert {attrs["result"] for attrs in written} == {"kept"}
-    _no_free_text(written)
-
-
-def test_a_live_publication_reports_only_the_comments_that_lost_their_words(db):
-    artifact_id = _document(db)
-    text = _version(db, "the words are still here")
-    _kept, kept = _anchored(db, artifact_id, text, start=13, end=18)
-    gone_id, gone = _anchored(db, artifact_id, text, start=0, end=5)
+    snapshot = _version(db, "the words are still here")
+    _kept, kept = _anchored(db, artifact_id, snapshot, start=13, end=18)
+    gone_id, gone = _anchored(db, artifact_id, snapshot, start=0, end=5)
     with write_transaction(db, scope="test_health_live_edit") as connection:
         lost = comment_snapshots.pair_published_positions(connection, artifact_id, "here are the words now")
-        health_records.reanchored(connection, artifact_id, "live_edit", lost)
-    (attrs,) = events(db, "document.comment.reanchored")
-    assert (attrs["comment_id"], attrs["result"], attrs["path"]) == (gone_id, "text_gone", "live_edit")
-    assert kept["id"] not in {attrs["comment_id"]}, "an unchanged re-pair records nothing"
-    _no_free_text([attrs])
+    assert [(row[0], row[2], row[3]) for row in lost] == [(gone_id, "text_gone", "quote_mismatch")]
+    assert kept["id"] not in {row[0] for row in lost}, "an unchanged re-pair is not lost"
+
+
+def _outcome_rows(db, name):
+    return [json.loads(row[0]) for row in db.execute(
+        "SELECT attributes FROM outcome_events WHERE event_name=?", (name,)).fetchall()]
+
+
+async def _publish(entry, scope, until=None):
+    """Flush the lane, then wait for ``until`` to hold. The flush's own return says the file was
+    written; the publication that registers the comments runs after it, on the lane's drain task,
+    so a test waits on what that task writes rather than on the queue, which it also reads."""
+    from doceditor.live_lane import Operation
+    from doceditor.live_publication_record import WriteActor
+
+    call = await entry.lane.submit(Operation("flush", actor=WriteActor(scope["owner"], "project-alpha")))
+    assert call.server_saved, call
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        if until is None or until():
+            return call
+        await asyncio.sleep(0.02)
+    raise AssertionError("the publication never reached the database")
+
+
+class _LivePage:
+    """A live document with anchored roots, and the edit that moves, keeps and loses them."""
+
+    def __init__(self, scope, entry):
+        from doceditor import comments
+
+        self.scope, self.entry = scope, entry
+        self.actor = scope["owner"]
+        self.project = "project-alpha"
+        self.artifact_id = scope["db"].execute(
+            "SELECT id FROM artifact_identities WHERE path=?", (str(entry.live.path),)).fetchone()[0]
+        self._comments = comments
+
+    def anchor(self, text, start, end):
+        row, _ = self._comments.create_with_status(
+            self.artifact_id, body="", author="author", author_kind="agent",
+            author_thread_id=self.actor, anchor_text=text, from_off=start, to_off=end,
+            db=self.scope["db"])
+        self.entry.live.track_range(row["id"], start, end)
+        return row["id"]
+
+
+    def snapshot(self, text):
+        """Give every root the version it quotes, the way a comment written against a document
+        does. A root with no snapshot is never looked at by the pairing check."""
+        with write_transaction(self.scope["db"], scope="test_health_events_snapshot") as connection:
+            snapshot_id = comment_snapshots.intern(connection, text)
+            connection.execute("UPDATE doc_comments SET snapshot_id=? WHERE artifact_id=?",
+                               (snapshot_id, self.artifact_id))
+
+
+@pytest.mark.asyncio
+async def test_a_live_publication_records_only_the_roots_whose_offsets_moved(
+        ownership_scope, tmp_path, monkeypatch):
+    """The live path is where a moving root becomes one row and a root left where it was becomes
+    none. A root whose quoted words are deleted is classified unplaced by the re-anchor pass, so
+    the pairing check is handed it as a root to leave alone and records nothing for it; that gap
+    is asserted here rather than hidden, because closing it widens which roots the check may
+    look at and that is not this task's call."""
+    from tests.test_document_live_file_tools import opened
+    from tests.test_document_live_suggestions import typing
+
+    manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
+    page = _LivePage(ownership_scope, entry)
+    page.snapshot("a b\nsecond\n")
+    # "a b\nsecond\n": one edit at offset 2 loses "b", shifts "second" along, leaves "a" alone.
+    stayed = page.anchor("a", 0, 1)
+    gone = page.anchor("b", 2, 3)
+    moved = page.anchor("second", 4, 10)
+    page.snapshot("a b\nsecond\n")
+    typing(entry, 2, delete=1, insert="Xy")
+    try:
+        await _publish(entry, ownership_scope,
+                       until=lambda: bool(_outcome_rows(ownership_scope["db"], "document.comment.reanchored")))
+        attrs = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
+        rows = {row["comment_id"]: (row["result"], row["path"]) for row in attrs}
+        assert rows == {moved: ("kept", "live_edit")}
+        assert stayed not in rows, "a root left where it was is no evidence either way"
+        assert gone not in rows, "the deleted-words root is preserved, so the pairing check skips it"
+        _no_free_text(attrs)
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_a_live_publication_of_fifty_moved_comments_writes_fifty_rows(
+        ownership_scope, tmp_path, monkeypatch):
+    """The volume the measure is read at, counted through a publication rather than through the
+    re-anchor helper."""
+    from tests.test_document_live_file_tools import opened
+    from tests.test_document_live_suggestions import typing
+
+    manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
+    page = _LivePage(ownership_scope, entry)
+    typing(entry, 0, insert="words " * 60)  # a page long enough to hold fifty roots apart
+    await _publish(entry, ownership_scope)
+    roots = [page.anchor("words", index * 6, index * 6 + 5) for index in range(50)]
+    page.snapshot(entry.live.path.read_text())
+    try:
+        # An insertion at the head shifts every root and moves none of them out of place.
+        typing(entry, 0, insert="Z")
+        await _publish(entry, ownership_scope, until=lambda: len(
+            _outcome_rows(ownership_scope["db"], "document.comment.reanchored")) == 50)
+        rows = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
+        kept = [attrs for attrs in rows if attrs["result"] == "kept"]
+        assert len(kept) == 50, f"one row per root that moved in this publication, got {len(kept)}"
+        assert {attrs["comment_id"] for attrs in kept} == set(roots)
+        assert {attrs["path"] for attrs in kept} == {"live_edit"}
+        _no_free_text(rows)
+    finally:
+        await manager.close()
 
 
 def test_a_failed_outside_write_judgement_is_one_event_per_occurrence_and_reads_no_comments(db):
