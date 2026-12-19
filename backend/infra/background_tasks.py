@@ -53,19 +53,38 @@ def remaining() -> int:
     return sum(1 for task in background_tasks if not task.done() and not _stranded(task))
 
 
+def _drop_stranded() -> None:
+    """Stop tracking tasks stranded on a closed loop, naming each one dropped."""
+    for task in [task for task in background_tasks if _stranded(task)]:
+        background_tasks.discard(task)
+        logger.warning("Dropped background task stranded on a closed loop: {}", task.get_name())
+
+
+def _cancel_on_other_loops(running: asyncio.AbstractEventLoop) -> None:
+    """Ask each task on another, still-open loop to cancel there; this loop cannot join it."""
+    for task in tuple(background_tasks):
+        if task.done() or task.get_loop() is running:
+            continue
+        task.get_loop().call_soon_threadsafe(task.cancel)
+        logger.warning("Background task on another loop was asked to cancel, not joined: {}", task.get_name())
+
+
 async def drain() -> None:
     """Cancel and join everything still tracked; repeat so late starters are caught.
 
     A cancelled task's ``CancelledError``, and an exception its own observer
-    already logged, are not drain failures. A task stranded on a closed loop
-    (only a test's earlier loop can close under a live process) is dropped, not
-    joined. A cancellation delivered to this drain is deferred to the end, like
-    every other shutdown owner defers it, and re-raised after the last pass. No time bound of any kind: a task
-    started during a pass is caught by the next one.
+    already logged, are not drain failures. A loop can join only its own tasks:
+    a task stranded on a closed loop is dropped with a warning, and a task on
+    another open loop is asked to cancel there with a warning, neither joined.
+    A cancellation delivered to this drain is deferred to the end, like every
+    other shutdown owner defers it, and re-raised after the last pass. No time
+    bound of any kind: a task started during a pass is caught by the next one.
     """
+    running = asyncio.get_running_loop()
     pending_cancel: asyncio.CancelledError | None = None
-    background_tasks.difference_update([task for task in background_tasks if _stranded(task)])
-    while tasks := tuple(task for task in background_tasks if not task.done()):
+    _drop_stranded()
+    _cancel_on_other_loops(running)
+    while tasks := tuple(task for task in background_tasks if not task.done() and task.get_loop() is running):
         for task in tasks:
             task.cancel()
         _, pass_cancel = await join_cleanup(tasks)

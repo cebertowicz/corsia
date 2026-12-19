@@ -1,8 +1,10 @@
 """The background-task keeper's shutdown drain: cancel, join, repeat, no reraise."""
 
 import asyncio
+import threading
 
 import pytest
+from loguru import logger
 
 from infra.background_tasks import background_tasks, drain, remaining, track_background_task
 
@@ -14,22 +16,68 @@ async def drained():
     await drain()
 
 
+@pytest.fixture
+def warnings_logged():
+    """The keeper's warning lines, captured from loguru."""
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="WARNING")
+    yield lines
+    logger.remove(sink)
+
+
+def _strand_on_a_closed_loop() -> asyncio.Task:
+    """A tracked task suspended on a future of a loop that then closed."""
+    earlier = asyncio.new_event_loop()
+    task = earlier.create_task(asyncio.Event().wait(), name="stranded-on-closed-loop")
+    track_background_task(task)
+    earlier.run_until_complete(asyncio.sleep(0))
+    earlier.close()
+    return task
+
+
 @pytest.mark.asyncio
-async def test_a_task_stranded_on_a_closed_loop_is_dropped_not_joined(drained) -> None:
+async def test_a_task_stranded_on_a_closed_loop_is_dropped_not_joined(drained, warnings_logged) -> None:
     """A pending task whose loop closed (an earlier test's) can never finish or be joined.
 
-    It must not count as residue or make the drain fail on the next loop's shutdown.
+    Cancelling it would touch the closed loop, so the drain drops it, says so, and
+    does not count it as residue.
     """
-    earlier = asyncio.new_event_loop()
-    stranded = earlier.create_task(asyncio.Event().wait())
-    track_background_task(stranded)
-    earlier.close()
+    stranded = await asyncio.to_thread(_strand_on_a_closed_loop)
     try:
+        assert not stranded.done()
         assert remaining() == 0
         await drain()
         assert stranded not in background_tasks
+        assert any("stranded-on-closed-loop" in line for line in warnings_logged)
     finally:
         background_tasks.discard(stranded)
+
+
+@pytest.mark.asyncio
+async def test_a_task_on_another_open_loop_is_cancelled_there_not_joined(drained, warnings_logged) -> None:
+    """A loop can join only its own tasks: one on another live loop is cancelled on that loop."""
+    other = asyncio.new_event_loop()
+    runner = threading.Thread(target=other.run_forever, daemon=True)
+    runner.start()
+
+    async def start_there() -> asyncio.Task:
+        task = asyncio.get_running_loop().create_task(asyncio.Event().wait(), name="on-another-loop")
+        track_background_task(task)
+        return task
+
+    try:
+        task = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(start_there(), other))
+        await drain()
+        for _ in range(200):
+            if task.done():
+                break
+            await asyncio.sleep(0.01)
+        assert task.cancelled()
+        assert any("on-another-loop" in line for line in warnings_logged)
+    finally:
+        other.call_soon_threadsafe(other.stop)
+        runner.join(timeout=5)
+        other.close()
 
 
 @pytest.mark.asyncio
