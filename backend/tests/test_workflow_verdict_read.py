@@ -497,6 +497,43 @@ def test_phase_runs_price_late_calls_gaps_unpriceable_calls_and_empty_runs(db) -
     assert db.execute("SELECT COUNT(*) FROM temp.measurement_task_chain").fetchone()[0] == 0
 
 
+LOCAL_MODEL = "omlx@srv-1/model-1"
+
+
+def test_a_local_call_adds_no_dollars_and_leaves_an_all_local_run_without_a_price(db) -> None:
+    """A local-model call has no API price: no dollars and not unknown, as plan accounting reads it
+    (``plans.usage_cost``). A run with a cloud price shows it; a run with none stays blank; a call that
+    cannot be priced still blanks its run."""
+    node(db, "mixed", kind="phase")
+    step(db, "mixed1", "mixed", 1)
+    usage(db, "local-mixed", "mixed1", model=LOCAL_MODEL, manifest=None)
+    node(db, "local", kind="phase")
+    step(db, "local1", "local", 0)
+    usage(db, "local-only", "local1", model=LOCAL_MODEL, manifest=None)
+    node(db, "unpriced", kind="phase")
+    step(db, "unpriced1", "unpriced", 1)
+    usage(db, "no-price", "unpriced1", model="claude-code/no-such-model", manifest=None)
+    node(db, "ref", kind="phase")
+    step(db, "ref1", "ref", 1)
+    costs, figures = run_costs(db)
+    from core.workflow_verdict_read import history_grain
+    params = {"user_id": "steve", "scope_project": "all", "scope_agent": None,
+              "grain": history_grain(datetime(2026, 10, 1).date(), NOW)}
+    outcomes = {(row["task_id"], row["outcome"]) for row in query_model_costs(db, params, IdentityResolver(db))}
+    assert {("mixed1", "priced"), ("mixed1", "not_api_priced"), ("local1", "not_api_priced"),
+            ("unpriced1", "no_list_price")} <= outcomes  # each row is the case its run names
+    assert costs["mixed"] == pytest.approx(figures["ref1"]) and costs["mixed"] > 0
+    assert costs["local"] is None
+    assert costs["unpriced"] is None
+    # Only the mixed run's cost leaves out local calls, so only its verdict cost reads unknown.
+    priced = {run.run_id: run for history in price_snapshot(db, read_snapshot(db, now=NOW)).workflows
+              for run in history.runs}
+    assert {run_id: priced[run_id].cost_without_local for run_id in ("mixed", "local", "unpriced", "ref")} == {
+        "mixed": True, "local": False, "unpriced": False, "ref": False}
+    assert priced["mixed"].comparable_cost is None and priced["ref"].comparable_cost == costs["ref"]
+    assert db.execute("SELECT COUNT(*) FROM temp.measurement_task_chain").fetchone()[0] == 0
+
+
 def test_calibration_script_reads_a_fixture_read_only_and_prints_aggregates_only(db, isolated_db, capsys) -> None:
     script = calibration_script()
     _definitions(db)
