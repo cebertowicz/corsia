@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 def test_workflow_tasks_registry_has_three_tasks():
     from eval.workflow_tasks import WORKFLOW_TASKS
     assert set(WORKFLOW_TASKS) == {
-        "corsia_full_session",
+        "corsia_full_thread",
         "corsia_multi_turn_with_tools",
         "corsia_error_recovery",
     }
@@ -23,7 +23,7 @@ def test_workflow_tasks_registry_has_three_tasks():
 
 
 @pytest.mark.parametrize("name", [
-    "full_session", "multi_turn_with_tools", "error_recovery",
+    "full_thread", "multi_turn_with_tools", "error_recovery",
 ])
 def test_scenario_yaml_loads(name):
     from eval.workflow_tasks._common import load_scenario
@@ -36,7 +36,7 @@ def test_scenario_yaml_loads(name):
 
 
 @pytest.mark.parametrize("name", [
-    "full_session", "multi_turn_with_tools", "error_recovery",
+    "full_thread", "multi_turn_with_tools", "error_recovery",
 ])
 def test_rubric_loads_and_is_non_empty(name):
     from eval.workflow_tasks._common import load_rubric
@@ -59,9 +59,9 @@ def test_missing_rubric_raises_clearly():
 
 
 
-def test_full_session_task_constructs():
-    from eval.workflow_tasks import corsia_full_session
-    t = corsia_full_session(judge_model="oMLX/test-judge", threshold=0.6)
+def test_full_thread_task_constructs():
+    from eval.workflow_tasks import corsia_full_thread
+    t = corsia_full_thread(judge_model="oMLX/test-judge", threshold=0.6)
     assert getattr(t, "dataset", None) is not None
     assert getattr(t, "solver", None) is not None
     assert getattr(t, "scorer", None) is not None
@@ -82,7 +82,7 @@ def test_error_recovery_task_constructs():
 
 def test_runner_resolves_workflow_task_names():
     from eval.runner import _resolve_task
-    fn = _resolve_task("corsia_full_session")
+    fn = _resolve_task("corsia_full_thread")
     assert callable(fn)
     fn2 = _resolve_task("corsia_error_recovery")
     assert callable(fn2)
@@ -93,7 +93,7 @@ def test_cli_resolve_workflow_task_names_all():
     from eval.cli import _resolve_workflow_task_names
     names = _resolve_workflow_task_names("all")
     assert set(names) == {
-        "corsia_full_session",
+        "corsia_full_thread",
         "corsia_multi_turn_with_tools",
         "corsia_error_recovery",
     }
@@ -102,9 +102,9 @@ def test_cli_resolve_workflow_task_names_all():
 def test_cli_resolve_workflow_task_names_csv():
     from eval.cli import _resolve_workflow_task_names
     names = _resolve_workflow_task_names(
-        "corsia_full_session,corsia_error_recovery",
+        "corsia_full_thread,corsia_error_recovery",
     )
-    assert names == ["corsia_full_session", "corsia_error_recovery"]
+    assert names == ["corsia_full_thread", "corsia_error_recovery"]
 
 
 def test_cli_resolve_workflow_task_names_rejects_unknown():
