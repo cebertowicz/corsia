@@ -4,8 +4,10 @@ Stall dumps from the serving backend showed the event loop held for seconds by t
 paths: the managed-process output spooler writing log files (and rewriting its tail)
 on the loop thread, and the webhook receiver resolving its signing secret with a
 synchronous SQLite read on the loop during a burst of deliveries. Each test here
-drives one path in-process with a fixed-cost stub and measures loop lag with a
-ticker task; run against the pre-change code the same tests report the high lag.
+drives one path in-process with a stub that records which thread ran the blocking
+call, and fails if any ran on the event loop's thread; run against the pre-change
+code the same tests fail. No assertion depends on wall-clock time: each run sits
+under a generous hang guard, so a loaded runner can slow a test but not fail it.
 """
 
 from __future__ import annotations
@@ -14,7 +16,6 @@ import asyncio
 import os
 from pathlib import Path
 import threading
-import time
 
 import pytest
 
@@ -23,11 +24,9 @@ from host_access.processes import ProcessOwner, ProcessRecord, _RuntimeProcess
 from host_access.redaction import REDACTED
 
 CHUNK = 64 * 1024
-TICK = 0.001
-# One stubbed file write's fixed cost, and the low-lag bar: a run whose loop
-# never waits on a write stays an order of magnitude below the stub itself.
-WRITE_SECONDS = 0.02
-LOW_LAG_SECONDS = 0.03
+# Hang guard only, never a speed bar: long enough that a slow, loaded runner
+# always finishes, short enough that a deadlock fails the test instead of the job.
+HANG_GUARD_SECONDS = 60.0
 
 
 def _owner(tmp_path: Path, **overrides) -> ProcessOwner:
@@ -78,22 +77,15 @@ def _streaming_reader(chunks: list[bytes]) -> tuple[asyncio.StreamReader, asynci
     return reader, asyncio.create_task(_feed())
 
 
-async def _lag_ticker(samples: list[float]) -> None:
-    loop = asyncio.get_running_loop()
-    while True:
-        scheduled = loop.time() + TICK
-        await asyncio.sleep(TICK)
-        samples.append(loop.time() - scheduled)
+class _ThreadRecordingFile:
+    """A log file that records the thread each write runs on."""
 
-
-class _SlowFile:
-    """A log file whose every write carries a fixed in-process cost."""
-
-    def __init__(self, inner) -> None:
+    def __init__(self, inner, threads: list[int]) -> None:
         self._inner = inner
+        self._threads = threads
 
     def write(self, data):
-        time.sleep(WRITE_SECONDS)
+        self._threads.append(threading.get_ident())
         return self._inner.write(data)
 
     def flush(self):
@@ -117,13 +109,18 @@ class _SlowFile:
 async def test_spool_writes_do_not_hold_the_event_loop(tmp_path, monkeypatch):
     from host_access import managed_log, managed_runtime
 
+    write_threads: list[int] = []
     real_open_new_log = managed_log.open_new_log
     real_path_open = Path.open
     monkeypatch.setattr(
-        managed_runtime, "open_new_log", lambda path: _SlowFile(real_open_new_log(path)),
+        managed_runtime, "open_new_log",
+        lambda path: _ThreadRecordingFile(real_open_new_log(path), write_threads),
     )
     monkeypatch.setattr(
-        Path, "open", lambda path, mode="r", *a, **k: _SlowFile(real_path_open(path, mode, *a, **k)),
+        Path, "open",
+        lambda path, mode="r", *a, **k: _ThreadRecordingFile(
+            real_path_open(path, mode, *a, **k), write_threads,
+        ),
     )
 
     tail_cap = 8 * CHUNK
@@ -131,20 +128,20 @@ async def test_spool_writes_do_not_hold_the_event_loop(tmp_path, monkeypatch):
     runtime = _runtime(tmp_path)
     chunks = [bytes([index % 251]) * CHUNK for index in range(160)]  # 10 MiB
     reader, feeder = _streaming_reader(chunks)
-    lag: list[float] = []
-    ticker = asyncio.create_task(_lag_ticker(lag))
+    loop_thread = threading.get_ident()
     try:
-        await asyncio.gather(feeder, owner._spool_head_and_tail(runtime, reader))
+        await asyncio.wait_for(
+            asyncio.gather(feeder, owner._spool_head_and_tail(runtime, reader)),
+            HANG_GUARD_SECONDS,
+        )
     finally:
-        ticker.cancel()
         feeder.cancel()
-        await asyncio.gather(ticker, feeder, return_exceptions=True)
+        await asyncio.gather(feeder, return_exceptions=True)
 
-    # The pre-change shape (writes on the loop) held the loop for tens of
-    # milliseconds per chunk on this input; off-loop writes stay far below
-    # the 20 ms stub cost.
-    print(f"spool max loop lag: {max(lag) * 1000:.1f} ms")
-    assert max(lag) < LOW_LAG_SECONDS
+    # Every head, tail and trim write ran off the loop's thread; the pre-change
+    # shape wrote each chunk on it.
+    assert write_threads, "the spool never wrote"
+    assert loop_thread not in write_threads
 
     expected = b"".join(chunks)
     head = (tmp_path / "spool.log").read_bytes()
@@ -242,12 +239,14 @@ async def test_webhook_burst_does_not_hold_the_event_loop(monkeypatch):
         ),
     ))
     try:
-        def slow_lookup(decl):
-            # A slow key-store read, the cost the stall dumps showed on the loop.
-            time.sleep(0.05)
+        lookup_threads: list[int] = []
+
+        def recording_lookup(decl):
+            # Stands in for the key-store read the stall dumps showed on the loop.
+            lookup_threads.append(threading.get_ident())
             return None
 
-        monkeypatch.setattr(webhook_receivers, "receiver_secret", slow_lookup)
+        monkeypatch.setattr(webhook_receivers, "receiver_secret", recording_lookup)
         deliveries = 24
         bodies = [b'{"id": 1}' for _ in range(deliveries)]
 
@@ -273,21 +272,15 @@ async def test_webhook_burst_does_not_hold_the_event_loop(monkeypatch):
                 answers.append(await webhook_receivers.handle_receiver("burst", _request(body)))
                 await asyncio.sleep(0.005)
 
-        lag: list[float] = []
-        ticker = asyncio.create_task(_lag_ticker(lag))
-        try:
-            with patch("api.webhook_receivers.emit_product_event") as event:
-                await _deliver_burst()
-        finally:
-            ticker.cancel()
-            await asyncio.gather(ticker, return_exceptions=True)
+        loop_thread = threading.get_ident()
+        with patch("api.webhook_receivers.emit_product_event") as event:
+            await asyncio.wait_for(_deliver_burst(), HANG_GUARD_SECONDS)
         assert event.call_count == deliveries
 
-        # The pre-change shape (the lookup on the loop) measured a max lag at
-        # or above the 50 ms stub cost per delivery; on the read lane the loop
-        # never waits for the lookup.
-        print(f"webhook burst max loop lag: {max(lag) * 1000:.1f} ms")
-        assert max(lag) < LOW_LAG_SECONDS
+        # Every delivery's secret lookup ran off the loop's thread; the
+        # pre-change shape ran it on the loop.
+        assert len(lookup_threads) == deliveries
+        assert loop_thread not in lookup_threads
         assert [answer.status_code for answer in answers] == [401] * deliveries
     finally:
         _REGISTRY.pop("burst", None)
