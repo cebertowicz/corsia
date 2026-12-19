@@ -235,6 +235,7 @@ def test_startup_runs_the_conversion(
     isolated_db, tmp_path, monkeypatch, repo: Path
 ) -> None:
     import app_lifecycle
+    import automation.stored_error_conversion as stored_errors
     import core.project_path_conversion as path_conversion
     import core.skill_data_conversion as skill_data_conversion
     import core.skill_key_conversion as skill_key_conversion
@@ -273,6 +274,10 @@ def test_startup_runs_the_conversion(
         skill_data_conversion, "convert_legacy_skill_data", record("skill_data"),
     )
     monkeypatch.setattr(guidance_git, "startup_sweep", record("sweep"))
+    # The other startup conversion (#4212) is recorded here; its own tests run it.
+    monkeypatch.setattr(
+        stored_errors, "convert_stored_errors", record("stored_errors"),
+    )
 
     class QuietLogger:
         def info(self, *_args: object) -> None:
@@ -285,4 +290,5 @@ def test_startup_runs_the_conversion(
     app_lifecycle.app_startup_init.initialize_startup(QuietLogger())
 
     assert "paths" in calls
+    assert "stored_errors" in calls
     assert _stored_pin() == "main"
