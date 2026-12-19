@@ -21,7 +21,7 @@ from infra.delivery_states import (
     UNDISPATCHED_TOOL_REASON,
     USER_INTERRUPTION_REASON,
 )
-from infra.tool_result_errors import is_error_result
+from infra.tool_result_errors import is_error_result, stored_failure
 from tools.catalog import normalize_tool_name
 from tools.tool_activity import resolve_display_call, tool_activity
 
@@ -35,6 +35,8 @@ class SettledResult:
     content: str
     is_error: bool = False
     synthetic_reason: str | None = None
+    # The verdict the tool reported itself; None when its row was judged by its text.
+    failure_reported: bool | None = None
 
     @classmethod
     def from_row(cls, content: object, metadata: dict) -> SettledResult:
@@ -43,16 +45,19 @@ class SettledResult:
             content=content if isinstance(content, str) else "",
             is_error=metadata.get("is_error") is True,
             synthetic_reason=reason if isinstance(reason, str) else None,
+            failure_reported=stored_failure(metadata),
         )
 
     @classmethod
     def from_result(cls, result: object) -> SettledResult:
         """Read a canonical ``ToolExecutionResult`` a harness just bound."""
         content = getattr(result, "content", "")
+        reported = getattr(result, "failure_reported", None)
         return cls(
             content=content if isinstance(content, str) else "",
             is_error=getattr(result, "is_error", False) is True,
             synthetic_reason=getattr(result, "synthetic_reason", None),
+            failure_reported=reported if isinstance(reported, bool) else None,
         )
 
 
@@ -83,9 +88,10 @@ class ToolDisplay:
 def _outcome(settled: SettledResult) -> ToolOutcome | None:
     """Read a settled row's outcome.
 
-    Every executed call in every harness returns a CORSIA tool result, whose
-    error convention is ``is_error_result``; a row's stored flag also counts,
-    since no writer sets it on a success. CORSIA-authored stubs say what
+    A row whose tool reported its own verdict (``failure_reported``) reads it
+    and never its text. Any other row keeps the prefix convention of
+    ``is_error_result``. A row's stored flag also counts either way, since no
+    writer sets it on a success. CORSIA-authored stubs say what
     happened through their synthetic reason: a stub standing in for a result
     nobody saw is ``unknown``, never ``failed``, since the call may have run.
     """
@@ -97,7 +103,8 @@ def _outcome(settled: SettledResult) -> ToolOutcome | None:
         return "unknown"
     if settled.synthetic_reason == UNDISPATCHED_TOOL_REASON:
         return "refused"
-    if settled.is_error or is_error_result(settled.content):
+    reported = settled.failure_reported
+    if settled.is_error or (is_error_result(settled.content) if reported is None else reported):
         return "failed"
     return "done"
 

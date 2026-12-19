@@ -36,6 +36,17 @@ def reported_failure(result: object) -> bool | None:
     return failed if isinstance(failed, bool) else None
 
 
+# A stored tool-result row's metadata key for the verdict its tool reported itself.
+# Written only for a typed result; a row without it was judged by the prefix rule.
+FAILURE_REPORTED = "failure_reported"
+
+
+def stored_failure(metadata: dict) -> bool | None:
+    """The verdict a stored row's tool reported itself, or None when its row has none."""
+    failed = metadata.get(FAILURE_REPORTED)
+    return failed if isinstance(failed, bool) else None
+
+
 def is_error_result(result: object) -> bool:
     """Whether a CORSIA tool result reports failure.
 

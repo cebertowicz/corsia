@@ -222,3 +222,77 @@ def test_the_stored_row_for_error_shaped_output_is_not_an_error(native_bash, mon
     assert _stored_tool_metadata().get("is_error") is not True
     assert portable.is_error is False
     assert native_bash.tool_calls[0]["outcome"] == "done"
+
+
+# --- display: the row read back on reload and on the harness path -----------
+
+_ARGS = {"command": "grep -h '^Error' app.log"}
+_REFUSAL = "Error: Agent Safehouse 0.11.1 or newer is required (found 0.9.0)."
+
+
+def _stored_tool_row() -> tuple[str, dict]:
+    from infra import database
+
+    db = database.get_db()
+    try:
+        [row] = db.execute(
+            "SELECT content,metadata FROM messages WHERE thread_id=? AND role='tool'", (THREAD,),
+        ).fetchall()
+    finally:
+        db.close()
+    return row["content"], json.loads(row["metadata"])
+
+
+def _reload_outcome() -> str | None:
+    """Project the stored row the way a reloaded chat does."""
+    from tools.tool_display import settled_display_call
+
+    content, metadata = _stored_tool_row()
+    return settled_display_call({"name": "bash", "args": dict(_ARGS)}, content, metadata).get("outcome")
+
+
+def _harness_outcome(content: str) -> str | None:
+    """Persist through the harness bridge and project its bound result, as a CC/Codex row does."""
+    from subagents.harness_tool_bridge import _persist_delivery
+    from tools.tool_display import SettledResult, project_tool_display
+
+    delivery = _persist_delivery(
+        thread_id=THREAD, turn_identity=_TURN, invocation_id="shell-typed-invocation",
+        provider_tool_call_id=CALL, assistant_step_id=STEP, name="bash",
+        arguments=dict(_ARGS), content=content,
+    )
+    return project_tool_display("bash", _ARGS, SettledResult.from_result(delivery)).outcome
+
+
+def _native_complete(handler, result: str) -> None:
+    asyncio.run(handler.handle("tool_complete", {"id": CALL, "name": "bash", "result": result}))
+
+
+def test_error_shaped_output_reads_done_on_reload(native_bash, monkeypatch, tmp_path):
+    _stub_process(monkeypatch, _ERROR_LINE)
+    _native_complete(native_bash, asyncio.run(_run(tmp_path)))
+
+    assert _reload_outcome() == "done"
+    assert _stored_tool_row()[1]["failure_reported"] is False
+
+
+def test_error_shaped_output_reads_done_on_the_harness_path(native_bash):
+    from infra.tool_result_errors import ToolResultText
+
+    assert _harness_outcome(ToolResultText(_ERROR_LINE, failed=False)) == "done"
+    # A later read of the stored row, as a reload or a replayed bind sees it.
+    assert _reload_outcome() == "done"
+
+
+def test_a_shell_refusal_reads_failed_on_reload_and_the_harness_path(native_bash):
+    from infra.tool_result_errors import ToolResultText
+
+    assert _harness_outcome(ToolResultText(_REFUSAL, failed=True)) == "failed"
+    assert _reload_outcome() == "failed"
+    assert _stored_tool_row()[1]["failure_reported"] is True
+
+
+def test_an_untyped_error_row_still_reads_failed_and_stores_no_marker(native_bash):
+    assert _harness_outcome("Error: no such page") == "failed"
+    assert _reload_outcome() == "failed"
+    assert "failure_reported" not in _stored_tool_row()[1]
