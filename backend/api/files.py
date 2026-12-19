@@ -208,7 +208,7 @@ async def write_content(token: str, body: WriteBody):
     except DocumentSaveError as exc:
         # Recorded before the answer goes out, and a recording failure never changes this refusal.
         if word := _REFUSED_SAVE_WORDS.get(exc.kind):
-            await run_in_db(health_records.save_refused, body.path, word)
+            await run_in_db(health_records.save_refused, body.path, body.project_id, word)
         if exc.kind == "no_such_file":
             raise HTTPException(404, MISSING_SAVE_MESSAGE) from exc
         if exc.kind == "stale":

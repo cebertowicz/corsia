@@ -52,6 +52,24 @@ def _unplaced_sources(db, artifact_id: str, before: str, after: str) -> tuple[di
     return expected, {row['id'] for row in candidates if row.get('orphaned')}
 
 
+#: The columns of the root read ``register_publication`` holds for its eligibility check, after the id.
+_ROOT_COLUMNS = ("snapshot_id", *snapshot_reanchor._ANCHOR_FIELDS)
+
+
+def roots_that_moved(current_rows: dict, applied: list[dict]) -> set[str]:
+    """The roots whose offsets a publication changed.
+
+    ``current_rows`` is the root read ``register_publication`` already holds, shaped by ``_ROOT_COLUMNS``
+    in this module, so this costs no further read. An update can also ride along because only its quote
+    changed, so a root left where it was is no evidence that it kept its words at a new place and is not
+    returned.
+    """
+    start, end = _ROOT_COLUMNS.index("from_off"), _ROOT_COLUMNS.index("to_off")
+    return {row["id"] for row in applied
+            if (current_rows[row["id"]][start], current_rows[row["id"]][end])
+            != (row.get("from_off"), row.get("to_off"))}
+
+
 def publish_one(store: LiveStore, row: OwedPublication, *, db=None,
                 stopped: Callable[[], bool] = lambda: False) -> None:
     """Commit registration, exact owner events and stamp before deleting evidence."""
@@ -107,7 +125,7 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
                 metadata={"last_written_sha256": result_hash, **({_STAMP: stamp} if stamp else {})},
             )
             current_rows = {row[0]: tuple(row[1:]) for row in db.execute(
-                f"SELECT id, snapshot_id, {', '.join(snapshot_reanchor._ANCHOR_FIELDS)} FROM doc_comments "
+                f"SELECT id, {', '.join(_ROOT_COLUMNS)} FROM doc_comments "
                 'WHERE artifact_id=? AND parent_id IS NULL AND review=0', (artifact['id'],),
             )}
             eligible = {identifier for identifier, state in expected.items() if current_rows.get(identifier) == state}
@@ -123,7 +141,7 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
             # pass could not place at all is also text gone: the pairing check is handed it as one to leave
             # alone, so it is recorded here from the version it already holds. No extra read: every id here
             # came from ``eligible``, which is ``current_rows``.
-            placed = comment_snapshots.roots_that_moved(current_rows, applied) - {row[0] for row in gone}
+            placed = roots_that_moved(current_rows, applied) - {row[0] for row in gone}
             health_records.reanchored(db, artifact["id"], "live_edit",
                                       list(gone)
                                       + [(identifier, current_rows[identifier][0], "text_gone", "unplaced")

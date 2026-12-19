@@ -6,6 +6,9 @@ comments are named, and one insert per fact.
 
 The refusal writers are the exception: a refused save and a refused post write nothing, so there is no
 transaction to join. Each opens one of its own, guarded, before its answer returns.
+
+The writers that go through ``_record`` cost, per call: one ``outcome_events`` read of the keys already
+recorded, then one ``threads`` read and one insert per new key only when a key is new.
 """
 
 from datetime import datetime, timezone
@@ -126,15 +129,35 @@ def _today():
     return datetime.now(timezone.utc).date().isoformat()
 
 
-def _record(db, event, dedupe, thread_id, attributes):
-    """One health event: in the caller's transaction when it has one, in one of its own when it has none.
+def _record(db, event, thread_id, keyed):
+    """Health events of one kind for one thread, ``keyed`` mapping each dedupe key to its attributes: in
+    the caller's transaction when it has one, in one of its own when it has none.
+
+    A key already recorded is the same fact again (a live page re-judging a comment on its next save, a
+    post sent again under its own id), so it is skipped rather than inserted, and never reaches the
+    intake's duplicate counter, which counts collisions. The read is by unique key, bounded by
+    ``keyed``; the ``threads`` read runs only when there is something new to stamp.
 
     A recording failure is logged and dropped. It never changes the write it reports, its status or
     its body, and it never reaches the caller.
     """
+    if not keyed:
+        return
     try:
         with write_transaction(db, scope="health_record"):
-            _stamp(db, event, dedupe, thread_id, _project(db, thread_id), _now(), attributes)
+            keys = list(keyed)
+            seen = set()
+            for start in range(0, len(keys), _CHUNK):
+                part = keys[start:start + _CHUNK]
+                seen.update(row[0] for row in db.execute(
+                    f"SELECT dedupe_key FROM outcome_events WHERE dedupe_key IN ({','.join('?' * len(part))})",
+                    part))
+            new = [key for key in keys if key not in seen]
+            if not new:
+                return
+            project_id, now = _project(db, thread_id), _now()
+            for key in new:
+                _stamp(db, event, key, thread_id, project_id, now, keyed[key])
     except Exception:
         logger.exception("document health event {} was not recorded", event)
 
@@ -157,10 +180,10 @@ def owner_thread(db, artifact):
 
 def writer_line_ended(db, row, result, minutes_waited):
     """One saved writer-line row reaching its end, in the transaction that ended it."""
-    _record(db, "document.writer_line.ended", f"document.writer_line.ended:{row['id']}",
-            str(row["agent_thread_id"]),
-            {"line_id": str(row["id"]), "artifact_id": str(row["artifact_id"]), "result": result,
-             "wakes": int(row["wakes"]), "minutes_waited": minutes_waited})
+    _record(db, "document.writer_line.ended", str(row["agent_thread_id"]),
+            {f"document.writer_line.ended:{row['id']}":
+             {"line_id": str(row["id"]), "artifact_id": str(row["artifact_id"]), "result": result,
+              "wakes": int(row["wakes"]), "minutes_waited": minutes_waited}})
 
 
 def reanchored(db, artifact_id, path, items):
@@ -179,10 +202,8 @@ def reanchored(db, artifact_id, path, items):
     snapshot it last held, by design, so every later publication judges it again for as long as it
     stays gone; keyed on that snapshot it is one row per loss, not one per day the page is edited.
     """
-    if not items:
-        return
-    thread_id = owner_thread(db, registry_models.get_artifact(artifact_id, db=db))
     day = _today()
+    keyed = {}
     for comment_id, version, result, cause in items:
         # A reason meaning the server could not tell is no evidence the words are gone, so the row
         # is left out rather than called text gone.
@@ -194,8 +215,15 @@ def reanchored(db, artifact_id, path, items):
         if cause:
             attrs["cause"] = cause
         boundary = version if cause == "unplaced" else day
-        _record(db, "document.comment.reanchored",
-                f"document.comment.reanchored:{comment_id}:{result}:{boundary}", thread_id, attrs)
+        keyed[f"document.comment.reanchored:{comment_id}:{result}:{boundary}"] = attrs
+    if not keyed:
+        return
+    try:
+        thread_id = owner_thread(db, registry_models.get_artifact(artifact_id, db=db))
+    except Exception:
+        logger.exception("document health event document.comment.reanchored was not recorded")
+        return
+    _record(db, "document.comment.reanchored", thread_id, keyed)
 
 
 def outside_write_reanchored(artifact_id):
@@ -213,9 +241,9 @@ def outside_write_reanchored(artifact_id):
     try:
         db = get_db()
         thread_id = owner_thread(db, registry_models.get_artifact(artifact_id, db=db))
-        _record(db, "document.comment.reanchored",
-                f"document.comment.reanchored:{artifact_id}:{uuid.uuid4().hex}", thread_id,
-                {"result": "fallback", "path": "outside_write"})
+        _record(db, "document.comment.reanchored", thread_id,
+                {f"document.comment.reanchored:{artifact_id}:{uuid.uuid4().hex}":
+                 {"result": "fallback", "path": "outside_write"}})
     except Exception:
         logger.exception("document health event document.comment.reanchored was not recorded")
     finally:
@@ -223,27 +251,34 @@ def outside_write_reanchored(artifact_id):
             db.close()
 
 
-def save_refused(path, reason):
+def save_refused(path, project_id, reason):
     """One editor save the server refused: its base changed, or the document is gone. Ids only.
+
+    Only inside the save's scope roots, as its own moved notice is: the save answers 'no such file' for a
+    missing path before it checks the path against those roots, and a path outside them is neither an
+    editor's document gone nor any of this scope's owners' to be stamped with.
 
     A refusal writes nothing, so this opens a transaction of its own rather than joining one, and a
     failure is logged and dropped: it never changes the refusal the caller answers with.
     """
     from pathlib import Path
 
+    from doceditor.document_scope import path_write_allowed, scope_bases
     from infra.database import get_db
 
     db = None
     try:
         db = get_db()
-        artifact = registry_service.resolve_file_identity(
-            str(Path(path).expanduser().resolve(strict=False)), db=db)
+        resolved = Path(path).expanduser().resolve(strict=False)
+        if not path_write_allowed(resolved, scope_bases(project_id, db)):
+            return
+        artifact = registry_service.resolve_file_identity(str(resolved), db=db)
         thread_id = owner_thread(db, artifact)
         attrs = {"reason": reason}
         if artifact is not None:
             attrs["artifact_id"] = str(artifact["id"])
-        _record(db, "document.save.refused", f"document.save.refused:{thread_id}:{reason}:{_now()}",
-                thread_id, attrs)
+        _record(db, "document.save.refused", thread_id,
+                {f"document.save.refused:{thread_id}:{reason}:{_now()}": attrs})
     except Exception:
         logger.exception("document health event document.save.refused was not recorded")
     finally:
@@ -251,18 +286,37 @@ def save_refused(path, reason):
             db.close()
 
 
+#: Answers that are not a post the server refused: no one signed in (401), and a document or chat that
+#: doesn't exist or isn't the caller's (404). Neither is recorded, on either path.
+_NOT_A_POST = frozenset({401, 404})
+
+
+def posted_result(answer):
+    """How an endpoint's answer to a person's post reads as a health result: ``ok``, ``refused`` or
+    ``server_error``; None when the answer is not a post the server refused, which is not recorded.
+
+    ``answer`` is what the endpoint returned or raised; anything raised without a status is a server
+    failure. The one home of this vocabulary for both post paths, documents and chat.
+    """
+    status = getattr(answer, "status_code", 500 if isinstance(answer, BaseException) else 200)
+    if status in _NOT_A_POST:
+        return None
+    return "server_error" if status >= 500 else ("refused" if status >= 400 else "ok")
+
+
 def _posted(db, thread_id, key, result, comment_id):
     attrs = {"result": result}
     if comment_id:
         attrs["comment_id"] = str(comment_id)
-    _record(db, "document.comment.posted", key, thread_id, attrs)
+    _record(db, "document.comment.posted", thread_id, {key: attrs})
 
 
 def posted_document(artifact_id, post_id, result, comment_id=None):
     """One document post a person made: taken by the server, refused, or a server failure. Ids only.
 
     ``post_id`` is the post's own id — its ``client_id``, or a fresh one when the browser sent none —
-    so one post is one fact however the endpoint answered it.
+    so one post is one fact, counted by its first answer: a post that failed and then went through when
+    the browser sent it again counts as the failure the person met, not as a second post.
 
     A refused post wrote nothing, so this opens a transaction of its own, and a failure is logged and
     dropped: it never changes the answer the caller gives.
@@ -271,7 +325,7 @@ def posted_document(artifact_id, post_id, result, comment_id=None):
 
     from infra.database import get_db
 
-    key = f"document.comment.posted:{artifact_id}:{result}:{post_id or uuid.uuid4().hex}"
+    key = f"document.comment.posted:{artifact_id}:{post_id or uuid.uuid4().hex}"
     db = None
     try:
         db = get_db()
@@ -284,12 +338,15 @@ def posted_document(artifact_id, post_id, result, comment_id=None):
 
 
 def posted_chat(thread_id, post_id, result, comment_id=None):
-    """One chat comment a person posted: taken by the server, refused, or a server failure. Ids only."""
+    """One chat comment a person posted: taken by the server, refused, or a server failure. Ids only.
+
+    One post is one fact, counted by its first answer, as for a document post.
+    """
     import uuid
 
     from infra.database import get_db
 
-    key = f"document.comment.posted:{thread_id}:{result}:{post_id or uuid.uuid4().hex}"
+    key = f"document.comment.posted:{thread_id}:{post_id or uuid.uuid4().hex}"
     db = None
     try:
         db = get_db()

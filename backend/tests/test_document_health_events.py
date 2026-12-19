@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from auth_fixtures import OWNER_TOKEN
 from doc_feedback_helpers import add_comment, seed_document, seed_thread
-from doceditor import comment_snapshots, health_records, live_comments, snapshot_reanchor, writer_line
+from doceditor import comment_snapshots, health_records, live_comments, live_publisher, snapshot_reanchor, writer_line
 from infra.database import get_db, write_transaction
 from tests.test_shared_document_ownership import ownership_scope as ownership_scope
 
@@ -52,6 +52,12 @@ def client(isolated_db, monkeypatch):
 def events(db, name):
     return [json.loads(row[0]) for row in
             db.execute("SELECT attributes FROM outcome_events WHERE event_name=?", (name,)).fetchall()]
+
+
+def collisions(db, name):
+    """The intake's duplicate counter for one event: a fact recorded again must not read as a collision."""
+    return db.execute("SELECT COALESCE(SUM(n),0) FROM outcome_event_counters "
+                      "WHERE counter='duplicate_ignored' AND event_name=?", (name,)).fetchone()[0]
 
 
 def _document(db):
@@ -234,7 +240,20 @@ def test_roots_that_moved_are_only_the_ones_whose_offsets_changed(db):
                {"id": stayed_id, "from_off": 15, "to_off": 20},
                # An update can ride along because only its quote changed.
                {"id": requoted_id, "from_off": 0, "to_off": 5, "anchor_text": "other words"}]
-    assert comment_snapshots.roots_that_moved(rows, applied) == {moved_id}
+    assert live_publisher.roots_that_moved(rows, applied) == {moved_id}
+
+
+def test_a_comment_judged_again_the_same_day_is_skipped_not_counted_as_a_collision(db):
+    """An open page re-judges every comment below an edit on each save. The day key keeps that out of the
+    rows; it must stay out of the intake's duplicate counter too, where it would read as a recording fault."""
+    artifact_id = _document(db)
+    snapshot = _version(db, "words here and words there")
+    moved_id, _moved = _anchored(db, artifact_id, snapshot, start=0, end=5)
+    for _publication in range(3):
+        with write_transaction(db, scope="test_health_again") as connection:
+            health_records.reanchored(connection, artifact_id, "live_edit", [(moved_id, snapshot, "kept", None)])
+    assert len(events(db, "document.comment.reanchored")) == 1
+    assert collisions(db, "document.comment.reanchored") == 0
 
 
 def test_a_page_of_fifty_comments_writes_one_row_per_comment_that_moved(db):
@@ -487,7 +506,7 @@ def test_an_editor_save_refused_for_a_changed_base_records_one_refusal(db):
     try:
         registered = service.register_write_strict("owner", str(doc), db=db)
         db.commit()
-        health_records.save_refused(str(doc), "stale_base")
+        health_records.save_refused(str(doc), None, "stale_base")
         (attrs,) = events(db, "document.save.refused")
         assert attrs == {"reason": "stale_base", "artifact_id": str(registered["id"])}
         assert str(doc) not in json.dumps(attrs), "no path rides in the row"
@@ -495,10 +514,32 @@ def test_an_editor_save_refused_for_a_changed_base_records_one_refusal(db):
         doc.unlink(missing_ok=True)
 
 
+def test_a_save_to_a_missing_path_outside_the_scope_records_nothing(db):
+    """The save answers 'no such file' before it checks the path against the scope's roots; that is a
+    path outside the scope, not an editor's document gone, and no other scope's owner is stamped with it."""
+    from infra import config
+    from doceditor.document_scope import path_write_allowed, scope_bases
+
+    outside = Path(config.WORKSPACE).resolve().parent / f"outside-{uuid.uuid4().hex[:8]}.md"
+    assert not path_write_allowed(outside, scope_bases(None, db)), "the test path must be outside the scope"
+    health_records.save_refused(str(outside), None, "file_gone")
+    assert events(db, "document.save.refused") == []
+
+
 # --- document.comment.posted -------------------------------------------------------------------
 
 
-def test_a_persons_document_post_records_its_outcome_and_the_401_records_nothing(client, isolated_db):
+def test_a_post_sent_again_after_a_server_failure_is_one_post_counted_by_its_first_answer(db):
+    """The browser sends a failed post again under its own id. That is one post, and the failure the
+    person met is what it counts as; the later success is not a second post."""
+    artifact_id = _document(db)
+    health_records.posted_document(artifact_id, "post-again", "server_error")
+    health_records.posted_document(artifact_id, "post-again", "ok", "comment-1")
+    assert [attrs["result"] for attrs in events(db, "document.comment.posted")] == ["server_error"]
+    assert collisions(db, "document.comment.posted") == 0
+
+
+def test_a_persons_document_post_records_its_outcome_and_the_401_and_404_record_nothing(client, isolated_db):
     db = get_db()
     try:
         seed_thread(db, "ui")
@@ -520,6 +561,10 @@ def test_a_persons_document_post_records_its_outcome_and_the_401_records_nothing
                             json={"body": "Keep this.", "client_id": "health-post-3",
                                   "delivery_policy": "document-held"})
     assert anonymous.status_code == 401
+    nowhere = client.post(f"/api/artifacts/no-such-artifact/comments?token={OWNER_TOKEN}",
+                          json={"body": "Keep this.", "client_id": "health-post-4",
+                                "delivery_policy": "document-held"})
+    assert nowhere.status_code == 404
 
     db = get_db()
     try:
@@ -528,7 +573,7 @@ def test_a_persons_document_post_records_its_outcome_and_the_401_records_nothing
         db.close()
     assert sorted(attrs["result"] for attrs in rows) == ["ok", "refused"]
     assert len([attrs for attrs in rows if attrs["result"] == "refused"]) == 1, \
-        "the 401 is not a post the server refused"
+        "neither the 401 nor a document that doesn't exist is a post the server refused"
     assert next(attrs for attrs in rows if attrs["result"] == "ok")["comment_id"]
     _no_free_text(rows)
 

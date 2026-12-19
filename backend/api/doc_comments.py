@@ -85,12 +85,6 @@ async def list_comments(
     return {"comments": comments, "anchors_checked": anchors_checked, "feedback": feedback}
 
 
-def _posted_result(answer) -> str:
-    """How an endpoint's answer reads as a health result: taken, refused, or the server failed."""
-    status = getattr(answer, "status_code", 200)
-    return "server_error" if status >= 500 else ("refused" if status >= 400 else "ok")
-
-
 def _posted_comment_id(answer):
     """The stored comment's id, when the answer carries one."""
     comment = answer.get("comment") if isinstance(answer, dict) else None
@@ -105,21 +99,19 @@ async def create_comment(
     """Create a comment. Idempotent on ``client_id``.
 
     How the post went is one health event read off this answer, so no refusal site can go uncounted.
-    The 401 is not recorded: an unauthenticated request is not a post the server refused.
+    What is not a post the server refused (a 401, a 404) is not recorded: ``health_records.posted_result``.
     """
-    def record(result, comment_id=None):
-        return run_in_db(health_records.posted_document, artifact_id, body.client_id, result, comment_id)
+    async def record(answer):
+        if result := health_records.posted_result(answer):
+            await run_in_db(health_records.posted_document, artifact_id, body.client_id, result,
+                            _posted_comment_id(answer))
 
     try:
         answer = await _post_comment(artifact_id, token, body, timing)
-    except HTTPException as exc:
-        if exc.status_code != 401:
-            await record(_posted_result(exc))
+    except Exception as exc:
+        await record(exc)
         raise
-    except Exception:
-        await record("server_error")
-        raise
-    await record(_posted_result(answer), _posted_comment_id(answer))
+    await record(answer)
     return answer
 
 
