@@ -88,10 +88,10 @@ def run_trims(db, now: datetime, cfg: LifecycleConfig, workspace: Path, report: 
     """Each trim in turn; a failed placement-row pass is logged and doesn't stop the sweep."""
     _trim_tool_payloads(db, now, cfg, report)
     _trim_working_tmp(db, now, cfg, workspace, report)
-    from plans.ask_place_retention import remove_orphans
+    from plans.public import remove_orphan_ask_places
 
     try:
-        report.ask_places_removed += remove_orphans(db, now=now)
+        report.ask_places_removed += remove_orphan_ask_places(db, now=now)
     except Exception:  # noqa: BLE001 - the trims above have already run; the next night retries
         logger.exception("retention: the Activity placement-row pass failed")
 

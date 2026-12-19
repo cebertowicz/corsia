@@ -108,6 +108,7 @@ Source: `backend/infra/activity_ranking_schema.py`.
 | `asker_id` | TEXT | No | No | — | — |
 | `asker_set_at` | TEXT | No | No | — | — |
 | `ask_instance` | TEXT | No | No | — | — |
+| `orphan_since` | TEXT | No | No | — | — |
 
 Indexes: `idx_ask_places_key` (ask_key), `sqlite_autoindex_ask_places_1` (user_id, ask_key, unique).
 
