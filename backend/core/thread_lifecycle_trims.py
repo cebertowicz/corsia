@@ -349,18 +349,19 @@ def _remove_stale_units(db, workspace: Path, now: datetime, units: list[Path],
                         cutoff: float, report: RetentionReport) -> None:
     """Remove the stale units the Keep reader does not hold (#4254).
 
-    One ask for the whole sweep. A held unit is left; a unit the reader could not
-    answer about is left and counted, because an unreadable Keep period is not a
-    short one; only a NOT KEPT unit goes through the removal that re-judges every
-    entry just before unlinking it.
+    One ask for the whole sweep. A held unit is left, and so is one cleanup never
+    removes (a repository's working copy, the person's own file); a unit the reader
+    could not answer about is left and counted, because an unreadable Keep period is
+    not a short one; only a NOT KEPT unit goes through the removal that re-judges
+    every entry just before unlinking it.
     """
-    from core.thread_lifecycle_keep import KEPT, UNKNOWN, keep_verdicts
+    from core.thread_lifecycle_keep import UNKNOWN, WHY_LEFT, keep_verdicts
 
     verdicts = keep_verdicts(db, workspace, now, units)
     for unit in units:
         verdict = verdicts.get(unit, UNKNOWN)
-        if verdict == KEPT:
-            logger.info("working trim kept {}: its Keep period has not ended", unit)
+        if verdict in WHY_LEFT:
+            logger.info("working trim kept {}: {}", unit, WHY_LEFT[verdict])
             continue
         if verdict == UNKNOWN:
             report.working_trim_errors += 1

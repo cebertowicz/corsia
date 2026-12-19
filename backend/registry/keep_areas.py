@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 import logging
+import os
 import sqlite3
 
 from core.project_context import project_row_folder
+from core.workspace_layout import uploads_root_for_path
 from infra import config
 from infra.path_resolve import resolve_with_memo
 from infra.project_repo_policy import RepoPolicyQueryError, list_registered_repo_policies
@@ -18,8 +20,26 @@ log = logging.getLogger(__name__)
 PLATFORM_ENTRIES = frozenset({"context", "skills", "working", "uploads", "confined", "measures.yaml", "time-to-agent.md"})
 
 
-def _overlaps(a: Path, b: Path) -> bool:
-    return a == b or a in b.parents or b in a.parents
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _holds_attached_file(path: Path) -> bool:
+    """Whether ``path`` is at or under a thread's uploads folder that holds a file.
+
+    The files a person attaches live there. A folder holding only empty folders
+    holds none; a link counts as a file and is never followed; a folder that
+    cannot be listed is taken to hold one.
+    """
+    root = uploads_root_for_path(path)
+    if root is None:
+        return False
+    try:
+        return any(files for _folder, _folders, files in os.walk(root, onerror=_raise))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def entry_ancestors(root: Path, entry: Path) -> frozenset[str]:
@@ -70,6 +90,8 @@ class WorkAreas:
         self.valid = False
         self.scopes: list[Path] = []
         self.repos: list[Path] = []
+        self._repos: frozenset[Path] = frozenset()
+        self._above_repos: frozenset[Path] = frozenset()
         try:
             self.scopes = [self.workspace]
             for row in db.execute("SELECT name,path FROM projects"):
@@ -80,12 +102,22 @@ class WorkAreas:
             if policy_invalid:
                 raise RepoPolicyQueryError("repository policy is malformed")
             self.repos = _repo_inventory(db, self.workspace, policies)
+            # Two lookups per entry in place of a test against every repository:
+            # that test took 17 microseconds a pair, 11 s for 2,000 entries against
+            # 300 working copies (measured for cebertowicz/corsia#4264).
+            self._repos = frozenset(self.repos)
+            self._above_repos = frozenset(parent for repo in self._repos for parent in repo.parents)
         except (OSError, ValueError, UnicodeError, sqlite3.Error, RepoPolicyQueryError) as error:
             # Registry failures cannot be read as an empty inventory.
             self.error = error
             log.warning('WorkAreas inventory failed: %r', error)
             return
         self.valid = True
+
+    def _meets_repository(self, entry: Path) -> bool:
+        """Whether a registered repository or working copy is this entry, holds it or is inside it."""
+        return (entry in self._repos or entry in self._above_repos
+                or any(parent in self._repos for parent in entry.parents))
 
     def _entry(self, path: Path) -> tuple[Path, Path] | None:
         for scope in sorted(self.scopes, key=lambda p: len(p.parts), reverse=True):
@@ -108,40 +140,68 @@ class WorkAreas:
             return None
         return None
 
-    def entries_for(self, paths: list[str | Path], *, resolved: dict[str, Path] | None = None) -> dict[str, tuple[Path, Path]]:
-        """Resolve rows once and check person-owned paths in batches of entries."""
+    def entries_for(self, paths: list[str | Path], *, resolved: dict[str, Path] | None = None,
+                    protected: set[str] | None = None) -> dict[str, tuple[Path, Path]]:
+        """Resolve rows once and check person-owned paths in batches of entries.
+
+        A path left out of the answer is one cleanup cannot reach, which is not the
+        same as one nothing holds. ``protected``, when given, receives ``str(path)``,
+        the key the answer itself uses, for each path left out because cleanup must
+        never remove it: a registered repository overlaps it or its entry, the person owns
+        something at or under it, or it is an uploads folder holding a file.
+        """
         if not self.valid:
             return {}
         locations = {}
+        never: set[str] = set()
         memo: dict[Path, Path] = {}
         for path in paths:
             candidate = resolved[str(path)] if resolved is not None else resolve_with_memo(path, memo)
             result = self._entry(candidate)
-            if result and not any(_overlaps(result[1], repo) for repo in self.repos):
+            if result is None:
+                # No entry: the platform's own folder in a thread folder, or a path
+                # outside every scope. A repository there is still a repository, and
+                # only a caller that asks pays for the listing of an uploads folder.
+                if protected is not None and (self._meets_repository(candidate)
+                                              or _holds_attached_file(candidate)):
+                    never.add(str(path))
+            elif self._meets_repository(result[1]):
+                never.add(str(path))
+            else:
                 locations[str(path)] = result
-        unique = list(dict.fromkeys(locations.values()))
-        excluded: set[Path] = set()
+        owned = self._person_owned(list(dict.fromkeys(locations.values())), memo)
+        if owned is None:
+            return {}
+        never.update(path for path, location in locations.items() if location[1] in owned)
+        if protected is not None:
+            protected.update(never)
+        return {path: location for path, location in locations.items() if location[1] not in owned}
+
+    def _person_owned(self, unique: list[tuple[Path, Path]], memo: dict[Path, Path]) -> set[Path] | None:
+        """The entries holding something the person owns; None when that cannot be read."""
+        owned_entries: set[Path] = set()
+        if not unique:
+            return owned_entries
         try:
-            if unique:
-                states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
-                rows = self.db.execute(
-                    f"""SELECT i.path FROM artifact_identities i JOIN artifact_registrations r ON r.artifact_id=i.id
-                        WHERE i.state='active' AND r.parent_thread_id=? AND r.retired_at IS NULL
-                          AND r.relationship_state IN ({states}) AND i.path IS NOT NULL
-                          AND i.path != '' AND instr(i.path, '://')=0""",
-                    (UI_PRINCIPAL, *OWNER_REGISTRATION_STATES),
-                ).fetchall()
-                for row in rows:
-                    owned = resolve_with_memo(row[0], memo)
-                    for root, entry in unique:
-                        if owned == entry or entry in owned.parents or (owned in entry.parents and (owned == root or root in owned.parents)):
-                            excluded.add(entry)
+            states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
+            rows = self.db.execute(
+                f"""SELECT i.path FROM artifact_identities i JOIN artifact_registrations r ON r.artifact_id=i.id
+                    WHERE i.state='active' AND r.parent_thread_id=? AND r.retired_at IS NULL
+                      AND r.relationship_state IN ({states}) AND i.path IS NOT NULL
+                      AND i.path != '' AND instr(i.path, '://')=0""",
+                (UI_PRINCIPAL, *OWNER_REGISTRATION_STATES),
+            ).fetchall()
         except sqlite3.Error as error:
             self.error = error
             log.warning('WorkAreas ownership lookup failed: %r', error)
             self.valid = False
-            return {}
-        return {path: location for path, location in locations.items() if location[1] not in excluded}
+            return None
+        for row in rows:
+            owned = resolve_with_memo(row[0], memo)
+            for root, entry in unique:
+                if owned == entry or entry in owned.parents or (owned in entry.parents and (owned == root or root in owned.parents)):
+                    owned_entries.add(entry)
+        return owned_entries
 
     def is_working_root(self, root: Path) -> bool:
         """Whether this is a scope or agent's designated working folder."""

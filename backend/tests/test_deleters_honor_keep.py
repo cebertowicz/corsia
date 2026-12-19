@@ -1,7 +1,8 @@
 """The 7-day working sweep and the 180-day archive purge honor Keep (#4254).
 
-Every test here drives the real ``core.thread_lifecycle.run_retention_sweep`` with
-its own ``now`` and ``workspace``; none calls a Keep reader in place of a deleter.
+Every test here but the last drives the real
+``core.thread_lifecycle.run_retention_sweep`` with its own ``now`` and
+``workspace``; none calls a Keep reader in place of a deleter.
 The fixtures and the ``_thread`` / ``_file`` / ``_keep`` helpers are the merged Keep
 tool test's own (``tests/test_keep_file_tool.py:26-109``), imported the way the
 reproduction imports them, so the setup is the product's and not this file's.
@@ -172,6 +173,47 @@ def _break_repo_registrations(monkeypatch) -> None:
     monkeypatch.setattr(areas_module, "list_registered_repo_policies", fail)
 
 
+def _person_owns(db, path: Path) -> None:
+    """Register ``path`` as the person's own, as the reader's own test does
+    (``tests/test_file_keep.py``, the nested worktree and person file case).
+
+    Not durable, so the sweep's older protection of durable identities is not what
+    spares it.
+    """
+    from registry import models
+    from registry.shared_principals import UI_PRINCIPAL
+
+    models.register_artifact(
+        integration="local", type="document", external_id=str(path), path=str(path),
+        parent_thread_id=UI_PRINCIPAL, retention="ephemeral", db=db,
+    )
+    db.commit()
+
+
+def _working_copy(monkeypatch, tmp_path: Path, copy: Path) -> Path:
+    """Make ``copy`` a registered repository's working copy, as Git records one.
+
+    The same setup as the reader's own test: a repository outside the workspace
+    whose ``.git/worktrees/<name>/gitdir`` names the copy. Returns a file in it.
+    """
+    from types import SimpleNamespace
+
+    import registry.keep_areas as areas_module
+
+    repo = tmp_path / "repo"
+    admin = repo / ".git" / "worktrees" / "linked"
+    admin.mkdir(parents=True)
+    copy.mkdir(parents=True, exist_ok=True)
+    (admin / "gitdir").write_text(str(copy / ".git"))
+    source = copy / "main.py"
+    source.write_text("work in progress")
+    monkeypatch.setattr(
+        areas_module, "list_registered_repo_policies",
+        lambda **_kwargs: [SimpleNamespace(path=repo)],
+    )
+    return source
+
+
 def _count_work_areas(monkeypatch) -> list:
     """Count how many times a work-area reader is built during a sweep.
 
@@ -287,7 +329,7 @@ async def test_s6_work_areas_that_cannot_be_read_keep_every_stale_unit(
     assert report.working_trim_errors == 2, "one count per unit left unanswered"
 
 
-async def test_s6_unreadable_repo_registrations_do_not_stop_the_sweep(
+async def test_s6_unreadable_repo_registrations_stop_every_removal(
     db, workspace, on_the_test_connection, monkeypatch
 ):
     owner = _thread(db, "owner")
@@ -298,10 +340,48 @@ async def test_s6_unreadable_repo_registrations_do_not_stop_the_sweep(
 
     report = _sweep(db, workspace)
 
-    assert kept.parent.is_dir(), "the Keep mark is still read"
-    assert not control.exists(), "an unkept unit goes as it did before the repair"
-    assert report.working_trim_errors == 0
+    # A registration that cannot be read is not an empty inventory: any unit could
+    # be a repository's working copy, so none is removed and each one is counted.
+    assert kept.parent.is_dir()
+    assert control.exists(), "nothing is removed while the repositories cannot be read"
+    assert report.working_files_trimmed == 0
+    assert report.working_trim_errors == 2, "one count per unit left unanswered"
+
+
+async def test_s8_a_repository_working_copy_is_never_trimmed(
+    db, workspace, on_the_test_connection, monkeypatch, tmp_path
+):
+    owner = _thread(db, "owner")
+    control = _file(workspace, owner, "working/control/notes.md")
+    source = _working_copy(
+        monkeypatch, tmp_path, _root(workspace, owner) / "working" / "copy",
+    )
+
+    report = _sweep(db, workspace)
+
+    assert source.exists(), "a registered repository's working copy is never cleaned up"
+    assert not control.exists(), "the unit beside it goes as before"
     assert report.working_files_trimmed == 1
+    assert report.working_trim_errors == 0, "a protected unit is not an error"
+
+    _sweep(db, workspace, days=400)
+    assert source.exists(), "and no later sweep takes it either"
+
+
+async def test_s9_the_persons_own_file_in_a_working_folder_is_never_trimmed(
+    db, workspace, on_the_test_connection
+):
+    owner = _thread(db, "owner")
+    mine = _file(workspace, owner, "working/mine/notes.md")
+    control = _file(workspace, owner, "working/control/notes.md")
+    _person_owns(db, mine)
+
+    report = _sweep(db, workspace)
+
+    assert mine.exists(), "what the person made is never cleaned up"
+    assert not control.exists()
+    assert report.working_files_trimmed == 1
+    assert report.working_trim_errors == 0
 
 
 async def test_s7_nothing_stale_reads_nothing(db, workspace, on_the_test_connection, monkeypatch):
@@ -582,3 +662,138 @@ async def test_p8_a_folder_whose_status_cannot_be_read_is_left_whole(
     _sweep(db, workspace, days=1)
     assert kept.exists(), "the next sweep reads the folder and spares the kept entry"
     assert not loose.exists()
+
+
+def _purged_with_protected(db, workspace, monkeypatch, tmp_path):
+    """A purged worker's folder holding the person's own file, a repository's working
+    copy, and three things nothing protects."""
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, loose = _purged(db, workspace, owner, now)
+    mine = _file(workspace, worker, "notes/mine.md")
+    _person_owns(db, mine)
+    source = _working_copy(monkeypatch, tmp_path, root / "checkout")
+    scrap = _file(workspace, worker, "working/tmp/x.md")
+    (root / "context").mkdir(parents=True, exist_ok=True)
+    return worker, root, loose, mine, source, scrap
+
+
+async def test_p9_the_persons_file_and_a_working_copy_outlive_the_purge(
+    db, workspace, on_the_test_connection, monkeypatch, tmp_path
+):
+    worker, root, loose, mine, source, scrap = _purged_with_protected(
+        db, workspace, monkeypatch, tmp_path,
+    )
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, worker) == "purged"
+    assert mine.exists(), "what the person made is never cleaned up, purge included"
+    assert source.exists(), "nor is a registered repository's working copy"
+    assert not loose.exists() and not scrap.exists(), "the rest goes"
+    assert not (root / "context").exists()
+    assert sorted(child.name for child in root.iterdir()) == ["checkout", "notes"]
+    assert report.purge_cleanup_errors == 0, "a protected entry is not an error"
+
+    # No Keep period runs on these, so no later sweep finishes the folder.
+    report = _sweep(db, workspace, days=400)
+    assert mine.exists() and source.exists()
+    assert report.purge_cleanup_errors == 0
+
+
+async def test_p10_unreadable_repo_registrations_leave_a_purged_folder_whole(
+    db, workspace, on_the_test_connection, monkeypatch, tmp_path
+):
+    worker, root, loose, mine, source, scrap = _purged_with_protected(
+        db, workspace, monkeypatch, tmp_path,
+    )
+    _break_repo_registrations(monkeypatch)
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, worker) == "purged"
+    for left in (mine, source, loose, scrap, root / "context"):
+        assert left.exists(), "nothing is removed while the repositories cannot be read"
+    # One count for each of the five candidates: the loose file, ``notes``,
+    # ``checkout``, ``context`` and the folder under ``working/``.
+    assert report.purge_cleanup_errors == 5
+
+
+async def test_p11_an_attached_file_outlives_the_purge(db, workspace, on_the_test_connection):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, loose = _purged(db, workspace, owner, now)
+    attached = _file(workspace, worker, "uploads/2026/photo.png")
+    (root / "context").mkdir(parents=True, exist_ok=True)
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, worker) == "purged"
+    assert attached.exists(), "a file the person attached is never cleaned up"
+    assert not loose.exists()
+    assert [child.name for child in root.iterdir()] == ["uploads"], "only uploads stays"
+    assert report.purge_cleanup_errors == 0
+
+
+async def test_p12_an_uploads_folder_holding_no_file_goes_with_the_folder(
+    db, workspace, on_the_test_connection
+):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, _loose = _purged(db, workspace, owner, now)
+    (root / "uploads" / "2026").mkdir(parents=True)
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, worker) == "purged"
+    assert not root.exists(), "empty folders hold nothing the person attached"
+    assert report.purge_cleanup_errors == 0
+
+
+async def test_p12b_a_working_copy_in_the_platforms_own_folder_outlives_the_purge(
+    db, workspace, on_the_test_connection, monkeypatch, tmp_path
+):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, loose = _purged(db, workspace, owner, now)
+    source = _working_copy(monkeypatch, tmp_path, root / "context" / "checkout")
+    (root / "skills").mkdir(parents=True, exist_ok=True)
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, worker) == "purged"
+    assert source.exists(), "a working copy is never cleaned up, wherever it sits"
+    assert not loose.exists()
+    assert [child.name for child in root.iterdir()] == ["context"], "the rest goes"
+    assert report.purge_cleanup_errors == 0
+
+
+async def test_p13_an_answer_lands_on_the_spelling_the_deleter_gave(
+    db, workspace, on_the_test_connection, tmp_path
+):
+    """The one case that calls the deleters' own ask and not a sweep.
+
+    Both deleters take their folders from the workspace layout, which resolves the
+    workspace first, so a sweep always asks with resolved paths and the cases above
+    already cover that spelling. The reader resolves what it is given and keys its
+    answers by the text it was given; this pins that an answer comes back on the
+    asker's own path even when that path is spelled through a link, where a
+    mismatch would make a protected entry read as removable.
+    """
+    from core.thread_lifecycle_keep import KEPT, NOT_KEPT, PROTECTED, keep_verdicts
+
+    owner = _thread(db, "owner")
+    mine = _file(workspace, owner, "notes/mine.md")
+    _person_owns(db, mine)
+    kept = _file(workspace, owner, "scratch/report.md")
+    await _keep(kept, owner, workspace)
+    loose = _file(workspace, owner, "loose.md")
+    link = tmp_path / "workspace-link"
+    link.symlink_to(workspace, target_is_directory=True)
+    asked = [link / path.relative_to(workspace) for path in (mine.parent, kept.parent, loose)]
+    assert all(path != path.resolve() for path in asked)
+    db.commit()
+
+    verdicts = keep_verdicts(db, link, _now(), asked)
+
+    assert verdicts == {asked[0]: PROTECTED, asked[1]: KEPT, asked[2]: NOT_KEPT}

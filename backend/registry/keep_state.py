@@ -115,6 +115,14 @@ def keep_state(path: str | Path, db, now: datetime, *, areas: WorkAreas | None =
     return result
 
 
+def rollout_date(db) -> str:
+    """The stored day cleanup started on this install; raises when it is missing."""
+    row = db.execute("SELECT rolled_out_at FROM file_cleanup_rollout WHERE singleton=1").fetchone()
+    if row is None:
+        raise RuntimeError("cleanup rollout date is missing")
+    return row[0]
+
+
 def leave_date(state: dict, db, now: datetime, *, rollout: str | None = None) -> tuple[datetime, bool]:
     """Return the entry's leave instant and whether its pane date is visible."""
     # Approved file keep and cleanup design, project owner's decision 2026-12-01:
@@ -124,10 +132,7 @@ def leave_date(state: dict, db, now: datetime, *, rollout: str | None = None) ->
     else:
         leave = state["last_change"] + timedelta(days=7)
     if rollout is None:
-        row = db.execute("SELECT rolled_out_at FROM file_cleanup_rollout WHERE singleton=1").fetchone()
-        if row is None:
-            raise RuntimeError("cleanup rollout date is missing")
-        rollout = row[0]
+        rollout = rollout_date(db)
     # FK9 sets the 14-day rollout floor; FK5 sets the 14-day display window,
     # under the same approved design and project owner's decision above.
     leave = max(leave, _date(rollout) + timedelta(days=14))

@@ -1,11 +1,16 @@
 """The one Keep answer both retention deleters act on (cebertowicz/corsia#4254).
 
 A deleter never decides for itself whether an entry is kept. It asks here, once for
-a whole batch of paths, and acts on three answers:
+a whole batch of paths, and acts on four answers. Only ``NOT_KEPT`` lets it remove:
 
 - ``KEPT`` — the reader says the entry is kept and its leave date is after ``now``.
-- ``NOT_KEPT`` — not kept, kept but its leave date has come, or not a work-area
-  entry cleanup can reach at all.
+- ``NOT_KEPT`` — not kept, kept but its leave date has come, or the platform's own
+  entry in a thread folder, which goes with that folder.
+- ``PROTECTED`` — cleanup never removes it, whatever its age: a registered
+  repository or one of its working copies overlaps it, the person owns something at
+  or under it, or it is an uploads folder holding a file the person attached. The
+  reader leaves these out of its entries because cleanup cannot reach them, which
+  is not the same as nothing holding them.
 - ``UNKNOWN`` — the reader could not answer. This is a real answer, never read as
   ``NOT_KEPT``: an entry whose Keep period cannot be checked is left alone.
 
@@ -13,10 +18,9 @@ The periods, the 90 days and the rollout floor belong to the reader
 (``registry.keep_state``); this module adds no number of its own and never raises
 for a read that fails.
 
-The repository inventory is not read. In the reader a registered repository only
-turns an entry into a non-entry, which here means ``NOT_KEPT``: it can never spare
-anything. So a deleter that only spares on this answer needs no inventory, and a
-repository registration that cannot be read does not stop the cleanup.
+The repository inventory is read. When it cannot be, every answer is ``UNKNOWN``
+and nothing is removed until it can: a registration that cannot be read is not an
+empty inventory, and a working copy removed by mistake cannot be put back.
 """
 
 from __future__ import annotations
@@ -37,8 +41,16 @@ from registry.keep_areas import WorkAreas
 KEPT = "kept"
 #: Cleanup may remove this entry: nothing holds it, or its period has ended.
 NOT_KEPT = "not_kept"
+#: Cleanup never removes this entry: a repository's, the person's own, or attached.
+PROTECTED = "protected"
 #: The reader could not answer, so nothing may be concluded from it.
 UNKNOWN = "unknown"
+
+#: Why a deleter leaves an entry it was not told it may remove, for its log line.
+WHY_LEFT = {
+    KEPT: "its Keep period has not ended",
+    PROTECTED: "cleanup never removes a repository's, the person's own or attached files",
+}
 
 #: Reads that fail leave the answer unknown rather than raising into a deleter.
 _UNREADABLE = (sqlite3.Error, OSError, RuntimeError, ValueError)
@@ -49,33 +61,40 @@ _WORKING = "working"
 
 def keep_verdicts(db, workspace: Path, now: datetime,
                   paths: list[Path]) -> dict[Path, str]:
-    """Answer KEPT, NOT_KEPT or UNKNOWN for each path, reading the reader once.
+    """Answer KEPT, NOT_KEPT, PROTECTED or UNKNOWN for each path, reading the reader once.
 
     One ``WorkAreas`` for the batch, one ``entries_for``, one ``collect_marks`` and
     one rollout date, then the reader's own ``keep_state`` and ``leave_date`` per
     entry. Nothing is built at all for an empty list.
+
+    The reader keys its answers by the text of each path it is given. ``given`` is
+    the one map from that text back to the deleter's own path, used for every
+    answer, so a path is answered under exactly the spelling the deleter holds.
     """
     if not paths:
         return {}
+    given = {str(path): path for path in paths}
+    protected: set[str] = set()
     try:
-        areas = WorkAreas(db, workspace=workspace, policies=[])
-        if not areas.valid:
+        areas = WorkAreas(db, workspace=workspace)
+        if not areas.valid:  # A registration or a project could not be read.
             return _unknown(paths)
-        locations = areas.entries_for(list(paths))
+        locations = areas.entries_for(list(given), protected=protected)
         if not areas.valid:  # The ownership lookup failed on the way here.
             return _unknown(paths)
         marks = reader.collect_marks(db, list(locations.values()), areas=areas)
-        rollout = _rollout(db)
+        rollout = reader.rollout_date(db)
     except _UNREADABLE:
         return _unknown(paths)
 
-    # A path with no location is not a work-area entry, so cleanup may remove it.
+    # What is left is the platform's own entry in a thread folder: it goes with it.
     answers: dict[Path, str] = {path: NOT_KEPT for path in paths}
-    for path, location in locations.items():
-        entry = Path(path)
+    answers.update((given[key], PROTECTED) for key in protected)
+    for key, location in locations.items():
+        entry = given[key]
         try:
             state = reader.keep_state(
-                path, db, now, areas=areas, location=location, marks=marks,
+                key, db, now, areas=areas, location=location, marks=marks,
             )
             if state is None:  # The reader refuses the entry: not one of its own.
                 continue
@@ -97,7 +116,9 @@ def purge_folders(db, workspace: Path, now: datetime,
     A folder goes whole, as before, when nothing in it is held. When something is
     held, only the rest goes here and the folder stays: the sweep asks again on a
     later night, and once the last held entry's period has ended the whole folder
-    goes then. No state remembers the partial removal.
+    goes then. No state remembers the partial removal. A folder holding something
+    cleanup never removes (the person's own file, a repository's working copy, a
+    file the person attached) stays for good with only that in it.
 
     A folder that is missing, a symbolic link or a plain file is removed exactly as
     before, with no reader call and never by listing through the link. A folder
@@ -142,13 +163,13 @@ def _purge_one(thread_root: Path, candidates: list[Path], verdicts: dict[Path, s
         return
     for path in candidates:
         verdict = verdicts.get(path, UNKNOWN)
-        if verdict == KEPT:
-            logger.info("purge kept {}: its Keep period has not ended", path)
+        if verdict == NOT_KEPT:
+            _remove_candidate(path, report)
         elif verdict == UNKNOWN:
             report.purge_cleanup_errors += 1
             logger.warning("purge kept {}: the Keep reader could not say", path)
         else:
-            _remove_candidate(path, report)
+            logger.info("purge kept {}: {}", path, WHY_LEFT[verdict])
     _drop_empty_working(thread_root)
 
 
@@ -202,13 +223,3 @@ def _is_directory(path: Path) -> bool:
         return stat.S_ISDIR(path.lstat().st_mode)
     except FileNotFoundError:
         return False
-
-
-def _rollout(db) -> str:
-    """The cleanup start date, read once for the batch, as the reader reads it."""
-    row = db.execute(
-        "SELECT rolled_out_at FROM file_cleanup_rollout WHERE singleton=1"
-    ).fetchone()
-    if row is None:
-        raise RuntimeError("cleanup rollout date is missing")
-    return row[0]
