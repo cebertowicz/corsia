@@ -84,11 +84,11 @@ def _require_native_turn_identity(
         identity = cancel_event.turn_identity  # type: ignore[attr-defined]
     except (AttributeError, RuntimeError) as exc:
         raise RuntimeError(
-            f"active turn on session {thread_id} has no exact turn identity"
+            f"active turn on thread {thread_id} has no exact turn identity"
         ) from exc
     if not isinstance(identity, _TurnIdentity):
         raise RuntimeError(
-            f"active turn on session {thread_id} has no exact turn identity"
+            f"active turn on thread {thread_id} has no exact turn identity"
         )
     return identity
 
@@ -115,7 +115,7 @@ async def cancel_and_join_native_turn(
     expected_turn: _TurnIdentity | None = None,
     replacement_requested: bool = True,
 ) -> bool:
-    """Signal and join the exact tracked Native generation for a session."""
+    """Signal and join the exact tracked Native generation for a thread."""
     cancel_event = state._active_turns.get(thread_id)
     if cancel_event is None:
         return False
@@ -141,14 +141,14 @@ async def cancel_and_join_native_turn(
         await _terminate_native_turn_processes(thread_id, identity)
         if join_target is None:
             raise RuntimeError(
-                f"active turn on session {thread_id} has no join handle"
+                f"active turn on thread {thread_id} has no join handle"
             )
         try:
             await asyncio.wait_for(asyncio.shield(join_target), timeout=timeout_s)
         except asyncio.CancelledError as exc:
             if join_target.done():
                 raise RuntimeError(
-                    f"active turn on session {thread_id} did not stop cleanly"
+                    f"active turn on thread {thread_id} did not stop cleanly"
                 ) from exc
             raise
     finally:

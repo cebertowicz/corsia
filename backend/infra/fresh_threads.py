@@ -1,6 +1,6 @@
 """Fresh CORSIA thread creation helpers.
 
-This is intentionally narrow: it creates new CORSIA session rows and shapes the
+This is intentionally narrow: it creates new CORSIA thread rows and shapes the
 visibility payload for clients. It does not attach provider sessions, fork
 history, split ranges, dispatch sends, or reconstruct transcripts.
 """
@@ -23,7 +23,7 @@ from infra.queries import insert_message
 from infra.send_broadcast import broadcast_message_rows
 
 
-_SESSION_EVENT_FIELDS = (
+_THREAD_EVENT_FIELDS = (
     "id",
     "user_id",
     "profile",
@@ -57,10 +57,10 @@ _EVENT_FIELD_SOURCE = {"parent_session_id": "parent_thread_id"}
 
 
 def thread_payload(row: Any) -> dict:
-    """Return the stable client-visible session shape for creation events."""
+    """Return the stable client-visible thread shape for creation events."""
     return {
         key: _field(row, _EVENT_FIELD_SOURCE.get(key, key))
-        for key in _SESSION_EVENT_FIELDS
+        for key in _THREAD_EVENT_FIELDS
     }
 
 
@@ -109,7 +109,7 @@ def create_fresh_thread(
     actor_thread_id: str | None = None,
     db=None,
 ) -> dict:
-    """Insert a new sessions row and return its visibility payload.
+    """Insert a new threads row and return its visibility payload.
 
     Callers pass only creation-time facts they already own. The selected
     ``model`` stays the routing truth for provider dispatch. ``spawned_by`` is
@@ -161,14 +161,14 @@ def create_fresh_thread(
     return thread_payload(row)
 
 
-def emit_thread_created(session: dict) -> None:
+def emit_thread_created(thread: dict) -> None:
     """Publish the fresh-thread visibility contract for WebSocket clients."""
     from infra import state
 
     try:
         state.broadcast_to_user(
-            session["user_id"],
-            {"type": "thread_created", "thread": thread_payload(session)},
+            thread["user_id"],
+            {"type": "thread_created", "thread": thread_payload(thread)},
         )
     except Exception as exc:
         logger.warning(f"fresh-thread visibility broadcast failed: {exc}")
@@ -234,26 +234,26 @@ async def create_visible_fresh_thread(
                 thread_confinement.record(db, created["id"], CONFINEMENT_UNTRUSTED, confined_read_dirs)
             return created
 
-    session = await run_in_db(_create)
+    thread = await run_in_db(_create)
     if spawned_by and not confined_read_dirs:
         from host_access.supervisor import register_host_access_descendant
 
         register_host_access_descendant(
             parent_thread_id=spawned_by,
-            thread_id=session["id"],
+            thread_id=thread["id"],
             user_id=user_id,
         )
     if spawned_by and emit_spawn_chip:
         await emit_spawn_chip_marker(
             spawned_by,
-            session["id"],
+            thread["id"],
             title,
             model=model,
             thread_kind=thread_kind,
             provider=provider_label(model),
         )
-    emit_thread_created(session)
-    return session
+    emit_thread_created(thread)
+    return thread
 
 
 async def emit_spawn_chip_marker(

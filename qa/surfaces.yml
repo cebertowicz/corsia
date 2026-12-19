@@ -43,7 +43,7 @@ surfaces:
       - active streaming buffers survive session switches
     tests:
       - frontend/e2e/corsia-smoke.spec.ts
-      - backend/tests/test_ws_session_snapshot.py
+      - backend/tests/test_ws_thread_snapshot.py
       - backend/tests/test_turn_buffers.py
   - id: settings.providers
     owner_paths:
