@@ -80,7 +80,7 @@ async def test_artifact_tools_name_the_file_write_file_wrote(
 
 
 @pytest.mark.asyncio
-async def test_artifact_relocate_target_uses_the_thread_directory(
+async def test_artifact_relocate_target_uses_the_session_directory(
     integration_client,
     integration_workspace,
     _registrable_roots,
@@ -107,7 +107,7 @@ async def test_relative_path_outside_registrable_roots_keeps_existing_answers(
     _registrable_roots,
 ):
     sid = _mk_thread(integration_client, _OWNER, title="Harness session")
-    _thread_dir, tools = _session(integration_workspace, sid)
+    _session_dir, tools = _session(integration_workspace, sid)
     outside = "../../../../outside-registrable-roots.md"
 
     resolved = json.loads(await tools.get("artifact_resolve").execute(

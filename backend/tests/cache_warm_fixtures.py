@@ -57,7 +57,7 @@ def _make_mock_agent(system_prompt: str = "SYSTEM") -> MagicMock:
     return agent
 
 
-def install_warm_endpoint_thread(
+def install_warm_endpoint_session(
     monkeypatch,
     api_runtime,
     selected_model: str,
@@ -109,7 +109,7 @@ def install_resolved_omlx_session(
     )
     session_db = MagicMock()
     session_db.execute.return_value.fetchone.return_value = None
-    install_warm_endpoint_thread(
+    install_warm_endpoint_session(
         monkeypatch,
         api_runtime,
         transport_model,
