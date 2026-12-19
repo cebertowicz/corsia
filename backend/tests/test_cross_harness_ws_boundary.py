@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from shared_send_fixtures import _insert_session
+from shared_send_fixtures import _insert_thread
 
 
 _MODEL = {
@@ -235,7 +235,7 @@ async def test_exact_quiesce_does_not_cancel_newer_native_owner(
     )
 
     thread_id = "native-owner-race"
-    _insert_session(
+    _insert_thread(
         thread_id,
         user_id="user-1",
         model=_MODEL["native"],

@@ -13,13 +13,13 @@ from core import thread_lifecycle_trims as lifecycle_trims
 from infra.database import TransactionOwnershipError
 from registry import service
 from tests.test_thread_lifecycle import (
-    CFG, NOW, _add_artifact_identity, _add_artifact_registration, _add_session,
+    CFG, NOW, _add_artifact_identity, _add_artifact_registration, _add_thread,
     _db, _peer_db, _thread_root,
 )
 
 
 def _purge_candidate(db, workspace):
-    _add_session(db, "owner", state="archived", archived_reason="dormancy",
+    _add_thread(db, "owner", state="archived", archived_reason="dormancy",
                  archived_at=NOW - timedelta(days=181),
                  last_activity=NOW - timedelta(days=250))
     root = _thread_root(workspace, "owner")
@@ -52,7 +52,7 @@ def _reconcile(db, workspace, *, single=False):
 def test_working_sweep_batches_retirement_for_all_threads(tmp_path):
     db = _db()
     for thread_id in ("s1", "s2"):
-        _add_session(db, thread_id, last_activity=NOW - timedelta(days=1))
+        _add_thread(db, thread_id, last_activity=NOW - timedelta(days=1))
         missing = _thread_root(tmp_path, thread_id) / "working" / "missing.txt"
         artifact_id = f"{thread_id}-missing"
         _add_artifact_identity(db, artifact_id, path=missing, retention="ephemeral")

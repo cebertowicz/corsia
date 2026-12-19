@@ -39,7 +39,7 @@ def _insert_native_model(model_id: str = "native/test") -> None:
         db.close()
 
 
-def _insert_session(
+def _insert_thread(
     thread_id: str,
     *,
     user_id: str = "u-test",

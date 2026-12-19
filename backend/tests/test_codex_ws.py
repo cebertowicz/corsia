@@ -403,9 +403,9 @@ class TestCodexSubagentWsRouting:
         import ws as ws_mod
         import subagents.codex_runtime as codex_runtime
         from core.turn_core import TurnIdentity
-        from shared_send_fixtures import _insert_session
+        from shared_send_fixtures import _insert_thread
 
-        _insert_session(
+        _insert_thread(
             "cx-child",
             user_id="u-1",
             model="codex/gpt-5-codex",

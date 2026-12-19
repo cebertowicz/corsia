@@ -221,9 +221,9 @@ def test_inventory_failure_fails_closed(db, tmp_path, monkeypatch):
 def test_person_keep_route_auth_and_pane(integration_client):
     from auth_fixtures import OWNER_TOKEN, OTHER_TOKEN
     from infra import config
-    from tests.test_registry_api import _mk_session
+    from tests.test_registry_api import _mk_thread
 
-    thread = _mk_session()
+    thread = _mk_thread()
     target = config.WORKSPACE / '.threads' / thread / 'working' / 'output.md'
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text('output')
@@ -246,9 +246,9 @@ def test_person_keep_route_keeps_a_row_this_list_only_subscribes_to(integration_
     """Keep is offered on every row with a leave date, subscribed rows included."""
     from auth_fixtures import OWNER_TOKEN
     from infra import config
-    from tests.test_registry_api import _mk_session
+    from tests.test_registry_api import _mk_thread
 
-    owner, viewer, stranger = _mk_session(), _mk_session(), _mk_session()
+    owner, viewer, stranger = _mk_thread(), _mk_thread(), _mk_thread()
     target = config.WORKSPACE / '.threads' / owner / 'working' / 'subscribed.md'
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text('output')
