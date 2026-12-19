@@ -220,8 +220,8 @@ export interface ThreadSubscribeWatcher {
 
 // The backend delivers a session's live events (e.g. injected test messages)
 // only to sockets already registered in its per-session broadcast list, which
-// happens when the server replies to the client's `subscribe_session` frame
-// with `session_snapshot`. A test that injects a message right after clicking
+// happens when the server replies to the client's `subscribe_thread` frame
+// with `thread_snapshot`. A test that injects a message right after clicking
 // into a session races that handshake — the broadcast is best-effort with no
 // replay, so a message sent before the reply lands is silently dropped.
 //
@@ -242,7 +242,7 @@ export function watchThreadSubscriptions(page: Page): ThreadSubscribeWatcher {
 			} catch {
 				return;
 			}
-			if (data.type !== 'session_snapshot' || !data.thread_id) return;
+			if (data.type !== 'thread_snapshot' || !data.thread_id) return;
 			subscribed.add(data.thread_id);
 			for (const waiter of waiters.filter((w) => w.sessionId === data.thread_id)) {
 				waiter.resolve();
@@ -263,7 +263,7 @@ export function watchThreadSubscriptions(page: Page): ThreadSubscribeWatcher {
 				};
 				const timer = setTimeout(() => {
 					waiters.splice(waiters.indexOf(entry), 1);
-					reject(new Error(`Timed out waiting for session_snapshot for session ${sessionId}`));
+					reject(new Error(`Timed out waiting for thread_snapshot for session ${sessionId}`));
 				}, timeoutMs);
 				waiters.push(entry);
 			});

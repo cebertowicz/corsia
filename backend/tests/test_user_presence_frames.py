@@ -84,7 +84,7 @@ def test_frame_for_another_users_thread_is_refused(pdb):
     assert row(pdb, thread) is None
     assert queued == [None]
     assert socket.sent == [{
-        "type": "error", "thread_id": thread, "message": "not_authorized_for_session",
+        "type": "error", "thread_id": thread, "message": "not_authorized_for_thread",
     }]
 
 

@@ -33,14 +33,14 @@ def test_session_created_broadcasts_rich_session_frame(monkeypatch):
         "updated_at": "2026-06-17T00:00:00",
     }
 
-    fresh_threads.emit_session_created(session)
+    fresh_threads.emit_thread_created(session)
 
     assert seen == [
         (
             "u-test",
             {
-                "type": "session_created",
-                "session": fresh_threads.session_payload(session),
+                "type": "thread_created",
+                "thread": fresh_threads.thread_payload(session),
             },
         )
     ]

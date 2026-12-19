@@ -370,7 +370,7 @@ describe('composer model identity', () => {
 		(host.querySelector('button.model-list-item') as HTMLButtonElement).click();
 		await Promise.resolve();
 		handleMessage({
-			type: 'session_updated',
+			type: 'thread_updated',
 			thread_id: 'thread-1',
 			model: 'newer-model-truth',
 			updated_at: '2026-07-17T10:00:02.000000',

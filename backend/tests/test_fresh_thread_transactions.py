@@ -139,7 +139,7 @@ async def test_visible_creation_checks_parent_inside_writer_and_publishes_after_
     )
     assert protected and all(protected)
     assert session["spawned_by"] == "parent"
-    assert published == [("user-1", {"type": "session_created", "session": session})]
+    assert published == [("user-1", {"type": "thread_created", "thread": session})]
 
 
 @pytest.mark.asyncio

@@ -177,7 +177,7 @@ describe('plan item live step (AS14)', () => {
 
 		expect(subline('Delegated step')).toBe(`Working 3 min · ${READING}`);
 		// The row follows the worker's Turn frames though no transcript shows it.
-		expect(sent).toContainEqual({ type: 'subscribe_session', thread_id: 'worker' });
+		expect(sent).toContainEqual({ type: 'subscribe_thread', thread_id: 'worker' });
 
 		vi.advanceTimersByTime(2 * 60_000);
 		flushSync();
@@ -641,13 +641,13 @@ describe('plan item live step (AS14)', () => {
 		flushSync();
 
 		expect(subline('Delegated step')).toBeNull();
-		expect(sent).toContainEqual({ type: 'unsubscribe_session', thread_id: 'worker' });
+		expect(sent).toContainEqual({ type: 'unsubscribe_thread', thread_id: 'worker' });
 	});
 
 	it('shows the same step on reload mid-step, from the subscribe snapshot', () => {
 		render([delegated()]);
 		handleThreadSnapshot({
-			type: 'session_snapshot', ...turn('worker'), started_at: THREE_MIN_AGO,
+			type: 'thread_snapshot', ...turn('worker'), started_at: THREE_MIN_AGO,
 			visible_root_thread_id: 'owner',
 			state: {
 				reasoning: '', content: '', seq: 2,
@@ -662,7 +662,7 @@ describe('plan item live step (AS14)', () => {
 	it('reads an unknown step as Working on reload, timed from its durable start', () => {
 		render([delegated()]);
 		handleThreadSnapshot({
-			type: 'session_snapshot', ...turn('worker'), started_at: THREE_MIN_AGO, state: null,
+			type: 'thread_snapshot', ...turn('worker'), started_at: THREE_MIN_AGO, state: null,
 		});
 		flushSync();
 

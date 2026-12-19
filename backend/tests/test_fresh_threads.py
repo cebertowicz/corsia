@@ -254,7 +254,7 @@ async def test_create_visible_fresh_thread_emits_session_created(fresh_db, monke
     assert session["model"] == "anthropic/claude-3-5-sonnet"
     assert session["spawned_by"] is None
     assert events == [
-        ("u-test", {"type": "session_created", "session": session})
+        ("u-test", {"type": "thread_created", "thread": session})
     ]
 
 

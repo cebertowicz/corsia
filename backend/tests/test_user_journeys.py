@@ -153,7 +153,7 @@ async def test_j1_6_reopening_the_thread_shows_the_same_transcript_and_no_stop(
 
     async with TurnDriver(journeys.backend) as reopened:
         snapshot = await reopened.collect(
-            thread_id, until=("session_snapshot",), timeout=1,
+            thread_id, until=("thread_snapshot",), timeout=1,
         )
         assert snapshot == [], "a socket that never subscribed received session state"
         await reopened.subscribe(thread_id)
