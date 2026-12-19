@@ -31,6 +31,7 @@ class DailyVerdictReport:
     workflow_runs: dict[str, int] = field(default_factory=dict)
     seconds: float = 0.0
     woken: int = 0
+    plans_too_long: int = 0
 
 
 def run_counts(snapshot: Snapshot) -> dict[str, int]:
@@ -69,12 +70,13 @@ def run_daily(*, now: datetime | None = None, batch_limit: int = OPEN_BATCH_LIMI
     by_word = Counter(item.verdict.word for item in evaluations)
     reached = sum(count for word, count in by_word.items() if word in evaluator.STORED)
     with write_transaction(None, scope="workflow_verdict_daily") as db:
-        recorded = evaluator.write_verdicts(db, evaluations)
+        written = evaluator.write_verdicts(db, evaluations)
         woken = evaluator.wake_owners(db)
-    report = DailyVerdictReport(len(snapshot.subjects or ()) + len(lessons), len(evaluations), reached, recorded,
-                                dict(by_word), dict(Counter(item.verdict.reason for item in evaluations)),
-                                run_counts(priced), round(time.monotonic() - started, 1), woken)
-    logger.info("workflow_verdict_daily: open={} evaluated={} reached={} recorded={} woken={} by_word={} by_reason={} "
-                "workflow_runs={} seconds={}", report.open_subjects, report.evaluated, report.reached, report.recorded,
-                report.woken, report.by_word, report.by_reason, report.workflow_runs, report.seconds)
+    report = DailyVerdictReport(len(snapshot.subjects or ()) + len(lessons), len(evaluations), reached,
+                                written.recorded, dict(by_word), dict(Counter(item.verdict.reason for item in evaluations)),
+                                run_counts(priced), round(time.monotonic() - started, 1), woken, written.plans_too_long)
+    logger.info("workflow_verdict_daily: open={} evaluated={} reached={} recorded={} woken={} plans_too_long={} "
+                "by_word={} by_reason={} workflow_runs={} seconds={}", report.open_subjects, report.evaluated,
+                report.reached, report.recorded, report.woken, report.plans_too_long, report.by_word,
+                report.by_reason, report.workflow_runs, report.seconds)
     return report

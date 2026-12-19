@@ -8,6 +8,7 @@ import httpx
 from loguru import logger
 
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText, reports_own_failure
 from tools.base import Tool
 from tools.mcp_config import (
     MCPConfigError, _active_auth, allowed_names, http_options, protect_transport_logs, public_name, safe_error,
@@ -150,6 +151,7 @@ class MCPToolWrapper(Tool):
     def parameters(self) -> dict[str, Any]:
         return self._parameters
 
+    @reports_own_failure
     async def execute(self, **kwargs: Any) -> str:
         from mcp import types
 
@@ -164,9 +166,10 @@ class MCPToolWrapper(Tool):
         parts = [block.text if isinstance(block, types.TextContent) else str(block)
                  for block in result.content]
         output = self._redact("\n".join(parts) or "(no output)")
+        # The server says whether the call failed; its text's first word does not.
         if not getattr(result, "isError", False):
-            return output
-        return f"Error: {_mcp_denial_guidance(output) or output}"
+            return ToolResultText(output, failed=False)
+        return ToolResultText(f"Error: {_mcp_denial_guidance(output) or output}", failed=True)
 
     async def _authorized_user(self):
         if self._allowed_user_ids is None:

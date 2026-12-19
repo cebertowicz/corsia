@@ -202,7 +202,7 @@ def _register_agent_roster_tools(agent: CORSIAAgent) -> None:
     agent.tools.register(BulletinDispositionTool())
 
 
-def _register_artifact_tools(agent: CORSIAAgent, workspace: Path) -> None:
+def _register_artifact_tools(agent: CORSIAAgent, workspace: Path, allowed_dir: Path | None) -> None:
     from tools.artifact_list import ArtifactListTool
     from tools.artifact_ownership import ArtifactReleaseTool, ArtifactRehomeTool
     from tools.artifacts import (
@@ -212,6 +212,7 @@ def _register_artifact_tools(agent: CORSIAAgent, workspace: Path) -> None:
         ArtifactResolveTool,
         ArtifactUpdateTool,
     )
+    from tools.keep_file import KeepFileTool
 
     agent.tools.register(ArtifactResolveTool(workspace=workspace))
     agent.tools.register(ArtifactListTool(workspace=workspace))
@@ -221,6 +222,7 @@ def _register_artifact_tools(agent: CORSIAAgent, workspace: Path) -> None:
     agent.tools.register(ArtifactRelocateTool(workspace=workspace))
     agent.tools.register(ArtifactRehomeTool())
     agent.tools.register(ArtifactReleaseTool())
+    agent.tools.register(KeepFileTool(workspace=workspace, allowed_dir=allowed_dir))
 
 
 def _register_managed_process_tools(agent: CORSIAAgent) -> None:
@@ -375,7 +377,7 @@ def _register_tools(agent: CORSIAAgent, tool_cfg: dict, workspace: Path):
 
     _register_document_tools(agent, workspace)
 
-    _register_artifact_tools(agent, workspace)
+    _register_artifact_tools(agent, workspace, allowed_dir)
 
     _register_delegation_tools(agent)
 

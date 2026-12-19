@@ -212,7 +212,7 @@ def test_a_stopped_task_keeps_its_state_gets_a_note_and_the_resolve_still_commit
         assert _state(db, node_id) == state != "accepted"
         assert f"Comment {plain[0]['id']}: resolved" in description
         assert "Mark it done once that ends." in description and before.description in description
-        assert f"resolved\n\nThe user settled every item while this task was paused, held or waiting on a watch" in description
+        assert "resolved\n\nThe user settled every item while this task was paused, held or waiting on a watch" in description
         assert events.count("feedback_settled_while_stopped") == 1
         assert db.execute("SELECT resolved FROM doc_comments WHERE id=?", (plain[0]["id"],)).fetchone()[0] == 1
 

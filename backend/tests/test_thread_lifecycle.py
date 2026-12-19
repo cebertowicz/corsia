@@ -33,7 +33,9 @@ from infra.checkpoint_schema import CHECKPOINT_SCHEMA_SQL
 from infra.continuity_schema import CONTINUITY_SCHEMA_SQL
 from infra.continuity_staging import STAGING_SCHEMA_SQL
 from infra.held_replies_schema import HELD_REPLIES_SCHEMA_SQL
+from infra.keep_schema import KEEP_SCHEMA_SQL
 from infra.presence_schema import PRESENCE_SCHEMA_SQL
+from infra.project_policy_schema import PROJECT_REPO_POLICY_TABLE_SQL
 from infra.thread_updates_schema import THREAD_UPDATES_SCHEMA_SQL
 from infra.message_update_schema import MESSAGE_UPDATE_SCHEMA_SQL
 
@@ -153,6 +155,7 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
             surfacing TEXT NOT NULL DEFAULT 'visible'
                 CHECK (surfacing IN ('visible', 'quiet')),
             metadata TEXT,
+            retired_at TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             UNIQUE(artifact_id, parent_thread_id)
@@ -188,6 +191,11 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     # fixture loads those real schemas rather than a hand-copied subset.
     conn.executescript(ARTIFACT_IDENTITY_SCHEMA_SQL)
     conn.executescript(STRUCTURED_PLAN_SCHEMA_SQL)
+    # The working trim asks the Keep reader before it removes a stale unit, and
+    # the reader reads the registered repositories: with that table missing it
+    # cannot answer and nothing is removed.
+    conn.executescript(KEEP_SCHEMA_SQL)
+    conn.executescript(PROJECT_REPO_POLICY_TABLE_SQL)
     # Archive drops the thread's page news.
     conn.executescript(PAGE_CLAIMS_SCHEMA_SQL)
     return conn

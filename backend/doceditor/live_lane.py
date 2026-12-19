@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Literal
 from doceditor import live_events
 from doceditor.live_author import agent_author
 from doceditor.live_candidate import build_candidate
-from doceditor.live_comments import candidate_ranges
+from doceditor.live_comments import candidate_ranges, judge_outside_write, settle_places
 from doceditor.live_document import LiveDocument, file_hash
 from doceditor.live_store import StoreRefused
 from doceditor.live_lane_record import record_candidate
@@ -226,8 +226,11 @@ class DocumentLane:
             update = fork.get_update(previous)
             state = fork.get_update()
             async with live.committer_lock:
+                judgement = await judge_outside_write(live, fork, self.artifact_id)
                 await asyncio.to_thread(live.store.commit_import, update, state, current_hash)
                 await live.apply_committed(update, state, current_hash)
+                # No await since the merge was announced: a browser asking where the comments are sees these.
+                settle_places(live, judgement)
             live.on_disk = (current_hash, text)
         return current_hash
 

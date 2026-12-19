@@ -655,7 +655,7 @@ describe('DocCommentSurface suggestions', () => {
 		expect(onSuggestionAccepted).toHaveBeenCalledWith('new document');
 		// An Accept names its suggestion, so the editor can mark that one busy.
 		expect(onSuggestionBusy).toHaveBeenCalledWith(true, 'comment-1');
-		expect(onSuggestionBusy).toHaveBeenLastCalledWith(false);
+		expect(onSuggestionBusy).toHaveBeenLastCalledWith(false, 'comment-1');
 	});
 
 	it('shows a 409 reason and leaves the suggestion open', async () => {

@@ -299,6 +299,8 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
     durable identities or open-ask targets in every eligible thread preserve
     units. Removal re-judges entries before unlinking; filesystem
     errors keep and log the unit, while ``working_files_trimmed`` counts whole removals.
+    A unit that is stale goes only if the Keep reader does not hold it
+    (``core.thread_lifecycle_keep``); one it cannot answer about is kept and counted.
     """
     from core.turn_core import active_turn_thread_ids
     from registry import service as registry_service
@@ -313,6 +315,7 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
     active_identity_dirs, always_protected_dirs = _protected_working_dirs(db)
     cutoff = (now - timedelta(days=cfg.working_ttl_days)).timestamp()
     working_roots: dict[str, Path] = {}
+    stale: list[Path] = []
     for r in rows:
         sid = _row_get(r, "id")
         thread_root = _thread_dir(
@@ -346,18 +349,52 @@ def _trim_working_tmp(db, now: datetime, cfg: LifecycleConfig, workspace: Path,
                     continue
                 if not _unit_is_stale(unit, cutoff):
                     continue
-                if not _remove_unit(unit, cutoff):
-                    logger.info("working trim kept {}: part of it was added mid-sweep", unit)
-                    continue
             except OSError as exc:
                 _record_trim_error(report, unit, exc)
                 continue
-            report.working_files_trimmed += 1
+            stale.append(unit)
+
+    _remove_stale_units(db, workspace, now, stale, cutoff, report)
 
     if not working_roots:
         return
 
     registry_service.retire_missing_temporary_under_roots(working_roots, db=db)
+
+
+def _remove_stale_units(db, workspace: Path, now: datetime, units: list[Path],
+                        cutoff: float, report: RetentionReport) -> None:
+    """Remove the stale units the Keep reader does not hold (#4254).
+
+    One ask for the whole sweep. A held unit is left, and so is one cleanup never
+    removes (a repository's working copy, the person's own file); a unit the reader
+    could not answer about is left and counted, because an unreadable Keep period is
+    not a short one; only a NOT KEPT unit goes through the removal that re-judges
+    every entry just before unlinking it.
+    """
+    from core.thread_lifecycle_keep import UNKNOWN, WHY_LEFT, keep_verdicts
+
+    verdicts = keep_verdicts(db, workspace, now, units)
+    for unit in units:
+        verdict = verdicts.get(unit, UNKNOWN)
+        if verdict in WHY_LEFT:
+            logger.info("working trim kept {}: {}", unit, WHY_LEFT[verdict])
+            continue
+        if verdict == UNKNOWN:
+            report.working_trim_errors += 1
+            logger.warning(
+                "working trim kept {}: the Keep reader could not say whether it is kept",
+                unit,
+            )
+            continue
+        try:
+            if not _remove_unit(unit, cutoff):
+                logger.info("working trim kept {}: part of it was added mid-sweep", unit)
+                continue
+        except OSError as exc:
+            _record_trim_error(report, unit, exc)
+            continue
+        report.working_files_trimmed += 1
 
 
 def _record_trim_error(report: RetentionReport, path: Path, exc: OSError) -> None:
