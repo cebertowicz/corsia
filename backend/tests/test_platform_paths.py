@@ -187,7 +187,7 @@ def _record_fsyncs(monkeypatch) -> list[int]:
 
 
 @pytest.mark.skipif(sys.platform.startswith("win"), reason="folders are not flushed on Windows")
-def test_an_adoption_restore_flushes_the_database_and_the_state_root(tmp_path, monkeypatch):
+def test_an_adoption_restore_flushes_everything_it_restores_then_the_state_root(tmp_path, monkeypatch):
     snapshots = importlib.import_module("infra.adoption_snapshot")
     state = _adoptable_state(tmp_path, {})
     snapshot = snapshots.create_adoption_snapshot(state)
@@ -195,21 +195,33 @@ def test_an_adoption_restore_flushes_the_database_and_the_state_root(tmp_path, m
 
     snapshots.restore_adoption_snapshot(state, snapshot)
 
-    # The restored database and the state root's directory entries both reach disk.
+    # The restored database, each restored state file and folder, and the state
+    # root's entries all reach disk; the state root last, once nothing is left to copy.
+    restored_file = (state / "keys" / "values.json").stat().st_ino
     assert (state / "corsia.db").stat().st_ino in inodes
-    assert state.resolve().stat().st_ino in inodes
+    assert restored_file in inodes
+    assert (state / "keys").stat().st_ino in inodes
+    assert inodes[-1] == state.resolve().stat().st_ino
+    assert inodes.index(restored_file) < len(inodes) - 1
 
 
 @pytest.mark.skipif(sys.platform.startswith("win"), reason="folders are not flushed on Windows")
-def test_an_adoption_snapshot_flushes_the_database_copy_and_the_snapshot_folder(tmp_path, monkeypatch):
+def test_an_adoption_snapshot_flushes_every_copy_and_its_folders(tmp_path, monkeypatch):
     snapshots = importlib.import_module("infra.adoption_snapshot")
     state = _adoptable_state(tmp_path, {})
     inodes = _record_fsyncs(monkeypatch)
 
     snapshot = snapshots.create_adoption_snapshot(state)
 
+    # The database copy, each copied state file and folder, and the folders that
+    # hold the snapshot (backups/ was created by this call) all reach disk.
     assert (snapshot / "corsia.db").stat().st_ino in inodes
+    assert (snapshot / "files" / "keys" / "values.json").stat().st_ino in inodes
+    assert (snapshot / "files" / "keys").stat().st_ino in inodes
+    assert (snapshot / "files").stat().st_ino in inodes
     assert snapshot.resolve().stat().st_ino in inodes
+    assert (state / "backups").stat().st_ino in inodes
+    assert state.resolve().stat().st_ino in inodes
 
 
 def test_a_failed_adoption_restore_leaves_no_temp_database_behind(tmp_path, monkeypatch):

@@ -51,6 +51,24 @@ def _copy_entry(source: Path, destination: Path) -> None:
         shutil.copy2(source, destination)
 
 
+def _flush_copy(copied: Path) -> None:
+    """Flush one copied entry to disk: each regular file under it, then each folder after its contents.
+
+    ``shutil`` copies never fsync. A link is an entry of its folder and is flushed with it.
+    """
+    if copied.is_symlink():
+        return
+    if not copied.is_dir():
+        fsync_file(copied)
+        return
+    for folder, _, names in os.walk(copied, topdown=False):
+        for name in names:
+            entry = Path(folder) / name
+            if entry.is_file() and not entry.is_symlink():
+                fsync_file(entry)
+        fsync_directory(Path(folder))
+
+
 def _entry_size(path: Path) -> int:
     """Bytes a regular file holds; 0 for a link, a folder, or a file that has just gone."""
     try:
@@ -230,6 +248,8 @@ def create_adoption_snapshot(state_root: Path) -> Path:
     migration retention only examines sibling pre-migration files and cannot
     prune this transaction's recovery point. SQLite owns the database copy;
     every other state entry except older backups is copied with its mode.
+    Every copied file and folder, and the snapshot's own entry, is flushed to
+    disk before this returns.
     """
     state_root = Path(state_root).resolve()
     database = state_root / "corsia.db"
@@ -249,7 +269,6 @@ def create_adoption_snapshot(state_root: Path) -> Path:
             live.backup(copy)
         database_copy.chmod(database.stat().st_mode & 0o777)
         fsync_file(database_copy)
-        fsync_directory(snapshot)
 
         files = snapshot / "files"
         files.mkdir(mode=0o700)
@@ -259,6 +278,10 @@ def create_adoption_snapshot(state_root: Path) -> Path:
             if entry.name in {"backups", "corsia.db", "corsia.db-wal", "corsia.db-shm"} or entry in protected:
                 continue
             _copy_entry(entry, files / entry.name)
+        _flush_copy(files)
+        fsync_directory(snapshot)
+        fsync_directory(backups)
+        fsync_directory(state_root)  # backups/ may have just been created
     except BaseException:
         # Retention skips backups/, so a partial copy would sit there for good
         # and hold the space the restarted old service needs.
@@ -268,7 +291,11 @@ def create_adoption_snapshot(state_root: Path) -> Path:
 
 
 def restore_adoption_snapshot(state_root: Path, snapshot: Path) -> None:
-    """Restore the full state-root snapshot after the app service is stopped."""
+    """Restore the full state-root snapshot after the app service is stopped.
+
+    The restored database, every restored file and folder, and the state root's
+    entries are flushed to disk once everything is back in place.
+    """
     state_root = Path(state_root).resolve()
     snapshot = Path(snapshot).resolve()
     database_copy = snapshot / "corsia.db"
@@ -297,6 +324,8 @@ def restore_adoption_snapshot(state_root: Path, snapshot: Path) -> None:
         restoring.unlink(missing_ok=True)
         raise
     os.replace(restoring, state_root / "corsia.db")
-    fsync_directory(state_root)
     for entry in files.iterdir():
-        _copy_entry(entry, state_root / entry.name)
+        restored = state_root / entry.name
+        _copy_entry(entry, restored)
+        _flush_copy(restored)
+    fsync_directory(state_root)
