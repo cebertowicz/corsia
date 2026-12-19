@@ -260,6 +260,14 @@ WAKE_CHILD_DECISION_DRAFTED = (
     " it to the user, or update/invalidate it and steer the child yourself."
     " The full draft follows."
 )
+#: A question this thread raised left the user's queue because the task it was
+#: about closed (#3504). Nothing else says so: the close that withdrew it reports
+#: the task, and the person can no longer see the question.
+WAKE_DECISION_WITHDRAWN = (
+    "[CORSIA plan] Your decision \"{decision_title}\" was withdrawn because"
+    " {source_title} was closed; the person no longer sees it. If you still need"
+    " its answer, raise it again from an open task."
+)
 #: What the transcript chip says for each plan input above, keyed by its
 #: ``event_type``. The lines above are written for the agent and stay its own
 #: input; the chip is one short line for the person reading the transcript.
@@ -297,9 +305,12 @@ WAKE_CHIPS = {
     "plan.child_needs_input": "Delegated worker needs input",
     "plan.child_decision_drafted": "Delegated worker drafted a decision",
     "plan.decision_answered": "Decision answered",
+    "plan.decision_withdrawn": "Decision withdrawn: its task closed",
     "plan.paused": "Plan paused: stop at a safe point",
 }
 
+#: Verdict first, question last: a line cut short at its end keeps the verdict.
+DECISION_WITHDRAWN_CHIP = 'Decision withdrawn: “{title}”'
 # Account notices retain the existing refusal event, with their own fixed copy.
 ACCOUNT_HELD_CHIP = 'Delegated worker is waiting for its account'
 ACCOUNT_PENDING_RESUME_CHIP = 'Delegated worker is waiting to resume'

@@ -27,7 +27,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from plans import service
+from plans import decision_lifecycle, service
+from prompts import plan_wakes
 from tests.test_attention_queue import (  # noqa: F401 - shared fixtures
     _mid,
     _seed,
@@ -387,6 +388,116 @@ def test_changing_a_question_on_a_closed_task_names_the_real_cause(db, monkeypat
             mutation_id=_mid(), actor=PlanActor("child", "user-1", "project-1"),
             provenance="p", db=db, title="Changed",
         )
+
+
+# --- 2d. the agent that raised it is told (#3504) -----------------------------
+
+
+# The wake's own event type, spelled out here so a missing one reads as none.
+_WITHDRAWN_EVENT = "plan.decision_withdrawn"
+
+
+def _raiser_wakes(db, thread_id: str) -> list[dict]:
+    """Every withdrawn-decision wake in one thread's own FIFO, in arrival order."""
+    rows = db.execute(
+        "SELECT id, thread_id, content, metadata FROM messages"
+        " WHERE thread_id=? AND json_extract(metadata,'$.event_type')=? ORDER BY rowid",
+        (thread_id, _WITHDRAWN_EVENT),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _mark_done(client, db, decision):
+    """The exact request the pane's Mark done posts for a decision's own task."""
+    source = db.execute(
+        "SELECT plan_id, revision FROM plan_nodes WHERE id=?",
+        (decision["source_node_id"],),
+    ).fetchone()
+    return client.post(
+        f"/api/plans/{source['plan_id']}/mutations",
+        json={
+            "operation": "mark_done", "mutation_id": _mid(),
+            "params": {
+                "node_id": decision["source_node_id"],
+                "expected_revision": source["revision"],
+                "evidence": "Marked done by the user.",
+            },
+        },
+    )
+
+
+def test_closing_the_source_task_tells_the_agent_that_raised_the_question(db):
+    """The close reports the task; only this wake says the question went away."""
+    decision = raise_decision(db, "child", "child")
+
+    _close_source(db, decision)
+
+    wakes = _raiser_wakes(db, "child")
+    assert len(wakes) == 1
+    metadata = json.loads(wakes[0]["metadata"])
+    assert metadata["event_type"] == _WITHDRAWN_EVENT
+    # The person's line leads with the verdict and names the question, so two
+    # withdrawals read apart and a cut-short line still says what happened.
+    assert metadata["summary"] == "Decision withdrawn: “" + decision["title"] + "”"
+    assert wakes[0]["content"].split("\n", 1)[0] == plan_wakes.WAKE_DECISION_WITHDRAWN.format(
+        decision_title=decision["title"], source_title="Work in child",
+    )
+
+
+def test_the_withdrawn_line_keeps_a_multi_line_title_on_one_line(db):
+    decision = raise_decision(db, "child", "child", title="Ship on Monday?\n  Or wait")
+
+    _close_source(db, decision)
+
+    metadata = json.loads(_raiser_wakes(db, "child")[0]["metadata"])
+    assert metadata["summary"] == "Decision withdrawn: “Ship on Monday? Or wait”"
+
+
+def test_a_retried_close_never_sends_the_raiser_a_second_wake(db):
+    decision = raise_decision(db, "child", "child")
+    _close_source(db, decision)
+    first = _raiser_wakes(db, "child")
+    assert len(first) == 1
+
+    # The same withdrawal again: nothing is left open to withdraw, and the wake's
+    # own identity names this decision and its revision, so neither adds an input.
+    assert decision_lifecycle.withdraw_for_closed_source(
+        db, decision["source_node_id"], service.CLOSED,
+        actor_id="child", provenance="test",
+    ) == 0
+    db.commit()
+
+    assert _raiser_wakes(db, "child") == first
+
+
+def test_the_users_mark_done_on_the_source_sends_no_wake(db, monkeypatch):
+    """SOURCE_DONE settles a task the user settled themselves; the close path is
+    the one whose result says nothing about the question."""
+    decision = raise_decision(db, "child", "child")
+
+    response = _mark_done(_client(db, monkeypatch), db, decision)
+
+    assert response.status_code == 200, response.text
+    assert _state(db, decision["id"]) == "invalidated"
+    assert _raiser_wakes(db, "child") == []
+
+
+def test_a_question_that_already_left_the_queue_sends_no_wake(db, monkeypatch):
+    """Only a decision this close withdraws is news: one already answered, or
+    already withdrawn by the user's Won't do, is not."""
+    client = _client(db, monkeypatch)
+    answered = raise_decision(db, "child", "child", title="ANSWERED")
+    dropped = raise_decision(db, "child", "child", title="WONT DO")
+    assert _answer(client, answered).status_code == 200
+    assert _wont_do(client, db, dropped).status_code == 200
+    db.commit()
+
+    _close_source(db, answered)
+    _close_source(db, dropped)
+
+    assert _state(db, answered["id"]) == "answered"
+    assert _state(db, dropped["id"]) == "invalidated"
+    assert _raiser_wakes(db, "child") == []
 
 
 # --- 3. read-side safety net (a row that escaped the hook) -------------------
