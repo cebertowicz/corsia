@@ -58,9 +58,11 @@ def _flush_copy(copied: Path) -> None:
     """
     if copied.is_symlink():
         return
-    if not copied.is_dir():
+    if copied.is_file():
         fsync_file(copied)
         return
+    if not copied.is_dir():
+        return  # a FIFO or socket: opening one to flush it could block
     for folder, _, names in os.walk(copied, topdown=False):
         for name in names:
             entry = Path(folder) / name
