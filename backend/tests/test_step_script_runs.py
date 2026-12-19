@@ -200,3 +200,29 @@ def test_no_error_output_is_said_plainly(setup_run):
     report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
     assert report.error == "exited with code 1: no error output"
     assert report.step_cause == "crashed"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_stores_no_key_body(setup_run, monkeypatch):
+    # Through the runner: what is stored on the schedule and what the step's author is told.
+    db, _, schedule, _, calls = setup_run
+    begin = "-----BEGIN " + "PRIVATE KEY-----"
+    body = "\n".join(FAKE_VALUE.upper() + str(i) * 30 for i in range(10))
+    async def run(*args, **kwargs):
+        return ScriptRun(1, b"", ("starting\n" + begin + "\n" + body).encode(), False)
+    async def db_call(owned, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+    async def admit(schedule, report, *args, **kwargs):
+        return report
+    monkeypatch.setattr(script_runner, "run_script", run)
+    monkeypatch.setattr(script_runner, "run_in_db_unless_owned", db_call)
+    monkeypatch.setattr(script_runner.script_event_lines, "admit_events", admit)
+    claims = step_script_runs.claim(NOW, 1, set(), db)
+    await script_runner.run_claimed(*claims[0][:1], NOW, db=db, step_run=claims[0][1])
+    stored = db.execute(
+        "SELECT last_status, last_error FROM automation_schedules WHERE id=?", (schedule.id,),
+    ).fetchone()
+    assert stored["last_status"] == "error"
+    assert stored["last_error"].startswith("exited with code 1: ")
+    assert FAKE_VALUE.upper()[:12] not in stored["last_error"]
+    assert FAKE_VALUE.upper()[:12] not in calls[0]["cause"]
