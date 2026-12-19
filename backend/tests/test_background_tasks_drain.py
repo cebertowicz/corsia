@@ -89,6 +89,57 @@ async def test_drain_cancels_the_three_document_editor_tasks(drained, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_drain_cancels_the_two_thread_title_tasks(drained, monkeypatch) -> None:
+    """Each thread-title start hands its detached task to the keeper, so drain cancels it.
+
+    The two starts, exercised as production exercises them: ``run_post_turn_tasks``'s
+    placeholder-title replacement and ``_record_title_usage_detached``'s ledger write.
+    """
+    from core import thread_naming
+    from ws import post_turn
+
+    blocked = asyncio.Event()
+
+    async def blocking(*_args) -> None:
+        blocked.set()
+        await asyncio.Event().wait()
+
+    async def _ws_send(_msg: dict) -> None:
+        return None
+
+    already = {task for task in background_tasks if not task.done()}
+
+    def new_tasks() -> set[asyncio.Task]:
+        return {task for task in background_tasks if not task.done()} - already
+
+    # post_turn: a completed turn starts the placeholder-title replacement.
+    monkeypatch.setattr(post_turn, "ensure_thread_title", blocking)
+    await post_turn.run_post_turn_tasks("thread-title-1", "content", _ws_send)
+    await asyncio.wait_for(blocked.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+    title = {task for task in new_tasks()
+             if task.get_name() == "post_turn:ensure_thread_title"}
+
+    # thread_naming: the title call's usage write starts in a task of its own.
+    blocked.clear()
+    monkeypatch.setattr(thread_naming, "_record_title_usage", blocking)
+    thread_naming._record_title_usage_detached([object()], "thread-title-1")
+    await asyncio.wait_for(blocked.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+    usage = {task for task in new_tasks()
+             if task.get_name() == "thread_naming:title_usage"}
+
+    observed = {"post_turn": title, "thread_naming": usage}
+    missing = [name for name, tasks in observed.items() if not tasks]
+    assert not missing, f"thread-title tasks the keeper does not track: {missing}"
+    assert remaining() >= 2
+    await drain()
+    for name, tasks in observed.items():
+        assert all(task.cancelled() for task in tasks), f"{name} survived the drain"
+    assert remaining() == 0
+
+
+@pytest.mark.asyncio
 async def test_drain_repeats_to_catch_a_task_started_during_a_pass(drained) -> None:
     child: asyncio.Task | None = None
 
