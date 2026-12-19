@@ -33,7 +33,9 @@ def _kept(db, key: str) -> bool:
 
 
 def _pass(db, days: float = 0) -> int:
-    return ask_place_retention.remove_orphans(db, now=NOW + timedelta(days=days))
+    removed, errors = ask_place_retention.remove_orphans(db, now=NOW + timedelta(days=days))
+    assert errors == 0
+    return removed
 
 
 def _placed_task(db) -> str:
@@ -126,4 +128,63 @@ def test_the_nightly_retention_sweep_runs_the_pass(db, person, monkeypatch, tmp_
     later = thread_lifecycle.run_retention_sweep(db, now=NOW + timedelta(days=31), workspace=tmp_path)
 
     assert (first.ask_places_removed, later.ask_places_removed) == (0, 1)
+    assert (first.ask_places_trim_errors, later.ask_places_trim_errors) == (0, 0)
     assert not _kept(db, key)
+
+
+def _other_trims_report(monkeypatch) -> None:
+    """The other two trims leave known results, which a failed placement-row pass must not touch."""
+    from core import thread_lifecycle, thread_lifecycle_trims
+
+    def tool_trim(_db, _now, _cfg, report):
+        report.tool_trimmed += 2
+
+    def working_trim(_db, _now, _cfg, _workspace, report):
+        report.working_files_trimmed += 3
+        report.working_trim_errors += 1
+
+    monkeypatch.setattr(thread_lifecycle_trims, "_trim_tool_payloads", tool_trim)
+    monkeypatch.setattr(thread_lifecycle_trims, "_trim_working_tmp", working_trim)
+    monkeypatch.setattr(thread_lifecycle, "_evaluate_candidate", lambda *_a, **_k: None)
+
+
+def test_a_failed_placement_row_pass_is_counted_and_the_sweep_finishes(db, person, monkeypatch, tmp_path):
+    import plans.public
+    from core import thread_lifecycle
+
+    _other_trims_report(monkeypatch)
+
+    def broken(*_a, **_k):
+        raise RuntimeError("the pass failed as a whole")
+
+    monkeypatch.setattr(plans.public, "remove_orphan_ask_places", broken)
+
+    report = thread_lifecycle.run_retention_sweep(db, now=NOW, workspace=tmp_path)
+
+    assert (report.ask_places_removed, report.ask_places_trim_errors) == (0, 1)
+    assert report.as_dict()["ask_places_trim_errors"] == 1
+    assert (report.tool_trimmed, report.working_files_trimmed, report.working_trim_errors) == (2, 3, 1)
+
+
+def test_one_persons_failed_orphan_pass_is_counted_and_the_others_go_on(db, person, monkeypatch, tmp_path):
+    from core import thread_lifecycle
+
+    _other_trims_report(monkeypatch)
+    kept = _orphan(db, person)
+    db.execute("INSERT INTO users (id, password_hash, created_at, password_changed_at) VALUES ('other','x','t','t')")
+    db.commit()
+    gone = _orphan(db, "other", "task:other-gone-node")
+    sweep = ask_place_retention._sweep_person
+
+    def failing_for_person(conn, user_id, now):
+        if user_id == person:
+            raise RuntimeError("this person's read failed")
+        return sweep(conn, user_id, now)
+
+    monkeypatch.setattr(ask_place_retention, "_sweep_person", failing_for_person)
+    thread_lifecycle.run_retention_sweep(db, now=NOW, workspace=tmp_path)
+    report = thread_lifecycle.run_retention_sweep(db, now=NOW + timedelta(days=31), workspace=tmp_path)
+
+    assert (report.ask_places_removed, report.ask_places_trim_errors) == (1, 1)
+    assert (report.tool_trimmed, report.working_files_trimmed, report.working_trim_errors) == (2, 3, 1)
+    assert _kept(db, kept) and not _kept(db, gone)

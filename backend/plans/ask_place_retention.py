@@ -20,7 +20,7 @@ event, because its ask's exit was never seen.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, NamedTuple
 
 from loguru import logger
 
@@ -34,19 +34,27 @@ ORPHAN_DAYS = 30
 _AS_READ = " AND person_set_at IS ? AND lead_set_at IS ? AND asker_set_at IS ? AND ask_instance IS ?"
 
 
-def remove_orphans(db, *, now: datetime | None = None) -> int:
-    """One pass over every person with stored rows. Returns how many rows it removed.
+class OrphanPass(NamedTuple):
+    """What one pass did: rows removed, and people whose part of the pass failed."""
 
-    One person's failure is logged and the pass goes on to the next.
+    removed: int
+    errors: int
+
+
+def remove_orphans(db, *, now: datetime | None = None) -> OrphanPass:
+    """One pass over every person with stored rows.
+
+    One person's failure is logged, counted in ``errors``, and the pass goes on to the next.
     """
     now = now or datetime.now(timezone.utc)
-    removed = 0
+    removed = errors = 0
     for (user_id,) in db.execute("SELECT DISTINCT user_id FROM ask_places").fetchall():
         try:
             removed += _sweep_person(db, str(user_id), now)
         except Exception:  # noqa: BLE001 - one person's read must not stop the others
+            errors += 1
             logger.exception("ask places: orphan pass failed for one person; the others go on")
-    return removed
+    return OrphanPass(removed, errors)
 
 
 def orphans(db, user_id: str, stored: dict[str, dict[str, Any]], listed: set[str]) -> set[str]:
