@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN, watchSessionSubscriptions } from '../support/corsia';
+import { createSession, loginByUrl, TEST_TOKEN, watchThreadSubscriptions } from '../support/corsia';
 import { closeComments, openResolved, resolvedList, expectCommentsShown, openComments } from '../support/commentDrawer';
 
 test('@flow:document-comment-save preserves the visible editor viewport', async ({ page, request }, testInfo) => {
@@ -45,7 +45,7 @@ test('@flow:document-comment-save preserves the visible editor viewport', async 
 			threads: { [threadId]: { tabs: [{ instanceId: 'scroll-tab', artifactId: null, path: docPath, title, loadedRevision: null, latestRevision: null, status: 'loading' }], activeTabId: 'scroll-tab', visible: true, activeSurface: 'artifact' } }, splitWidth: 420,
 		}));
 	}, { threadId, docPath, title });
-	const subscriptions = watchSessionSubscriptions(page);
+	const subscriptions = watchThreadSubscriptions(page);
 	// Do not let the generic login helper select a new empty thread: this flow
 	// must open the synthetic document's owning thread through the normal list.
 	await loginByUrl(page, { waitForComposer: false });

@@ -19,8 +19,8 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 	});
 
 	test('long conversation stays bounded and scrolls with wheel input', async ({ page, request }) => {
-		const sessionTitle = `e2e convo-scroll-container ${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `e2e convo-scroll-container ${Date.now()}`;
+		const sessionId = await createSession(request, threadTitle);
 		const rows = Array.from({ length: 30 }, (_, i) =>
 			makeMsg(
 				`msg-scroll-${String(i).padStart(2, '0')}`,
@@ -45,7 +45,7 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await page.locator('.thread-title', { hasText: sessionTitle }).click({ timeout: 10_000 });
+		await page.locator('.thread-title', { hasText: threadTitle }).click({ timeout: 10_000 });
 		await waitForWsConnected(page);
 		await expect(page.locator('.message')).toHaveCount(rows.length);
 
@@ -65,8 +65,8 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 	test('scroll-up triggers paging and prepends older messages', async ({ page, request }, testInfo) => {
 		const consoleErrors = captureConsoleErrors(page);
 
-		const sessionTitle = `e2e convo-paging-scroll ${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `e2e convo-paging-scroll ${Date.now()}`;
+		const sessionId = await createSession(request, threadTitle);
 
 		const newMsgs = Array.from({ length: 10 }, (_, i) =>
 			makeMsg(
@@ -120,7 +120,7 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+		await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
 		await waitForWsConnected(page);
 
 		// MessageList.svelte pages on its own when the view cannot scroll (10 short rows), so the held fetch is already
@@ -143,8 +143,8 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 	test('failed older-page fetch shows retry pill; retry recovers', async ({ page, request }, testInfo) => {
 		const consoleErrors = captureConsoleErrors(page);
 
-		const sessionTitle = `e2e convo-paging-retry ${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `e2e convo-paging-retry ${Date.now()}`;
+		const sessionId = await createSession(request, threadTitle);
 
 		const newMsgs = Array.from({ length: 10 }, (_, i) =>
 			makeMsg(
@@ -192,7 +192,7 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+		await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
 		await waitForWsConnected(page);
 
 		// The view cannot scroll, so MessageList.svelte pages on its own and the first (failing) fetch runs unprompted.
@@ -216,8 +216,8 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 
 	test('visibility refetch keeps an overlapping older page unique and ordered', async ({ page, request }, testInfo) => {
 		const consoleErrors = captureConsoleErrors(page);
-		const sessionTitle = `e2e convo-paging-visibility-overlap ${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `e2e convo-paging-visibility-overlap ${Date.now()}`;
+		const sessionId = await createSession(request, threadTitle);
 		const rows = (start: number, end: number) => Array.from({ length: end - start + 1 }, (_, offset) => {
 			const index = start + offset;
 			return makeMsg(
@@ -254,7 +254,7 @@ test.describe('@flow:paging @surface:chat conversation message paging', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+		await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
 		await waitForWsConnected(page);
 		await expect(page.locator('.message')).toHaveCount(50);
 

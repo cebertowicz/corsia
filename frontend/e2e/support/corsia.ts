@@ -214,7 +214,7 @@ export async function waitForModelListLoaded(page: Page) {
 	await expect(page.locator('.model-chip-name').first()).toHaveText(/^(?!Select model$)\S.*$/, { timeout: 30_000 });
 }
 
-export interface SessionSubscribeWatcher {
+export interface ThreadSubscribeWatcher {
 	waitForSubscribed(sessionId: string, timeoutMs?: number): Promise<void>;
 }
 
@@ -230,7 +230,7 @@ export interface SessionSubscribeWatcher {
 // a fast local/mock connection the whole connect→auth→subscribe→snapshot
 // handshake can complete before a `page.waitForEvent('websocket')` promise
 // round-trips back through CDP — by then the early frames are already gone.
-export function watchSessionSubscriptions(page: Page): SessionSubscribeWatcher {
+export function watchThreadSubscriptions(page: Page): ThreadSubscribeWatcher {
 	const subscribed = new Set<string>();
 	const waiters: Array<{ sessionId: string; resolve: () => void }> = [];
 

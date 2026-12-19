@@ -142,7 +142,7 @@ async function openRowMenu(page: Page, target: Locator): Promise<void> {
  * the rail, open the pane. On a phone the rail is closed at first and the pane starts shut.
  * Re-run after a reload, which lands back on the landing rather than on this chat.
  */
-async function openSessionList(page: Page, title: string, width: number): Promise<void> {
+async function openThreadList(page: Page, title: string, width: number): Promise<void> {
 	await loginByUrl(page);
 	if (width <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await sidebarThread(page, title).click();
@@ -227,12 +227,12 @@ for (const scheme of ['light', 'dark'] as const) {
 				let answer = payload();
 				// Each test names its own chat: several tests in this file draw the same list, so a
 				// shared title would let a click land on another one's pane.
-				const sessionTitle = `Look prep ${w} ${scheme}`;
-				const sessionId = await createSession(request, sessionTitle);
+				const threadTitle = `Look prep ${w} ${scheme}`;
+				const sessionId = await createSession(request, threadTitle);
 				await page.route(`**/api/threads/${sessionId}/artifacts**`, (route) => route.fulfill({ json: answer }));
 
 				await page.setViewportSize({ width: w, height: h });
-				await openSessionList(page, sessionTitle, w);
+				await openThreadList(page, threadTitle, w);
 				const shot = async (name: string, deletedOpen = false) => {
 					await assertDrawnAsListed(page, answer.nodes, deletedOpen);
 					const file = path.join(framesOut, `${name}-${w}-${scheme}.png`);
@@ -263,7 +263,7 @@ for (const scheme of ['light', 'dark'] as const) {
 				// The pane re-reads on a fresh open, because a reload lands on the landing, not here.
 				answer = payload(true);
 				await page.reload();
-				await openSessionList(page, sessionTitle, w);
+				await openThreadList(page, threadTitle, w);
 				await expect(rowOf('pricing-comparison.md').locator('.meta')).not.toHaveText(/Leaves/);
 				await page.mouse.move(0, 0);
 				await shot('c-kept');

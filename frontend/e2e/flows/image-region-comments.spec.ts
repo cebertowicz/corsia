@@ -29,7 +29,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 		await page.emulateMedia({ colorScheme: 'dark' });
 		const seeded = await seedImage(page, request, 'region-1440');
 		try {
-			await openThread(page, seeded.sessionTitle, 1440);
+			await openThread(page, seeded.threadTitle, 1440);
 			await expect(pill(page)).toHaveAttribute('aria-label', '0 comments');
 			await expect(commentButton(page)).toBeVisible();
 			await shoot(page, testInfo, '1440-01-open', true);
@@ -184,7 +184,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 				'assert changed == 1, changed',
 			], agentId, seeded.sessionId);
 			await page.reload();
-			await showImage(page, seeded.sessionTitle);
+			await showImage(page, seeded.threadTitle);
 			await expect(tag(page, 4)).toBeVisible();
 			await expect(tag(page, 4)).toContainText('Reviewer');
 			await shoot(page, testInfo, '1440-12-agent-tag', true);
@@ -192,7 +192,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 			// A new revision of the image dims the pins placed on the old one.
 			newRevision(seeded);
 			await page.reload();
-			await showImage(page, seeded.sessionTitle);
+			await showImage(page, seeded.threadTitle);
 			await expect(tag(page, 2)).toHaveClass(/stale/);
 			await expect(tag(page, 4)).toHaveClass(/stale/);
 			await expect(tag(page, 2)).toHaveAttribute('aria-label', /image changed since this comment/);
@@ -220,7 +220,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 		await page.emulateMedia({ colorScheme: 'dark' });
 		const seeded = await seedImage(page, request, 'region-wide', 1200);
 		try {
-			await openThread(page, seeded.sessionTitle, 1440);
+			await openThread(page, seeded.threadTitle, 1440);
 			// Room for a card beside the box: hide the sidebar and the panel so the canvas takes the width.
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 			await page.getByRole('button', { name: 'Toggle panel' }).click();
@@ -264,7 +264,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 		await page.emulateMedia({ colorScheme: 'dark' });
 		const seeded = await seedImage(page, request, 'region-393');
 		try {
-			await openThread(page, seeded.sessionTitle, 393);
+			await openThread(page, seeded.threadTitle, 393);
 			expect((await commentButton(page).boundingBox())!.height).toBeGreaterThanOrEqual(44);
 			expect((await pill(page).boundingBox())!.height).toBeGreaterThanOrEqual(44);
 			await shoot(page, testInfo, '393-01-open', true);

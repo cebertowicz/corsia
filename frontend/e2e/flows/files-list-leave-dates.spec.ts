@@ -169,8 +169,8 @@ for (const scheme of ['light', 'dark'] as const) {
 
 				// Each test names its own chat: several tests in this file seed a list, so a shared
 				// title would let a click land on another one's rows.
-				const sessionTitle = `Launch prep ${w} ${scheme}`;
-				const sessionId = await createSession(request, sessionTitle);
+				const threadTitle = `Launch prep ${w} ${scheme}`;
+				const sessionId = await createSession(request, threadTitle);
 				const workspace = workspaceRoot();
 				const group = await seedWorktreeGroup(request, sessionId);
 				const ids: Record<string, string> = {};
@@ -223,7 +223,7 @@ for (const scheme of ['light', 'dark'] as const) {
 				await page.setViewportSize({ width: w, height: h });
 				await loginByUrl(page);
 				if (w <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-				await sidebarThread(page, sessionTitle).click();
+				await sidebarThread(page, threadTitle).click();
 				// On a phone the pane starts closed, so it is opened the way a person opens it.
 				const paneWidth = async () => (await page.locator('aside.pane').boundingBox())?.width ?? 0;
 				if (await paneWidth() < 40) await page.getByRole('button', { name: 'Toggle panel' }).click();

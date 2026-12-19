@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type Page, type TestInfo } from '@playwright/test';
-import { createSession, openAppByUrl, TEST_TOKEN, waitForWsConnected, watchSessionSubscriptions } from '../support/corsia';
+import { createSession, openAppByUrl, TEST_TOKEN, waitForWsConnected, watchThreadSubscriptions } from '../support/corsia';
 import { injectMessage } from '../support/mock';
 
 type LiveState =
@@ -119,7 +119,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await injectMessage(request, parentId, {
 			role: 'assistant', content: 'Background follow-up.', metadata: { turn_id: 'parent-turn', tool_calls: [{ id: 'background-two', name: 'read_file', arguments: {} }] },
 		}, TEST_TOKEN);
-		const subscriptions = watchSessionSubscriptions(page);
+		const subscriptions = watchThreadSubscriptions(page);
 		await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await openThread(page, title);

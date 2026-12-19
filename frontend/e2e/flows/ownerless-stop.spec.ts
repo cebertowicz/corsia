@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
 	chatComposer, createSession, lastAssistantMessage, lastUserMessage,
-	saveEvidenceScreenshot, TEST_TOKEN, watchSessionSubscriptions,
+	saveEvidenceScreenshot, TEST_TOKEN, watchThreadSubscriptions,
 } from '../support/corsia';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
 import { setFocusMode } from '../support/focusMode';
@@ -47,7 +47,7 @@ settle_batch_write(thread_id + ":write", outcome="accepted")
 }
 
 async function openThread(page: Page, title: string, threadId: string, login = false): Promise<void> {
-	const subscriptions = watchSessionSubscriptions(page);
+	const subscriptions = watchThreadSubscriptions(page);
 	await page.goto(login ? `/?token=${encodeURIComponent(TEST_TOKEN)}` : '/');
 	await expect(page.getByRole('button', { name: 'Toggle sidebar' })).toBeVisible();
 	if ((page.viewportSize()?.width ?? 0) <= 768) {

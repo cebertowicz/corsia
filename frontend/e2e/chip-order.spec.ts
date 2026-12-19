@@ -1,6 +1,6 @@
 import { test } from './support/test';
 import { expect } from '@playwright/test';
-import { createSession, openAppByUrl, chatComposer, sendButton, TEST_TOKEN, watchSessionSubscriptions } from './support/corsia';
+import { createSession, openAppByUrl, chatComposer, sendButton, TEST_TOKEN, watchThreadSubscriptions } from './support/corsia';
 import { seedMockResponses } from './support/mock';
 import { focusSetting } from './support/focusOutcomeProof';
 import { setFocusMode } from './support/focusMode';
@@ -15,7 +15,7 @@ for (const width of [1280, 393]) {
     await page.setViewportSize({ width, height: 900 });
     const title = `Ordering ${width} ${Date.now()}`;
     const threadId = await createSession(request, title);
-    const subscriptions = watchSessionSubscriptions(page);
+    const subscriptions = watchThreadSubscriptions(page);
     await openAppByUrl(page);
     // Focus is on by default since #565 and hides finished work; this spec reads the raw transcript.
     await focusSetting(page, false);
