@@ -82,3 +82,20 @@ async def test_drain_does_not_reraise_a_task_that_already_failed(drained) -> Non
     await drain()  # must not raise for the task that failed before the drain
     assert runner.cancelled()
     assert remaining() == 0
+
+
+@pytest.mark.asyncio
+async def test_drain_ends_the_login_check_a_shielded_waiter_awaits(drained, monkeypatch) -> None:
+    from connections import harness_usage_check as checks
+
+    async def control_read(provider: str, account_id: str) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(checks, "_CHECKS", {})
+    monkeypatch.setattr(checks, "_check", control_read)
+    read = checks._login_check_task("claude", "account-1")
+    await asyncio.sleep(0)
+    assert read in background_tasks
+    await drain()
+    assert read.cancelled()
+    assert remaining() == 0

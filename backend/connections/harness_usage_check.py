@@ -149,7 +149,16 @@ def _schedule(provider: str, account_id: str) -> None:
     if now - _LAST_STARTED.get(account_id, float("-inf")) < RECHECK_SECONDS:
         return
     _LAST_STARTED[account_id] = now
-    _CHECKS[account_id] = asyncio.create_task(_check(provider, account_id))
+    _start_check(provider, account_id)
+
+
+def _start_check(provider: str, account_id: str) -> asyncio.Task:
+    """Start the account's one control read, kept by the process keeper so shutdown ends it."""
+    from infra.background_tasks import track_background_task
+
+    task = _CHECKS[account_id] = asyncio.create_task(_check(provider, account_id))
+    track_background_task(task)
+    return task
 
 
 def _capture(provider: str, account_id: str, *, db=None):
@@ -163,7 +172,7 @@ def _login_check_task(provider: str, account_id: str) -> asyncio.Task:
     task = _CHECKS.get(account_id)
     if task is None or task.done():
         _LAST_STARTED[account_id] = time.monotonic()
-        task = _CHECKS[account_id] = asyncio.create_task(_check(provider, account_id))
+        task = _start_check(provider, account_id)
     return task
 
 

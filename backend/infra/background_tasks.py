@@ -13,6 +13,8 @@ from typing import Any
 
 from loguru import logger
 
+from app_shutdown_join import join_cleanup
+
 # Strong references keep detached provider work alive through completion.
 background_tasks: set[asyncio.Task[Any]] = set()
 
@@ -59,8 +61,6 @@ async def drain() -> None:
     while tasks := tuple(task for task in background_tasks if not task.done()):
         for task in tasks:
             task.cancel()
-        from app_shutdown_join import join_cleanup
-
         _, pass_cancel = await join_cleanup(tasks)
         if pass_cancel is not None:
             pending_cancel = pending_cancel or pass_cancel
