@@ -2,8 +2,9 @@
 
 Unit level: ``_open_directory`` lets a missing component (create=False) surface as
 ``FileNotFoundError`` naming the full path; symlinked, file-as-directory and
-permission components keep raising ``FilesystemBindingError``. Tool level: the
-read_file and list_dir tools answer with their not-found messages.
+permission components keep raising ``FilesystemBindingError``; ``bound_path_kind``
+does the same for a missing final segment. Tool level: read_file, list_dir and the
+reviewed grep search answer with their not-found messages.
 """
 
 from __future__ import annotations
@@ -115,8 +116,52 @@ def test_read_tree_keeps_its_value_error_contract_for_a_missing_folder(tmp_path,
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
 
     monkeypatch.setattr(script_tree, "open_bound_directory", raise_file_not_found)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as excinfo:
         script_tree.read_tree(tmp_path / "scripts" / "run.py")
+    assert "doesn't exist" in str(excinfo.value)
+    assert "link" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("relative", ["missing", "missing/sub"])
+def test_bound_path_kind_reports_a_missing_leaf_or_parent_as_not_found(tmp_path, relative):
+    from tools.filesystem_effects import bound_path_kind
+
+    with pytest.raises(FileNotFoundError) as excinfo:
+        bound_path_kind(tmp_path / relative)
+    assert str(tmp_path / "missing") in str(excinfo.value)
+
+
+def test_bound_path_kind_still_refuses_a_symlink_leaf(tmp_path):
+    from tools.filesystem_effects import FilesystemBindingError, bound_path_kind
+
+    (tmp_path / "link").symlink_to(tmp_path / "nowhere")
+    with pytest.raises(FilesystemBindingError):
+        bound_path_kind(tmp_path / "link")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relative", ["missing", "missing/sub"])
+async def test_reviewed_grep_on_a_missing_path_reports_not_found(tmp_path, monkeypatch, relative):
+    from types import SimpleNamespace
+
+    from tools.grep import GrepTool
+
+    missing = tmp_path / relative
+    tool = GrepTool(workspace=tmp_path)
+
+    async def authorize(*args):
+        return SimpleNamespace(reviewed=True)
+
+    async def setup(authorized, kwargs, all_threads):
+        return missing, SimpleNamespace(notice=lambda text: text), "caller", False
+
+    monkeypatch.setattr(tool, "_authorize", authorize)
+    monkeypatch.setattr(tool, "_search_setup", setup)
+    monkeypatch.setattr("tools.grep.keep_path", lambda *args: True)
+    result = await tool.execute("x", path=str(missing), _thread_id="caller")
+    assert result.startswith("Error: [Errno 2] No such file or directory")
+    assert str(tmp_path / "missing") in result
+    assert "Authorized path changed" not in result
 
 
 @pytest.mark.asyncio
