@@ -252,6 +252,13 @@ def test_branch_reached_through_a_symbolic_ref_is_read_fresh(repo, git_runs) -> 
     assert _branch(repo) == "other"
 
 
+def test_branch_ref_turned_into_a_symbolic_ref_is_seen(repo) -> None:
+    _git(repo, "branch", "other")
+    assert _branch(repo) == "main"
+    _git(repo, "symbolic-ref", "refs/heads/main", "refs/heads/other")
+    assert _branch(repo) == current_repo_branch(repo) == "other"
+
+
 def test_routine_git_activity_does_not_invalidate(repo, git_runs) -> None:
     assert _branch(repo) == "main"
     assert _layout(repo) is None

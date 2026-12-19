@@ -183,20 +183,11 @@ def _head_branch(repo: Path) -> str | None:
 
 
 def _branch_answer_paths(repo: Path) -> list[Path]:
-    """Paths whose existence changes how ``symbolic-ref --short`` abbreviates HEAD."""
+    """The branch's own loose ref: the one input beyond HEAD that the exact branch read depends on."""
     name = _head_branch(repo)
     if name is None:
         raise _Uncacheable
-    git_dir = repo / ".git"
-    # Unambiguous shortening tries these rules; each can shadow the short name.
-    return [
-        git_dir / name,
-        git_dir / "refs" / name,
-        git_dir / "refs" / "tags" / name,
-        git_dir / "refs" / "remotes" / name,
-        git_dir / "refs" / "remotes" / name / "HEAD",
-        git_dir / "packed-refs",
-    ]
+    return [repo / ".git" / "refs" / "heads" / name]
 
 
 def cached_current_branch(repo: Path, compute: Callable[[Path], str]) -> str:
