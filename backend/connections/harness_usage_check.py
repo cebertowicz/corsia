@@ -169,7 +169,7 @@ def _login_check_task(provider: str, account_id: str) -> asyncio.Task:
 
 def schedule_login_check(provider: str, receipt) -> None:
     """Submit an explicit receipt check on the ingress loop without waiting on control I/O."""
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     # Establish the canonical single flight now; the tracked waiter owns its bound.
     task = _login_check_task(provider, receipt.account_id)
@@ -247,7 +247,7 @@ async def _read(provider: str, account_id: str) -> tuple[str, object]:
 
 def _detach_sign_in_verify(provider: str, receipt) -> None:
     """Start the sign-in verify after the check answers, so callers joined on the check never wait on it."""
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     track_background_task(asyncio.create_task(_verify_sign_in(provider, receipt)))
 

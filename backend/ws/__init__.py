@@ -13,6 +13,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from loguru import logger
 
 from infra import state
+from infra.background_tasks import background_tasks as _background_tasks
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.send_service import send_thread_input
@@ -23,10 +24,7 @@ from ws.message_dispatch import (
     handle_codex_main_message as _dispatch_codex_main_message,
     handle_message as _dispatch_message,
 )
-from ws.ingress import (
-    background_tasks as _background_tasks,
-    process_messages as _process_messages,
-)
+from ws.ingress import process_messages as _process_messages
 from ws.thread_control import (
     authenticate_ws as _authenticate_impl,
     cleanup_ws as _cleanup_ws_impl,

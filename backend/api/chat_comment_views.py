@@ -148,7 +148,7 @@ async def _admit(start) -> None:
     A failure before it is stored is the route's answer, so the task ends without it and the
     task observer logs nothing for what the person is told.
     """
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     admitted: asyncio.Future = asyncio.get_running_loop().create_future()
 

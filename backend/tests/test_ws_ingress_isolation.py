@@ -180,7 +180,7 @@ async def test_handler_failure_releases_the_next_frame(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_track_background_task_logs_named_failure_with_traceback() -> None:
-    from ws.ingress import background_tasks, track_background_task
+    from infra.background_tasks import background_tasks, track_background_task
 
     records = []
 

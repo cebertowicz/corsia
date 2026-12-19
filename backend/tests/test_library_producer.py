@@ -293,16 +293,16 @@ async def _wait_for(event: threading.Event, *, timeout: float = 5) -> None:
 
 async def _producer_task(entrypoint: str):
     from infra import app_loop
+    from infra.background_tasks import background_tasks
     from library import producer
-    from ws import ingress
 
     if entrypoint == "daily":
         return asyncio.create_task(producer.library_refresh_loop()), False
     app_loop.capture(asyncio.get_running_loop())
     producer.request_refresh()
-    while not ingress.background_tasks:
+    while not background_tasks:
         await asyncio.sleep(0)
-    return next(iter(ingress.background_tasks)), True
+    return next(iter(background_tasks)), True
 
 
 @pytest.mark.asyncio

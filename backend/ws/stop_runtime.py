@@ -227,7 +227,7 @@ def _abandon_stop_owners(sid: str, turn_id: str, broadcast) -> None:
     from subagents.cc_stop import abandon_stalled_stop as abandon_cc
     from subagents.codex_turn_transitions import abandon_stalled_stop as abandon_codex
     from subagents.runtime_guard import ensure_terminated
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     for session in (abandon_cc(sid, turn_id, broadcast), abandon_codex(sid, turn_id)):
         if session is not None:
@@ -252,7 +252,7 @@ async def retire_after_stop(
     """
     from core.turn_core import drive_turn_settlement
     from infra.send_broadcast import broadcast_message_rows
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     retirement = asyncio.create_task(
         _retire_stop_owners(sid, turn_id, runtime_stop, broadcast),
