@@ -440,7 +440,7 @@ First, a few things to set up here, one at a time. Any of them can wait: say "no
 			const file = `first-run-opening-${theme}-1280x900.png`;
 			const path = resolve(assets!, file);
 			await page.screenshot({ path, scale: 'css' });
-			records.push({ file, state: 'first-run-opening-scripted', element: 'Scripted first-run opening and the composer bound to Sonnet 5.5 (not Select model)', assertion: 'scripted opening visible; bound composer shows Sonnet 5.5, not Select Model or Mock Test Model; no stray mock reply; clean dev header at the committed head', sha256: fileSha256(path) });
+			records.push({ file, state: 'first-run-opening-scripted', element: 'Scripted first-run opening and the composer bound to Sonnet 5.5 (not Select model)', assertion: 'scripted opening visible; bound composer shows Sonnet 5.5, not Select model or Mock Test Model; no stray mock reply; clean dev header at the committed head', sha256: fileSha256(path) });
 			console.log(`FRAME ${file}: scripted first-run opening and bound composer model`);
 			await context.close();
 		}

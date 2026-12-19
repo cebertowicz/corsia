@@ -171,7 +171,7 @@
 
 <SettingsGroup label="Account">
 	<UsageSharingSetting onError={(message) => settingsError = message} />
-	<SettingsRow name="Sign out" sub="Signs you out on this device and returns to the sign-in screen." wrap>
+	<SettingsRow name="Sign out" sub="Signs you out on this device." wrap>
 		{#snippet actions()}
 			{#if accountConfirm !== 'logout'}
 				<Button variant="ghost" size="sm" onclick={() => accountConfirm = 'logout'}>Sign out</Button>
