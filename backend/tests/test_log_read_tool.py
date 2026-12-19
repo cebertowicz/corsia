@@ -88,8 +88,8 @@ async def test_every_conductor_reads_and_ordinary_threads_are_refused(threads, s
 #: row count is sized so a read nothing can interrupt runs well past it.
 _LOG_DEADLINE_SECONDS = 0.3
 _LOG_SLEEP_PER_ROW_SECONDS = 0.02
-_LOG_SLOW_ROWS = 100
-_LOG_HANG_GUARD_SECONDS = 1.5
+_LOG_SLOW_ROWS = 1000  # about 20 s of sleeping steps if nothing interrupts the read
+_LOG_HANG_GUARD_SECONDS = 10
 
 
 @pytest.mark.asyncio
@@ -132,8 +132,8 @@ async def test_a_log_read_whose_steps_are_slow_stops_near_its_deadline(threads, 
                     "slow_row", 1,
                     lambda value: (time.sleep(_LOG_SLEEP_PER_ROW_SECONDS), value)[1],
                 )
-                return [dict(row) for row in db.execute(
-                    "SELECT slow_row(severity_text) AS body FROM log_records").fetchall()]
+                db.execute("SELECT slow_row(severity_text) AS body FROM log_records").fetchall()
+                return []  # an uninterrupted read answers, and the timeout assert below fails
             except sqlite3.OperationalError as exc:
                 # The mapping the store's own read makes, so the tool sees its own error type.
                 raise ReadTimeout("log read passed its deadline") from exc

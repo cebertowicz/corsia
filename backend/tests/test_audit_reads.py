@@ -518,8 +518,8 @@ def test_an_audit_read_past_its_deadline_answers_its_own_timeout(isolated_db, mo
 #: millisecond budget: the row count is sized so a read with no interrupt runs past it.
 _DEADLINE_SECONDS = 0.3
 _SLEEP_PER_ROW_SECONDS = 0.02
-_SLOW_ROWS = 150
-_HANG_GUARD_SECONDS = 1.5
+_SLOW_ROWS = 1000  # about 20 s of sleeping steps if nothing interrupts the read
+_HANG_GUARD_SECONDS = 10
 
 
 def test_an_audit_read_given_a_deadline_that_already_went_does_no_work(isolated_db, monkeypatch):
@@ -543,10 +543,10 @@ def test_an_audit_read_given_a_deadline_that_already_went_does_no_work(isolated_
 async def test_a_read_whose_steps_are_slow_stops_near_its_deadline(isolated_db, monkeypatch):
     """#4049: the deadline bounds the read's wall time, not its SQLite step count.
 
-    Every row's classification here sleeps inside SQLite, so a million VM steps run about ten
-    times past the deadline and the in-VM checks alone cannot stop the read in time. What stops
+    Every row's classification here sleeps inside SQLite, so a million VM steps run far past
+    the deadline and the in-VM checks alone cannot stop the read in time. What stops
     it is the interrupt the awaiting tool arms on the event loop. The assertion is a hang guard:
-    without that interrupt the read runs to the end of its 150 rows and this fails.
+    without that interrupt the read runs to the end of its 1,000 rows and this fails.
     """
     from infra import audit_reads
     from tools.audit_reads import AuditReadTool

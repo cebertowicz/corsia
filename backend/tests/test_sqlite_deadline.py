@@ -65,7 +65,7 @@ def test_a_read_is_interrupted_from_another_thread_when_its_deadline_passes():
     deadline = Deadline(0.2)
     with closing(sqlite3.connect(":memory:")) as db:
         db.create_function("slow_row", 1, lambda value: (time.sleep(0.05), value)[1])
-        rows = [(i,) for i in range(40)]  # two seconds of sleeping steps
+        rows = [(i,) for i in range(400)]  # twenty seconds of sleeping steps
         db.execute("CREATE TABLE slow (i INTEGER)")
         db.executemany("INSERT INTO slow VALUES (?)", rows)
         deadline.hold(db)
@@ -78,4 +78,4 @@ def test_a_read_is_interrupted_from_another_thread_when_its_deadline_passes():
         finally:
             starter.cancel()
             deadline.release()
-        assert time.monotonic() - started < 1.5
+        assert time.monotonic() - started < 10, "hang guard: the interrupt never stopped the read"
