@@ -15,7 +15,6 @@ resolve to 404 so foreign ids stay non-enumerable.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Header, HTTPException
@@ -27,7 +26,7 @@ from api.doc_comment_models import CommentCreate
 
 from doceditor import (
     comment_audience, comments as store, doc_images, feedback_batches, feedback_state,
-    health_records, image_regions, snapshot_reanchor,
+    health_records, image_regions,
 )
 from doceditor.comment_anchoring import anchored_threads
 from doceditor.comment_action_errors import CLIENT_ID_CLASH_KIND, CommentSelectionChanged
@@ -44,11 +43,11 @@ from doceditor.comment_actions import (
 )
 from doceditor.comment_batch_actions import accept_all_open, decide_all_from_author
 from doceditor.comments import CommentTargetMoved, CrossArtifactIdError
-from doceditor.doc_text import read_doc_text
 from infra.auth import authenticate
 from infra.database import get_db, write_transaction
 from api.doc_comment_access import NotCommentable, _artifact_for_read, _artifact_for_write, _assert_owns_artifact, not_commentable_response
 from api.doc_comment_decisions import comment_action_status, decision_refusal, selection_refusal
+from api.doc_comment_positions import add_position_routes
 from api.files import document_save_http_exception
 from doceditor.document_save import DocumentSave, DocumentSaveError, save_document_text
 from infra.db_async import run_in_db
@@ -206,50 +205,9 @@ async def _post_comment(
 from api.doc_feedback_routes import add_feedback_routes
 
 add_feedback_routes(router, _artifact_for_write)
+add_position_routes(router)
 
 
-class PositionUpdates(BaseModel):
-    updates: list[dict]  # [{id, from_off, to_off}]
-
-
-@router.post("/artifacts/{artifact_id}/comments/positions")
-async def update_positions(artifact_id: str, token: str, body: PositionUpdates):
-    """Persist client-remapped anchor offsets (batched on autosave flush)."""
-    user = authenticate(token)
-    if not user:
-        raise HTTPException(401)
-
-    def _update():
-        db = get_db()
-        try:
-            live_id = _artifact_for_write(artifact_id, user["id"], db)
-            artifact = registry_models.get_artifact(live_id, db=db)
-            from doceditor.live_tools import find_live
-            if artifact and artifact.get("path") and find_live(Path(artifact["path"])) is not None:
-                raise HTTPException(409, "Live comment positions are saved by the server")
-            try:
-                text = read_doc_text(artifact["path"] if artifact else None)
-            except (OSError, ValueError):
-                text = None
-            def verify_text():
-                current_artifact = registry_models.get_artifact(live_id, db=db)
-                current_path = current_artifact.get('path') if current_artifact else None
-                if current_path and find_live(Path(current_path)) is not None:
-                    raise HTTPException(409, 'Live comment positions are saved by the server')
-                try:
-                    current_text = read_doc_text(current_path)
-                except (OSError, ValueError):
-                    current_text = None
-                if current_path != (artifact.get('path') if artifact else None) or current_text != text:
-                    raise HTTPException(409, 'Document changed while saving comment positions')
-            try:
-                return snapshot_reanchor.persist_client_positions(db, live_id, text, body.updates, verify_text=verify_text)
-            except snapshot_reanchor.AnchorConflict as exc:
-                raise HTTPException(409, 'Comment changed while saving positions') from exc
-        finally:
-            db.close()
-
-    return {"updated": await run_in_db(_update)}
 
 
 class CommentDecision(BaseModel):
