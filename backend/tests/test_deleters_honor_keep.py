@@ -173,6 +173,38 @@ def _break_repo_registrations(monkeypatch) -> None:
     monkeypatch.setattr(areas_module, "list_registered_repo_policies", fail)
 
 
+class _OwnershipUnreadable:
+    """A connection on which only the reader's person-ownership SELECT fails."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def execute(self, sql, *args):
+        if "r.parent_thread_id=?" in sql:
+            raise sqlite3.OperationalError("ownership cannot be read")
+        return self._db.execute(sql, *args)
+
+
+def _break_ownership(monkeypatch) -> None:
+    """Make the reader's lookup of what the person owns fail with a database error.
+
+    The work areas and the repository inventory still read, so the snapshot is
+    valid when it is built and turns invalid only inside ``entries_for``.
+    """
+    import registry.keep_areas as areas_module
+
+    real = areas_module.WorkAreas.__init__
+
+    def failing(self, db, *args, **kwargs):
+        real(self, db, *args, **kwargs)
+        self.db = _OwnershipUnreadable(db)
+
+    monkeypatch.setattr(areas_module.WorkAreas, "__init__", failing)
+
+
 def _person_owns(db, path: Path) -> None:
     """Register ``path`` as the person's own, as the reader's own test does
     (``tests/test_file_keep.py``, the nested worktree and person file case).
@@ -344,6 +376,25 @@ async def test_s6_unreadable_repo_registrations_stop_every_removal(
     # be a repository's working copy, so none is removed and each one is counted.
     assert kept.parent.is_dir()
     assert control.exists(), "nothing is removed while the repositories cannot be read"
+    assert report.working_files_trimmed == 0
+    assert report.working_trim_errors == 2, "one count per unit left unanswered"
+
+
+async def test_s6_ownership_that_cannot_be_read_keeps_every_stale_unit(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    owner = _thread(db, "owner")
+    mine = _file(workspace, owner, "working/mine/notes.md")
+    control = _file(workspace, owner, "working/control/notes.md")
+    _person_owns(db, mine)
+    _break_ownership(monkeypatch)
+
+    report = _sweep(db, workspace)
+
+    # With no answer on what the person owns, an empty set of entries is not
+    # "nothing is held": read that way, the person's own file would be removed.
+    assert mine.exists(), "the person's file is not removed on an unread ownership"
+    assert control.exists(), "nothing is removed while ownership cannot be read"
     assert report.working_files_trimmed == 0
     assert report.working_trim_errors == 2, "one count per unit left unanswered"
 
@@ -570,6 +621,25 @@ async def test_p5_a_reader_error_keeps_the_folder_until_it_reads(
     _sweep(db, workspace, days=1)
     assert not loose.exists(), "a later sweep with the reader working finishes it"
     assert not root.exists()
+
+
+async def test_p5b_ownership_that_cannot_be_read_leaves_a_purged_folder_whole(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, loose = _purged(db, workspace, owner, now)
+    mine = _file(workspace, worker, "notes/mine.md")
+    _person_owns(db, mine)
+    _break_ownership(monkeypatch)
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, worker) == "purged"
+    assert mine.exists(), "the person's file is not removed on an unread ownership"
+    assert loose.exists(), "nothing is removed while ownership cannot be read"
+    # Two candidates: the loose file and ``notes``, one count each.
+    assert report.purge_cleanup_errors == 2
 
 
 async def test_p6_a_marker_at_the_top_of_working_keeps_its_entries(
