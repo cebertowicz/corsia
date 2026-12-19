@@ -435,6 +435,23 @@ def test_a_helpers_run_stays_unknown_when_a_step_of_another_run_handed_it_off(db
     assert costs["outer"] == pytest.approx(figures["o1"]) and costs["run"] is None
 
 
+def test_a_helpers_step_of_a_run_is_not_a_run_of_its_own(db) -> None:
+    node(db, "ref", kind="phase")
+    step(db, "unit", "ref", 1)
+    node(db, "outer", kind="phase")
+    step(db, "o1", "outer", 1)
+    node(db, "fix", workflow="sdlc-process")  # a step of ``outer`` the helper took, at the top of its plan
+    node(db, "brief", workflow="decision-brief")  # another workflow's run the helper did for the same step
+    usage(db, "call-fix", "fix", prompt=2_000_000)
+    with raw_plan_seed(db):
+        db.execute("UPDATE plan_nodes SET commitment_id='outer', workflow_step='+fix' WHERE id='fix'")
+        db.execute("UPDATE plan_nodes SET commitment_id='outer' WHERE id='brief'")
+    helper(db, "o1", ("fix", "brief"))
+    costs, figures = run_costs(db)
+    assert set(costs) == {"ref", "outer", "brief"}  # the step is no run; ``brief`` is another workflow's run
+    assert costs["outer"] == pytest.approx(figures["o1"]) == pytest.approx(3 * figures["unit"])
+
+
 def test_phase_runs_price_late_calls_gaps_unpriceable_calls_and_empty_runs(db) -> None:
     node(db, "late", kind="phase", state="failed")
     step(db, "late1", "late", 1, state="failed")

@@ -111,14 +111,14 @@ def _nodes(db: sqlite3.Connection, plan_ids: Iterable[str] | None = None,
               WHERE workflow_ref IN (SELECT value FROM json_each(:workflow_refs))
             )
             SELECT id, plan_id, parent_id, follow_up_of, kind, state, assignee, workflow_ref, workflow_version, difficulty, size,
-              created_at, updated_at FROM plan_nodes
+              commitment_id, created_at, updated_at FROM plan_nodes
             WHERE plan_id IN selected_plans
         """
         params = {"workflow_refs": refs}
     else:
         query = """
             SELECT id, plan_id, parent_id, follow_up_of, kind, state, assignee, workflow_ref, workflow_version, difficulty, size,
-              created_at, updated_at FROM plan_nodes
+              commitment_id, created_at, updated_at FROM plan_nodes
         """
         params = {} if plan_ids is None else {"plans": json_ids(plan_ids)}
         if plan_ids is not None:
@@ -130,12 +130,14 @@ def run_roots(nodes: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """Nodes carrying a workflow with no ancestor carrying the same workflow (design §3.1).
 
     A send-back's revision and an accepted step's follow-up keep their source's workflow
-    and continue that run.
+    and continue that run. A helper's step is not a run either: its commitment is the run it serves, which
+    carries the same workflow, though it sits in another plan.
     """
     by_id = {node["id"]: node for node in nodes}
     roots = []
     for node in nodes:
-        if not node["workflow_ref"]:
+        commitment = by_id.get(node["commitment_id"]) if node["commitment_id"] != node["id"] else None
+        if not node["workflow_ref"] or (commitment is not None and commitment["workflow_ref"] == node["workflow_ref"]):
             continue
         source = by_id.get(node["follow_up_of"])
         if source is not None and source["workflow_ref"] == node["workflow_ref"]:

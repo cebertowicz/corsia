@@ -80,7 +80,7 @@ def scoped_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope, *
         chains, bound = _REACHABLE, " AND n.id IN (SELECT id FROM reachable)"
         params = {**params, "above": json.dumps(sorted(set(above)))}
     rows = fetch_all(db, scope_cte() + chains + f"""
-        SELECT n.id,{",".join(f"n.{link}" for link in _NODE_LINKS)},n.workflow_ref,n.workflow_version,n.created_at
+        SELECT n.id,{",".join(f"n.{link}" for link in _NODE_LINKS)},n.workflow_ref,n.workflow_version,n.commitment_id,n.created_at
         FROM plan_nodes n JOIN plans p ON p.id=n.plan_id
         WHERE p.owner_kind='thread' AND p.owner_id IN (SELECT id FROM scope_threads)
     """ + bound, params)
