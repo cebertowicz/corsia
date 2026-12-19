@@ -20,6 +20,17 @@ class AnchorConflict(Exception):
     """The anchor changed after its source was read; discard the whole calculation."""
 
 
+def _moved(update: dict) -> bool:
+    """Whether this update changed the comment's place.
+
+    ``resolve`` also returns a row whose coordinates did not change, so that its source version can
+    advance. Such a comment stayed where it was, and is no evidence that it moved.
+    """
+    expected = update['expected_anchor']
+    return (update.get('from_off'), update.get('to_off')) != (
+        expected[_ANCHOR_FIELDS.index('from_off')], expected[_ANCHOR_FIELDS.index('to_off')])
+
+
 def persist_updates(db, artifact_id: str, text: str, updates: list[dict], *, legacy_updates=(), invalid=()) -> int:
     """Commit remapped ranges and their source together, only against the rows read."""
     if not updates and not legacy_updates and not invalid:
@@ -48,7 +59,8 @@ def persist_updates(db, artifact_id: str, text: str, updates: list[dict], *, leg
                                    [(u['id'], artifact_id) for u in invalid])
         comment_snapshots.collect_candidates(connection, (u['expected_snapshot_id'] for u in [*updates, *invalid]))
         health_records.reanchored(connection, artifact_id, 'closed_page',
-                                  [(u['id'], u['expected_snapshot_id'], 'kept', None) for u in updates]
+                                  [(u['id'], u['expected_snapshot_id'], 'kept', None)
+                                   for u in updates if _moved(u)]
                                   + [(u['id'], u['expected_snapshot_id'], 'text_gone', u.get('cause'))
                                      for u in invalid])
         return count

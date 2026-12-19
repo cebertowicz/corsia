@@ -258,7 +258,7 @@ def serve(db, root_id: str) -> list[str]:
                 )
         except (ValueError, SendRejected) as error:
             logger.warning("writer line {} could not wake {}: {}", head["id"], head["agent_thread_id"], error)
-            _drop(db, head, "your thread could not be woken", "refused")
+            _drop(db, head, "your thread could not be woken", "failed")
             continue
         _event(db, "woken", root_id=root_id, artifact_id=str(head["artifact_id"]), line_id=str(head["id"]), wakes=wakes)
         publish_after_commit(db, root_id, head["artifact_id"])
@@ -320,7 +320,7 @@ def _settle_ended(db, row, turn_id: str | None) -> list[str]:
     if reason := _unable(db, row):
         _drop(db, row, reason, "refused")
     else:
-        _drop(db, row, TURN_ENDED, "timed_out")
+        _drop(db, row, TURN_ENDED, "turn_ended")
     return serve(db, str(row["root_id"]))
 
 
@@ -379,8 +379,9 @@ def recover(db) -> list[str]:
 def _drop(db, row, reason: str, kind: str) -> None:
     """Drop a row out of line and tell its agent what it had saved; a deleted agent has no one to tell.
 
-    ``kind`` is the health word for why it ended without posting: ``refused``, ``timed_out`` or
-    ``failed``. ``reason`` stays the sentence the agent is told.
+    ``kind`` is the health word for why it ended without posting: ``refused`` when the write is stale or
+    its section is gone, ``failed`` when our own side could not do it, and ``turn_ended`` when the agent's
+    turn ended without posting. ``reason`` stays the sentence the agent is told.
     """
     if db.execute("SELECT 1 FROM threads WHERE id=?", (row["agent_thread_id"],)).fetchone() is not None:
         from doceditor.doc_sections import name

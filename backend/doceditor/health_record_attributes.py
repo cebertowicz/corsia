@@ -22,7 +22,7 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
         "document.writer_line.ended": {
             "line_id": id_attr(), "artifact_id": id_attr(), "wakes": count_attr(),
             "minutes_waited": numeric_attr(),
-            "result": enum_attr("done", "refused", "timed_out", "failed"),
+            "result": enum_attr("done", "refused", "failed", "turn_ended"),
         },
         "document.comment.reanchored": {
             "comment_id": id_attr(), "snapshot_id": id_attr(),

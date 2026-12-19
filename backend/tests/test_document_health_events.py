@@ -120,7 +120,8 @@ def test_a_line_that_cannot_post_records_refused_and_a_failed_step_records_faile
     assert sorted(attrs["result"] for attrs in events(db, "document.writer_line.ended")) == ["failed", "refused"]
 
 
-def test_a_turn_that_ends_unanswered_records_timed_out(db):
+def test_a_turn_that_ends_unanswered_records_turn_ended(db):
+    """No writer-line time limit exists: the drop is the agent's turn ending without posting."""
     artifact_id = _document(db)
     seed_thread(db, "writer")
     db.commit()
@@ -130,7 +131,25 @@ def test_a_turn_that_ends_unanswered_records_timed_out(db):
         woken = db.execute("SELECT * FROM doc_comment_writer_line WHERE id=?", (row["id"],)).fetchone()
         writer_line._settle_ended(connection, _joined(woken), None)
     (attrs,) = events(db, "document.writer_line.ended")
-    assert attrs["result"] == "timed_out"
+    assert attrs["result"] == "turn_ended"
+
+
+def test_a_wake_the_server_cannot_send_is_our_failure_not_a_refusal(db, monkeypatch):
+    artifact_id = _document(db)
+    seed_thread(db, "writer")
+    db.commit()
+    _saved_row(db, artifact_id, "writer", "root-5")
+    monkeypatch.setattr(writer_line, "_gone", lambda *_args: None)
+    monkeypatch.setattr(writer_line, "_unable", lambda *_row: None)
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("the thread could not be woken")
+
+    monkeypatch.setattr("events.delivery.enqueue_event_wake", refuse)
+    with write_transaction(db, scope="test_health_wake_failed") as connection:
+        writer_line.serve(connection, "root-5")
+    (attrs,) = events(db, "document.writer_line.ended")
+    assert attrs["result"] == "failed"
 
 
 # --- document.comment.reanchored ---------------------------------------------------------------
@@ -155,6 +174,81 @@ def test_a_closed_page_reanchor_records_kept_and_text_gone_and_never_an_ambiguou
     _no_free_text(rows.values())
 
 
+def test_a_comment_left_where_it_was_records_nothing(db):
+    """``resolve`` also returns an unchanged row so its source version can advance; that is not a move."""
+    artifact_id = _document(db)
+    text = _version(db, "the words are still here")
+    moved_id, moved = _anchored(db, artifact_id, text, start=4, end=9)
+    stayed_id, stayed = _anchored(db, artifact_id, text, start=13, end=18)
+    with write_transaction(db, scope="test_health_stayed") as connection:
+        snapshot_reanchor.persist_updates(connection, artifact_id, "a different document now",
+                                          updates=[{**moved, "from_off": 9, "to_off": 15},
+                                                   {**stayed, "from_off": 13, "to_off": 18}])
+    rows = {attrs["comment_id"]: attrs["result"] for attrs in events(db, "document.comment.reanchored")}
+    assert rows == {moved_id: "kept"}
+    assert stayed_id not in rows, "a comment left where it was is no evidence it moved"
+
+
+def test_a_live_publication_keeps_only_the_roots_whose_offsets_moved(db):
+    artifact_id = _document(db)
+    text = _version(db, "words here and words there")
+    moved_id, _moved = _anchored(db, artifact_id, text, start=0, end=5)
+    stayed_id, _stayed = _anchored(db, artifact_id, text, start=15, end=20)
+    with write_transaction(db, scope="test_health_live_moved") as connection:
+        rows = {row[0]: tuple(row[1:]) for row in connection.execute(
+            f"SELECT id, snapshot_id, {', '.join(FIELDS)} FROM doc_comments WHERE artifact_id=?",
+            (artifact_id,))}
+        applied = [{"id": moved_id, "from_off": 1, "to_off": 6},
+                   {"id": stayed_id, "from_off": 15, "to_off": 20}]
+        gone = comment_snapshots.pair_published_positions(connection, artifact_id, "words here and words there")
+        placed = comment_snapshots.roots_that_moved(rows, applied) - {row[0] for row in gone}
+        health_records.reanchored(connection, artifact_id, "live_edit",
+                                  list(gone) + [(identifier, rows[identifier][0], "kept", None)
+                                                for identifier in sorted(placed)])
+    results = {attrs["comment_id"]: attrs["result"] for attrs in events(db, "document.comment.reanchored")}
+    assert results == {moved_id: "kept"}
+    assert stayed_id not in results, "the live path must not count a root left where it was either"
+
+
+def test_a_page_of_fifty_comments_writes_one_row_per_comment_that_moved(db):
+    artifact_id = _document(db)
+    snapshot = _version(db, " ".join(f"word{i}" for i in range(60)))
+    anchors = [(index * 7, index * 7 + 5) for index in range(50)]
+    comments = [_anchored(db, artifact_id, snapshot, start=start, end=end) for start, end in anchors]
+    with write_transaction(db, scope="test_health_fifty") as connection:
+        snapshot_reanchor.persist_updates(
+            connection, artifact_id, "a different document now",
+            updates=[{**entry[1], "from_off": start + 3, "to_off": end + 3} for entry, (start, end)
+                     in zip(comments, anchors)])
+    rows = events(db, "document.comment.reanchored")
+    assert len(rows) == 50, "every comment moved, so every comment is one row"
+    _no_free_text(rows)
+
+
+def test_a_publication_of_fifty_moved_comments_writes_fifty_rows_on_the_live_path(db):
+    artifact_id = _document(db)
+    document = "words " * 200
+    snapshot = _version(db, document)
+    anchors = [(index * 6, index * 6 + 5) for index in range(50)]  # each span holds the word _anchored quotes
+    comments = [_anchored(db, artifact_id, snapshot, start=start, end=end) for start, end in anchors]
+    with write_transaction(db, scope="test_health_fifty_live") as connection:
+        rows = {row[0]: tuple(row[1:]) for row in connection.execute(
+            f"SELECT id, snapshot_id, {', '.join(FIELDS)} FROM doc_comments WHERE artifact_id=?",
+            (artifact_id,))}
+        applied = [{"id": entry[1]["id"], "from_off": start + 3, "to_off": end + 3}
+                   for entry, (start, end) in zip(comments, anchors)]
+        gone = comment_snapshots.pair_published_positions(connection, artifact_id, document)
+        placed = comment_snapshots.roots_that_moved(rows, applied) - {row[0] for row in gone}
+        health_records.reanchored(connection, artifact_id, "live_edit",
+                                  list(gone) + [(identifier, rows[identifier][0], "kept", None)
+                                                for identifier in sorted(placed)])
+    written = events(db, "document.comment.reanchored")
+    assert not gone, "every quote still holds, so nothing is text gone here"
+    assert len(written) == 50, "one row per root that moved in this publication"
+    assert {attrs["result"] for attrs in written} == {"kept"}
+    _no_free_text(written)
+
+
 def test_a_live_publication_reports_only_the_comments_that_lost_their_words(db):
     artifact_id = _document(db)
     text = _version(db, "the words are still here")
@@ -177,6 +271,39 @@ def test_a_failed_outside_write_judgement_is_one_event_per_occurrence_and_reads_
     rows = events(db, "document.comment.reanchored")
     assert [(attrs["result"], attrs["path"]) for attrs in rows] == [("fallback", "outside_write")] * 2
     assert db.execute("SELECT COUNT(*) FROM doc_comments").fetchone()[0] == before
+
+
+async def _no_actor(_text, _actor):
+    return None
+
+
+async def _no_write(*_args, **_kwargs):
+    return None
+
+
+def test_an_outside_write_stamps_the_file_before_the_fallback_records(tmp_path, monkeypatch):
+    """The record awaits a database write that can wait seconds; no coroutine may read a stale on_disk."""
+    from doceditor import live_lane
+    from doceditor.live_document import LiveDocument
+    from doceditor.live_lane import DocumentLane
+
+    path = tmp_path / "document.md"
+    path.write_text("hello quote")
+    live = asyncio.run(LiveDocument.open(path, tmp_path / "state.sqlite"))
+    lane = DocumentLane(live, validate_actor=_no_actor, write=_no_write, artifact_id="artifact-1")
+    seen = []
+
+    async def judgement_failed(*_args, **_kwargs):
+        return None, True
+
+    monkeypatch.setattr(live_lane, "judge_outside_write", judgement_failed)
+    monkeypatch.setattr(live_lane.health_records, "outside_write_reanchored",
+                        lambda _artifact_id: seen.append(live.on_disk))
+    path.write_text("hello quote, changed outside")
+    asyncio.run(lane._import())
+
+    assert seen, "the fallback was not recorded"
+    assert seen[0][1] == "hello quote, changed outside", "on_disk was still stale when the record ran"
 
 
 def test_only_a_failed_judgement_counts_as_a_fallback():

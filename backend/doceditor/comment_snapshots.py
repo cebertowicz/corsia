@@ -189,6 +189,23 @@ def pair_published_positions(db: sqlite3.Connection, artifact_id: str, text: str
     return lost
 
 
+def roots_that_moved(current_rows: dict, applied: list[dict]) -> set[str]:
+    """The roots whose offsets a publication changed.
+
+    ``current_rows`` is the row read the publisher already holds for its eligibility check, so this costs
+    no further read. An update can also ride along because only its quote changed, so a root left where
+    it was is no evidence that it kept its words at a new place and is not returned.
+    """
+    from doceditor import snapshot_reanchor
+
+    fields = snapshot_reanchor._ANCHOR_FIELDS
+    # Each current_rows value starts with the snapshot id the row held before this publication.
+    start, end = fields.index("from_off") + 1, fields.index("to_off") + 1
+    return {row["id"] for row in applied
+            if (current_rows[row["id"]][start], current_rows[row["id"]][end])
+            != (row.get("from_off"), row.get("to_off"))}
+
+
 def collect_candidates(db: sqlite3.Connection, snapshot_ids) -> int:
     """Collect only prior references made potentially unreachable by this transaction."""
     if not db.in_transaction:

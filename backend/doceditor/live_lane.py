@@ -231,11 +231,13 @@ class DocumentLane:
                 await live.apply_committed(update, state, current_hash)
                 # No await since the merge was announced: a browser asking where the comments are sees these.
                 fell_back = fell_back or settle_places(live, judgement)
+            # on_disk is set before the record below awaits: a database write can wait seconds on the
+            # write lock, and another coroutine must never read a stale hash in that window.
+            live.on_disk = (current_hash, text)
             if fell_back and self.artifact_id:
                 # Recorded off the lane and never under the committer lock: the comments have already
                 # followed the diff, and this never fails the import.
                 await asyncio.to_thread(health_records.outside_write_reanchored, self.artifact_id)
-            live.on_disk = (current_hash, text)
         return current_hash
 
     async def take_outside_change(self) -> None:

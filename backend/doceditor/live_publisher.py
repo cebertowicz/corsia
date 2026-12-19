@@ -113,11 +113,17 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
             eligible = {identifier for identifier, state in expected.items() if current_rows.get(identifier) == state}
             preserved = unplaced & eligible
             comment_snapshots.adopt_legacy(db, artifact["id"], before.decode("utf-8"), eligible=eligible)
-            if positions:
-                comments.update_positions(artifact["id"], [p for p in positions if p['id'] in eligible - preserved], db=db)
+            applied = [p for p in positions if p['id'] in eligible - preserved]
+            if applied:
+                comments.update_positions(artifact["id"], applied, db=db)
+            gone = comment_snapshots.pair_published_positions(
+                db, artifact["id"], text, preserve=preserved, eligible=eligible)
+            # A root whose offsets changed here kept its words at a new place; one left where it was is no
+            # evidence either way. A root whose words are gone is text gone, not kept.
+            placed = comment_snapshots.roots_that_moved(current_rows, applied) - {row[0] for row in gone}
             health_records.reanchored(db, artifact["id"], "live_edit",
-                                      comment_snapshots.pair_published_positions(
-                                          db, artifact["id"], text, preserve=preserved, eligible=eligible))
+                                      list(gone) + [(identifier, current_rows[identifier][0], "kept", None)
+                                                    for identifier in sorted(placed)])
             if shared:
                 record_post_write_events(shared, artifact, before=before, after=after,
                                          actor_thread_id=publication.actor, db=db, prepared=payload)
