@@ -26,6 +26,7 @@ from starlette.requests import ClientDisconnect
 
 from events.connectors import UnregisteredConnectorError, get_manifest
 from events.connectors.receiver import ReceiverDecl, ReceiverDelivery, verify_hmac_sha256
+from infra.db_async import run_read
 from infra.product_events import emit_product_event
 
 log = logging.getLogger(__name__)
@@ -67,7 +68,11 @@ def _sender(decl: ReceiverDecl, headers: Mapping[str, str]) -> str:
 
 
 def receiver_secret(decl: ReceiverDecl) -> str | None:
-    """Resolve the code-owned key declared by this receiver."""
+    """Resolve the code-owned key declared by this receiver.
+
+    Synchronous: an event-loop caller must run it through ``infra.db_async.run_read``
+    so the key store's read lands on a pooled reader connection, never the loop's own.
+    """
     from infra.key_store import resolve_builtin
 
     resolved = resolve_builtin(decl.secret)
@@ -173,7 +178,9 @@ async def handle_receiver(connector: str, request: Request) -> JSONResponse | di
             status = 413
             return _reject(status, "body too large", "body_too_large", connector, decl, headers, stats.size)
 
-        secret = receiver_secret(decl)
+        # The lookup is a SQLite read: run it on the read lane's pooled
+        # connection (infra.db_async.run_read), never on the loop's own.
+        secret = await run_read(receiver_secret, decl)
         rejection = _check_signature(decl, connector, headers, body, secret, stats.size)
         if rejection is not None:
             status = rejection.status_code
