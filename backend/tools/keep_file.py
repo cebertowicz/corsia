@@ -207,8 +207,7 @@ def keep_file(
             except PermissionError as error:
                 return f"Error: {error}"
 
-        # Only now, with the path admitted, is it read from disk.
-        if not target.exists():
+        if not target.exists():  # Read only once the boundary admits the path.
             return MISSING.format(path=path)
 
         rollout = _rollout(db)
