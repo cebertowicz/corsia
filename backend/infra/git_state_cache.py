@@ -167,17 +167,27 @@ def cached_git_answer(
     return answer
 
 
-def _branch_answer_paths(repo: Path) -> list[Path]:
-    """Paths whose existence changes how ``symbolic-ref --short`` abbreviates HEAD."""
-    git_dir = repo / ".git"
+def _head_branch(repo: Path) -> str | None:
+    """Return the branch ``.git/HEAD`` names directly, or None when it names none."""
     try:
-        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+        head = (repo / ".git" / "HEAD").read_text(encoding="utf-8").strip()
     except OSError:
-        raise _Uncacheable from None
-    name = head.removeprefix("ref: refs/heads/") if head.startswith("ref: refs/heads/") else ""
+        return None
+    if not head.startswith("ref: refs/heads/"):
+        return None
+    name = head.removeprefix("ref: refs/heads/")
     parts = Path(name).parts
     if not name or Path(name).is_absolute() or ".." in parts or "." in parts:
+        return None
+    return name
+
+
+def _branch_answer_paths(repo: Path) -> list[Path]:
+    """Paths whose existence changes how ``symbolic-ref --short`` abbreviates HEAD."""
+    name = _head_branch(repo)
+    if name is None:
         raise _Uncacheable
+    git_dir = repo / ".git"
     # Unambiguous shortening tries these rules; each can shadow the short name.
     return [
         git_dir / name,
@@ -191,7 +201,15 @@ def _branch_answer_paths(repo: Path) -> list[Path]:
 
 def cached_current_branch(repo: Path, compute: Callable[[Path], str]) -> str:
     """Return the checkout's current branch name, as ``compute(repo)`` would."""
-    return cached_git_answer(repo, "current-branch", lambda: compute(repo), answer_paths=lambda: _branch_answer_paths(repo))
+    return cached_git_answer(
+        repo,
+        "current-branch",
+        lambda: compute(repo),
+        # A branch reached through another ref is read fresh every time: the
+        # stored answer must be the branch HEAD names, not the one it resolves to.
+        cache_if=lambda answer: answer == _head_branch(repo),
+        answer_paths=lambda: _branch_answer_paths(repo),
+    )
 
 
 def cached_layout_error(repo: Path, compute: Callable[..., str | None], *args: Any) -> str | None:
