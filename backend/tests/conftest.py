@@ -262,6 +262,29 @@ def isolated_db(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def unfinished_statement_refusal(tmp_path):
+    """The refusal SQLite really raises when a commit meets one of the writer's own statements
+    still running (#3725): SQLITE_BUSY, and no other writer holding anything, so waiting it out
+    clears nothing. Returns the error; each call makes its own database."""
+
+    def refusal() -> sqlite3.OperationalError:
+        db = sqlite3.connect(tmp_path / "unfinished-statement.db")
+        try:
+            db.execute("CREATE TABLE unfinished_rows (id INTEGER PRIMARY KEY)")
+            db.executemany("INSERT INTO unfinished_rows VALUES (?)", [(1,), (2,)])
+            db.commit()
+            cursor = db.execute("UPDATE unfinished_rows SET id=id RETURNING id")
+            assert cursor.fetchone() is not None  # a row is left, so the statement is still running
+            with pytest.raises(sqlite3.OperationalError, match="SQL statements in progress") as refused:
+                db.commit()
+        finally:
+            db.close()
+        return refused.value
+
+    return refusal
+
+
+@pytest.fixture
 def admitted_writes(monkeypatch):
     """For tests that drive a harness stdin transport on a bare session: account binding is not what they assert.
 
