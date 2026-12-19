@@ -248,7 +248,8 @@ async def retire_after_stop(
     Only an applied Stop commit runs this, so the owner did not end the Turn
     itself. The deadline is total: whatever still owns the Turn when it
     expires, or when retirement ends without clearing it, is abandoned, and
-    the successor is driven either way.
+    the successor is driven either way, except when shutdown's drain cancels
+    this task: storage teardown follows, so no successor starts then.
     """
     from core.turn_core import drive_turn_settlement
     from infra.send_broadcast import broadcast_message_rows
@@ -258,6 +259,7 @@ async def retire_after_stop(
         _retire_stop_owners(sid, turn_id, runtime_stop, broadcast),
     )
     track_background_task(retirement)
+    drain_cancelled = False
     try:
         await broadcast_message_rows(sid, inputs)
         remaining = deadline - asyncio.get_running_loop().time()
@@ -270,5 +272,9 @@ async def retire_after_stop(
                 f"stop {sid}: owner of {turn_id} was not retired; abandoning it"
             )
             _abandon_stop_owners(sid, turn_id, broadcast)
+    except asyncio.CancelledError:
+        drain_cancelled = True
+        raise
     finally:
-        await drive_turn_settlement(settlement)
+        if not drain_cancelled:
+            await drive_turn_settlement(settlement)
