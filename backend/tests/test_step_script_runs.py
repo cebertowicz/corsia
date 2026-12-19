@@ -182,7 +182,6 @@ def test_the_tail_of_a_long_error_fits_the_stored_error(setup_run):
     stderr = ("x" * 2000 + "\nlast line of the script").encode()
     run = ScriptRun(1, b"", stderr, False)
     report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
-    assert len(report.error) <= store.MAX_ERROR_CHARS
     assert len(report.error) == store.MAX_ERROR_CHARS
     assert report.error.startswith("exited with code 1: ")
     assert report.error.endswith("last line of the script")
