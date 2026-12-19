@@ -89,7 +89,7 @@ def land(connection, request_id: str, page: str) -> None:
 # How a review fork's end reads in ``document.side_run.ended``, by the reason it was handed back:
 # a step or item limit is the run reaching a limit on its length, as a comment side run's wall time is,
 # and a fork that could not get credentials or its binary never launched.
-_ENDS = {USAGE_LIMIT: "usage_limit", "interrupted": "interrupted", "limit": "out_of_time",
+_ENDS = {USAGE_LIMIT: "usage_limit", "time_limit": "out_of_time", "interrupted": "interrupted", "limit": "failed",
          "missing_credentials": "not_started", "binary_resolution": "not_started"}
 
 
@@ -108,7 +108,8 @@ def let_go(connection, row, *, reason: str | None = None, withdrawn: bool = Fals
     the request as that task now holds it) when the escalation put the review on a page task the
     reviewer already had: a free reviewer hears it in the wake its page's release sends. ``reason`` is
     the escalation's: it decides how the end is recorded (``end_how``), and ``USAGE_LIMIT`` is the
-    account usage limit."""
+    account usage limit. An escalation's fork id is cleared here, last, because the end note is
+    keyed by it and ``page_claims._review_fork`` reads it."""
     from doceditor import health_records, page_claims
 
     if row["state"] != "forked" or not row["fork_id"]:
@@ -117,6 +118,8 @@ def let_go(connection, row, *, reason: str | None = None, withdrawn: bool = Fals
                               withdrawn=withdrawn, how=end_how(reason, withdrawn=withdrawn),
                               starter=health_records.started_by(row["requester_kind"]),
                               review=joined if joined is not None and joined[0] is not None else None)
+    if not withdrawn:
+        connection.execute("UPDATE doc_review_requests SET fork_id=NULL WHERE id=?", (row["id"],))
 
 
 def open_page_task(db, row) -> str | None:
