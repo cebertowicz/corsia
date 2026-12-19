@@ -155,7 +155,11 @@ class StagedProfile:
         self.created_sha256 = self.sha256 if previous is None else None
 
     def publish(self) -> None:
-        """Move the staged file into place with one rename; on failure nothing has changed."""
+        """Move the staged file into place with one rename, then flush its folder.
+
+        A failure before the rename changes nothing. A failed folder flush after it is
+        raised with the file already in place; ``undo()`` then restores the previous state.
+        """
         if self._previous is None and self._path.exists():
             raise FileExistsError("the user profile appeared while setup was running")
         os.replace(self._temp, self._path)
