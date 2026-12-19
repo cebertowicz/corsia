@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 
 from loguru import logger
 
-from infra.background_tasks import track_background_task
+from infra.background_tasks import background_tasks, track_background_task
 from infra.db_async import run_in_db
 import tools.mcp_oauth_protocol as protocol
 import tools.mcp_oauth_secrets as mcp_oauth_secrets
@@ -381,17 +381,18 @@ def _connect_in_background(app_id: str) -> None:
         except Exception:
             logger.warning("connecting app {} after sign-in failed", app_id)
 
-    task = asyncio.create_task(connect(), name="mcp_oauth_flow:connect")
-    track_background_task(task)
+    track_background_task(asyncio.create_task(connect(), name="mcp_oauth_flow:connect"))
 
 
 async def stop_all() -> None:
-    """End every pending flow and join its expiry timer; the connects the flows started
-    are tracked by the background-task keeper, whose drain cancels and joins them."""
+    """End every pending flow, closing its listener, and join its timer and any connect it began (shutdown, tests)."""
     flows = list(_flows.values())
     for flow in flows:
         await cancel(flow.app_id, actor=("system", "shutdown"))
-    tasks = [flow.timer for flow in flows if flow.timer is not None]
+    # Connects end here, before the MCP sessions shut down, not at the keeper's later drain.
+    loop = asyncio.get_running_loop()
+    tasks = [flow.timer for flow in flows if flow.timer is not None] + [
+        t for t in background_tasks if t.get_name() == "mcp_oauth_flow:connect" and t.get_loop() is loop]
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)

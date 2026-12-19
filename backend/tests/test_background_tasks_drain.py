@@ -133,6 +133,28 @@ async def test_drain_cancels_the_mcp_sign_in_tasks(drained, monkeypatch) -> None
 
 
 @pytest.mark.asyncio
+async def test_sign_in_shutdown_ends_a_connect_before_the_drain(drained, monkeypatch) -> None:
+    """The connected-app sign-in shutdown owner still ends a sign-in's connect itself.
+
+    It runs before the MCP sessions shut down; the keeper's drain runs after them, so a
+    connect left for the drain could open a session the MCP shutdown already passed.
+    """
+    import tools.connected_apps_runtime as runtime
+    import tools.mcp_oauth_flow as mcp_oauth_flow
+
+    async def blocking(*_args) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime, "apply_connected_app_runtime", blocking)
+    mcp_oauth_flow._connect_in_background("app-3")
+    await asyncio.sleep(0)
+    connects = [task for task in background_tasks if task.get_name() == "mcp_oauth_flow:connect"]
+    assert connects
+    await mcp_oauth_flow.stop_all()
+    assert all(task.cancelled() for task in connects)
+
+
+@pytest.mark.asyncio
 async def test_drain_repeats_to_catch_a_task_started_during_a_pass(drained) -> None:
     child: asyncio.Task | None = None
 
