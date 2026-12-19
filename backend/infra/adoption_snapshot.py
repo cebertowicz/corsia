@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from automation.restart_rule import parse, row_is_active
 from infra.database_migrations import backup_room, pre_migration_backups
+from infra.fs_durability import fsync_directory
 from infra.ignored_environment import IGNORED_VARIABLES
 
 #: Exit status of :func:`preflight_main` when adoption is refused with a message
@@ -38,6 +39,15 @@ class AdoptionDataNewer(AdoptionRefused):
 
 class AdoptionRestarting(AdoptionRefused):
     """The source install is restarting itself; asking again once it settles may succeed."""
+
+
+def _fsync_file(path: Path) -> None:
+    """Flush one written file to disk; SQLite owns the bytes, this owns the flush."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _copy_entry(source: Path, destination: Path) -> None:
@@ -247,6 +257,8 @@ def create_adoption_snapshot(state_root: Path) -> Path:
         with closing(sqlite3.connect(database)) as live, closing(sqlite3.connect(database_copy)) as copy:
             live.backup(copy)
         database_copy.chmod(database.stat().st_mode & 0o777)
+        _fsync_file(database_copy)
+        fsync_directory(snapshot)
 
         files = snapshot / "files"
         files.mkdir(mode=0o700)
@@ -284,9 +296,16 @@ def restore_adoption_snapshot(state_root: Path, snapshot: Path) -> None:
             entry.unlink()
     restoring = state_root / ".corsia.db.adoption-restore"
     restoring.unlink(missing_ok=True)
-    with closing(sqlite3.connect(database_copy)) as saved, closing(sqlite3.connect(restoring)) as target:
-        saved.backup(target)
-    restoring.chmod(database_copy.stat().st_mode & 0o777)
+    try:
+        with closing(sqlite3.connect(database_copy)) as saved, closing(sqlite3.connect(restoring)) as target:
+            saved.backup(target)
+        restoring.chmod(database_copy.stat().st_mode & 0o777)
+        _fsync_file(restoring)
+    except BaseException:
+        # A failed restore must not leave its half-written temp database behind.
+        restoring.unlink(missing_ok=True)
+        raise
     os.replace(restoring, state_root / "corsia.db")
+    fsync_directory(state_root)
     for entry in files.iterdir():
         _copy_entry(entry, state_root / entry.name)

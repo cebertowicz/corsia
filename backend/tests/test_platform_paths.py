@@ -7,6 +7,7 @@ import shlex
 import sqlite3
 import stat
 import subprocess
+import sys
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
@@ -170,6 +171,78 @@ def test_adoption_snapshot_restores_database_files_and_permissions(tmp_path):
     assert stat.S_IMODE(key.stat().st_mode) == 0o600
     assert stat.S_IMODE(database.stat().st_mode) == 0o600
     assert pre_migration.read_text() == "a later migration backup survives restore"
+
+
+def _record_fsyncs(monkeypatch) -> list[int]:
+    """Record the inode of every descriptor passed to os.fsync."""
+    inodes: list[int] = []
+    real_fsync = os.fsync
+
+    def recording_fsync(descriptor: int) -> None:
+        inodes.append(os.fstat(descriptor).st_ino)
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    return inodes
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="folders are not flushed on Windows")
+def test_an_adoption_restore_flushes_the_database_and_the_state_root(tmp_path, monkeypatch):
+    snapshots = importlib.import_module("infra.adoption_snapshot")
+    state = _adoptable_state(tmp_path, {})
+    snapshot = snapshots.create_adoption_snapshot(state)
+    inodes = _record_fsyncs(monkeypatch)
+
+    snapshots.restore_adoption_snapshot(state, snapshot)
+
+    # The restored database and the state root's directory entries both reach disk.
+    assert (state / "corsia.db").stat().st_ino in inodes
+    assert state.resolve().stat().st_ino in inodes
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="folders are not flushed on Windows")
+def test_an_adoption_snapshot_flushes_the_database_copy_and_the_snapshot_folder(tmp_path, monkeypatch):
+    snapshots = importlib.import_module("infra.adoption_snapshot")
+    state = _adoptable_state(tmp_path, {})
+    inodes = _record_fsyncs(monkeypatch)
+
+    snapshot = snapshots.create_adoption_snapshot(state)
+
+    assert (snapshot / "corsia.db").stat().st_ino in inodes
+    assert snapshot.resolve().stat().st_ino in inodes
+
+
+def test_a_failed_adoption_restore_leaves_no_temp_database_behind(tmp_path, monkeypatch):
+    snapshots = importlib.import_module("infra.adoption_snapshot")
+    state = _adoptable_state(tmp_path, {})
+    snapshot = snapshots.create_adoption_snapshot(state)
+    saved = snapshot / "corsia.db"
+    real_connect = sqlite3.connect
+
+    class _BrokenBackup:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def backup(self, *_args, **_kwargs):
+            raise OSError(28, "No space left on device")
+
+        def close(self):
+            self._connection.close()
+
+    def connect_with_a_failing_backup(target, *args, **kwargs):
+        connection = real_connect(target, *args, **kwargs)
+        if Path(target) == saved:
+            return _BrokenBackup(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", connect_with_a_failing_backup)
+
+    with pytest.raises(OSError):
+        snapshots.restore_adoption_snapshot(state, snapshot)
+
+    # A half-restored temp database must not sit in the state root for the next
+    # attempt (or a crash) to trip over.
+    assert not (state / ".corsia.db.adoption-restore").exists()
 
 
 def _adoptable_state(tmp_path, stored: dict[str, str]) -> Path:
