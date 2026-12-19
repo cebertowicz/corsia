@@ -20,10 +20,12 @@ from registry import service as registry_service
 # Comment ids per ``doc_comments`` read, well under SQLite's bound-variable limit.
 _CHUNK = 500
 
-#: Why a snapshot stopped identifying its bytes when the words really are gone. The two other reasons
-#: one goes (``ambiguous``, ``text_unavailable``) mean the server could not tell, so those rows are
-#: left out rather than called text gone.
-_GONE = frozenset({"quote_mismatch", "offset_out_of_range", "boundary"})
+#: Why a snapshot stopped identifying its bytes when the words really are gone. ``unplaced`` is a live
+#: publication's own: the re-anchor pass found no place for the root in the new text, which is what the
+#: browser already shows that root as. The two other reasons one goes (``ambiguous``,
+#: ``text_unavailable``) mean the server could not tell, so those rows are left out rather than called
+#: text gone.
+_GONE = frozenset({"quote_mismatch", "offset_out_of_range", "boundary", "unplaced"})
 
 
 def _project(db, thread_id):
@@ -161,12 +163,18 @@ def reanchored(db, artifact_id, path, items):
     """One event per comment whose anchor moved or lost its words, in the transaction that moved them.
 
     ``items`` is ``(comment_id, version, result, cause)``, ``version`` being the snapshot the row held
-    before this re-anchor: with the comment id it makes the fact one row. A row the server could not
-    judge is left out by the caller, never called text gone.
+    before this re-anchor, kept as an attribute. A row the server could not judge is left out by the
+    caller, never called text gone.
+
+    One row per comment, result and UTC day. A live page publishes on every save it makes and each
+    publication re-records every root below the edit point, so counting each publication would read
+    typing volume rather than anchoring; the day is the boundary. A comment that loses its words and
+    then regains them the same day keeps its one row, which is the direction the measure reads.
     """
     if not items:
         return
     thread_id = owner_thread(db, registry_models.get_artifact(artifact_id, db=db))
+    day = datetime.now(timezone.utc).date().isoformat()
     for comment_id, version, result, cause in items:
         # A reason meaning the server could not tell is no evidence the words are gone, so the row
         # is left out rather than called text gone.
@@ -177,7 +185,7 @@ def reanchored(db, artifact_id, path, items):
             attrs["snapshot_id"] = str(version)
         if cause:
             attrs["cause"] = cause
-        _record(db, "document.comment.reanchored", f"document.comment.reanchored:{comment_id}:{version}",
+        _record(db, "document.comment.reanchored", f"document.comment.reanchored:{comment_id}:{result}:{day}",
                 thread_id, attrs)
 
 

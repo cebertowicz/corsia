@@ -32,7 +32,9 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
             "path": enum_attr("closed_page", "live_edit", "outside_write"),
             # Why the words stopped identifying the bytes. A reason that means the server could not
             # tell (ambiguous, text_unavailable) never reaches a row, so it is not one of these.
-            "cause": enum_attr("quote_mismatch", "offset_out_of_range", "boundary"),
+            # ``unplaced`` is a live publication's: the re-anchor pass found no place for the root in
+            # the new text, which is what the browser already shows it as.
+            "cause": enum_attr("quote_mismatch", "offset_out_of_range", "boundary", "unplaced"),
         },
         "document.save.refused": {
             "artifact_id": id_attr(), "reason": enum_attr("stale_base", "file_gone"),

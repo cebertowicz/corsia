@@ -176,6 +176,36 @@ def test_a_closed_page_reanchor_records_kept_and_text_gone_and_never_an_ambiguou
     _no_free_text(rows.values())
 
 
+def test_re_running_the_same_closed_page_reanchor_adds_no_second_row(db):
+    """The day, not the re-anchor, is the boundary. A reload re-anchors the rows as they now stand and
+    judges the same root the same way again, so it writes no second row and a reload cannot inflate the
+    share the measure reads. The rematch is built from the current row, not the first one's expectation:
+    a stale expectation is an AnchorConflict, which is the product refusing a lost rematch."""
+    artifact_id = _document(db)
+    text = _version(db, "the words are still here")
+    _kept, kept = _anchored(db, artifact_id, text)
+    _gone, gone = _anchored(db, artifact_id, text)
+    gone["cause"] = "quote_mismatch"
+    with write_transaction(db, scope="test_health_reanchor_once") as connection:
+        snapshot_reanchor.persist_updates(connection, artifact_id, "a different document now",
+                                         updates=[{**kept, "from_off": 9, "to_off": 15}],
+                                         invalid=[gone])
+    first = events(db, "document.comment.reanchored")
+    assert len(first) == 2, "one row per moved root and one per root whose words are gone"
+
+    # The reload: the same root, judged the same way, against the row as it now stands.
+    row = db.execute(f"SELECT snapshot_id, {', '.join(FIELDS)} FROM doc_comments WHERE id=?",
+                     (_gone,)).fetchone()
+    again = {"id": _gone, "expected_snapshot_id": row[0], "expected_anchor": tuple(row[1:]),
+             "cause": "quote_mismatch"}
+    with write_transaction(db, scope="test_health_reanchor_again") as connection:
+        snapshot_reanchor.persist_updates(connection, artifact_id, "a different document now",
+                                         updates=[], invalid=[again])
+    second = events(db, "document.comment.reanchored")
+    assert len(second) == 2, f"the same re-anchor again writes nothing new, got {len(second)}"
+    assert [row_["result"] for row_ in second if row_["comment_id"] == _gone] == ["text_gone"]
+
+
 def test_a_comment_left_where_it_was_records_nothing(db):
     """``resolve`` also returns an unchanged row so its source version can advance; that is not a move."""
     artifact_id = _document(db)
@@ -277,6 +307,11 @@ class _LivePage:
         self.entry.live.track_range(row["id"], start, end)
         return row["id"]
 
+    def offset(self, comment_id):
+        """The offsets a root's row holds now, which is what a publication writes."""
+        row = self.scope["db"].execute("SELECT from_off, to_off FROM doc_comments WHERE id=?",
+                                       (comment_id,)).fetchone()
+        return (row[0], row[1]) if row else None
 
     def snapshot(self, text):
         """Give every root the version it quotes, the way a comment written against a document
@@ -290,11 +325,9 @@ class _LivePage:
 @pytest.mark.asyncio
 async def test_a_live_publication_records_only_the_roots_whose_offsets_moved(
         ownership_scope, tmp_path, monkeypatch):
-    """The live path is where a moving root becomes one row and a root left where it was becomes
-    none. A root whose quoted words are deleted is classified unplaced by the re-anchor pass, so
-    the pairing check is handed it as a root to leave alone and records nothing for it; that gap
-    is asserted here rather than hidden, because closing it widens which roots the check may
-    look at and that is not this task's call."""
+    """The live path is where a moving root becomes one row, a root left where it was becomes none,
+    and a root the re-anchor pass could not place becomes text gone with the cause the browser is
+    already told: the record is checked against the orphaned state the person sees."""
     from tests.test_document_live_file_tools import opened
     from tests.test_document_live_suggestions import typing
 
@@ -311,11 +344,24 @@ async def test_a_live_publication_records_only_the_roots_whose_offsets_moved(
         await _publish(entry, ownership_scope,
                        until=lambda: bool(_outcome_rows(ownership_scope["db"], "document.comment.reanchored")))
         attrs = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
-        rows = {row["comment_id"]: (row["result"], row["path"]) for row in attrs}
-        assert rows == {moved: ("kept", "live_edit")}
+        rows = {row["comment_id"]: (row["result"], row["path"], row.get("cause")) for row in attrs}
+        assert rows == {moved: ("kept", "live_edit", None), gone: ("text_gone", "live_edit", "unplaced")}
         assert stayed not in rows, "a root left where it was is no evidence either way"
-        assert gone not in rows, "the deleted-words root is preserved, so the pairing check skips it"
         _no_free_text(attrs)
+        # The record is tied to what the person sees: the browser is told this root is orphaned.
+        states = {state["id"]: state for state in
+                  (await live_comments.positions(entry, page.artifact_id, reload=True))["states"]}
+        assert states[gone]["orphaned"] is True
+        assert states[moved]["orphaned"] is False
+
+        # A second edit after the deletion adds no second text_gone row for the same root and day.
+        # The wait is on the moved root's stored offsets: the offsets and the record are committed
+        # together, so once the second publication has moved them its record is already in.
+        typing(entry, 0, insert="Q")
+        await _publish(entry, ownership_scope, until=lambda: page.offset(moved) == (6, 12))
+        second = [row for row in _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
+                  if row["comment_id"] == gone]
+        assert len(second) == 1, f"one row per root, result and day, got {len(second)}"
     finally:
         await manager.close()
 
@@ -335,13 +381,16 @@ async def test_a_live_publication_of_fifty_moved_comments_writes_fifty_rows(
     roots = [page.anchor("words", index * 6, index * 6 + 5) for index in range(50)]
     page.snapshot(entry.live.path.read_text())
     try:
-        # An insertion at the head shifts every root and moves none of them out of place.
+        # Two insertions at the head shift every root twice. The second publication records no
+        # second row: the day, not the save, is the boundary.
         typing(entry, 0, insert="Z")
         await _publish(entry, ownership_scope, until=lambda: len(
             _outcome_rows(ownership_scope["db"], "document.comment.reanchored")) == 50)
+        typing(entry, 0, insert="Y")
+        await _publish(entry, ownership_scope)
         rows = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
         kept = [attrs for attrs in rows if attrs["result"] == "kept"]
-        assert len(kept) == 50, f"one row per root that moved in this publication, got {len(kept)}"
+        assert len(kept) == 50, f"one row per root and day, not per save, got {len(kept)}"
         assert {attrs["comment_id"] for attrs in kept} == set(roots)
         assert {attrs["path"] for attrs in kept} == {"live_edit"}
         _no_free_text(rows)
