@@ -66,7 +66,7 @@ async def _post(comment=None, thread_id=THREAD):
 
 
 async def _settled():
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     await asyncio.wait_for(asyncio.gather(*list(background_tasks)), timeout=10)
 

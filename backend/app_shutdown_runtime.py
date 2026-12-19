@@ -11,6 +11,20 @@ async def shutdown_agent_pool(logger, pending_cancel, run_cleanup_owner):
     return failure, pending_cancel or cancelled
 
 
+async def shutdown_handoffs_and_background_tasks(logger, pending_cancel, run_cleanup_owner):
+    """Drain the awaited handoffs, then the background work they left behind."""
+    from infra.app_loop import drain_awaited
+    from infra.background_tasks import drain as drain_background_tasks
+
+    handoff_failure, handoff_cancel = await run_cleanup_owner(
+        "awaited application handoffs", drain_awaited(), logger,
+    )
+    background_failure, background_cancel = await run_cleanup_owner(
+        "background tasks", drain_background_tasks(), logger,
+    )
+    return handoff_failure, background_failure, pending_cancel or handoff_cancel or background_cancel
+
+
 async def shutdown_fork_owners():
     """Join shared forks, then their checkpoint-specific wake owner."""
     from core.checkpoint_runtime import shutdown_checkpoint_wakes
