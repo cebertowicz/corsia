@@ -177,13 +177,14 @@ def test_a_key_body_that_starts_before_the_tail_is_redacted(setup_run):
     assert FAKE_VALUE.upper()[:12] not in report.step_cause
 
 
-def test_the_tail_of_a_long_error_fits_the_stored_error(setup_run):
+def test_a_long_error_keeps_the_end_of_stderr_and_fits_the_stored_error(setup_run):
     _, _, schedule, run_id, _ = setup_run
     stderr = ("x" * 2000 + "\nlast line of the script").encode()
     run = ScriptRun(1, b"", stderr, False)
     report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
-    assert len(report.error) == store.MAX_ERROR_CHARS
-    assert report.error.startswith("exited with code 1: ")
+    prefix = "exited with code 1: "
+    assert len(report.error) == len(prefix) + script_readings.ERROR_TAIL_CHARS <= store.MAX_ERROR_CHARS
+    assert report.error.startswith(prefix)
     assert report.error.endswith("last line of the script")
 
 

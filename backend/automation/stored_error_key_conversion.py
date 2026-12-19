@@ -9,10 +9,19 @@ This runs at startup, not in the schema migration ladder, because only the text 
 whether a row qualifies. A row converts while its stored error holds a key's ``END`` line and
 no matching ``BEGIN`` line before it, so everything before that ``END`` line is key body.
 After converting, a row no longer matches: its first ``END`` line then has a ``BEGIN`` line
-before it, so the pass is one query once every such row has converted. What it cannot reach:
-a body with no ``END`` line, which no rule can recognize, and notices already delivered,
-which cannot be recalled. Remove it once every supported install has started a release that
-contains it (#4247).
+before it, so the pass is one query once every such row has converted.
+
+What it cannot reach: a body with no ``END`` line, which no rule can recognize, and the
+copies of the same text the defect wrote outside ``last_error``, which stay as written:
+
+- the owner's notice, and the context note a repeat on the same day becomes: delivered once,
+  and message history is not rewritten;
+- a notice parked because its owner was gone (``dead_letter_events``): no product code reads
+  a parked payload back;
+- a rule-started run's recorded reason (``event_route_decisions.reason``): ``rule explain``
+  returns it until the 30-day retention of rule decisions deletes the row.
+
+Remove this pass once every supported install has started a release that contains it (#4247).
 """
 
 from __future__ import annotations

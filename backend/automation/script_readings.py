@@ -91,16 +91,20 @@ def classify(series: store.Series, value: float) -> str:
     return "ok"
 
 
-def _stderr_tail(text: str, room: int) -> str:
-    """The end of a failed script's sanitized stderr, as much as the stored error keeps.
+#: How much of a failed script's stderr its error keeps. A display length, unchanged by #4212: with
+#: the ``exited with code N: `` prefix the error fits the stored error (``MAX_ERROR_CHARS``) and,
+#: beside ``ITEMS_WITHHELD``, a rule run's recorded reason, so that note cannot push out stderr's end.
+ERROR_TAIL_CHARS = 300
+
+
+def _stderr_tail(text: str) -> str:
+    """The end of a failed script's sanitized stderr.
 
     ``text`` is sanitized whole before this cut, so a credential that spans lines (a private
-    key) is redacted however the cut falls. ``room`` is what is left of
-    ``MAX_ERROR_CHARS`` after the message's prefix: a display length derived from the stored
-    error's own cut, so the tail and the stored error cannot disagree.
+    key) is redacted however the cut falls.
     """
     text = text.strip()
-    return text[-room:] if text else "no error output"
+    return text[-ERROR_TAIL_CHARS:] if text else "no error output"
 
 
 def _crash_cause(text: str) -> str:
@@ -144,11 +148,9 @@ def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str, step_run: b
     if run.returncode != 0:
         # Sanitized whole, once: the owner gets its tail; the step's author, its last line.
         text = sanitize_credential_text(run.stderr.decode("utf-8", errors="replace"))
-        prefix = f"exited with code {run.returncode}: "
         return _failure(
             schedule, "error",
-            prefix + _stderr_tail(text, store.MAX_ERROR_CHARS - len(prefix)),
-            step_cause=_crash_cause(text),
+            f"exited with code {run.returncode}: {_stderr_tail(text)}", step_cause=_crash_cause(text),
         )
     registered = {s.key: s for s in store.series_of(schedule)}
     parsed = parse_output(run.stdout, registered, step_run=step_run)
