@@ -195,6 +195,17 @@ def test_unknown_cost_makes_cost_per_outcome_unknown_never_zero(new) -> None:
     assert (call.call, call.reason, call.values) == ("unknown", "cost_unknown", (None, None))
 
 
+def test_a_run_priced_without_its_local_calls_keeps_cost_per_outcome_unknown() -> None:
+    """A mixed run shows its cloud dollars in the table, but its verdict cost stays unknown: local calls are not $0."""
+    measure = PlannedMeasure(COST, "spend", "lower", "builtin", 0)
+    mixed = [replace(run, cost=0.5, cost_partial=True) for run in runs("v2", 1, count=1)]
+    call = measure_call(measure, runs("v2", 1, count=19) + mixed, runs("v1", 1), minimum=20, now=NOW, seed=1)
+    assert (call.call, call.reason, call.values) == ("unknown", "cost_unknown", (None, None))
+    whole = [replace(run, cost=0.5) for run in runs("v2", 1, count=1)]
+    assert measure_call(measure, runs("v2", 1, count=19) + whole, runs("v1", 1), minimum=20, now=NOW,
+                        seed=1).reason != "cost_unknown"  # the same run, fully priced, is compared
+
+
 def test_failed_runs_count_in_the_total_but_never_as_outcomes() -> None:
     new = runs("v2", 1, count=15) + runs("v2", 1, count=5, state="failed")
     call = corrections_call(new, runs("v1", 1))

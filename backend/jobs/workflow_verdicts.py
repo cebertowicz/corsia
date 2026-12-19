@@ -46,12 +46,14 @@ def run_counts(snapshot: Snapshot) -> dict[str, int]:
                 by_version[(history.ref, run.version)].append(run)
     runs = [run for version in by_version.values() for run in version]
     outcomes = [run for run in runs if run.outcome]
-    return {"settled": len(runs), "priced": sum(run.cost is not None for run in runs),
-            "outcomes": len(outcomes), "outcomes_priced": sum(run.cost is not None for run in outcomes),
+    return {"settled": len(runs), "priced": sum(run.comparable_cost is not None for run in runs),
+            "outcomes": len(outcomes), "outcomes_priced": sum(run.comparable_cost is not None for run in outcomes),
             "versions": len(by_version),
-            "versions_priced": sum(all(run.cost is not None for run in version) for version in by_version.values()),
+            "versions_priced": sum(all(run.comparable_cost is not None for run in version)
+                                   for version in by_version.values()),
             "versions_outcomes_priced": sum(
-                any(run.outcome for run in version) and all(run.cost is not None for run in version if run.outcome)
+                any(run.outcome for run in version)
+                and all(run.comparable_cost is not None for run in version if run.outcome)
                 for version in by_version.values())}
 
 

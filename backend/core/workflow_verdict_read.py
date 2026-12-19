@@ -335,7 +335,9 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
 
     A local-model call has no API price: it adds no dollars and is not unknown, as plan accounting reads it
     (``plans.usage_cost``). So a run's cost is its priced calls' dollars, and a run whose only calls are local
-    has no price (None), as an all-local task reads ``known`` None there.
+    has no price (None), as an all-local task reads ``known`` None there. A run with both is marked
+    ``cost_partial``: the table shows its priced dollars, and a verdict reads its cost as unknown
+    (``Run.comparable_cost``), since a local call is not $0.
 
     Unknown (None), never 0, when the run has no tasks, when any call in a chain counted for it can't be priced or
     failed to reach the ledger, when its plan's owner is unknown, or when a task in the subtree is held by no chain
@@ -388,6 +390,11 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
             return None
         return sum(dollars[task_id] for task_id in ids)
 
+    def priced_run(run: Run) -> Run:
+        value = cost(run)
+        partial = value is not None and any(node["id"] in local for node in trees.get(run.run_id, ()))
+        return replace(run, cost=value, cost_partial=partial)
+
     return replace(snapshot, workflows=tuple(
-        replace(history, runs=tuple(replace(run, cost=cost(run)) if run.terminal_at else run for run in history.runs))
+        replace(history, runs=tuple(priced_run(run) if run.terminal_at else run for run in history.runs))
         for history in snapshot.workflows))
