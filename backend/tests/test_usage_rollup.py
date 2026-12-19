@@ -435,6 +435,8 @@ def test_migrations_touching_usage_have_a_reviewed_rollup_disposition():
         "migration_221_to_222_thread_title_usage_index.py": False,
         # Rebuilds the priceable-usage index for the two fork-call sources; no ledger row or rollup value changes.
         "migration_223_to_224_fork_usage_index.py": False,
+        # Adds a covering index on the per-node usage columns; no ledger row or rollup value changes.
+        "migration_226_to_227_usage_node_covering.py": False,
     }
     pattern = re.compile(r"\bllm_usage\b")
     found = set()
