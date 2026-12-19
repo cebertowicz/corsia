@@ -15,7 +15,8 @@ WebSocket route mounted on ``main.app`` and calls it with no credential:
 
 Anything else (200, a handler's 404, 405, 500, no answer in time) answered without
 sign-in. ``OPEN`` lists the routes that do so today, each with why; a route outside it
-that answers fails this test, and so does an entry for a route that no longer exists.
+that answers fails this test, and so does an entry for a route that now refuses or no
+longer exists, so the list only shrinks.
 
 The caller is not a direct loopback peer, so routes that trust the local desktop shell
 refuse it; their own tests cover that rule. Out of scope: routes only in
@@ -260,15 +261,22 @@ async def test_every_http_route_refuses_a_caller_without_sign_in(isolated_db, se
 
     recorder = _Recorder(app)
     transport = httpx.ASGITransport(app=recorder, raise_app_exceptions=False, client=CLIENT)
-    answered = []
+    answered, now_closed = [], []
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         for method, path, route in _http_routes():
             answer = await _http_answer(client, recorder, method, path, route)
-            if answer not in CLOSED and (method, path) not in OPEN:
+            listed = (method, path) in OPEN
+            if answer not in CLOSED and not listed:
                 answered.append(f"{method} {path} -> {answer}")
+            elif answer in CLOSED and listed:
+                now_closed.append(f"{method} {path} -> {answer}")
     assert not answered, (
         "These routes answer a caller without sign-in. Check the caller, or list the route "
         "in OPEN with why it must be open:\n" + "\n".join(answered)
+    )
+    assert not now_closed, (
+        "These OPEN routes now refuse a caller without sign-in; remove them from OPEN so "
+        "this test keeps them closed:\n" + "\n".join(now_closed)
     )
 
 
