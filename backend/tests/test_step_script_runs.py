@@ -177,6 +177,23 @@ def test_a_key_body_that_starts_before_the_tail_is_redacted(setup_run):
     assert FAKE_VALUE.upper()[:12] not in report.step_cause
 
 
+@pytest.mark.parametrize("line", [
+    "Author" + "ization: " + "Bearer " + FAKE_VALUE,
+    "api" + "_key=" + FAKE_VALUE,
+])
+def test_a_one_line_credential_the_tail_starts_inside_is_redacted(setup_run, line):
+    # These are recognized by the text in front of the value. The tail is cut after the
+    # sanitizer ran, so no cut separates a value from that text; the sweep puts the tail's
+    # start at every character of the line.
+    _, _, schedule, run_id, _ = setup_run
+    tail = script_readings.ERROR_TAIL_CHARS
+    for pad in range(tail - len(line) - 2, tail):
+        run = ScriptRun(1, b"", ("starting\n" + line + "\n" + "z" * pad).encode(), False)
+        report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
+        assert FAKE_VALUE[-12:] not in report.error, pad
+        assert FAKE_VALUE[-12:] not in report.signals[0].summary, pad
+
+
 def test_a_long_error_keeps_the_end_of_stderr_and_fits_the_stored_error(setup_run):
     _, _, schedule, run_id, _ = setup_run
     stderr = ("x" * 2000 + "\nlast line of the script").encode()

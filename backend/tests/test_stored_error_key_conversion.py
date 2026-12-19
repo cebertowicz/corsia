@@ -8,7 +8,9 @@ import sqlite3
 
 import pytest
 
+from automation import script_readings
 from automation import script_schedules as store
+from automation.script_sandbox import ScriptRun
 from automation.stored_error_key_conversion import (
     convert_stored_key_errors,
     redact_headless_key,
@@ -125,7 +127,54 @@ def test_a_second_key_in_the_same_error_is_converted_too():
     assert new.endswith("boom: it failed")
     for line in left:
         assert line not in new
-    assert FAKE_VALUE[:12] not in new
+    assert FAKE_VALUE.upper()[:12] not in new
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("body_lines", [3, 10])
+def test_every_old_cut_through_a_key_converts_to_the_whole_redacted_form(body_lines, newline):
+    # The old cut sweeps across the key: through its body, and for the short key through its
+    # BEGIN line and the text before it. A row with body in front of its END line reads
+    # afterwards exactly as a whole redacted key reads; a row with none is left alone.
+    begin, end, body = key(body_lines=body_lines)
+    prefix = "exited with code 1: "
+    converted = 0
+    for pad in range(400):
+        stderr = "starting\n" + begin + "\n" + body + "\n" + end + "\n" + "z" * pad
+        stored = stored_by_old_code(stderr.replace("\n", newline))
+        before, found, after = stored.removeprefix(prefix).partition(end)
+        new = redact_headless_key(stored)
+        if not found or begin in before or not before.strip():
+            assert new is None, pad
+            continue
+        assert new == prefix + sanitize_credential_text(begin + "\nx\n" + end) + after, pad
+        converted += 1
+    assert converted > 100
+
+
+def stored_by_fixed_code(schedule, stderr):
+    # What the fixed code stores: build_report's error, as record_run keeps it.
+    run = ScriptRun(1, b"", stderr.encode(), False)
+    error = script_readings.build_report(schedule, run, run_id="run").error
+    return sanitize_credential_text(error)[:store.MAX_ERROR_CHARS]
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_no_row_the_fixed_code_writes_is_converted(setup_db, newline):
+    # The fixed code cuts after sanitizing, so its tail can start anywhere inside a block the
+    # sanitizer redacted: in the BEGIN line, in the marker, at the END line. Such a row has an
+    # END line with no BEGIN line before it, and holds no body.
+    _connection, schedule = setup_db
+    begin, end, body = key()
+    starts_inside_a_block = 0
+    for pad in range(400):
+        stderr = "starting\n" + begin + "\n" + body + "\n" + end + "\n" + "z" * pad
+        stored = stored_by_fixed_code(schedule, stderr.replace("\n", newline))
+        assert FAKE_VALUE.upper()[:12] not in stored
+        starts_inside_a_block += end in stored and begin not in stored
+        assert redact_headless_key(stored) is None, pad
+    # The sweep did cross the block, so the rows above include the ones in question.
+    assert starts_inside_a_block > 20
 
 
 def make_script(connection, tmp_path, name):
