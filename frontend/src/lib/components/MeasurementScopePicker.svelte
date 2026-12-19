@@ -209,6 +209,10 @@
 		background: var(--bg-primary); color: var(--text-primary); cursor: pointer; font: inherit; font-size: var(--text-footnote);
 	}
 	.picker-trigger:hover { background: var(--bg-hover); }
+	/* The design system's focus mark on every control the picker owns (#3957): outside the trigger
+	   and the search field, inset on the option rows, as the rest of the app draws it. */
+	.picker-trigger:focus-visible, .picker-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	.picker-option:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 	.picker-label { overflow-wrap: anywhere; text-align: left; }
 	/* Popover owns the overlay surface; the picker only lays out its contents. */
 	.picker-panel { display: flex; flex-direction: column; gap: 6px; }
@@ -240,9 +244,15 @@
 	/* The browser's own placeholder grey measured 4.41:1 in light and 3.99:1 in dark against the
 	   field, so the sheet names the token instead of leaving the hint colour to the user agent. */
 	.picker-search::placeholder { color: var(--text-secondary); opacity: 1; }
-	/* At the narrow phone width, the scope control fills the controls column like its peers. */
+	/* At the narrow phone width, the scope control sits beside its label on the controls row. */
 	@media (max-width: 393px) {
-		.scope-picker { display: flex; width: 100%; }
+		/* The picker shares the controls row with its "Showing" label and takes the space that row
+		   leaves, so the header controls stay within two rows at phone width (#3956). Sizes and
+		   wrapping only: no control moves, is removed or is renamed. */
+		.scope-picker { display: flex; flex: 1 1 200px; min-width: 0; }
 		.picker-trigger { justify-content: space-between; width: 100%; max-width: none; }
 	}
+	/* Touch targets: the trigger meets the 44px minimum on a phone and any touch screen (#3956),
+	   the same media rule ui/Button.svelte uses for its hit-target extension. */
+	@media (max-width: 768px), (pointer: coarse) { .picker-trigger { min-height: var(--touch-target); } }
 </style>

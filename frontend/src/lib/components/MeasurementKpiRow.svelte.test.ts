@@ -233,6 +233,31 @@ describe('MeasurementKpiRow', () => {
 		expect(String(fetched.mock.calls[0][0])).toContain('ids=first_try_acceptance');
 		vi.unstubAllGlobals();
 	});
+
+	const loadingPanel = (): PanelState => ({ loading: true, rows: [], error: null, selection: '' });
+
+	it('keeps the figures it showed while a new grain reloads every source, so the row never collapses', async () => {
+		await render(state({ current: period(), previous: before }));
+		expect(tile('minutes')).toContain('1.8 min');
+		// A Days/Weeks press clears every source at once (#3955): the row keeps its text until the
+		// new grain's figures arrive, instead of dropping to placeholders and back.
+		measurementPanels.set({ size: loadingPanel(), 'first-try': loadingPanel(), attention: loadingPanel() });
+		measurementCost.set({ loading: true, error: null, data: null, scopeKey: null, grain: null });
+		flushSync(); await tick();
+		expect(host.querySelectorAll('[aria-label^="Loading"]'), 'no tile drops to a placeholder mid-reload').toHaveLength(0);
+		expect(tile('work')).toContain('92 h');
+		expect(tile('cost')).toContain('$1.49');
+		expect(tile('minutes')).toContain('1.8 min');
+		expect(tile('tokens')).toContain('34.6B');
+	});
+
+	it('still shows a failed source’s error over the figure the tile showed before', async () => {
+		await render(state({ current: period(), previous: before }));
+		seedPanels(body, { attention: { error: 'Couldn’t load this measurement.', windows: undefined, period: undefined } });
+		flushSync(); await tick();
+		expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+		expect(host.querySelector('[data-kpi="minutes"] [role="alert"]')).not.toBeNull();
+	});
 });
 
 describe('MeasurementKpiRow layout rules', () => {

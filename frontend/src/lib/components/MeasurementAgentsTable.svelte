@@ -163,6 +163,9 @@
 	p { color: var(--text-secondary); font-size: var(--text-subhead); }
 	.agents.embedded { background: none; border: 0; border-radius: 0; padding: 0; }
 	.sort { border: 0; background: none; color: inherit; font: inherit; font-weight: inherit; padding: 0; cursor: pointer; text-decoration: underline dotted; text-align: inherit; }
+	/* The design system's focus mark on the sort buttons (#3957), as the filter buttons and the
+	   scroll region already draw it. */
+	.sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	[aria-sort='ascending'] .sort::after { content: ' \2191'; } [aria-sort='descending'] .sort::after { content: ' \2193'; }
 	.table-wrap { overflow-x: auto; }
 	table { width: 100%; min-width: 320px; border-collapse: collapse; color: var(--text-primary); font-size: var(--text-subhead); }
@@ -200,5 +203,8 @@
 	@media (max-width: 380px) {
 		th, td { padding: 6px 2px; }
 	}
+	/* Touch targets: the sort and filter buttons meet the 44px minimum on a phone and any touch
+	   screen (#3956), the same media rule ui/Button.svelte uses for its hit-target extension. */
+	@media (max-width: 768px), (pointer: coarse) { .sort, .filter { min-height: var(--touch-target); } }
 	@keyframes pulse { to { opacity: .55; } }
 </style>

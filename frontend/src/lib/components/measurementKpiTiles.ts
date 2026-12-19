@@ -18,6 +18,36 @@ export interface KpiTile {
 
 const money = (value: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
 
+/** A tile's frame around its value: 12px padding and a 1px border on each side, plus slack for font variance. */
+const TILE_CHROME_PX = 32;
+const SLACK_PX = 8;
+/** The gap between tiles in the row (the `.kpis` grid gap). */
+export const KPI_ROW_GAP_PX = 8;
+
+/** The narrowest column in which every value takes one line: the widest value's measured width plus
+ *  the tile's frame. The widths are the rendered ones the component measures (#3974), not an estimate. */
+export function kpiColumnMinPx(valueWidths: number[]): number {
+	const widest = valueWidths.reduce((max, width) => Math.max(max, width), 0);
+	return Math.ceil(widest) + TILE_CHROME_PX + SLACK_PX;
+}
+
+/**
+ * The row's grid template at a frame width. Five tiles only ever take one of the approved layouts,
+ * so no tile sits alone on a second row (#3974): five columns while every column holds the widest
+ * value; else, from a frame of 900px, four measure columns beside the Tokens tile's 270px track
+ * when all five fit; else three (three plus two); else one. `null` below the five-column range,
+ * where the component's own base rule stacks the tiles.
+ */
+export function kpiGridTemplate(frameWidth: number, colMin: number): string | null {
+	if (frameWidth < 720) return null;
+	const gap = KPI_ROW_GAP_PX;
+	if (frameWidth >= 900 && frameWidth >= 4 * colMin + 270 + 4 * gap) return `repeat(4, minmax(0, 1fr)) 270px`;
+	const fit = Math.floor((frameWidth + gap) / (colMin + gap));
+	if (fit >= 5) return 'repeat(5, minmax(0, 1fr))';
+	if (fit >= 3) return 'repeat(3, minmax(0, 1fr))';
+	return 'repeat(1, minmax(0, 1fr))';
+}
+
 function windowLine(dates: string, n: number, change: string): string {
 	return `${dates}, n\u00a0${n.toLocaleString('en-US')}, ${change}`;
 }
