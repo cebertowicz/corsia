@@ -586,7 +586,6 @@
     "backend/registry/durable_writes.py::_publish_bytes": 18,
     "backend/registry/durable_writes.py::_recover_one_intent": 20,
     "backend/registry/durable_writes.py::_validated_intent_paths": 26,
-    "backend/registry/keep_areas.py::WorkAreas.entries_for": 15,
     "backend/registry/keep_facts.py::refresh_for_thread": 35,
     "backend/registry/keep_pane.py::pane_keep_fields": 27,
     "backend/registry/keep_state.py::collect_marks": 24,

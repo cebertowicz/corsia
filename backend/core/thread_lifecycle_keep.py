@@ -84,7 +84,8 @@ def keep_verdicts(db, workspace: Path, now: datetime,
             return _unknown(paths)
         marks = reader.collect_marks(db, list(locations.values()), areas=areas)
         rollout = reader.rollout_date(db)
-    except _UNREADABLE:
+    except _UNREADABLE as exc:
+        logger.warning("Keep reader could not answer for {} paths: {!r}", len(paths), exc)
         return _unknown(paths)
 
     # What is left is the platform's own entry in a thread folder: it goes with it.
@@ -100,7 +101,8 @@ def keep_verdicts(db, workspace: Path, now: datetime,
                 continue
             leave, _shown = reader.leave_date(state, db, now, rollout=rollout)
             answers[entry] = KEPT if state["kept"] and leave > now else NOT_KEPT
-        except _UNREADABLE:
+        except _UNREADABLE as exc:
+            logger.warning("Keep reader could not answer for {}: {!r}", entry, exc)
             answers[entry] = UNKNOWN
     return answers
 

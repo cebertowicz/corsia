@@ -131,6 +131,14 @@ def _raise_operational(*_args, **_kwargs):
     raise sqlite3.OperationalError("the marks cannot be read")
 
 
+def _warnings() -> tuple[list[str], int]:
+    """Collect the warnings logged from here on; remove the sink by its id after."""
+    from loguru import logger
+
+    logged: list[str] = []
+    return logged, logger.add(lambda message: logged.append(str(message)), level="WARNING")
+
+
 def _break_collect_marks(monkeypatch) -> None:
     """Make the batch mark read fail, wherever a deleter reaches it from.
 
@@ -337,12 +345,50 @@ async def test_s6_marks_that_cannot_be_read_keep_every_stale_unit(
     control = _file(workspace, owner, "working/control/notes.md")
     await _keep(kept, owner, workspace)
     _break_collect_marks(monkeypatch)
+    logged, sink = _warnings()
 
-    report = _sweep(db, workspace)
+    try:
+        report = _sweep(db, workspace)
+    finally:
+        from loguru import logger
+
+        logger.remove(sink)
 
     assert kept.parent.is_dir(), "an unanswered entry is never read as unkept"
     assert control.exists(), "an unanswered entry is never read as unkept"
     assert report.working_trim_errors == 2, "one count per unit left unanswered"
+    assert any("the marks cannot be read" in line for line in logged), (
+        "the log names why the reader could not answer"
+    )
+
+
+async def test_s6_an_entry_that_cannot_be_read_is_left_and_the_log_says_why(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    import registry.keep_state as reader
+
+    owner = _thread(db, "owner")
+    unit = _file(workspace, owner, "working/trip/notes.md")
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError("the entry's files cannot be listed")
+
+    monkeypatch.setattr(reader, "keep_state", unreadable)
+    logged, sink = _warnings()
+
+    try:
+        report = _sweep(db, workspace)
+    finally:
+        from loguru import logger
+
+        logger.remove(sink)
+
+    assert unit.exists(), "an entry the reader cannot read is never read as unkept"
+    assert report.working_trim_errors == 1
+    assert any(
+        "the entry's files cannot be listed" in line and str(unit.parent) in line
+        for line in logged
+    ), "the log names the entry and why the reader could not answer"
 
 
 async def test_s6_work_areas_that_cannot_be_read_keep_every_stale_unit(
@@ -833,6 +879,25 @@ async def test_p12b_a_working_copy_in_the_platforms_own_folder_outlives_the_purg
 
     assert _state(db, worker) == "purged"
     assert source.exists(), "a working copy is never cleaned up, wherever it sits"
+    assert not loose.exists()
+    assert [child.name for child in root.iterdir()] == ["context"], "the rest goes"
+    assert report.purge_cleanup_errors == 0
+
+
+async def test_p12c_the_persons_file_in_the_platforms_own_folder_outlives_the_purge(
+    db, workspace, on_the_test_connection
+):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, loose = _purged(db, workspace, owner, now)
+    mine = _file(workspace, worker, "context/PRIORITIES.md")
+    _person_owns(db, mine)
+    (root / "skills").mkdir(parents=True, exist_ok=True)
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, worker) == "purged"
+    assert mine.exists(), "what the person made is never cleaned up, wherever it sits"
     assert not loose.exists()
     assert [child.name for child in root.iterdir()] == ["context"], "the rest goes"
     assert report.purge_cleanup_errors == 0
