@@ -8,6 +8,12 @@ from loguru import logger
 
 from infra.background_tasks import background_tasks, drain, remaining, track_background_task
 
+# A hang guard, not a latency budget: each guarded wait is one cross-thread cancel
+# round trip or a loop stop and join, measured at 18 ms worst of 200 unloaded (stop
+# and join under 1 ms). 20 s matches test_app_lifecycle_shutdown's hang guard and
+# leaves a busy CI host three orders of magnitude of room.
+_HANG_GUARD_SECONDS = 20
+
 
 @pytest.fixture
 async def drained():
@@ -69,12 +75,12 @@ async def test_a_task_on_another_open_loop_is_cancelled_there_not_joined(drained
         task = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(start_there(), other))
         await drain()
         ended = asyncio.run_coroutine_threadsafe(asyncio.wait({task}), other)
-        await asyncio.wait_for(asyncio.wrap_future(ended), timeout=60)  # hang guard only
+        await asyncio.wait_for(asyncio.wrap_future(ended), timeout=_HANG_GUARD_SECONDS)
         assert task.cancelled()
         assert any("on-another-loop" in line for line in warnings_logged)
     finally:
         other.call_soon_threadsafe(other.stop)
-        runner.join(timeout=60)
+        runner.join(timeout=_HANG_GUARD_SECONDS)
         other.close()
 
 
