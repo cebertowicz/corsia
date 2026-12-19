@@ -50,7 +50,7 @@ def _stranded(task: asyncio.Task[Any]) -> bool:
 
 def remaining() -> int:
     """Tracked tasks still running: the residue the shutdown drain must join."""
-    return sum(1 for task in background_tasks if not task.done() and not task.get_loop().is_closed())
+    return sum(1 for task in background_tasks if not task.done() and not _stranded(task))
 
 
 async def drain() -> None:
