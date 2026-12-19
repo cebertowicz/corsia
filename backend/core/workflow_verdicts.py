@@ -75,7 +75,7 @@ class Run:
     corrections: tuple[CorrectionFact, ...] = ()
     cost: float | None = None
     kpi_rows: Mapping[str, tuple[KpiRow, ...]] | None = None  # None: no KPI-row reader yet
-    cost_partial: bool = False  # the cost leaves out local-model calls, which have no API price
+    cost_without_local: bool = False  # the cost leaves out local-model calls, which have no API price
 
     @property
     def outcome(self) -> bool:
@@ -84,7 +84,7 @@ class Run:
     @property
     def comparable_cost(self) -> float | None:
         """The cost a verdict compares: unknown when it leaves out local calls, since local calls are not $0."""
-        return None if self.cost_partial else self.cost
+        return None if self.cost_without_local else self.cost
 
     def settled(self, window_days: int, now: datetime) -> bool:
         """Terminal, and its follow-up window has passed."""

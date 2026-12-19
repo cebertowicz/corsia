@@ -528,7 +528,7 @@ def test_a_local_call_adds_no_dollars_and_leaves_an_all_local_run_without_a_pric
     # Only the mixed run's cost leaves out local calls, so only its verdict cost reads unknown.
     priced = {run.run_id: run for history in price_snapshot(db, read_snapshot(db, now=NOW)).workflows
               for run in history.runs}
-    assert {run_id: priced[run_id].cost_partial for run_id in ("mixed", "local", "unpriced", "ref")} == {
+    assert {run_id: priced[run_id].cost_without_local for run_id in ("mixed", "local", "unpriced", "ref")} == {
         "mixed": True, "local": False, "unpriced": False, "ref": False}
     assert priced["mixed"].comparable_cost is None and priced["ref"].comparable_cost == costs["ref"]
     assert db.execute("SELECT COUNT(*) FROM temp.measurement_task_chain").fetchone()[0] == 0
