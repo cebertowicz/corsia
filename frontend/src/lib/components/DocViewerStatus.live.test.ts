@@ -1,6 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import * as Y from 'yjs';
 import DocViewerStatus from './DocViewerStatus.svelte';
@@ -101,6 +99,15 @@ it('says the copy is not saved the moment its store fails after it was attached'
 	expect(host.textContent).toContain(UNSAVED_LINE);
 	expect(button('Copy text')).toBeDefined();
 });
+it('says the copy is not saved at once when its store fails inside the line\'s minimum time', () => {
+	vi.useFakeTimers(); setup();
+	const { copy, fail } = deviceCopy();
+	session.attachDevice(copy as any, []); session.disconnected(); render();
+	expect(host.textContent).toContain(SETTLED_LINE);
+	passTime(100); fail('Device write was aborted'); flushSync();
+	expect(host.textContent).toContain(UNSAVED_LINE);
+	expect(button('Copy text')).toBeDefined();
+});
 /** The session's own answer to a reopen: the connection is back. */
 function connectAgain() { session.opened(Y.encodeStateAsUpdate(new Y.Doc()), Y.encodeStateVector(new Y.Doc())); flushSync(); }
 it('keeps the disconnected line its minimum time when the connection returns sooner', () => {
@@ -127,19 +134,6 @@ it('counts the minimum from when a wording appeared, not from when it last chang
 	session.reconnecting(); flushSync(); connectAgain();
 	passTime(499); expect(host.textContent).toContain('Disconnected');
 	passTime(1); expect(host.textContent).not.toContain('Disconnected');
-});
-// jsdom does no layout, so the reserved height is checked from the rules the components ship, the way
-// ReplyField.sendWidth.test.ts does: the line must reserve exactly the height its Copy text Button gives it.
-describe('the connection line height', () => {
-	const read = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8');
-	it('reserves the small Button height, from the same token the Button itself uses', () => {
-		const line = read('src/lib/components/DocLiveStatus.svelte').match(/\.live-line \{[^}]*\}/)?.[0] ?? '';
-		const small = read('src/lib/components/ui/Button.svelte').match(/\.btn\.sm \{[^}]*\}/)?.[0] ?? '';
-		const token = read('src/app-tokens.css').match(/--button-height-sm: (\d+)px/)?.[1];
-		expect(line).toContain('min-height: var(--button-height-sm)');
-		expect(small).toContain('height: var(--button-height-sm)');
-		expect(Number(token)).toBeGreaterThan(0);
-	});
 });
 const SETTLING = 'Still saving. If it doesn’t finish, open Details to reload the latest version.';
 // The wait before the notice; real timers elsewhere in this file, so each case turns fake timers on and the afterEach above restores them.

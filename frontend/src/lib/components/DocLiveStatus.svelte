@@ -1,5 +1,10 @@
 <script lang="ts" module>
-	/** How long one connection wording stays before another replaces it, so a state that keeps coming and going reads as one line. */
+	/**
+	 * How long one connection wording stays before a calmer one replaces it or it clears, so a state that keeps coming and
+	 * going reads as one line (UX32's short, fixed minimum). Derived from reading time: the longest wording, "Disconnected ·
+	 * changes aren't saved; keep this tab open", is 8 words, and at the average adult silent reading rate for non-fiction
+	 * (238 words a minute; Brysbaert 2019, a meta-analysis of 190 studies) one read takes 8 / 238 × 60 ≈ 2.0 s.
+	 */
 	export const CONNECTION_LINE_MIN_MS = 2000;
 </script>
 
@@ -56,9 +61,9 @@
 				recovery: value.recovery, text: value.text.toString(), writable: value.writable, refusal: value.refusal };
 		});
 	});
-	// A line appears as soon as the connection says so. Once it shows it stays the minimum from when it appeared, whether
-	// another wording replaces it or it clears, so a short outage, or the Reconnecting step just before connected, reads
-	// as a line and not a flash, and a copy that is saving while the person types never rewrites it under their cursor.
+	// A line appears as soon as the connection says so, and so does the unsaved wording: the person is told at once that
+	// their changes aren't saved. Once a line shows it stays the minimum from when it appeared before a calmer wording
+	// replaces it or it clears, so a short outage, or the Reconnecting step just before connected, reads as a line and not a flash.
 	const connectionLine = $derived<ConnectionLine>(!view ? null
 		: view.connection === 'disconnected' ? (view.deviceUnsaved ? 'disconnected-unsaved' : 'disconnected-saved')
 		: view.connection === 'reconnecting' ? 'reconnecting' : null);
@@ -70,7 +75,7 @@
 		const truth = connectionLine;
 		const current = shownLine;
 		if (current === truth) return;
-		const waited = current === null || refused ? CONNECTION_LINE_MIN_MS : Date.now() - shownLineAt;
+		const waited = current === null || refused || truth === 'disconnected-unsaved' ? CONNECTION_LINE_MIN_MS : Date.now() - shownLineAt;
 		if (waited >= CONNECTION_LINE_MIN_MS) { shownLine = truth; shownLineAt = Date.now(); return; }
 		const timer = setTimeout(() => { shownLine = truth; shownLineAt = Date.now(); }, CONNECTION_LINE_MIN_MS - waited);
 		return () => clearTimeout(timer);
@@ -187,9 +192,7 @@
 <ConfirmDialog open={Boolean(confirmation)} title={confirmation?.title ?? ''} description={confirmation?.description ?? ''} confirmLabel={confirmation?.title} onConfirm={accept} onCancel={() => confirmation = null} />
 
 <style>
-	/* One height for every connection wording: the row with the Copy text Button. A wording that offered no
-	   Button would make the row shorter, and the document would move every time the wording changed. */
-	.live-line { display: flex; align-items: center; gap: 8px; min-height: var(--button-height-sm); color: var(--text-secondary); font-size: var(--text-caption); white-space: nowrap; }
+	.live-line { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: var(--text-caption); white-space: nowrap; }
 	.live-block { padding: 8px 0; color: var(--text-primary); font-size: var(--text-subhead); line-height: 1.5; }
 	.live-block p { margin: 4px 0; }
 	section { margin-block: 12px; }

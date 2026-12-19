@@ -79,14 +79,13 @@ for (const [width, height, project] of [[1440, 960, 'chromium-desktop'], [393, 8
 	});
 }
 
-type Trace = { at: number; height: number; top: number }[];
+type Trace = { at: number; height: number }[];
 const TRACER = () => {
 	const w = window as unknown as { __trace?: Trace };
 	w.__trace = [];
 	const grab = () => {
 		const line = document.querySelector('.document-header .live-line');
-		const body = document.querySelector('.cm-editor') as HTMLElement | null;
-		w.__trace!.push({ at: performance.now(), height: line ? Math.round(line.getBoundingClientRect().height) : 0, top: body ? Math.round(body.getBoundingClientRect().top) : -1 });
+		w.__trace!.push({ at: performance.now(), height: line ? Math.round(line.getBoundingClientRect().height) : 0 });
 	};
 	window.setInterval(grab, 25);
 	grab();

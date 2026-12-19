@@ -80,7 +80,7 @@
 	}
 
 	.btn.md { height: 32px; padding: 0 var(--button-pad-x-md); font-size: var(--text-subhead); }
-	.btn.sm { height: var(--button-height-sm); padding: 0 var(--button-pad-x-sm); font-size: var(--text-footnote); }
+	.btn.sm { height: 28px; padding: 0 var(--button-pad-x-sm); font-size: var(--text-footnote); }
 
 	.btn.secondary {
 		background: var(--bg-secondary);
