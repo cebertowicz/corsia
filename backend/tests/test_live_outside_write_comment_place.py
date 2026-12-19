@@ -218,3 +218,19 @@ async def test_an_outside_write_reads_the_comment_rows_only_when_a_commented_wor
         assert len(calls) == reads, calls
     finally:
         await _close(manager, socket)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("versioned", [True, False], ids=["versioned", "no stored version"])
+@pytest.mark.parametrize("decision", ["rejected", "accepted"])
+async def test_a_decided_suggestion_an_outside_write_rewrote_keeps_following_the_diff(ownership_scope, tmp_path, monkeypatch, versioned, decision):
+    """The closed path never reads a decided suggestion as text gone; where it can't place one it keeps the stored
+    offsets, which belong to an older text. So a decided suggestion is not asked: it follows the diff, as before."""
+    scope = ownership_scope
+    manager, socket, entry, row, path = await _page(scope, tmp_path, monkeypatch, BODY, QUOTE, versioned=versioned)
+    try:
+        comments.update(row["id"], {"decision": decision}, db=scope["db"])
+        await _outside_write(entry, path, REWRITTEN)
+        assert entry.live.range_text(row["id"]) == "and you now hold the lamp."
+    finally:
+        await _close(manager, socket)

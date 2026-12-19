@@ -63,8 +63,10 @@ async def outside_write_judgement(live, fork, artifact_id: str) -> tuple[Any, di
     if not touched:
         return None
     rows, versions = await run_in_db(_rows_and_versions, artifact_id)
+    # A decided suggestion is never text gone on the closed path; where it can't be placed there it keeps its stored
+    # offsets, which belong to an older text. So it is not asked and follows the diff, as before.
     asked = [row for row in rows if row["id"] in touched and not row["parent_id"] and not row["review"]
-             and row.get("anchor_text") and not row.get("orphaned")]
+             and row.get("anchor_text") and not row.get("orphaned") and not row.get("decision")]
     if not asked:
         return None
     snapshot_reanchor.resolve_versioned(asked, text, versions=versions)
@@ -92,6 +94,7 @@ def carried_places(live, judgement: tuple[Any, dict[str, tuple[int, int]]]) -> d
     finally:
         text.unobserve(observer)
     if str(text) != live.text:
+        log.warning("The page changed differently while comments were judged against an outside write; they follow its diff")
         return {}
     return {identifier: span for identifier, span in zip(ids, spans) if identifier in live.ranges}
 
