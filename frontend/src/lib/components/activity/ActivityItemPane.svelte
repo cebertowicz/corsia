@@ -26,7 +26,7 @@
 		agentsLabel, decisionOf, documentDetailOf, documentOf, heldOf, replyPosition, reviewOf, taskOf, taskSteps, answerIsReady,
 		type DecisionDraft, type DocumentLookup,
 	} from './activityItems';
-	import { answerPressed, decideHeldPress, markTaskDonePress, SUCCEEDED, type PressAction, type Pressed } from './activityPress';
+	import { answerPressed, decideHeldPress, keepingFocus, markTaskDonePress, SUCCEEDED, type PressAction, type Pressed } from './activityPress';
 
 	/**
 	 * The open item, in the pane the chat uses for documents. A document opens in Activity's own workspace (never a
@@ -112,7 +112,7 @@
 	 * Runs one press: busy while it runs, then the list re-reads, or the reason shows under the buttons. A refusal
 	 * re-reads too, since the item changed or left; one that left stays open here until the person moves on.
 	 */
-	async function press(action: PressAction, verb: string, run: () => Promise<Pressed>) {
+	const press = keepingFocus(async (action: PressAction, verb: string, run: () => Promise<Pressed>) => {
 		if (sending) return;
 		sending = true;
 		failure = null;
@@ -138,7 +138,7 @@
 		} finally {
 			sending = false;
 		}
-	}
+	});
 
 	const answerReady = $derived(answerIsReady(decision, selected, other));
 

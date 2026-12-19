@@ -1046,6 +1046,90 @@ describe('what a press comes to, reported in Activity', () => {
 		expect(alert()).toBeNull();
 	});
 
+	/**
+	 * A keyboard press as a browser runs it: the button has focus, and loses it to the page once it is disabled.
+	 * jsdom neither drops focus from a disabled button nor blurs one, so focus goes to the page the way removing a
+	 * focused element sends it there.
+	 */
+	async function keyboardPress(name: string, browser: 'drops focus' | 'keeps focus' = 'drops focus') {
+		const button = buttonNamed(name)!;
+		button.focus();
+		button.click();
+		await Promise.resolve();
+		expect(button.disabled).toBe(true);
+		if (browser === 'keeps focus') return settle();
+		const sink = document.createElement('input');
+		document.body.append(sink);
+		sink.focus();
+		sink.remove();
+		expect(document.activeElement).toBe(document.body);
+		await settle();
+	}
+
+	it('returns focus to the pressed button after a press that fails', async () => {
+		alsoServe('/api/plans/decisions/decision-docs/answer', () => respond(500, {}));
+		render();
+		await settle();
+		rows()[1].click();
+		await settle();
+		pane().querySelector<HTMLInputElement>('input[value="ship"]')!.click();
+		await settle();
+		await keyboardPress('Answer');
+		expect(alert()).toBe('Couldn’t save your answer. Try again.');
+		expect(document.activeElement).toBe(buttonNamed('Try again'));
+	});
+
+	it.each(['drops focus', 'keeps focus'] as const)(
+		'returns focus to the button after a refusal that leaves it usable, when the browser %s', async (browser) => {
+			alsoServe('/api/plans/decisions/decision-docs/answer', () => respond(409, {}));
+			render();
+			await settle();
+			rows()[1].click();
+			await settle();
+			pane().querySelector<HTMLInputElement>('input[value="ship"]')!.click();
+			await settle();
+			await keyboardPress('Answer', browser);
+			// A refusal re-reads the list before the press ends.
+			await vi.waitFor(() => expect(buttonNamed('Answer')!.getAttribute('aria-busy')).toBeNull());
+			expect(alert()).toBe('This decision changed. Showing the latest.');
+			expect(buttonNamed('Answer')!.disabled).toBe(false);
+			expect(document.activeElement).toBe(buttonNamed('Answer'));
+		},
+	);
+
+	it('leaves focus alone when a refusal lets the item go, and the reason takes no focus', async () => {
+		alsoServe('/api/plans/decisions/decision-docs/answer', () => {
+			dropServed('decision:docs-review');
+			return respond(410, { detail: 'This decision was answered in another chat.' });
+		});
+		render();
+		await settle();
+		rows()[1].click();
+		await settle();
+		pane().querySelector<HTMLInputElement>('input[value="ship"]')!.click();
+		await settle();
+		await keyboardPress('Answer');
+		await vi.waitFor(() => expect(buttonNamed('Answer')!.getAttribute('aria-busy')).toBeNull());
+		expect(buttonNamed('Answer')!.disabled).toBe(true);
+		expect(document.activeElement).toBe(document.body);
+		expect(pane().querySelector('[role="alert"]')!.hasAttribute('tabindex')).toBe(false);
+	});
+
+	it('leaves focus the person moved elsewhere during a press', async () => {
+		alsoServe('/api/held-replies/held-intel/decline', () => respond(500, {}));
+		render();
+		await settle();
+		rows()[5].click();
+		await settle();
+		const elsewhere = rows()[0];
+		buttonNamed('Don’t send')!.focus();
+		buttonNamed('Don’t send')!.click();
+		elsewhere.focus();
+		await settle();
+		expect(alert()).toBe('Couldn’t decline this message. Try again.');
+		expect(document.activeElement).toBe(elsewhere);
+	});
+
 	it('puts Try again on the button that failed', async () => {
 		alsoServe('/api/held-replies/held-intel/decline', () => respond(500, {}));
 		render();
