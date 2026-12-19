@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from core.skill_validation import validate_skill_bundle
-from core.workflow_verdict_read import _subtrees, run_roots
+from core.correction_attribution import run_roots
+from core.workflow_verdict_read import _subtrees
 from tests.skill_sidecar_helpers import POINTER
 from tests.test_workflow_task_fields import _mutate, db
 from plans import service

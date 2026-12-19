@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from core.cost_identity import IdentityResolver
 from api.measurement_model_cost import (MODEL_GROUPS_SQL, clear_chain, materialize_chain, query_model_costs,
                                         query_recording_gaps)
-from core.correction_attribution import attributed_facts, workflow_run_of
+from core.correction_attribution import attributed_facts, run_parents, run_roots, workflow_run_of
 from core.measurement_scope import Grain
 from infra.measure_registry import workflow_for_file
 from infra.packed_rows import fetch_all
@@ -126,31 +126,6 @@ def _nodes(db: sqlite3.Connection, plan_ids: Iterable[str] | None = None,
     return [dict(row) for row in fetch_all(db, query, params)]
 
 
-def run_roots(nodes: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """Nodes carrying a workflow with no ancestor carrying the same workflow (design §3.1).
-
-    A send-back's revision and an accepted step's follow-up keep their source's workflow
-    and continue that run. A helper's step is not a run either: its commitment is the run it serves, which
-    carries the same workflow, though it sits in another plan.
-    """
-    by_id = {node["id"]: node for node in nodes}
-    roots = []
-    for node in nodes:
-        commitment = by_id.get(node["commitment_id"]) if node["commitment_id"] != node["id"] else None
-        if not node["workflow_ref"] or (commitment is not None and commitment["workflow_ref"] == node["workflow_ref"]):
-            continue
-        source = by_id.get(node["follow_up_of"])
-        if source is not None and source["workflow_ref"] == node["workflow_ref"]:
-            continue
-        parent, seen = by_id.get(node["parent_id"]), set()
-        while parent is not None and parent["id"] not in seen and parent["workflow_ref"] != node["workflow_ref"]:
-            seen.add(parent["id"])
-            parent = by_id.get(parent["parent_id"])
-        if parent is None or parent["workflow_ref"] != node["workflow_ref"]:
-            roots.append(node)
-    return roots
-
-
 def workflow_definitions(db: sqlite3.Connection) -> tuple[dict[str, list[Definition]], dict[str, str]]:
     """Each workflow's definition history, attributed through its live owner and sidecar path.
 
@@ -244,7 +219,7 @@ def read_snapshot(db: sqlite3.Connection, *, now: datetime | None = None,
     selected = None if workflow_refs is None else frozenset(workflow_refs)
     definitions, owners = workflow_definitions(db)
     nodes = _nodes(db, workflow_refs=selected)
-    parents = {node["id"]: node["parent_id"] for node in nodes}
+    parents = run_parents(nodes)
     roots = run_roots(nodes)
     if selected is not None:
         roots = [root for root in roots if root["workflow_ref"] in selected]

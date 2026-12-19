@@ -452,6 +452,28 @@ def test_a_helpers_step_of_a_run_is_not_a_run_of_its_own(db) -> None:
     assert costs["outer"] == pytest.approx(figures["o1"]) == pytest.approx(3 * figures["unit"])
 
 
+def test_a_helpers_step_brings_its_corrections_to_the_run_it_serves(db) -> None:
+    """The step is no run, so its facts and those of the work under it go to the run its commitment names.
+
+    A different workflow's run done for the same step keeps its own facts.
+    """
+    node(db, "outer", kind="phase")
+    node(db, "o1", parent="outer")
+    node(db, "fix")  # a step of ``outer`` the helper took, at the top of its plan
+    node(db, "fix-work", parent="fix", workflow=None)
+    node(db, "brief", workflow="decision-brief", version="b1")
+    with raw_plan_seed(db):
+        db.execute("UPDATE plan_nodes SET commitment_id='outer' WHERE id IN ('fix','brief')")
+    correction(db, "m1", "fix")
+    correction(db, "m2", "fix-work", at="2026-10-07T00:00:00Z")
+    correction(db, "m3", "brief", at="2026-10-08T00:00:00Z")
+    snapshot = read_snapshot(db, now=NOW)
+    runs, _ = runs_of(snapshot)
+    assert set(runs) == {"outer"}
+    assert [fact.source_id for fact in runs["outer"].corrections] == ["m1", "m2"]
+    assert [fact.source_id for fact in runs_of(snapshot, "decision-brief")[0]["brief"].corrections] == ["m3"]
+
+
 def test_phase_runs_price_late_calls_gaps_unpriceable_calls_and_empty_runs(db) -> None:
     node(db, "late", kind="phase", state="failed")
     step(db, "late1", "late", 1, state="failed")

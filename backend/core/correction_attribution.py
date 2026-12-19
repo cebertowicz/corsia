@@ -14,7 +14,8 @@ long after the source. Every source joins by its canonical ``outcome_events.subj
 recorded target thread is carried in ``agent_thread_id``. Decision answers intentionally count in
 the workflow verdict because they are correction sources that feed the learning loop. A node outside
 every workflow is **Not in a workflow**, which is not the same as Unattributed; ``workflow_run_of``
-makes that split. Facts labelled ``unreadable`` are never counted (``core.corrections_recording``),
+makes that split, walking the steps ``run_parents`` gives up to the runs ``run_roots`` names (a
+helper's step steps up to the run its commitment serves). Facts labelled ``unreadable`` are never counted (``core.corrections_recording``),
 and neither are retracted ones.
 
 Sent-back and self-caught facts come from plan events, not the classifier: each sits on the node its
@@ -26,7 +27,7 @@ import json
 import sqlite3
 from bisect import bisect_left
 from dataclasses import dataclass
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from core.correction_learning import TRIAGE_EVENT
 from core.corrections_recording import (
@@ -322,3 +323,42 @@ def workflow_run_of(node_id: str | None, parents: Mapping[str, str | None], runs
         seen.add(current)
         current = parents.get(current)
     return NOT_IN_WORKFLOW
+
+
+def _commitment_run(node: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) -> str | None:
+    """The run a helper's step serves: its commitment, when that is another node carrying the same workflow."""
+    commitment = by_id.get(node["commitment_id"]) if node["commitment_id"] != node["id"] else None
+    if node["workflow_ref"] and commitment is not None and commitment["workflow_ref"] == node["workflow_ref"]:
+        return str(commitment["id"])
+    return None
+
+
+def run_parents(nodes: Sequence[Mapping[str, Any]]) -> dict[str, str | None]:
+    """Each node's next step up for run membership (``workflow_run_of``): its parent, except that a
+    helper's step goes to the run it serves, so its facts and its task count under that run."""
+    by_id = {node["id"]: node for node in nodes}
+    return {node["id"]: _commitment_run(node, by_id) or node["parent_id"] for node in nodes}
+
+
+def run_roots(nodes: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Nodes carrying a workflow with no ancestor carrying the same workflow (design §3.1).
+
+    A send-back's revision and an accepted step's follow-up keep their source's workflow
+    and continue that run. A helper's step is not a run either: its commitment is the run it serves, which
+    carries the same workflow, though it sits in another plan.
+    """
+    by_id = {node["id"]: node for node in nodes}
+    roots = []
+    for node in nodes:
+        if not node["workflow_ref"] or _commitment_run(node, by_id):
+            continue
+        source = by_id.get(node["follow_up_of"])
+        if source is not None and source["workflow_ref"] == node["workflow_ref"]:
+            continue
+        parent, seen = by_id.get(node["parent_id"]), set()
+        while parent is not None and parent["id"] not in seen and parent["workflow_ref"] != node["workflow_ref"]:
+            seen.add(parent["id"])
+            parent = by_id.get(parent["parent_id"])
+        if parent is None or parent["workflow_ref"] != node["workflow_ref"]:
+            roots.append(node)
+    return roots

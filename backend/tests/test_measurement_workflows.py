@@ -842,6 +842,47 @@ def test_the_coverage_headline_is_the_share_series_summed_over_its_window(db, mo
         section["coverage"]["under_workflow"])
 
 
+def test_a_helpers_step_counts_under_the_run_it_serves_and_is_still_no_run(db, monkeypatch) -> None:
+    """A step another agent took for a run sits at the top of that agent's plan, under no parent.
+
+    Its commitment names the run, so coverage counts it under a workflow, in the headline and in the
+    ``under_workflow_pct`` series alike, and the run count does not grow by it.
+    """
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import measurement
+    from infra.database import get_db
+
+    monkeypatch.setattr("core.measurement_scope._now", lambda: NOW)
+    seed()
+    before = read()
+    connection = get_db()
+    try:
+        step(connection, "helper-gather", "plan-billing", None, "gather", title="Gather statements",
+             created="2026-10-08T09:00:00Z", ended="2026-10-08T09:30:00Z")
+        with raw_plan_seed(connection):
+            connection.execute("UPDATE plan_nodes SET commitment_id='close-v3-a' WHERE id='helper-gather'")
+        connection.commit()
+    finally:
+        connection.close()
+    after = read()
+
+    app = FastAPI()
+    app.include_router(measurement.router)
+    app.dependency_overrides[measurement.require_user] = lambda: {"id": "steve"}
+    body = TestClient(app).get(
+        "/api/measurement/series?ids=under_workflow_pct&project=all&agent=none&grain=weeks&timezone=UTC"
+    ).json()
+    window = resolve_grain("weeks", "UTC", now=NOW).latest
+    rows = [row for row in body["rows"] if row["period"] in window.periods]
+
+    assert headline(before["coverage"]) == {"under_workflow": 8, "all_tasks": 10}
+    assert headline(after["coverage"]) == {"under_workflow": 9, "all_tasks": 11}
+    assert sum((row["raw_value"] or 0) * row["n"] for row in rows) == pytest.approx(9)
+    assert entry_by_ref(after, CLOSE)["runs"] == entry_by_ref(before, CLOSE)["runs"]
+
+
 def _decided(read: tuple, nodes: list[str]) -> dict[str, tuple[bool, str]]:
     """For each node: whether ``run_roots`` made it a run, and the run ``workflow_run_of`` gives it."""
     from core.correction_attribution import workflow_run_of
