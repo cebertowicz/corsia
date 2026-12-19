@@ -16,14 +16,18 @@ stays and when it leaves is read back from the one reader the Files list uses
 
 Checks run in this order, each refusing with nothing written:
 
-1. the path exists;
-2. the work areas are readable, and the path is an entry cleanup can remove
+1. the work areas are readable, and the path is an entry cleanup can remove
    (``registry.keep_areas.WorkAreas.entry_for``);
-3. it is the caller's own folder, or a direct worker's folder in the caller's own
+2. it is the caller's own folder, or a direct worker's folder in the caller's own
    scope — a peer's files are refused;
-4. the caller could write it, on both checks a file write passes (skipped only
-   when 3 passed on a worker's folder);
+3. the caller could write it, on both checks a file write passes (skipped only
+   when 2 passed on a worker's folder);
+4. the path exists;
 5. the cleanup start date reads, so the leave date can be answered.
+
+Checks 1 to 3 read only the path, never the disk, so a path the caller may not
+reach is refused the same way whether or not it exists: like the file tools, the
+tool reveals nothing about a path before the boundary admits it.
 """
 
 from __future__ import annotations
@@ -36,16 +40,16 @@ from typing import Any
 
 from tools.base import Tool
 
-#: 1. Nothing to keep: the path names no file or folder.
+#: 4. Nothing to keep: the path names no file or folder.
 MISSING = "Error: {path} does not exist."
-#: 2a. The work areas could not be read, so cleanup status is unknown rather than "no".
+#: 1a. The work areas could not be read, so cleanup status is unknown rather than "no".
 INVENTORY_UNAVAILABLE = (
     "Error: Could not check cleanup status for {path}. No Keep was added. "
     "Check again when the work areas are available."
 )
-#: 2b. Cleanup never reaches this path, so there is no Keep period to restart.
+#: 1b. Cleanup never reaches this path, so there is no Keep period to restart.
 NOT_AN_ENTRY = "Error: Keep does not apply to {path}. No mark was added."
-#: 3. Another thread's files, or a worker outside the caller's own scope.
+#: 2. Another thread's files, or a worker outside the caller's own scope.
 NOT_YOURS = (
     "Error: You can keep work in your own folder or a direct worker's folder in "
     "the same scope. Ask the owning agent to keep {path}."
@@ -163,8 +167,6 @@ def keep_file(
     db = get_db()
     try:
         target = join_and_resolve(path, workspace)
-        if not target.exists():
-            return MISSING.format(path=path)
 
         # The work areas every scope resolves from, not the caller's own folder:
         # the Files list reads them this way, so a project agent's own files are
@@ -204,6 +206,10 @@ def keep_file(
                     return NOT_YOURS.format(path=path)
             except PermissionError as error:
                 return f"Error: {error}"
+
+        # Only now, with the path admitted, is it read from disk.
+        if not target.exists():
+            return MISSING.format(path=path)
 
         rollout = _rollout(db)
         if rollout is None:

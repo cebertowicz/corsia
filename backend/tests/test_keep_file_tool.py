@@ -174,6 +174,39 @@ async def test_a_missing_path_is_refused(db, workspace, on_the_test_connection):
     assert _marks(db) == []
 
 
+async def test_a_path_outside_every_work_area_is_refused_alike_whether_or_not_it_exists(
+    db, workspace, tmp_path, on_the_test_connection,
+):
+    """The refusal before the boundary reveals nothing: the disk is read only after it."""
+    caller = _thread(db, "caller")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    present = outside / "present.md"
+    present.write_text("not the caller's")
+    absent = outside / "absent.md"
+
+    from tools.keep_file import NOT_AN_ENTRY
+
+    assert await _keep(present, caller, workspace) == NOT_AN_ENTRY.format(path=str(present))
+    assert await _keep(absent, caller, workspace) == NOT_AN_ENTRY.format(path=str(absent))
+    assert _marks(db) == []
+
+
+async def test_a_path_in_another_threads_folder_is_refused_alike_whether_or_not_it_exists(
+    db, workspace, on_the_test_connection,
+):
+    caller = _thread(db, "caller")
+    stranger = _thread(db, "stranger")
+    present = _file(workspace, stranger, "scratch/notes.md")
+    absent = workspace / ".threads" / stranger / "scratch" / "absent.md"
+
+    from tools.keep_file import NOT_YOURS
+
+    assert await _keep(present, caller, workspace) == NOT_YOURS.format(path=str(present))
+    assert await _keep(absent, caller, workspace) == NOT_YOURS.format(path=str(absent))
+    assert _marks(db) == []
+
+
 async def test_keep_state_reads_the_entry_as_kept_on_the_date_the_tool_returned(
     db, workspace, on_the_test_connection,
 ):
