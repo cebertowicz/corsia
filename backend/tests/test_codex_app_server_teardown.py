@@ -150,3 +150,34 @@ async def test_unexpected_active_response_pipe_failure_remains_loud() -> None:
 
     with pytest.raises(RuntimeError, match="unexpected response pipe closure"):
         await session._handle_server_request(_dynamic_request())
+
+
+async def test_stderr_reader_is_kept_and_drained_at_shutdown(monkeypatch) -> None:
+    """The stderr reader lives in the background-task keeper, so shutdown's drain ends it."""
+    import os
+    import sys
+
+    from infra.background_tasks import background_tasks, drain, remaining
+
+    session = CodexAppServerSession(binary=sys.executable, task=None, control_only=True)
+    monkeypatch.setattr(session, "build_env", lambda: dict(os.environ))
+    monkeypatch.setattr(session, "build_cmd", lambda: [
+        sys.executable, "-c", "import time; time.sleep(30)",
+    ])
+
+    async def initialize() -> None:
+        return None
+
+    monkeypatch.setattr(session, "_initialize", initialize)
+    await session.start()
+    try:
+        readers = [
+            task for task in background_tasks
+            if task.get_coro().__qualname__ == "CodexAppServerSession._drain_stderr"
+        ]
+        assert len(readers) == 1 and not readers[0].done()
+        await drain()
+        assert readers[0].cancelled()
+        assert remaining() == 0
+    finally:
+        await session.terminate(timeout=1)
