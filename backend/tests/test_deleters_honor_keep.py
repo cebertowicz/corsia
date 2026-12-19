@@ -162,6 +162,25 @@ def _break_work_areas(monkeypatch):
     return real
 
 
+def _count_work_areas(monkeypatch) -> list:
+    """Count how many times a work-area reader is built during a sweep.
+
+    Patched on the class itself, so it counts whichever way a deleter imports the
+    name, and returns the list to assert on after the sweep.
+    """
+    import registry.keep_areas as areas_module
+
+    built: list = []
+    real = areas_module.WorkAreas.__init__
+
+    def counting(self, *args, **kwargs):
+        built.append(self)
+        real(self, *args, **kwargs)
+
+    monkeypatch.setattr(areas_module.WorkAreas, "__init__", counting)
+    return built
+
+
 async def test_s1_kept_by_the_tool_survives_the_sweep(db, workspace, on_the_test_connection):
     owner = _thread(db, "owner")
     kept = _file(workspace, owner, "working/trip/notes.md")
@@ -256,6 +275,32 @@ async def test_s6_work_areas_that_cannot_be_read_keep_every_stale_unit(
     assert kept.parent.is_dir(), "an unanswered entry is never read as unkept"
     assert control.exists(), "an unanswered entry is never read as unkept"
     assert report.working_trim_errors == 2, "one count per unit left unanswered"
+
+
+async def test_s7_nothing_stale_reads_nothing(db, workspace, on_the_test_connection, monkeypatch):
+    owner = _thread(db, "owner")
+    fresh = _file(workspace, owner, "working/trip/notes.md")
+    built = _count_work_areas(monkeypatch)
+
+    _sweep(db, workspace, days=0)
+
+    assert fresh.parent.is_dir(), "a unit inside its TTL is never a candidate"
+    assert built == [], "nothing stale means nothing to ask about"
+
+
+async def test_s7_stale_units_in_two_threads_are_asked_once(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    first = _thread(db, "first")
+    second = _thread(db, "second")
+    one = _file(workspace, first, "working/a/notes.md")
+    two = _file(workspace, second, "working/b/notes.md")
+    built = _count_work_areas(monkeypatch)
+
+    _sweep(db, workspace)
+
+    assert not one.parent.exists() and not two.parent.exists()
+    assert len(built) == 1, "one sweep asks once for every thread's stale units"
 
 
 def _purged(db, workspace, owner: str, now: datetime):
@@ -358,6 +403,21 @@ async def test_p4_nothing_kept_removes_the_whole_folder(db, workspace, on_the_te
     assert report.purge_cleanup_errors == 0
 
 
+async def test_p4b_a_purged_row_with_no_folder_reads_nothing(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker = _worker(db, owner, now)
+    built = _count_work_areas(monkeypatch)
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, worker) == "purged"
+    assert built == [], "a purged row with no folder asks nothing"
+    assert report.purge_cleanup_errors == 0
+
+
 async def test_p5_a_reader_error_keeps_the_folder_until_it_reads(
     db, workspace, on_the_test_connection, monkeypatch
 ):
@@ -366,15 +426,17 @@ async def test_p5_a_reader_error_keeps_the_folder_until_it_reads(
     now = _now()
     owner = _thread(db, "owner")
     worker, root, loose = _purged(db, workspace, owner, now)
-    _file(workspace, worker, "working/out/report.md")
+    out = _file(workspace, worker, "working/out/report.md")
     real = _break_work_areas(monkeypatch)
 
     report = _sweep(db, workspace, days=0)
 
     assert _state(db, worker) == "purged", "the purge commits before the files are read"
     assert loose.exists(), "an unanswered candidate is never removed"
+    assert out.exists(), "an unanswered candidate is never removed"
     assert root.is_dir()
-    assert report.purge_cleanup_errors >= 1
+    # Two candidates: the loose file and the folder under ``working/``, one count each.
+    assert report.purge_cleanup_errors == 2
 
     monkeypatch.setattr(areas_module, "list_registered_repo_policies", real)
     _sweep(db, workspace, days=1)
@@ -400,11 +462,20 @@ async def test_p6_a_marker_at_the_top_of_working_keeps_its_entries(
     # (``registry/keep_walk.py:16-21``). A file this test creates cannot look 181 days
     # old, so the mark is dated today and has not lapsed, and the marker is itself an
     # entry the reader keeps on its own time. Both candidates are therefore KEPT:
-    # nothing is removed, no error is counted, and the folder stays. The brief's
-    # "181 days on it has normally lapsed" would need a marker whose own creation is
-    # 181 days old, which no test on this machine can produce.
+    # nothing is removed, no error is counted, and the folder stays.
     assert _state(db, worker) == "purged"
     assert kept.exists()
     assert marker.exists()
     assert root.is_dir()
     assert report.purge_cleanup_errors == 0
+
+    # One day on, the protection is still there: the marker's period has not ended.
+    _sweep(db, workspace, days=1)
+    assert kept.exists() and marker.exists()
+    assert root.is_dir()
+
+    # 91 days on the same dates have lapsed both, so the folder goes whole.
+    _sweep(db, workspace, days=91)
+    assert not kept.exists()
+    assert not marker.exists()
+    assert not root.exists()
