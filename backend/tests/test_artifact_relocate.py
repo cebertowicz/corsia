@@ -23,7 +23,7 @@ from registry.relocate import (
     recover_interrupted_relocations,
     relocate_artifact,
 )
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def workspace_zone() -> Path:
 
 
 def _mk_thread(db) -> str:
-    return make_session(db, prefix="relocate")
+    return make_thread(db, prefix="relocate")
 
 
 def _register_file(db, sid: str, path, *, content: str = "content") -> dict:

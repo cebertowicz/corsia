@@ -13,7 +13,7 @@ from registry.keep_removals import record_removal, removed_for_thread
 from registry.keep_state import keep_state, leave_date
 from registry.keep_store import write_keep
 from registry.keep_walk import entry_facts
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def test_child_keep_applies_to_whole_entry_and_can_be_renewed(db, tmp_path):
 
 
 def test_durable_registration_in_nested_working_directory_keeps_entry(db, tmp_path):
-    thread = make_session(db, prefix='nested-working')
+    thread = make_thread(db, prefix='nested-working')
     path = tmp_path / '.threads' / thread / 'scratch' / 'working' / 'x.md'
     path.parent.mkdir(parents=True)
     path.write_text('x')
@@ -86,7 +86,7 @@ def test_unresolved_registration_keeps_entry_and_live_predicate(db, tmp_path):
     alias = tmp_path / 'alias'
     workspace.mkdir()
     alias.symlink_to(workspace, target_is_directory=True)
-    thread = make_session(db, prefix='alias-keep')
+    thread = make_thread(db, prefix='alias-keep')
     entry = workspace / '.threads' / thread / 'scratch'
     child = entry / 'result.md'
     entry.mkdir(parents=True)
@@ -144,7 +144,7 @@ def test_unresolved_person_registration_excludes_entry(db, tmp_path):
 def test_shown_presence_mark_has_no_person_id(db, tmp_path):
     from ws.presence_control import _keep_visible_artifact
 
-    thread = make_session(db, prefix='shown', user_id='steve')
+    thread = make_thread(db, prefix='shown', user_id='steve')
     path = tmp_path / 'shown.md'
     path.write_text('x')
     artifact = models.register_artifact(integration='local', type='document', external_id=str(path),
@@ -385,9 +385,9 @@ def test_migration_installs_every_keep_trigger_on_an_existing_database():
 
 def test_removal_snapshots_subscribers_and_prunes_memberships(db, tmp_path):
     now = datetime.now(timezone.utc)
-    owner = make_session(db, prefix="keep-owner")
-    subscriber = make_session(db, prefix="keep-subscriber")
-    stranger = make_session(db, prefix="keep-stranger")
+    owner = make_thread(db, prefix="keep-owner")
+    subscriber = make_thread(db, prefix="keep-subscriber")
+    stranger = make_thread(db, prefix="keep-stranger")
     path = str(tmp_path / "removed.md")
     artifact = models.register_artifact(integration="local", type="document", external_id=path,
                                         path=path, parent_thread_id=owner, retention="ephemeral", db=db)
@@ -406,9 +406,9 @@ def test_removal_snapshots_subscribers_and_prunes_memberships(db, tmp_path):
 
 def test_folder_removal_retires_prefix_children_and_spares_prefix_text_siblings(db, tmp_path):
     now = datetime.now(timezone.utc)
-    owner = make_session(db, prefix="folder-owner")
-    subscriber = make_session(db, prefix="folder-subscriber")
-    stranger = make_session(db, prefix="folder-stranger")
+    owner = make_thread(db, prefix="folder-owner")
+    subscriber = make_thread(db, prefix="folder-subscriber")
+    stranger = make_thread(db, prefix="folder-stranger")
     folder = tmp_path / "report"
     child = folder / "notes.md"
     nested = folder / "deep" / "inner.md"
@@ -456,7 +456,7 @@ def test_folder_removal_retires_prefix_children_and_spares_prefix_text_siblings(
 
 def test_folder_removal_row_names_only_the_folders_own_identity(db, tmp_path):
     now = datetime.now(timezone.utc)
-    owner = make_session(db, prefix="folder-own")
+    owner = make_thread(db, prefix="folder-own")
     folder = tmp_path / "report"
     folder.mkdir()
     child = folder / "notes.md"
@@ -481,7 +481,7 @@ def test_folder_removal_leaves_one_deleted_entry_and_drops_the_child_from_the_pa
     from registry.view import pane_for_thread
 
     now = datetime.now(timezone.utc)
-    owner = make_session(db, prefix="folder-pane")
+    owner = make_thread(db, prefix="folder-pane")
     folder = tmp_path / "report"
     nested = folder / "deep" / "inner.md"
     nested.parent.mkdir(parents=True)
@@ -516,7 +516,7 @@ def test_cache_mutations_are_transactional(db, tmp_path):
     entry.mkdir(parents=True)
     child = entry / 'file'
     child.write_text('x')
-    owner = make_session(db, prefix='cache-owner')
+    owner = make_thread(db, prefix='cache-owner')
     artifact = models.register_artifact(integration='local', type='document', external_id=str(child),
                                         path=str(child), parent_thread_id=owner, retention='durable', db=db)
 
@@ -563,7 +563,7 @@ def test_refresh_cannot_restore_a_result_older_than_keep(db, monkeypatch):
     import registry.keep_state as state_module
     from registry.keep_facts import cached_states, refresh_for_thread
 
-    owner = make_session(db, prefix='cache-race')
+    owner = make_thread(db, prefix='cache-race')
     entry = config.WORKSPACE / '.threads' / owner / 'working' / 'race'
     entry.mkdir(parents=True, exist_ok=True)
     child = entry / 'file'
@@ -591,7 +591,7 @@ def test_refresh_observes_marker_deletion_and_inventory_failure(db, monkeypatch,
     import registry.keep_areas as areas_module
     from registry.keep_facts import cached_states, refresh_for_thread
 
-    owner = make_session(db, prefix='cache-refresh')
+    owner = make_thread(db, prefix='cache-refresh')
     entry = config.WORKSPACE / '.threads' / owner / 'working' / 'folder'
     entry.mkdir(parents=True, exist_ok=True)
     child = entry / 'file'

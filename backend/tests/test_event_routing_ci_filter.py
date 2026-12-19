@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from tests.event_routing_helpers import check_suite_payload as _cs_payload
-from tests.event_routing_helpers import mk_session as _mk_thread
+from tests.event_routing_helpers import mk_thread as _mk_thread
 from tests.event_routing_helpers import register_pr as _register_pr
 from tests.event_routing_helpers import route as _route
 

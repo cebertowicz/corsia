@@ -10,7 +10,7 @@ import pytest
 
 from core.turn_core import TurnIdentity
 from shared_send_fixtures import _install_fake_native_context_agent
-from tests.event_routing_helpers import mk_session as _mk_thread
+from tests.event_routing_helpers import mk_thread as _mk_thread
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
 

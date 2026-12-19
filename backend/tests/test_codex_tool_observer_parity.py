@@ -23,7 +23,7 @@ from subagents.codex_app_server_events import (  # noqa: E402
 )
 from tests.registry_helpers import (  # noqa: E402
     artifact_rows_for_thread,
-    make_session,
+    make_thread,
     noop_bcast,
 )
 def _artifacts(db, sid: str) -> list[dict]:
@@ -68,7 +68,7 @@ async def test_codex_settled_batches_create_cuttable_steps(isolated_db):
     from history.projection import render_portable_history
 
     db = get_db()
-    sid = make_session(db, prefix="codex-cut")
+    sid = make_thread(db, prefix="codex-cut")
     on_event = await _codex_on_event(sid)
     turn_id = db.execute(
         "SELECT id FROM active_turns WHERE thread_id=?", (sid,),
@@ -128,7 +128,7 @@ async def test_settling_older_call_preserves_newer_text_step(isolated_db, missin
     from subagents.codex_runtime_events import settle_missing_tool_results
 
     db = get_db()
-    sid = make_session(db, prefix="codex-interleave")
+    sid = make_thread(db, prefix="codex-interleave")
     live, on_event = await _codex_on_event(sid, return_live=True)
     provider = {"provider_thread_id": "codex-thread-test", "provider_turn_id": "provider-turn-test"}
     await on_event(item_started_event(
@@ -170,7 +170,7 @@ async def test_interleaved_steps_settle_independently(isolated_db, first):
     from core.fork_types import ForkNotAdmitted
 
     db = get_db()
-    sid = make_session(db, prefix="codex-two-steps")
+    sid = make_thread(db, prefix="codex-two-steps")
     live, on_event = await _codex_on_event(sid, return_live=True)
     provider = {"provider_thread_id": "codex-thread-test", "provider_turn_id": "provider-turn-test"}
 
@@ -231,7 +231,7 @@ class TestCodexToolObserverParity:
 
     async def test_codex_tool_result_reaches_observer_after_persistence(self, isolated_db):
         db = get_db()
-        sid = make_session(db, prefix="codex-obs")
+        sid = make_thread(db, prefix="codex-obs")
         target = config.WORKSPACE / f"codex-write-{uuid.uuid4().hex[:6]}.md"
         casts: list[tuple[str, dict]] = []
         on_event = await _codex_on_event(
@@ -320,7 +320,7 @@ class TestCodexToolObserverParity:
         from core.tool_result_delivery import persist_tool_execution_result
 
         db = get_db()
-        sid = make_session(db, prefix="codex-tool-boundaries")
+        sid = make_thread(db, prefix="codex-tool-boundaries")
         casts: list[tuple[str, dict]] = []
         on_event = await _codex_on_event(
             sid, lambda thread_id, message: casts.append((thread_id, message)),
@@ -458,7 +458,7 @@ class TestCodexToolObserverParity:
 
     async def test_codex_command_execution_does_not_auto_register_artifacts(self, isolated_db):
         db = get_db()
-        sid = make_session(db, prefix="codex-pr")
+        sid = make_thread(db, prefix="codex-pr")
         on_event = await _codex_on_event(sid)
 
         started = item_started_event(

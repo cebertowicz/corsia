@@ -219,7 +219,7 @@ def selected_plan(db, thread_id: str):
 
 
 def thread_actor(thread_id: str) -> PlanActor:
-    """Return the plan actor matching a ``mk_session`` thread row."""
+    """Return the plan actor matching a ``mk_thread`` thread row."""
     return PlanActor(thread_id, "user-1", None)
 
 

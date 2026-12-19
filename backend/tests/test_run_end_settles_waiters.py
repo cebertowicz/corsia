@@ -148,12 +148,12 @@ OPTIONAL_STEPS = (
 async def _waited_on_from_another_plan(tmp_path, monkeypatch, steps):
     """A run in one thread's plan, and a task in another thread's plan that waits on it."""
     from plans import dependencies, service
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
     run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, steps)})
     started = await run.start("ship")
     phase = started["node"]["id"]
-    other = mk_session("run-end-dependent-owner")
+    other = mk_thread("run-end-dependent-owner")
     db = get_db()
     try:
         plan = service.ensure_plan("thread", other, db=db)

@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from infra.conductor import set_scope_coordinator
 from infra.database import get_db
 from infra.internal_principal import current_internal_user, internal_request
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.conductor_api_policy import off_limits, registered_routes, route_class
 from tools.corsia_api import ApiCallError, CorsiaApiTool, _scope, call_application
 
@@ -28,9 +28,9 @@ def _actors():
     try:
         db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('other','Other','t','t')")
         db.commit()
-        conductor = make_session(db, prefix="conductor")
-        ordinary = make_session(db, prefix="ordinary")
-        project = make_session(db, prefix="project", project_id="other")
+        conductor = make_thread(db, prefix="conductor")
+        ordinary = make_thread(db, prefix="ordinary")
+        project = make_thread(db, prefix="project", project_id="other")
         assert set_corsia_agent(conductor, db=db)
         assert set_project_conductor("other", project, db=db)
         return conductor, ordinary, project

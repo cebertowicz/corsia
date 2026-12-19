@@ -7,7 +7,7 @@ import pytest
 
 from infra import database, fresh_threads, queries
 from subagents import child_thread
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 def _stored(path):
@@ -37,7 +37,7 @@ def _create(kind, *, db=None):
 
 @pytest.fixture(params=["fresh", "child"])
 def creation_case(request, isolated_db):
-    mk_session("parent")
+    mk_thread("parent")
     return isolated_db, request.param
 
 
@@ -109,7 +109,7 @@ def test_creation_commit_failure_preserves_named_connection(creation_case):
 async def test_visible_creation_checks_parent_inside_writer_and_publishes_after_commit(
     isolated_db, monkeypatch,
 ):
-    mk_session("parent")
+    mk_thread("parent")
     protected, published = [], []
     real_make_connection = database._make_connection
 
@@ -146,7 +146,7 @@ async def test_visible_creation_checks_parent_inside_writer_and_publishes_after_
 async def test_failed_spawn_marker_rolls_back_message_but_keeps_created_child(
     isolated_db, monkeypatch,
 ):
-    mk_session("parent")
+    mk_thread("parent")
     published = []
 
     def fail_after_message(*args, **kwargs):

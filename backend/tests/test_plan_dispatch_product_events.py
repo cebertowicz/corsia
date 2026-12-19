@@ -19,7 +19,7 @@ import pytest
 from infra.database import get_db
 from infra.thread_driver import TerminalResult, finish_turn
 from infra.thread_execution import drive_terminal_settlement
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     BlockingProbe,
     ProbeTool,
@@ -80,7 +80,7 @@ class _Broken:
 
 def _selected_executor(name: str):
     """Return a thread with a live Turn and one valid selection."""
-    thread_id = mk_session(name)
+    thread_id = mk_thread(name)
     db = get_db()
     identity = open_turn(db, thread_id)
     selected_plan(db, thread_id)
@@ -130,7 +130,7 @@ async def test_a_stopped_call_reports_its_settlement_as_unknown(isolated_db, emi
 async def test_a_call_without_a_valid_selection_reports_why_it_ran_unrecorded(
     isolated_db, emitted,
 ):
-    thread_id = mk_session("dispatch-events-no-selection")
+    thread_id = mk_thread("dispatch-events-no-selection")
     db = get_db()
     identity = open_turn(db, thread_id)
     db.close()

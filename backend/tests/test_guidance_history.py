@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tests.test_project_repo_lock_recovery import _lock as _index_lock, _set_lsof as _fake_lsof
 
 SKILL_BODY = """---
@@ -66,7 +66,7 @@ def history_scope(isolated_db, tmp_path, monkeypatch):
     from infra.database import get_db
 
     db = get_db()
-    thread_id = make_session(db, title="History Tester", prefix="ghist")
+    thread_id = make_thread(db, title="History Tester", prefix="ghist")
     db.execute(
         "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
         ("workspace_context", '{"bootloader_files":["context/demo.md","context/shell.md","context/private.md"]}', "now"),

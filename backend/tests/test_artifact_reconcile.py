@@ -13,11 +13,11 @@ import uuid
 
 from infra.database import get_db
 from registry import models, reconcile
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 def _mk_thread(db) -> str:
-    return make_session(db, prefix="reconcile")
+    return make_thread(db, prefix="reconcile")
 
 
 def _register_missing(db, sid: str, path, *, retention: str = "durable") -> dict:

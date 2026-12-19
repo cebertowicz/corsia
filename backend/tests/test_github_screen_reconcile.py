@@ -9,12 +9,12 @@ from events.connectors.github_notifications_feed import FeedError
 from events.connectors.github_screen import install
 from infra.conductor import set_project_conductor
 from infra.database import get_db, write_transaction
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 @pytest.fixture
 def project(isolated_db, tmp_path, monkeypatch):
-    mk_session("screen-owner", project_id="screen-project")
+    mk_thread("screen-owner", project_id="screen-project")
     from infra.schema import SCHEMA_VERSION
 
     db = get_db()
@@ -81,7 +81,7 @@ def test_feed_failure_preserves_project_rows_and_does_not_abort_designation(proj
     install.sync(db)
     rows = _installed(db)
     schedule = dict(db.execute("SELECT * FROM automation_schedules WHERE thread_id='screen-owner'").fetchone())
-    mk_session("new-owner", project_id="screen-project")
+    mk_thread("new-owner", project_id="screen-project")
 
     def unavailable(_project):
         assert not db.in_transaction

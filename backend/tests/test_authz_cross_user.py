@@ -165,12 +165,12 @@ class TestRegisterTOCTOU:
     def test_concurrent_first_register_no_integrity_error(self, integration_client):
         from infra.database import get_db
         from registry import models
-        from tests.registry_helpers import make_session
+        from tests.registry_helpers import make_thread
 
         db = get_db()
         try:
-            sid_a = make_session(db, prefix="toctA", user_id="steve")
-            sid_b = make_session(db, prefix="toctB", user_id="leksi")
+            sid_a = make_thread(db, prefix="toctA", user_id="steve")
+            sid_b = make_thread(db, prefix="toctB", user_id="leksi")
         finally:
             db.close()
 

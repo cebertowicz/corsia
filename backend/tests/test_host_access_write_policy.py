@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 def _action(path: Path) -> SimpleNamespace:
@@ -54,7 +54,7 @@ def migrated_scope(isolated_db, tmp_path, monkeypatch):
             "t",
         ),
     )
-    thread_id = make_session(db, project_id="project-alpha", prefix="wp")
+    thread_id = make_thread(db, project_id="project-alpha", prefix="wp")
     return workspace, project_root, thread_id, db
 
 

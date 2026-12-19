@@ -14,7 +14,7 @@ import cli as corsia_cli
 
 from infra.database import get_db
 from infra.measure_registry import REGISTRY, sync
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from events import rule_authoring
 from tools.event_rules import EventRulesTool
 
@@ -24,8 +24,8 @@ OWNER, OTHER = "emit-owner", "emit-other"
 @pytest.fixture
 def emit_world(isolated_db, tmp_path: Path):
     REGISTRY.reset()
-    mk_session(OWNER, project_id="project-a")
-    mk_session(OTHER, project_id="project-a")
+    mk_thread(OWNER, project_id="project-a")
+    mk_thread(OTHER, project_id="project-a")
     text = """schema: corsia.measures/1
 namespace: qa
 events:

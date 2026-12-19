@@ -25,9 +25,9 @@ from plans.boundary import PlanActor, mutate
 from plans.models import PlanNode
 from registry import models
 from registry.registration_writer import RegistrationOrigin
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import add_task, finish_turn, open_turn
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tests.test_plan_tool_dispatch_attribution import leave_attempt_in_plan
 
 _PROVENANCE = "test.plan_artifact_origin"
@@ -158,7 +158,7 @@ def _bind_turn(db, turn_id: str, selection: _Selection) -> None:
 def test_same_turn_a_to_b_attributes_new_artifacts_to_the_selected_successor():
     """Settling A selects B in the same Turn; B's artifacts bind to B and outlive A."""
     db = get_db()
-    thread_id = make_session(db, prefix="origin-a-to-b")
+    thread_id = make_thread(db, prefix="origin-a-to-b")
     turn = open_turn(db, thread_id, "turn-a-to-b")
     plan = service.ensure_plan("thread", thread_id, db=db)
     task_a = add_task(db, plan.id, "Task A")
@@ -211,8 +211,8 @@ def test_origin_uses_the_own_plan_selection_not_a_legacy_attempt_the_turn_names(
     The child still holds an older attempt in its parent's plan, as legacy data
     can, and its Turn's accounting snapshot names that task.
     """
-    parent_id = mk_session("origin-order-parent")
-    child_id = mk_session("origin-order-child", spawned_by=parent_id)
+    parent_id = mk_thread("origin-order-parent")
+    child_id = mk_thread("origin-order-child", spawned_by=parent_id)
     db = get_db()
     parent_plan = service.ensure_plan("thread", parent_id, db=db)
     legacy = leave_attempt_in_plan(db, parent_plan.id, child_id)
@@ -235,7 +235,7 @@ def test_origin_uses_the_own_plan_selection_not_a_legacy_attempt_the_turn_names(
 @pytest.mark.usefixtures("isolated_db")
 def test_reviewer_verification_turn_without_selection_keeps_the_reviewed_node():
     """With no selection of its own, a reviewer's Turn binding decides origin."""
-    parent_id = mk_session("origin-reviewer")
+    parent_id = mk_thread("origin-reviewer")
     db = get_db()
     plan = service.ensure_plan("thread", parent_id, db=db)
     node = add_task(db, plan.id, "Reviewed work")
@@ -265,7 +265,7 @@ def test_reviewer_verification_turn_without_selection_keeps_the_reviewed_node():
 def test_unbound_turn_without_selection_stays_unbound():
     """Pending plan work is not a selection and implies no origin."""
     db = get_db()
-    thread_id = make_session(db, prefix="origin-unbound")
+    thread_id = make_thread(db, prefix="origin-unbound")
     plan = service.ensure_plan("thread", thread_id, db=db)
     add_task(db, plan.id, "Not activated")
     turn = open_turn(db, thread_id, "turn-unbound")
@@ -301,8 +301,8 @@ def _rejected_identity(db, case: str, thread_id: str, other_id: str) -> tuple[st
 def test_rejected_turn_identity_never_borrows_a_valid_selection(case):
     """Identity checks and their reasons run before any selection lookup."""
     db = get_db()
-    thread_id = make_session(db, prefix="origin-identity")
-    other_id = make_session(db, prefix="origin-other")
+    thread_id = make_thread(db, prefix="origin-identity")
+    other_id = make_thread(db, prefix="origin-other")
     plan = service.ensure_plan("thread", thread_id, db=db)
     _activate(db, add_task(db, plan.id, "Selected work"), thread_id)
     assert _open_selection_count(db, thread_id) == 1
@@ -325,7 +325,7 @@ def test_rejected_turn_identity_never_borrows_a_valid_selection(case):
 def test_turn_bound_to_settled_work_without_selection_stays_unbound(operation, reason):
     """The Turn-binding fallback never binds a failed or archived node."""
     db = get_db()
-    thread_id = make_session(db, prefix=f"origin-{operation}")
+    thread_id = make_thread(db, prefix=f"origin-{operation}")
     turn = open_turn(db, thread_id, f"turn-{operation}")
     plan = service.ensure_plan("thread", thread_id, db=db)
     node = add_task(db, plan.id, "Settled work")

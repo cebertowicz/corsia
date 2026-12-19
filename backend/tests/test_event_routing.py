@@ -17,7 +17,7 @@ import pytest
 from core.turn_core import TurnIdentity
 
 from shared_send_fixtures import _install_fake_native_context_agent
-from tests.event_routing_helpers import mk_session as _mk_thread
+from tests.event_routing_helpers import mk_thread as _mk_thread
 from tests.event_routing_helpers import pr_payload as _pr_payload
 from tests.event_routing_helpers import register_pr as _register_pr
 from tests.event_routing_helpers import route as _route

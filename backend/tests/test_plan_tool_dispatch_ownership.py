@@ -18,7 +18,7 @@ import pytest
 from automation.restart_messages import RESTART_DRAIN_REFUSAL
 import infra.database as database
 from infra.database import get_db
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     ERROR_HINT,
     ProbeTool,
@@ -73,7 +73,7 @@ def _recorded(db) -> list[tuple[str, str | None]]:
 
 
 def _selected_executor(db, name: str):
-    thread_id = mk_session(name)
+    thread_id = mk_thread(name)
     identity = open_turn(db, thread_id)
     _plan, selected = selected_plan(db, thread_id)
     return thread_id, identity, selected["admission"]["selection"]["attempt_id"]

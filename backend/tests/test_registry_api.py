@@ -27,11 +27,11 @@ _OTHER_TOKEN = OTHER_TOKEN
 
 def _mk_thread(project_id: str | None = None, *, user_id: str = "steve") -> str:
     from infra.database import get_db
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     db = get_db()
     try:
-        return make_session(db, project_id=project_id, prefix="rapi", user_id=user_id)
+        return make_thread(db, project_id=project_id, prefix="rapi", user_id=user_id)
     finally:
         db.close()
 

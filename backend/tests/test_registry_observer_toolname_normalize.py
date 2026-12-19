@@ -26,13 +26,13 @@ from registry.observer import observe_record  # noqa: E402
 from tests.registry_helpers import (  # noqa: E402
     artifact_rows_for_thread,
     cc_child,
-    make_session,
+    make_thread,
 )
 from tools.catalog import TOOL_CATALOG  # noqa: E402
 
 
 def _mk_thread(db) -> str:
-    return make_session(db, prefix="obs-norm")
+    return make_thread(db, prefix="obs-norm")
 
 
 def _artifacts(db, sid: str) -> list[dict]:

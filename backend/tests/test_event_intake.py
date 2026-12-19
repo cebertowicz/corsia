@@ -14,7 +14,7 @@ from events import intake, intake_errors, rule_authoring
 from events.intake import admit_event
 from infra.database import get_db
 from infra.measure_registry import REGISTRY, sync
-from tests.event_routing_helpers import mk_session, read_statements, statements
+from tests.event_routing_helpers import mk_thread, read_statements, statements
 
 OWNER, OTHER = "intake-owner", "intake-other"
 
@@ -54,8 +54,8 @@ def _schedule(db, tmp_path: Path):
 @pytest.fixture
 def intake_world(isolated_db, tmp_path: Path):
     REGISTRY.reset()
-    mk_session(OWNER, project_id="project-a")
-    mk_session(OTHER, project_id="project-a")
+    mk_thread(OWNER, project_id="project-a")
+    mk_thread(OTHER, project_id="project-a")
     db = get_db()
     folder = tmp_path / ".threads" / OWNER
     folder.mkdir(parents=True)

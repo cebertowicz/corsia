@@ -15,7 +15,7 @@ import pytest
 
 from events.github_mapper import map_github_event
 from tests.event_routing_helpers import check_suite_payload as _check_suite_payload
-from tests.event_routing_helpers import mk_session as _mk_thread
+from tests.event_routing_helpers import mk_thread as _mk_thread
 from tests.event_routing_helpers import pr_payload as _pr_payload
 from tests.event_routing_helpers import register_pr as _register_pr
 from tests.event_routing_helpers import route as _route

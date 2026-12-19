@@ -9,7 +9,7 @@ from infra.database import get_db
 from infra.platform_paths import WorkspaceSelection
 from plans import service as plans
 from registry import models, pane_census, pinning, view
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 _PROJECT = "workspace://ws-1/projects/alpha"
 _OLD = "2020-01-01T00:00:00"
@@ -61,8 +61,8 @@ def _row(db, thread_id: str, name: str, *, node_id: str | None = None,
 
 
 def _seed(db) -> tuple[str, str]:
-    chat = make_session(db, prefix="chat")
-    worker = make_session(db, prefix="worker")
+    chat = make_thread(db, prefix="chat")
+    worker = make_thread(db, prefix="worker")
     db.execute("UPDATE threads SET parent_thread_id=? WHERE id=?", (chat, worker))
     db.commit()
     plan = plans.ensure_plan("thread", chat, db=db)
@@ -108,7 +108,7 @@ def test_census_classes_every_visible_row_once_and_skips_hidden_rows(db):
 
 def test_census_splits_unseen_threads_and_open_pull_requests_by_repository(db):
     chat, _ = _seed(db)
-    gone = make_session(db, prefix="gone")
+    gone = make_thread(db, prefix="gone")
     _row(db, gone, "left-behind.md")
     db.execute("UPDATE threads SET lifecycle_state='archived' WHERE id=?", (gone,))
     db.commit()
