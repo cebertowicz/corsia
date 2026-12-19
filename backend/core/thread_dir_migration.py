@@ -265,8 +265,8 @@ def _legacy_entry_match(entry: str, layout: str, sid: str) -> tuple[str, str] | 
     return prefix, entry[match.end() :]
 
 
-def session_working_relpaths(entries: list[str], sid: str) -> set[str]:
-    """Return configured relpaths below this session's legacy working directory."""
+def thread_working_relpaths(entries: list[str], sid: str) -> set[str]:
+    """Return configured relpaths below this thread's legacy working directory."""
     relpaths: set[str] = set()
     for entry in entries:
         match = _legacy_entry_match(str(entry), _WORKING, sid)
@@ -275,8 +275,8 @@ def session_working_relpaths(entries: list[str], sid: str) -> set[str]:
     return relpaths
 
 
-def repoint_session_bootloader_paths(db, *, dry_run: bool = False) -> int:
-    """Repoint only owning-session bootloader entries from legacy layouts.
+def repoint_thread_bootloader_paths(db, *, dry_run: bool = False) -> int:
+    """Repoint only owning-thread bootloader entries from legacy layouts.
 
     Legacy ``working/<own-id>`` entries route through the durable router,
     legacy ``threads/<own-id>`` entries receive a direct prefix replacement,

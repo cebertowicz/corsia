@@ -198,11 +198,11 @@ def test_nested_configured_path_move_and_repoint_agree(tmp_path):
     from core.thread_dir_migration import (
         _repoint_entry,
         migrate_scope,
-        session_working_relpaths,
+        thread_working_relpaths,
     )
 
     entries = ["/ws/working/sess/sub/foo.md"]
-    durable = session_working_relpaths(entries, "sess")
+    durable = thread_working_relpaths(entries, "sess")
     assert durable == {"sub/foo.md"}  # configured => durable at any depth
 
     _write(tmp_path, "working/sess/sub/foo.md", "nested config")
@@ -220,10 +220,10 @@ def test_nested_configured_path_move_and_repoint_agree(tmp_path):
 def test_skills_prefixed_configured_move_and_repoint_agree(tmp_path):
     """A configured entry under working/{id}/skills/ takes skills precedence in
     BOTH the move and the repoint (shared router) — no context/skills divergence."""
-    from core.thread_dir_migration import _repoint_entry, migrate_scope, session_working_relpaths
+    from core.thread_dir_migration import _repoint_entry, migrate_scope, thread_working_relpaths
 
     entries = ["/ws/working/sess/skills/foo.md"]
-    durable = session_working_relpaths(entries, "sess")
+    durable = thread_working_relpaths(entries, "sess")
     assert durable == {"skills/foo.md"}
 
     _write(tmp_path, "working/sess/skills/foo.md", "cfg under skills")
@@ -283,8 +283,8 @@ def test_target_from_body_rejects_unresolved_project_thread(monkeypatch, tmp_pat
     conn.close()
 
 
-def test_repoint_session_bootloader_paths_targets_context(tmp_path):
-    from core.thread_dir_migration import repoint_session_bootloader_paths
+def test_repoint_thread_bootloader_paths_targets_context(tmp_path):
+    from core.thread_dir_migration import repoint_thread_bootloader_paths
 
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -309,7 +309,7 @@ def test_repoint_session_bootloader_paths_targets_context(tmp_path):
         ("sess2", json.dumps(["/ws/working/sess/foreign.md"])),
     )
 
-    rewritten = repoint_session_bootloader_paths(conn)
+    rewritten = repoint_thread_bootloader_paths(conn)
     assert rewritten == 1
 
     row = conn.execute("SELECT bootloader_files FROM threads WHERE id='sess'").fetchone()

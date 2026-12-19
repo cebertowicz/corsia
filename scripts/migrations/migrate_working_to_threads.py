@@ -19,8 +19,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "backend"
 from core.thread_dir_migration import (  # noqa: E402
     MigrationResult,
     migrate_scope,
-    repoint_session_bootloader_paths,
-    session_working_relpaths,
+    repoint_thread_bootloader_paths,
+    thread_working_relpaths,
 )
 from core.workspace_layout import resolve_project_root, resolve_workspace_root  # noqa: E402
 from infra.config import WORKSPACE  # noqa: E402
@@ -54,7 +54,7 @@ def _scope_groups(
         except (TypeError, json.JSONDecodeError):
             entries = []
         if isinstance(entries, list):
-            durable = session_working_relpaths([str(entry) for entry in entries], sid)
+            durable = thread_working_relpaths([str(entry) for entry in entries], sid)
             if durable:
                 durable_by_thread[sid] = durable
     return [
@@ -92,7 +92,7 @@ def main() -> int:
                     f"working={result.moved_working}"
                 )
             total.merge(result)
-        repointed = repoint_session_bootloader_paths(db, dry_run=True)
+        repointed = repoint_thread_bootloader_paths(db, dry_run=True)
     finally:
         db.close()
 
