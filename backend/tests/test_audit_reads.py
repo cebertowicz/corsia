@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from datetime import datetime
 
 import pytest
@@ -481,8 +482,14 @@ def test_audit_telemetry_records_only_metric_and_outcome(isolated_db, monkeypatc
     ]
 
 
-def test_audit_query_deadline_interrupts_large_read(isolated_db, monkeypatch):
-    from infra import audit_reads, sqlite_deadline
+def test_an_audit_read_past_its_deadline_answers_its_own_timeout(isolated_db, monkeypatch):
+    """What the read that ran out of time tells the caller, both window shapes.
+
+    The read stops here for the reason #4049 is about -- its window went before it did any work
+    (see ``test_an_audit_read_given_a_deadline_that_already_went_does_no_work``) -- and the
+    interrupt a running read takes maps to this same answer.
+    """
+    from infra import audit_reads
 
     _seed(isolated_db)
     with sqlite3.connect(isolated_db) as db:
@@ -493,12 +500,9 @@ def test_audit_query_deadline_interrupts_large_read(isolated_db, monkeypatch):
         )
     monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
     monkeypatch.setattr(audit_reads, "TIMEOUT_SECONDS", 0)
-    # Check on every step so the progress handler, not the after-query check, stops the read.
-    monkeypatch.setattr(sqlite_deadline, "DEADLINE_CHECK_STEPS", 1)
     with pytest.raises(audit_reads.AuditReadError) as timed_out:
         audit_reads.read_audit_metric("steve-p1", "steve", "stored_message_pressure")
     assert timed_out.value.category == "timeout"
-    assert "interrupted" in str(timed_out.value.__cause__).lower()
     assert "since and until" in timed_out.value.detail
     with pytest.raises(audit_reads.AuditReadError) as narrowed_timeout:
         audit_reads.read_audit_metric(
@@ -507,6 +511,83 @@ def test_audit_query_deadline_interrupts_large_read(isolated_db, monkeypatch):
         )
     assert narrowed_timeout.value.category == "timeout"
     assert "narrow the activity window" in narrowed_timeout.value.detail
+
+
+#: The read's deadline and the per-row cost of its slowest step in the test below, and the
+#: hang guard the read must stay inside. The guard is many times the deadline, not a
+#: millisecond budget: the row count is sized so a read with no interrupt runs past it.
+_DEADLINE_SECONDS = 0.3
+_SLEEP_PER_ROW_SECONDS = 0.02
+_SLOW_ROWS = 150
+_HANG_GUARD_SECONDS = 1.5
+
+
+def test_an_audit_read_given_a_deadline_that_already_went_does_no_work(isolated_db, monkeypatch):
+    """#4049: an interrupt the loop fired before the read reached its connection finds no
+    connection to stop, so the read checks its own window and does no work rather than one more
+    window's worth. The same read answers just above, so the rows are there."""
+    from infra import audit_reads
+    from infra.sqlite_deadline import Deadline
+
+    _seed(isolated_db)
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    assert audit_reads.read_audit_metric("steve-p1", "steve", "stored_message_pressure")["rows"]
+    with pytest.raises(audit_reads.AuditReadError) as spent:
+        audit_reads.read_audit_metric(
+            "steve-p1", "steve", "stored_message_pressure", deadline=Deadline(-1),
+        )
+    assert spent.value.category == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_a_read_whose_steps_are_slow_stops_near_its_deadline(isolated_db, monkeypatch):
+    """#4049: the deadline bounds the read's wall time, not its SQLite step count.
+
+    Every row's classification here sleeps inside SQLite, so a million VM steps run about ten
+    times past the deadline and the in-VM checks alone cannot stop the read in time. What stops
+    it is the interrupt the awaiting tool arms on the event loop. The assertion is a hang guard:
+    without that interrupt the read runs to the end of its 150 rows and this fails.
+    """
+    from infra import audit_reads
+    from tools.audit_reads import AuditReadTool
+
+    _seed(isolated_db)
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    monkeypatch.setattr(audit_reads, "TIMEOUT_SECONDS", _DEADLINE_SECONDS)
+    register = audit_reads._register_functions
+
+    def sleeping_functions(db):
+        """The real classifiers, with the usage-limit one costing time per row."""
+        register(db)
+        db.create_function(
+            "usage_limit_refusal", 2,
+            lambda harness, text: (time.sleep(_SLEEP_PER_ROW_SECONDS), 0)[1],
+        )
+
+    monkeypatch.setattr(audit_reads, "_register_functions", sleeping_functions)
+    with sqlite3.connect(isolated_db) as db:
+        db.executemany(
+            "INSERT INTO checkpoints (id,thread_id,history_epoch,through_seq,"
+            "through_message_id,trigger,mode,status,source_harness,source_model,"
+            "writer_harness,writer_model,continuity_base_revision,"
+            "continuity_base_snapshot_json,started_at,raw_result,continuity_snapshot_json) "
+            "VALUES (?,'steve-p1',0,1,'m','idle','warm','installed','x','x',"
+            "'claude-code','x',0,'[]','2026-09-22T02:00:00',?, '[]')",
+            [(f"slow-{index}", "429 you have hit your usage limit")
+             for index in range(_SLOW_ROWS)],
+        )
+
+    started = time.monotonic()
+    answer = json.loads(await AuditReadTool().execute(
+        _thread_id="steve-p1", metric="checkpoint_health",
+        since="2026-09-22T00:00:00Z", until="2026-09-23T00:00:00Z",
+    ))
+    elapsed = time.monotonic() - started
+
+    assert answer["error"] == "timeout"
+    assert elapsed < _HANG_GUARD_SECONDS, (
+        f"the read ran {elapsed:.2f}s against a {_DEADLINE_SECONDS}s deadline"
+    )
 
 
 def test_http_route_authenticates_and_refuses_foreign_thread(isolated_db, monkeypatch):

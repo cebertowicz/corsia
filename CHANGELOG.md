@@ -54,6 +54,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - Unloading a local oMLX model while it is answering a request no longer says the unload failed. The answer it was writing is cut off, as before, and the model then shows as unloaded. Before, CORSIA reported an error although oMLX went on to unload the model.
 - When agents' use of a saved login ends, clearing that site's sign-in from the shared browser can no longer leave the agents' browser stuck so it stops answering, and no longer closes the browser when every tab showed that site: one blank tab stays open.
 - Your agents can download any model for CORSIA's built-in local model server and adjust its settings, so you don't have to do it by hand.
+- A read of your usage, cost, activity or agent logs now stops at its time limit and says it ran out of time, instead of running on. Before, such a read over a large database could keep going for minutes, with the screen or the agent waiting on it.
 
 ## v0.5.1 — Activity as your to-do list, plans in the order you set, steadier comments and a safer shared browser
 
