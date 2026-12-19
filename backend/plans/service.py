@@ -391,7 +391,7 @@ def accept_with_follow_up(node_id: str, *, title: str, acceptance_criteria: str,
         expected_revision=expected_revision, db=db,
     )
 
-from plans.projections import progress  # noqa: E402
+from plans.projections import progress as progress  # noqa: E402
 
 def reorder_node(*args, **kwargs):
     """Lazily expose the extracted reorder mutation without an import cycle."""

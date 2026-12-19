@@ -653,6 +653,34 @@ def test_a_refused_wake_keeps_every_verdict_and_reaches_the_owner_once_fixed(mon
     assert [wake[0] for wake in wakes] == ["owner", "capped"]
 
 
+def test_a_plan_too_long_for_its_record_skips_only_its_own_subject() -> None:
+    db = _wake_db(("owner", "active", None))
+    batch = []
+    for version in ("v2", "v3", "v4"):
+        source = history(runs("v1", 1, started=40, ended=30), runs(version, 2))
+        plan = plan_for(source, version)
+        batch.append(Evaluation(plan.subject, "owner", plan, decide(source, plan, NOW), True))
+    wide_mdc = {f"measure_{i:02d}": (0.123456789012345,) * 3 for i in range(40)}
+    batch[1] = replace(batch[1], plan=replace(batch[1].plan, mdc=wide_mdc))  # fits once its MDC is dropped
+    batch[2] = replace(batch[2], plan=replace(batch[2].plan, mdc=wide_mdc,
+                                              refusals=tuple((f"kpi_{i:03d}", "") for i in range(300))))
+    logged: list[str] = []
+    sink = logger.add(logged.append, level="WARNING", format="{message}")
+    assert evaluator.write_verdicts(db, batch) == 2
+    logger.remove(sink)
+
+    planned = {row[0]: json.loads(row[1])["plan"] for row in db.execute(
+        "SELECT subject_key, attributes FROM outcome_events WHERE event_name='measurement.verdict.planned'")}
+    reached = {row[0] for row in db.execute(
+        "SELECT subject_key FROM outcome_events WHERE event_name='measurement.verdict.reached'")}
+    assert set(planned) == reached == {batch[0].subject, batch[1].subject}
+    assert FrozenPlan.decoded(planned[batch[0].subject]) == batch[0].plan
+    assert FrozenPlan.decoded(planned[batch[1].subject]) == replace(batch[1].plan, mdc={})
+    assert [line.split(":")[0] + ": " + line.split(" ")[1] for line in logged] == [
+        f"verdict_plan: {batch[1].subject}", f"verdict_plan: {batch[2].subject}"]
+    assert "stored without its MDC" in logged[0] and "not recorded" in logged[1]
+
+
 def test_each_look_is_judged_at_its_obrien_fleming_confidence() -> None:
     assert [round(look_confidence(0.8, look), 4) for look in (1, 2, 3)] == [0.9931, 0.9438, 0.8231]
     assert [round(look_confidence(0.9, look), 4) for look in (1, 2, 3)] == [0.9992, 0.9824, 0.9068]

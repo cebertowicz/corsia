@@ -10,8 +10,8 @@ from plans import admission, node_states, node_time, operator_stopped, service, 
 from plans.admission_projection import executor_of
 from plans import operator_node_facts as facts, operator_intent
 from plans.operator_display_state import (
-    NODE_LABEL_KEYS, PLAN_LABEL_KEYS, TERMINAL_DISPLAY, TONE_KEYS, _HUMAN_REVIEWS,
-    ask_deferred, display_from_facts, node_paused, plan_paused, retired_display,
+    _HUMAN_REVIEWS,
+    ask_deferred, display_from_facts, node_paused, plan_paused,
     review_deferred, row_asks_user, shown_condition_from_facts,
 )
 #: Leaves whose shown condition makes them current work. Being current does

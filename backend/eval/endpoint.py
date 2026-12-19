@@ -14,6 +14,7 @@ from infra.auth import authenticate
 from infra.thread_input_types import FailedInputBatch
 from eval.otel import (
     setup_tracing, get_recorder, current_trace_id_hex,
+    get_tracer,
 )
 from eval.null_tool import NullProbeTool, NULL_TOOL_NAME
 from eval.turn_result import EvalTurnResult, read_turn_result
@@ -266,7 +267,6 @@ async def eval_turn(
 
     t0 = time.perf_counter()
 
-    from eval.otel import get_tracer
     tracer = get_tracer("corsia.eval.endpoint")
     trace_id_hex: str | None = None
     err: EvalTurnFailure | None = None

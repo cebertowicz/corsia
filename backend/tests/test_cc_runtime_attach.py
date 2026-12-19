@@ -233,6 +233,7 @@ class TestArtifactRegistration:
         self, child_db, fake_claude, fake_claude_home, monkeypatch
     ):
         import subagents.cc_runtime as rt
+        from subagents import cc_runtime_lifecycle
         import connections.models as cm
         # Closing the child emits a parent wake. This registry/resume test
         # must not launch parent inference beyond its fake child transport.
@@ -248,7 +249,7 @@ class TestArtifactRegistration:
             "parent", "task", binary=fake_claude,
             model="opus",
             claude_dir=fake_claude_home, broadcast=lambda s, m: None)
-        assert await rt._close_live(child_id) is True
+        assert await cc_runtime_lifecycle.retire_live(child_id) is True
         assert not rt.is_live(child_id)
         # Resume needs the transcript in the root the launch resumes from.
         transcript = Path(fake_claude_home) / "projects" / "-child" / f"{child_id}.jsonl"
@@ -1470,7 +1471,7 @@ class TestContextUsage:
         from infra.thread_driver import admit_input
         from infra.time import utc_now_iso
         from subagents import cc_event_context, cc_event_result, cc_stream_control
-        from subagents.cc_runtime import _accept_reconstructed_input
+        from subagents.cc_accept import accept_reconstructed_input as _accept_reconstructed_input
         from subagents.cc_runtime_events import _make_on_event
         from subagents.cc_runtime_state import _Live
 

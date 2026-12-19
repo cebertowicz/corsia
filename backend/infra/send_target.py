@@ -8,7 +8,7 @@ from typing import Literal
 from infra import db_async
 from infra.send_types import DeliveryFailureSide
 from llm import resolution as model_resolution
-from llm.locality import LOCALITY_REFUSALS
+from llm.locality import LOCALITY_REFUSALS, row_server_id
 from llm.resolution import ExecutionTarget, ModelUnavailableError
 
 
@@ -96,7 +96,6 @@ async def scope_supplied_target(target: ExecutionTarget, *, thread_id: str) -> E
 
 def omlx_seat_and_model(target: ExecutionTarget) -> tuple[str, str] | None:
     """Identify the oMLX seat and model for a native network target."""
-    from llm.locality import row_server_id
 
     if not (target.harness == "native" and target.provider == "omlx" and target.backend == "network"
             and target.transport_model.startswith("omlx@")):

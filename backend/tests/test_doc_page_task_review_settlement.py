@@ -20,7 +20,7 @@ from doceditor.comment_state_updates import update_comment
 from infra.database import get_db, write_transaction
 from plans import public
 from plans.review_request_framing import OPEN_INPUT_DELIVERY_NOTE, STOPPED_DELIVERY_NOTE, WITHDRAWN_WHILE_OPEN_NOTE
-from plan_execution_helpers import open_turn
+from plan_execution_helpers import agent_watch, armed_watch, open_turn
 from test_doc_review_requests import request as fork_request, review_env, stored  # noqa: F401
 
 OPEN_NOTE_TAIL = OPEN_INPUT_DELIVERY_NOTE.format(evidence="").strip()
@@ -200,6 +200,33 @@ def test_the_same_evidence_twice_adds_one_open_note(review_env, route):
     node = public.get_node(node_id, db=db)
     assert node.description.count(OPEN_INPUT_DELIVERY_NOTE.format(evidence="Delivered in batch b1.")) == 1
     assert node.state not in {"accepted", "closed"}
+
+
+def test_an_armed_watch_gets_the_stopped_note_and_leaves_the_watch_open(review_env, route):
+    """The watch is its owner's to end, so the delivery notes it and commits: the review still
+    reaches the owner, the task stays open, and the same evidence again adds nothing."""
+    db, aid = review_env
+    node_id, request_id, _reply_id = _shared_page_task(db, aid, route)
+    agent_watch(db, node_id)
+    armed = dict(armed_watch(db, node_id))
+
+    _submit_review(db, aid)
+
+    assert stored(db, request_id)["state"] == "submitted"
+    node = public.get_node(node_id, db=db)
+    assert node.state not in {"accepted", "closed"}
+    assert node.description.count(STOPPED_TAIL) == 1
+    assert OPEN_NOTE_TAIL not in node.description
+
+    public.settle_review_node(db, node_id, evidence="Delivered in batch b1.",
+                              provenance="document.review_request")
+    public.settle_review_node(db, node_id, evidence="Delivered in batch b1.",
+                              provenance="document.review_request")
+
+    node = public.get_node(node_id, db=db)
+    assert node.state not in {"accepted", "closed"}
+    assert node.description.count(STOPPED_DELIVERY_NOTE.format(evidence="Delivered in batch b1.")) == 1
+    assert dict(armed_watch(db, node_id)) == armed
 
 
 def test_a_stopped_task_gets_the_stopped_note_never_the_open_one(review_env, route):

@@ -285,6 +285,10 @@ async def serve_frontend(path: str):
     """Serve built frontend assets, falling back to index.html for routes."""
     if path.startswith("api/") or path == "api":
         return JSONResponse({"error": "Not found"}, status_code=404)
+    # Webhook paths are POST receivers, never pages; they must not fall
+    # through to the app page (the built index.html) on a GET.
+    if path.startswith("webhooks/") or path == "webhooks":
+        return JSONResponse({"error": "Not found"}, status_code=404)
     if not FRONTEND_DIR.exists():
         return JSONResponse(
             {"status": "CORSIA UI backend running",

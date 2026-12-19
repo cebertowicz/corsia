@@ -124,6 +124,13 @@ _PINNED_BODIES = {
             conn.execute("DROP TRIGGER IF EXISTS bump_plan_revision_node_update")
             conn.execute(NODE_UPDATE_TRIGGER_226_SQL)
     ''',
+    226: '''
+    def step(db):
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "llm_usage" not in tables:
+            return
+        db.execute(CREATE_INDEX)
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -338,6 +345,12 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         ("active_turns", {"thread_id"},
          "CREATE INDEX IF NOT EXISTS idx_active_turns_session ON active_turns(thread_id)"),
     )
+    from infra.migration_226_to_227_usage_node_covering import CREATE_INDEX
+    assert ' '.join(CREATE_INDEX.split()) == (
+        "CREATE INDEX IF NOT EXISTS idx_llm_usage_node_usage ON llm_usage(plan_node_id,model,"
+        "context_manifest_id,prompt_tokens,completion_tokens,cache_creation_tokens,plan_id,thread_id) "
+        "WHERE plan_node_id IS NOT NULL"
+    )
 
 
 def test_metadata_guarded_steps_only_issue_safe_actions():
@@ -353,6 +366,9 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE TABLE threads (id TEXT PRIMARY KEY, user_id TEXT, updated_at TEXT);
             CREATE TABLE messages (thread_id TEXT, created_at TEXT, role TEXT, metadata TEXT);
             CREATE TABLE active_turns (thread_id TEXT);
+            CREATE TABLE llm_usage (plan_node_id TEXT, model TEXT, context_manifest_id TEXT,
+                prompt_tokens INTEGER, completion_tokens INTEGER, cache_creation_tokens INTEGER,
+                plan_id TEXT, thread_id TEXT);
             -- An older trigger for step 225 to replace, so its drop really runs.
             CREATE TRIGGER bump_plan_revision_node_update AFTER UPDATE OF state ON plan_nodes
             BEGIN UPDATE plans SET id=id WHERE 0; END;

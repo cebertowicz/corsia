@@ -19,6 +19,7 @@ from events.resolve import resolve_delivery_failure
 from infra.database import TransactionOwnershipError, get_db, write_transaction
 from infra.product_events import emit_product_event
 from registry import attention
+from registry.attention import AttentionError as _AErr, validate_defer_condition
 from registry import artifact_record as AR
 
 ARMED = "armed"
@@ -141,7 +142,6 @@ def arm_watch(
     """
     if not isinstance(condition, dict) or not condition.get("type"):
         raise WatchError("watch requires a concrete condition with a 'type'")
-    from registry.attention import AttentionError as _AErr, validate_defer_condition
     try:
         condition = validate_defer_condition(condition)
     except _AErr as exc:

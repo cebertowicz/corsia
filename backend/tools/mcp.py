@@ -13,7 +13,7 @@ from tools.mcp_config import (
     MCPConfigError, _active_auth, allowed_names, http_options, protect_transport_logs, public_name, safe_error,
     timeout_seconds, url_origin,
 )
-from tools.mcp_local_transport import _mcp_denial_guidance, _mcp_denied_paths_in, prepare_managed_runtime
+from tools.mcp_local_transport import _mcp_denial_guidance, prepare_managed_runtime
 from tools.mcp_stamp import build_stamp
 from tools.registry import ToolRegistry, _is_reserved_execution_param
 
