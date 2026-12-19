@@ -183,7 +183,7 @@ def handle_unsubscribe(ws: WebSocket, thread_id: str) -> None:
 
 
 async def owned_thread(user: dict, thread_id: str):
-    """Fetch a session row (``SELECT *``) scoped to ``user``, or None if missing/unowned."""
+    """Fetch a thread row (``SELECT *``) scoped to ``user``, or None if missing/unowned."""
     if not thread_id:
         return None
 

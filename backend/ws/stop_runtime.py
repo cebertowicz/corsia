@@ -67,11 +67,11 @@ def _captured_native_identity(
         identity = getattr(turn_event, "turn_identity")
     except (AttributeError, RuntimeError):
         return None, RuntimeError(
-            f"active turn on session {sid} has no exact turn identity"
+            f"active turn on thread {sid} has no exact turn identity"
         )
     if not isinstance(identity, TurnIdentity):
         return None, RuntimeError(
-            f"active turn on session {sid} has no exact turn identity"
+            f"active turn on thread {sid} has no exact turn identity"
         )
     return identity, None
 
