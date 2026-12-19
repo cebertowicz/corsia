@@ -172,7 +172,7 @@ async def test_grep_direct_other_thread_file_isolated_with_ripgrep(
     assert result == f"No matches for pattern 'NEEDLE'\n{THREADS_NOTICE}"
 
 
-async def test_no_session_isolates_every_thread_folder(workspace):
+async def test_no_thread_isolates_every_thread_folder(workspace):
     # With no current-thread id, every thread folder is "other": the conservative default.
     hits = await GrepTool(workspace=workspace).execute(
         pattern="NEEDLE", output_mode="files", _thread_id=None,

@@ -13,6 +13,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from loguru import logger
 
 from infra import state
+from infra.background_tasks import track_background_task
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.send_service import send_thread_input
@@ -23,10 +24,7 @@ from ws.message_dispatch import (
     handle_codex_main_message as _dispatch_codex_main_message,
     handle_message as _dispatch_message,
 )
-from ws.ingress import (
-    background_tasks as _background_tasks,
-    process_messages as _process_messages,
-)
+from ws.ingress import process_messages as _process_messages
 from ws.thread_control import (
     authenticate_ws as _authenticate_impl,
     cleanup_ws as _cleanup_ws_impl,
@@ -78,10 +76,10 @@ async def _receive_frames(
                 )
                 _handle_stop(user, data.get("thread_id"), expected_turn_id, ws=ws)
                 continue
-            if msg_type == "subscribe_session":
+            if msg_type == "subscribe_thread":
                 await _handle_subscribe(ws, user, data.get("thread_id", ""))
                 continue
-            if msg_type == "unsubscribe_session":
+            if msg_type == "unsubscribe_thread":
                 _handle_unsubscribe(ws, data.get("thread_id", ""))
                 continue
             if msg_type == "presence":
@@ -93,14 +91,12 @@ async def _receive_frames(
                     data.get("attachments") or [], data.get("edited", False),
                     data.get("input_id"), data.get("delivery_intent"),
                     data.get("viewing_document"), data.get("reply_context")))
-                _background_tasks.add(task)
-                task.add_done_callback(_background_tasks.discard)
+                track_background_task(task)
                 continue
             if msg_type == "subagent_stop":
                 task = asyncio.create_task(_handle_subagent_stop(
                     ws, user, data.get("thread_id", ""), data.get("turn_id")))
-                _background_tasks.add(task)
-                task.add_done_callback(_background_tasks.discard)
+                track_background_task(task)
                 continue
             await message_queue.put(data)
     except WebSocketDisconnect:
@@ -185,8 +181,7 @@ def _handle_stop(
     task = asyncio.create_task(
         _send_stop_receipt(ws, sid, action, requested_turn_id)
     )
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
+    track_background_task(task)
 
 
 async def _resolve_and_do_stop(user: dict, sid: str) -> StopReceipt:

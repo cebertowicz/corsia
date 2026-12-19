@@ -19,7 +19,7 @@ from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
 from infra.database import get_db
 from infra.otel_logs.capture import CapturedRecord
 from infra.otel_logs.store import LogStore, ReadTimeout
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools import log_read
 from tools.catalog import TOOL_CATALOG, is_reachable
 from tools.log_read import MAX_RESPONSE_BYTES, LogReadTool, bounded_response
@@ -34,9 +34,9 @@ def threads(isolated_db):
             ("logs-project", "Logs project", "t", "t"),
         )
         db.commit()
-        workspace = make_session(db, prefix="ws-conductor")
-        project = make_session(db, project_id="logs-project", prefix="p-conductor")
-        ordinary = make_session(db, project_id="logs-project", prefix="ordinary")
+        workspace = make_thread(db, prefix="ws-conductor")
+        project = make_thread(db, project_id="logs-project", prefix="p-conductor")
+        ordinary = make_thread(db, project_id="logs-project", prefix="ordinary")
         assert set_corsia_agent(workspace, db=db)
         assert set_project_conductor("logs-project", project, db=db)
         db.commit()

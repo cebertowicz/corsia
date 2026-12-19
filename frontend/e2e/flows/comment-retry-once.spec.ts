@@ -145,7 +145,7 @@ test.describe('@flow:document-comments a comment pressed again after an unanswer
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const seeded = await seedImage(page, request, 'retry-image');
 		const wire = await dropFirstAnswer(page, seeded.artifactId);
-		await openThread(page, seeded.sessionTitle, 1440);
+		await openThread(page, seeded.threadTitle, 1440);
 		await drag(page, await at(page, 0.2, 0.25), await at(page, 0.45, 0.5));
 		await composer(page).fill('The header is too tall');
 		await page.keyboard.press('ControlOrMeta+Enter');

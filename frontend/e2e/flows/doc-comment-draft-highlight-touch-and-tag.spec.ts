@@ -2,7 +2,7 @@ import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import { selectLine } from '../support/liveCommentProof';
 import { openLiveDocument, seedLiveDocument } from '../support/liveDocument';
-import { reviewerSession } from '../support/liveConcurrency';
+import { reviewerThread } from '../support/liveConcurrency';
 import { TEST_TOKEN } from '../support/corsia';
 import { demoteAgent } from '../support/sharedLiveDocument';
 
@@ -63,7 +63,7 @@ test('@surface:live-document an @-tag typed into the draft keeps the highlight a
 	test.setTimeout(120_000);
 	const stamp = `${Date.now()}`, quote = `tag draft ${stamp}`;
 	const document = await seedLiveDocument(request, `draft-tag-${stamp}`, `lead ${stamp}\n${quote}\ntail ${stamp}\n`);
-	const reviewer = await reviewerSession(request, stamp);
+	const reviewer = await reviewerThread(request, stamp);
 	// A person can tag only agents on the roster, so the reviewer is promoted the way a user would.
 	const promoted = await request.patch(`/api/agents/${reviewer.id}?token=${TEST_TOKEN}`, { data: { responsibility: 'Reviews the draft.', active: true } });
 	expect(promoted.ok(), await promoted.text()).toBeTruthy();

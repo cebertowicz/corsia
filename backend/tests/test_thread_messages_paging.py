@@ -192,7 +192,7 @@ class TestFirstPage:
         assert len(msgs) == 4
         assert has_more is False
 
-    def test_empty_session(self):
+    def test_empty_thread(self):
         conn = _db()
         msgs, has_more, oldest_id = page_messages(conn, _SID, limit=4, before=None)
         assert msgs == []
@@ -314,7 +314,7 @@ class TestOlderPages:
         with pytest.raises(CursorNotFound):
             page_messages(conn, _SID, limit=4, before="does-not-exist")
 
-    def test_cursor_scoped_to_session(self):
+    def test_cursor_scoped_to_thread(self):
         conn = _db()
         _insert(conn, "foreign", "user", "x",
                 ts="2026-06-12T00:00:0000", thread_id="other")

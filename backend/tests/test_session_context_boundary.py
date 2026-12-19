@@ -18,8 +18,8 @@ def test_thread_mutations_private_owned_thread_naming_surface() -> None:
 
 
 @pytest.mark.integration
-class TestSessionContextBoundary:
-    def _create_session(self, integration_client) -> str:
+class TestThreadContextBoundary:
+    def _create_thread(self, integration_client) -> str:
         resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
             json={"title": f"context boundary {uuid.uuid4().hex[:8]}"},
@@ -30,9 +30,9 @@ class TestSessionContextBoundary:
     def test_project_scope_patch_retires_harness_context(
         self, integration_client, monkeypatch
     ):
-        import api.thread_mutations as sessions_mod
+        import api.thread_mutations as threads_mod
 
-        sid = self._create_session(integration_client)
+        sid = self._create_thread(integration_client)
         project_resp = integration_client.post(
             f"/api/projects?token={_TOKEN}",
             json={"name": f"context-boundary-{uuid.uuid4().hex[:8]}", "status": "active"},
@@ -45,7 +45,7 @@ class TestSessionContextBoundary:
             calls.append((thread_id, user_id, reason))
 
         monkeypatch.setattr(
-            sessions_mod.runtime_boundary,
+            threads_mod.runtime_boundary,
             "post_context_boundary_effects",
             _fake_boundary,
         )
@@ -61,16 +61,16 @@ class TestSessionContextBoundary:
     def test_project_scope_patch_rejects_unknown_project_id(
         self, integration_client, monkeypatch
     ):
-        import api.thread_mutations as sessions_mod
+        import api.thread_mutations as threads_mod
 
-        sid = self._create_session(integration_client)
+        sid = self._create_thread(integration_client)
         calls: list[tuple[str, str | None, str]] = []
 
         async def _fake_boundary(thread_id: str, *, user_id: str | None, reason: str):
             calls.append((thread_id, user_id, reason))
 
         monkeypatch.setattr(
-            sessions_mod.runtime_boundary,
+            threads_mod.runtime_boundary,
             "post_context_boundary_effects",
             _fake_boundary,
         )
@@ -87,9 +87,9 @@ class TestSessionContextBoundary:
     def test_model_patch_uses_the_canonical_prepared_switch(
         self, integration_client, monkeypatch
     ):
-        import api.thread_mutations as sessions_mod
+        import api.thread_mutations as threads_mod
 
-        sid = self._create_session(integration_client)
+        sid = self._create_thread(integration_client)
         from thread.model_state import ModelSwitchOutcome
 
         # A REAL outcome, because the endpoint distinguishes a committed switch
@@ -107,9 +107,9 @@ class TestSessionContextBoundary:
                 post_effects_error="retirement failed",
             )
         )
-        monkeypatch.setattr(sessions_mod, "switch_model", switch, raising=False)
+        monkeypatch.setattr(threads_mod, "switch_model", switch, raising=False)
         monkeypatch.setattr(
-            sessions_mod,
+            threads_mod,
             "is_dispatchable_model",
             lambda model: model == "anthropic/claude-3-5-sonnet",
             raising=False,
@@ -138,10 +138,10 @@ class TestSessionContextBoundary:
     def test_model_patch_rejects_mixed_mutation_before_any_write(
         self, integration_client, monkeypatch
     ):
-        import api.thread_mutations as sessions_mod
+        import api.thread_mutations as threads_mod
         from infra.database import get_db
 
-        sid = self._create_session(integration_client)
+        sid = self._create_thread(integration_client)
         db = get_db()
         try:
             before = dict(
@@ -153,7 +153,7 @@ class TestSessionContextBoundary:
         finally:
             db.close()
         switch = AsyncMock()
-        monkeypatch.setattr(sessions_mod, "switch_model", switch, raising=False)
+        monkeypatch.setattr(threads_mod, "switch_model", switch, raising=False)
 
         resp = integration_client.patch(
             f"/api/threads/{sid}?token={_TOKEN}",
@@ -181,14 +181,14 @@ class TestSessionContextBoundary:
     def test_model_patch_reports_preparation_conflict_without_mutating(
         self, integration_client, monkeypatch
     ):
-        import api.thread_mutations as sessions_mod
+        import api.thread_mutations as threads_mod
         from thread.model_state import ModelSwitchConflict
 
-        sid = self._create_session(integration_client)
+        sid = self._create_thread(integration_client)
         switch = AsyncMock(side_effect=ModelSwitchConflict("history changed"))
-        monkeypatch.setattr(sessions_mod, "switch_model", switch, raising=False)
+        monkeypatch.setattr(threads_mod, "switch_model", switch, raising=False)
         monkeypatch.setattr(
-            sessions_mod,
+            threads_mod,
             "is_dispatchable_model",
             lambda _model: True,
             raising=False,
@@ -206,7 +206,7 @@ class TestSessionContextBoundary:
         self,
         integration_client,
     ):
-        sid = self._create_session(integration_client)
+        sid = self._create_thread(integration_client)
 
         resp = integration_client.post(
             f"/api/threads/{sid}/context-compaction?token={_TOKEN}",

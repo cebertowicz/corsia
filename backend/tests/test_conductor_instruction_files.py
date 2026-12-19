@@ -15,7 +15,7 @@ import pytest
 
 from infra.conductor import set_scope_coordinator
 from infra.database import get_db
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.conductor_instruction_files import (
     ConductorInstructionFileReadTool,
     ConductorInstructionFileReplaceTool,
@@ -37,10 +37,10 @@ def _setup(tmp_path, monkeypatch, filename="ROLE.md"):
             "INSERT INTO projects (id,name,created_at,updated_at) VALUES (?,?,?,?)",
             ("other-project", "Other", "t", "t"),
         )
-        conductor = make_session(db, prefix="conductor")
-        target = make_session(db, prefix="target")
-        ordinary = make_session(db, prefix="ordinary")
-        foreign = make_session(db, project_id="other-project", prefix="foreign")
+        conductor = make_thread(db, prefix="conductor")
+        target = make_thread(db, prefix="target")
+        ordinary = make_thread(db, prefix="ordinary")
+        foreign = make_thread(db, project_id="other-project", prefix="foreign")
         path = workspace / ".threads" / target / "context" / filename
         db.execute(
             "UPDATE threads SET bootloader_files=? WHERE id=?",
@@ -75,7 +75,7 @@ async def test_pin_cross_scope_conductors_cannot_read_instruction_files(isolated
     db = get_db()
     try:
         db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('third','Third','t','t')")
-        other_conductor = make_session(db, prefix="other-conductor", project_id="third")
+        other_conductor = make_thread(db, prefix="other-conductor", project_id="third")
         assert set_project_conductor("third", other_conductor, db=db)
         root = resolve_project_root(tmp_path / "workspace", "other-project", db=db)
         assert root is not None

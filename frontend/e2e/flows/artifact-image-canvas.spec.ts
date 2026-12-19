@@ -28,8 +28,8 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 		test.skip(testInfo.project.name !== 'chromium-desktop', 'Sizes are set by the spec itself');
 		await page.setViewportSize({ width, height: width > 768 ? 1000 : 852 });
 		const stamp = Date.now();
-		const sessionTitle = `artifact-image-${kind.ext}-${width}-${stamp}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `artifact-image-${kind.ext}-${width}-${stamp}`;
+		const sessionId = await createSession(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -75,7 +75,7 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 			if (width <= 768) {
 				await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 			}
-			await page.getByText(sessionTitle).first().click();
+			await page.getByText(threadTitle).first().click();
 
 			const image = page.getByRole('img', { name });
 			await expect(image).toBeVisible();
@@ -117,8 +117,8 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 		test.skip(testInfo.project.name !== 'chromium-desktop', 'Sizes are set by the spec itself');
 		await page.setViewportSize({ width: 393, height: 852 });
 		const stamp = Date.now();
-		const sessionTitle = `artifact-upload-${stamp}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `artifact-upload-${stamp}`;
+		const sessionId = await createSession(request, threadTitle);
 		const name = `uploaded-${stamp}.png`;
 		const tok = encodeURIComponent(TEST_TOKEN);
 
@@ -131,7 +131,7 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 
 		await loginByUrl(page);
 		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-		await page.getByText(sessionTitle).first().click();
+		await page.getByText(threadTitle).first().click();
 		await page.getByRole('button', { name: 'Toggle panel' }).click();
 
 		const row = page.getByRole('button', { name: new RegExp(name) });
@@ -149,8 +149,8 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 			test.skip(testInfo.project.name !== 'chromium-desktop', 'Sizes are set by the spec itself');
 			await page.setViewportSize({ width, height: width > 768 ? 1000 : 852 });
 			const stamp = Date.now();
-			const sessionTitle = `artifact-upload-card-${width}-${stamp}`;
-			const sessionId = await createSession(request, sessionTitle);
+			const threadTitle = `artifact-upload-card-${width}-${stamp}`;
+			const sessionId = await createSession(request, threadTitle);
 			const tree = await (await request.get(`/api/files/tree?token=${encodeURIComponent(TEST_TOKEN)}`)).json();
 			const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 			const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;
@@ -168,7 +168,7 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 
 			await openAppByUrl(page);
 			if (width <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-			await page.getByText(sessionTitle).first().click();
+			await page.getByText(threadTitle).first().click();
 			const card = page.getByRole('button', { name: new RegExp(`${name}, image`) });
 			await expect(card).toBeVisible();
 			await expect(card.locator('img.thumb')).toBeVisible();
@@ -184,8 +184,8 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 		test.skip(testInfo.project.name !== 'chromium-desktop', 'The download action is shared across layouts');
 		await page.setViewportSize({ width: 393, height: 852 });
 		const stamp = Date.now();
-		const sessionTitle = `artifact-upload-download-${stamp}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `artifact-upload-download-${stamp}`;
+		const sessionId = await createSession(request, threadTitle);
 		const name = `archive-${stamp}.zip`;
 		const upload = await request.post(`/api/upload?token=${encodeURIComponent(TEST_TOKEN)}&thread_id=${sessionId}`, {
 			multipart: { file: { name, mimeType: 'image/png', buffer: Buffer.from('not an image') } },
@@ -194,7 +194,7 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 
 		await openAppByUrl(page);
 		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-		await page.getByText(sessionTitle).first().click();
+		await page.getByText(threadTitle).first().click();
 		await page.getByRole('button', { name: 'Toggle panel' }).click();
 		const row = page.getByRole('button', { name: new RegExp(name) });
 		await expect(row).toBeVisible();

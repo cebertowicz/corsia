@@ -204,7 +204,7 @@ def _schedule_on_loop() -> None:
     if _TASK is not None and not _TASK.done():
         _RERUN = True
         return
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     _TASK = asyncio.create_task(_drain())
     track_background_task(_TASK)

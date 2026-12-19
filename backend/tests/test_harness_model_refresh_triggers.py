@@ -52,7 +52,7 @@ async def test_models_endpoint_schedules_the_stale_check_without_waiting(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_session_create_refreshes_unknown_harness_selection_without_rewriting(monkeypatch):
+async def test_thread_create_refreshes_unknown_harness_selection_without_rewriting(monkeypatch):
     import api.threads as sessions
     import connections.harness_refresh as harness_refresh
 
@@ -80,7 +80,7 @@ async def test_session_create_refreshes_unknown_harness_selection_without_rewrit
 
 
 @pytest.mark.asyncio
-async def test_session_update_refreshes_requested_harness_selection_without_fallback(monkeypatch):
+async def test_thread_update_refreshes_requested_harness_selection_without_fallback(monkeypatch):
     import api.thread_mutations as sessions
     import connections.harness_refresh as harness_refresh
 
@@ -141,7 +141,7 @@ async def test_session_update_refreshes_requested_harness_selection_without_fall
     ("waiting", "status", "checkpoint_required"),
     ((True, "waiting_for_turn", False), (False, "preparing", True)),
 )
-async def test_session_update_returns_accepted_for_pending_switch(
+async def test_thread_update_returns_accepted_for_pending_switch(
     monkeypatch, waiting, status, checkpoint_required,
 ):
     import json
@@ -205,7 +205,7 @@ async def test_session_update_returns_accepted_for_pending_switch(
 
 
 @pytest.mark.asyncio
-async def test_session_list_batches_saved_unknown_selectors_without_rewriting(monkeypatch):
+async def test_thread_list_batches_saved_unknown_selectors_without_rewriting(monkeypatch):
     import api.threads as sessions
     import connections.harness_refresh as harness_refresh
 

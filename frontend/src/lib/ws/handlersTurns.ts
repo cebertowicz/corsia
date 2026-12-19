@@ -184,7 +184,7 @@ export function handleInputRejected(data: any): boolean {
  * No live turn on the server means nothing on screen belongs to one, so the
  * lifecycle settles and every transient the turn owned goes with it. The one
  * statement of that, because more than one server frame makes it: an
- * identity-less `session_snapshot`, and a Stop receipt that reports the turn
+ * identity-less `thread_snapshot`, and a Stop receipt that reports the turn
  * was already over.
  */
 function settleThreadWithoutTurn(threadId: string): void {
@@ -235,7 +235,7 @@ export function handleThreadSnapshot(data: any) {
 	const identity = frameIdentity(data);
 	if (identity === null) {
 		settleThreadWithoutTurn(threadId);
-		emit('session_snapshot', data);
+		emit('thread_snapshot', data);
 		return;
 	}
 	const transition = applySnapshot(threadId, identity, ...frameTurnFacts(data));
@@ -251,7 +251,7 @@ export function handleThreadSnapshot(data: any) {
 				turnOrder: current.turnOrder,
 			});
 		}
-		emit('session_snapshot', data);
+		emit('thread_snapshot', data);
 		return;
 	}
 	resetPredecessor(threadId, transition);
@@ -266,7 +266,7 @@ export function handleThreadSnapshot(data: any) {
 		clearThreadBuffers(threadId);
 	}
 	for (const delta of pending) applyDelta(delta, identity);
-	emit('session_snapshot', data);
+	emit('thread_snapshot', data);
 }
 
 export function handleStepReasoning(data: any) {

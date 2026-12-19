@@ -123,7 +123,7 @@ async def test_snapshot_envelope_marks_active_turn(monkeypatch):
 
     assert len(ws.sent) == 1
     msg = ws.sent[0]
-    assert msg["type"] == "session_snapshot"
+    assert msg["type"] == "thread_snapshot"
     assert msg["thread_id"] == "sess-A"
     assert msg["turn_id"] == "turn-A"
     assert msg["turn_order"] == 1
@@ -141,7 +141,7 @@ async def test_snapshot_envelope_marks_inactive_when_buffer_cleared(monkeypatch)
     await _subscribe(ws, "sess-B")
 
     msg = ws.sent[0]
-    assert msg["type"] == "session_snapshot"
+    assert msg["type"] == "thread_snapshot"
     assert msg["state"] is None
     assert msg["turn_id"] is None
 
@@ -270,7 +270,7 @@ async def test_snapshot_never_pairs_active_turn_with_another_generation_buffer(
     )
 
     snapshot = next(
-        message for message in ws.sent if message["type"] == "session_snapshot"
+        message for message in ws.sent if message["type"] == "thread_snapshot"
     )
     assert snapshot["turn_id"] == "turn-A"
     assert snapshot["turn_order"] == 1
@@ -427,7 +427,7 @@ async def test_subscribe_keeps_removed_model_subagent_connected():
 
     assert ws in state._ws_thread_clients["stale-child"]
     assert [message["type"] for message in ws.sent] == [
-        "session_snapshot", "subagent_meta",
+        "thread_snapshot", "subagent_meta",
     ]
     meta = ws.sent[-1]
     assert meta["provider"] == "unavailable"
@@ -475,7 +475,7 @@ async def test_subscribe_no_subagent_meta_for_attached_main():
         await _handle_subscribe(ws, {"id": "user-1"}, "att-1")
 
     assert not any(m["type"] == "subagent_meta" for m in ws.sent)
-    assert any(m["type"] == "session_snapshot" for m in ws.sent)
+    assert any(m["type"] == "thread_snapshot" for m in ws.sent)
 
 
 @pytest.mark.asyncio

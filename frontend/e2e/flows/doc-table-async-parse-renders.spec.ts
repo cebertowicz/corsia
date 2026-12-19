@@ -26,8 +26,8 @@ test.describe('@flow:doc-table-async-parse @surface:documents a table below the 
 	test('a GFM table buried under a large body renders without an edit', async ({ page, request }) => {
 		const errors = captureConsoleErrors(page);
 		const tok = encodeURIComponent(TEST_TOKEN);
-		const sessionTitle = `e2e table async ${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `e2e table async ${Date.now()}`;
+		const sessionId = await createSession(request, threadTitle);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
 		const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
@@ -47,7 +47,7 @@ test.describe('@flow:doc-table-async-parse @surface:documents a table below the 
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+		await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
 		const browseDocuments = page.getByRole('button', { name: 'Browse documents…' });
 		if (!(await browseDocuments.isVisible())) {
 			await page.getByRole('button', { name: 'Toggle panel' }).click();

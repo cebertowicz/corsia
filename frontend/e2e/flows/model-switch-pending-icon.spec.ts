@@ -106,12 +106,12 @@ test.describe('@flow:model-switch-pending-icon', () => {
 		await chip.click();
 		await expect(chip.getByRole('img', { name: 'Switching model' })).toBeVisible();
 
-		toPage!({ type: 'session_updated', thread_id: threadId, pending_model: TARGET, switch_status: 'failed', switch_error: 'No room for the thread', switch_operation_id: 'op-switch', updated_at: new Date().toISOString() });
+		toPage!({ type: 'thread_updated', thread_id: threadId, pending_model: TARGET, switch_status: 'failed', switch_error: 'No room for the thread', switch_operation_id: 'op-switch', updated_at: new Date().toISOString() });
 		await expect(chip.getByRole('img', { name: 'Switch failed' })).toBeVisible();
 		await expect(chip.getByRole('img', { name: 'Switching model' })).toHaveCount(0);
 		await shoot(page, 'conductor-4-failed-chip', testInfo);
 
-		toPage!({ type: 'session_updated', thread_id: threadId, model: TARGET, pending_model: null, switch_status: null, switch_error: null, switch_operation_id: null, updated_at: new Date(Date.now() + 1000).toISOString() });
+		toPage!({ type: 'thread_updated', thread_id: threadId, model: TARGET, pending_model: null, switch_status: null, switch_error: null, switch_operation_id: null, updated_at: new Date(Date.now() + 1000).toISOString() });
 		await expect(chip).toContainText('Target model');
 		await expect(chip.getByRole('img', { name: /^Switch/ })).toHaveCount(0);
 		await shoot(page, 'conductor-5-committed-chip', testInfo);

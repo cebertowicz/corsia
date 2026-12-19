@@ -6,10 +6,10 @@ import { acceptsThreadAccountFrame, threadAccountFields } from '../stores/thread
 import { threadFrameFields, threadSwitchFields } from './threadFrameFields';
 
 /**
- * A `session_updated` frame: the thread's title, last message, model truth and switch state.
+ * A `thread_updated` frame: the thread's title, last message, model truth and switch state.
  * A worker is not in the thread list, so the frame also lands on the worker's own row, which its composer reads.
  */
-export function handleSessionUpdated(data: any) {
+export function handleThreadUpdated(data: any) {
 	if (!acceptsThreadAccountFrame(data)) return;
 	const carriesModelTruth = data.model !== undefined;
 	if (carriesModelTruth) {
@@ -19,7 +19,7 @@ export function handleSessionUpdated(data: any) {
 			|| typeof data.updated_at !== 'string'
 			|| !data.updated_at
 		) {
-			console.warn('Ignoring session_updated without complete model truth');
+			console.warn('Ignoring thread_updated without complete model truth');
 			return;
 		}
 		if (!acceptThreadModelTruth(

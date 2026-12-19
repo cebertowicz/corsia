@@ -13,7 +13,7 @@ from events import router
 from events.connectors import github_pr_notice
 from events.connectors import github_route_preparation as prep
 from infra.settings import get_setting
-from tests.event_routing_helpers import mk_session, pr_payload, register_pr
+from tests.event_routing_helpers import mk_thread, pr_payload, register_pr
 
 
 async def _wait(event):
@@ -27,7 +27,7 @@ async def _accept(*args, **kwargs):
 @pytest.fixture
 def owned(isolated_db, monkeypatch):
     monkeypatch.setenv("CORSIA_ANALYTICS_DISABLE", "1")
-    owner = mk_session("preparation-owner")
+    owner = mk_thread("preparation-owner")
     register_pr("o/r", 1, owner)
     register_pr("o/r", 2, owner)
     monkeypatch.setattr(router.delivery, "deliver_and_resolve_to_thread", _accept)

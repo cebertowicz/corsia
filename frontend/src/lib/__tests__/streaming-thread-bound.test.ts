@@ -427,7 +427,7 @@ describe('generation ordering isolation', () => {
 		});
 
 		handleMessage(lifecycleFrame({
-			type: 'session_snapshot', thread_id: 'A',
+			type: 'thread_snapshot', thread_id: 'A',
 			state: { content: 'B-snapshot+', reasoning: '', active_tools: [], seq: 1 },
 		}, TURN_B), () => {});
 
@@ -450,7 +450,7 @@ describe('generation ordering isolation', () => {
 		});
 
 		handleMessage(lifecycleFrame({
-			type: 'session_snapshot', thread_id: 'A',
+			type: 'thread_snapshot', thread_id: 'A',
 			state: { content: 'stale-A', reasoning: '', active_tools: [], seq: 0 },
 		}, TURN_A), () => {});
 
@@ -495,7 +495,7 @@ describe('generation ordering isolation', () => {
 			type: 'tool_done', thread_id: 'A', tool_id: 'tool-B', result: 'stale',
 		}, TURN_A), () => {});
 		handleMessage(lifecycleFrame({
-			type: 'session_snapshot', thread_id: 'A',
+			type: 'thread_snapshot', thread_id: 'A',
 			state: { content: 'stale snapshot', reasoning: '', active_tools: [], seq: 999 },
 		}, TURN_A), () => {});
 
@@ -522,7 +522,7 @@ describe('generation ordering isolation', () => {
 		}, TURN_B), () => {});
 
 		handleMessage({
-			type: 'session_snapshot', thread_id: 'A',
+			type: 'thread_snapshot', thread_id: 'A',
 			turn_id: null, turn_order: null, state: null,
 		}, () => {});
 

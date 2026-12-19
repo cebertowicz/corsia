@@ -231,12 +231,12 @@ async def test_host_access_review_usage_is_written_off_the_event_loop(
     isolated_db, monkeypatch,
 ):
     from host_access import reviewer
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
     from tests.test_host_access_reviewer import (
         _application, _application_output, _target, _telemetry,
     )
 
-    mk_session("root-1")
+    mk_thread("root-1")
     target = _target("claude-code")
     application = _application()
 

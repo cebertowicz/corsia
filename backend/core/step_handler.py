@@ -361,7 +361,7 @@ class StepHandler:
             row = await run_in_db(sidebar_update, self.thread_id)
             if row:
                 await self._emit({
-                    "type": "session_updated",
+                    "type": "thread_updated",
                     "thread_id": self.thread_id,
                     "title": row["title"],
                     "last_message": row["last_message"],

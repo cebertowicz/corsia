@@ -17,7 +17,7 @@ import pytest
 from infra.database import get_db
 from plans import admission, service
 from plans.boundary import mutate
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     BlockingProbe,
     ProbeTool,
@@ -66,7 +66,7 @@ async def test_two_concurrent_calls_are_recorded_and_settling_one_keeps_the_sele
     isolated_db,
 ):
     """An attempt's own open dispatch never invalidates it."""
-    thread_id = mk_session("concurrent-valid-calls")
+    thread_id = mk_thread("concurrent-valid-calls")
     db = get_db()
     identity, _plan, activated, attempt_id = _selected_task(db, thread_id, "Shared work")
     first, second = BlockingProbe("first_probe"), BlockingProbe("second_probe")
@@ -120,7 +120,7 @@ async def test_requirements_edit_under_an_in_flight_call_reselects_at_once(
     isolated_db,
 ):
     """A requirements edit reselects at once; the open call keeps its stale attempt."""
-    thread_id = mk_session("binding-in-flight")
+    thread_id = mk_thread("binding-in-flight")
     db = get_db()
     identity, plan, activated, stale_attempt = _selected_task(db, thread_id, "In-flight work")
     blocking, probe = BlockingProbe(), ProbeTool()

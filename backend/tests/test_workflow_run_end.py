@@ -8,7 +8,7 @@ from infra.database import get_db
 from llm.api_equivalent import api_equivalent
 from plans import plan_wake, run_end
 from plans.workflow_fields import HARD_IF_NOTICE, STEPS_CREATED
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from plans.size_fields import TASK_SIZE_REQUIRED
 from tests.test_workflow_runs import Run, SHIP_BODY
 
@@ -55,7 +55,7 @@ async def test_a_failed_required_step_closes_dependents_with_the_reason(isolated
     run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, dependent)})
     reply = await run.start("ship")
     draft, review, polish = (step["id"] for step in reply["steps"])
-    worker = mk_session("run-worker", spawned_by=run.thread_id)
+    worker = mk_thread("run-worker", spawned_by=run.thread_id)
     attached = await run.update("attach_spawned_thread", _args(run, polish, spawned_thread_id=worker))
     assert not isinstance(attached, str), attached
     told = []
@@ -340,7 +340,7 @@ async def _delegate(run, step):
     """Attach a worker with a plan of one open task to ``step``; returns (worker, its task)."""
     from plans import service
 
-    worker = mk_session(f"run-worker-{step}", spawned_by=run.thread_id)
+    worker = mk_thread(f"run-worker-{step}", spawned_by=run.thread_id)
     db = get_db()
     try:
         child = service.ensure_plan("thread", worker, db=db)

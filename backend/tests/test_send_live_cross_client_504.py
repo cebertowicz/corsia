@@ -15,7 +15,7 @@ one message identity per send plus the delivery-state contract fields, rather
 than sender exclusion.
 
 Also guards the spawn side (case B): a visible spawn broadcasts
-``session_created`` to the owner's clients (sidebar), and a subagent spawn
+``thread_created`` to the owner's clients (sidebar), and a subagent spawn
 broadcasts its spawn-chip ``message_added`` to the parent's viewers.
 """
 
@@ -59,7 +59,7 @@ def ws_buckets():
         ws_state._ws_user_clients.update(usr)
 
 
-def _seed_session(model: str, thread_id: str = "sA"):
+def _seed_thread(model: str, thread_id: str = "sA"):
     from infra import database
 
     db = database.get_db()
@@ -135,7 +135,7 @@ async def test_inbound_send_reaches_second_device_not_sender(
     from ws import message_dispatch
 
     _install_fake_native_context_agent(monkeypatch)
-    session = _seed_session(model)
+    session = _seed_thread(model)
 
     # No real provider turn — we only assert the inbound message_added broadcast.
     async def _fake_dispatch(provider, ctx):
@@ -223,10 +223,10 @@ async def test_visible_spawn_emits_session_created_to_clients(
     )
     await asyncio.sleep(0.05)
 
-    created = [m for m in client.sent if m.get("type") == "session_created"]
-    assert created, f"visible spawn did not emit session_created; got {[m.get('type') for m in client.sent]}"
+    created = [m for m in client.sent if m.get("type") == "thread_created"]
+    assert created, f"visible spawn did not emit thread_created; got {[m.get('type') for m in client.sent]}"
     # A visible chat thread carries no spawned_by, so the sidebar filter keeps it.
-    assert created[0]["session"].get("spawned_by") is None
+    assert created[0]["thread"].get("spawned_by") is None
 
 
 @pytest.mark.asyncio
@@ -235,7 +235,7 @@ async def test_subagent_spawn_chip_reaches_parent_viewers(
 ):
     from infra import fresh_threads
 
-    parent = _seed_session("opus", thread_id="parent")
+    parent = _seed_thread("opus", thread_id="parent")
     assert parent  # parent row exists for the chip insert
 
     viewer = _FakeWS()  # viewing the parent thread

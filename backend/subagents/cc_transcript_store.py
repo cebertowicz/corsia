@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from history.types import PortableHistoryProjection
+from infra.fs_durability import write_atomic
 from subagents.cc_context_types import CCPreparedTranscript, CCTranscriptReconstruction
 from subagents.cc_transcript_projection import message_timestamp, project_cc_messages
 
@@ -205,9 +206,7 @@ def install_cc_prepared_transcript(
     """Install the exact resume bytes already measured by preflight."""
     target = Path(prepared.reconstruction.path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.corsia-rebuild")
-    temporary.write_text(prepared.content, encoding="utf-8")
-    os.replace(temporary, target)
+    write_atomic(target, prepared.content.encode("utf-8"))
     _ensure_history_entry(
         root=Path(prepared.transcript_root),
         cc_session_id=prepared.reconstruction.cc_session_id,

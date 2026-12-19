@@ -11,7 +11,7 @@ describe('plainErrorText', () => {
 	it('replaces a machine code with the caller’s sentence', () => {
 		expect(plainErrorText('provider_write_outcome_unknown', 'Couldn’t send it'))
 			.toBe('Couldn’t send it');
-		expect(plainErrorText('not_authorized_for_session', 'No access'))
+		expect(plainErrorText('not_authorized_for_thread', 'No access'))
 			.toBe('No access');
 	});
 

@@ -59,7 +59,7 @@ def _active_turn(main_db, turn_id: str, thread_id: str = "main-1"):
     return identity, event
 
 
-def _insert_child_session(main_db, thread_id: str = "child-1"):
+def _insert_child_thread(main_db, thread_id: str = "child-1"):
     main_db.execute(
         "INSERT INTO threads "
         "(id, user_id, model, created_at, updated_at, spawned_by) "
@@ -71,7 +71,7 @@ def _insert_child_session(main_db, thread_id: str = "child-1"):
 
 async def _settle_stop_work() -> None:
     """Join this loop's stop work; a task another test left on a closed loop is not ours."""
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     here = asyncio.get_running_loop()
     while pending := {task for task in background_tasks
@@ -420,7 +420,7 @@ async def test_subagent_stop_cancels_and_joins_exact_native_turn(
     from subagents import cc_runtime, codex_runtime
     from ws.subagent_control import handle_subagent_stop
 
-    _insert_child_session(main_db)
+    _insert_child_thread(main_db)
     identity, event = _active_turn(main_db, "turn-child", "child-1")
     _use_fixture_db(monkeypatch, main_db)
     monkeypatch.setattr(cc_runtime, "has_pending_or_live", lambda _sid: False)
@@ -483,7 +483,7 @@ async def test_subagent_stop_never_signals_successor_after_ingress(
     from subagents import cc_runtime, codex_runtime
     from ws.subagent_control import handle_subagent_stop
 
-    _insert_child_session(main_db)
+    _insert_child_thread(main_db)
     identity, source = _active_turn(main_db, "turn-child", "child-1")
     successor = TurnCancelEvent()
     successor.bind_turn_identity(TurnIdentity("turn-successor", 2))

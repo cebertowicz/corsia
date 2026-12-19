@@ -44,7 +44,7 @@ export async function agentComment(request: APIRequestContext, document: LiveDoc
 	return (await created.json()).comment.id as string;
 }
 
-export async function reviewerSession(request: APIRequestContext, stamp: string): Promise<{ id: string; title: string }> {
+export async function reviewerThread(request: APIRequestContext, stamp: string): Promise<{ id: string; title: string }> {
 	const title = `Live Reviewer ${stamp}`;
 	return { id: await createSession(request, title), title };
 }

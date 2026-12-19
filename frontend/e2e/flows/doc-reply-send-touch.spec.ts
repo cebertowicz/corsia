@@ -96,7 +96,7 @@ for (const view of [{ name: '393', width: 393, height: 852 }, { name: '320', wid
 		test.setTimeout(120_000);
 		const seeded = await seedImage(page, request, `reply-send-image-${view.name}`);
 		await page.setViewportSize({ width: view.width, height: view.height });
-		await openImageThread(page, seeded.sessionTitle, view.width);
+		await openImageThread(page, seeded.threadTitle, view.width);
 		await commentButton(page).tap();
 		const spot = await at(page, 0.3, 0.4);
 		await page.touchscreen.tap(spot.x, spot.y);

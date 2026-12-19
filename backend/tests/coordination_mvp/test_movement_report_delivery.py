@@ -19,7 +19,7 @@ from events.movement_report import (
 from events.platform import DEAD_LETTERED, DIGESTED, DUPLICATE, WOKE
 from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
 from infra.database import get_db
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 CHANGE = {"kind": "skill", "ref": "skills/attention-watch", "at": "2026-10-14T08:00:00+00:00"}
 MOVE = {
@@ -60,7 +60,7 @@ def _notes(thread):
 
 @pytest.fixture
 def workspace(isolated_db):
-    thread = mk_session("ws")
+    thread = mk_thread("ws")
     assert set_corsia_agent(thread)
     return thread
 
@@ -72,7 +72,7 @@ def project(isolated_db):
                "VALUES ('proj-1','P','t','t')")
     db.commit()
     db.close()
-    thread = mk_session("proj-conductor")
+    thread = mk_thread("proj-conductor")
     assert set_project_conductor("proj-1", thread)
     return thread
 
@@ -107,7 +107,7 @@ class TestRouting:
 
     def test_designation_move_reaches_new_owner_next_day(self, workspace):
         deliver_movement_report_sync(_report(day="2026-10-15", breach=True))
-        other = mk_session("ws2")
+        other = mk_thread("ws2")
         assert set_corsia_agent(other)
         out = deliver_movement_report_sync(_report(day="2026-10-16", breach=True))
         assert [(d.outcome, d.thread_id) for d in out] == [(WOKE, other)]
@@ -119,7 +119,7 @@ class TestRouting:
 
     def test_project_designation_follows_the_conductor(self, workspace, project):
         deliver_movement_report_sync(_report(scope="proj-1", day="2026-10-15"))
-        other = mk_session("proj-conductor-2")
+        other = mk_thread("proj-conductor-2")
         assert set_project_conductor("proj-1", other)
         out = deliver_movement_report_sync(
             _report(scope="proj-1", day="2026-10-16", breach=True))

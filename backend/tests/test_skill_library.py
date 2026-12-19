@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from registry import models
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 @pytest.fixture
@@ -99,7 +99,7 @@ def test_search_stays_under_200ms_with_one_owner_query_for_1000_items_and_30_cop
     from library import producer
     from tools import skill_library
 
-    owner = mk_session("library-search-owner")
+    owner = mk_thread("library-search-owner")
     monkeypatch.setattr(skill_library, "_workspace", lambda: tmp_path)
     monkeypatch.setattr(producer, "request_refresh", lambda: None)
     from library.items import item_manifest

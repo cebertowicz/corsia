@@ -33,10 +33,10 @@ afterEach(() => {
 	subagentThreadRows.set(new Map());
 });
 
-describe('session_updated for a worker', () => {
+describe('thread_updated for a worker', () => {
 	it("lands a committed model switch on the worker's row, not the open thread's", () => {
 		handleMessage({
-			type: 'session_updated', thread_id: 'worker', model: 'model/after',
+			type: 'thread_updated', thread_id: 'worker', model: 'model/after',
 			pending_model: null, switch_status: null, switch_error: null, switch_operation_id: null,
 			updated_at: '2026-10-20T10:00:01.000000',
 		}, resetHeartbeat);
@@ -47,7 +47,7 @@ describe('session_updated for a worker', () => {
 
 	it("lands a pending or failed switch on the worker's row", () => {
 		handleMessage({
-			type: 'session_updated', thread_id: 'worker', pending_model: 'model/next',
+			type: 'thread_updated', thread_id: 'worker', pending_model: 'model/next',
 			switch_status: 'failed', switch_error: 'no room', switch_operation_id: 'op-1',
 			updated_at: '2026-10-20T10:00:02.000000',
 		}, resetHeartbeat);

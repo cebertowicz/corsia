@@ -12,7 +12,7 @@ from events.platform import (
 )
 from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
 from infra.database import get_db
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 SCREENED_NOW = {"screen_status": "screened", "injection": False, "needs_person": "now"}
 
@@ -30,7 +30,7 @@ def _mail(message_id="m1", thread_id="t1", **screen):
 
 @pytest.fixture
 def workspace(isolated_db):
-    thread = mk_session("ws")
+    thread = mk_thread("ws")
     assert set_scope_coordinator(WORKSPACE_SCOPE, thread)
     assert binder.ensure_designation_rule(
         connector="gmail", fact="label", value="INBOX") is not None
@@ -122,7 +122,7 @@ class TestDelivery:
     def test_measurement_digest_shows_whole_facts_within_the_cap(
         self, isolated_db, value, tail,
     ):
-        thread = mk_session("measurement-owner")
+        thread = mk_thread("measurement-owner")
         assert set_scope_coordinator(WORKSPACE_SCOPE, thread)
         assert binder.ensure_designation_rule(
             connector="measurement", fact="scope", value="workspace",
@@ -211,8 +211,8 @@ class TestDelivery:
         assert _count("SELECT COUNT(*) FROM dead_letter_events") == 1
 
     def test_gmail_first_seen_event_ignores_rule_and_structured_tag_routes(self, isolated_db):
-        rule_target = mk_session("rule-target")
-        tagged_target = mk_session("tagged-target")
+        rule_target = mk_thread("rule-target")
+        tagged_target = mk_thread("tagged-target")
         binder.create_rule(
             connector="gmail", fact="from", value="a@example.com", destination_thread_id=rule_target,
         )
@@ -227,7 +227,7 @@ class TestDelivery:
 
 class TestDesignationRule:
     def test_designation_move_repoints_rule(self, workspace):
-        other = mk_session("ws2")
+        other = mk_thread("ws2")
         assert set_scope_coordinator(WORKSPACE_SCOPE, other)
         [rule] = [r for r in binder.list_rules("gmail") if r.fact == "label"]
         assert rule.destination_thread_id == other
@@ -241,7 +241,7 @@ class TestDesignationRule:
         plain = binder.create_rule(
             connector="gmail", fact="from", value="x@example.com",
             destination_thread_id=workspace)
-        other = mk_session("ws3")
+        other = mk_thread("ws3")
         set_scope_coordinator(WORKSPACE_SCOPE, other)
         rules = {r.id: r for r in binder.list_rules("gmail")}
         assert rules[plain.id].destination_thread_id == workspace

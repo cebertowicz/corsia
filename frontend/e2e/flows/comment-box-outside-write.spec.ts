@@ -2,7 +2,7 @@ import { test } from '../support/test';
 import { expect, type APIRequestContext, type Browser, type Page } from '@playwright/test';
 import { createSession, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
 import { openLiveDocument, serverText, type LiveDocument } from '../support/liveDocument';
-import { agentComment, reviewerSession, suggest } from '../support/liveConcurrency';
+import { agentComment, reviewerThread, suggest } from '../support/liveConcurrency';
 import { selectLine } from '../support/liveCommentProof';
 import { agentCreatesSharedDocument, demoteAgent } from '../support/sharedLiveDocument';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
@@ -58,7 +58,7 @@ for (const [width, height] of [[1440, 900], [393, 852]] as const) {
   const stamp = `${Date.now()}`;
   const { context, viewer, agent, live } = await open(browser, request, stamp, width, height);
   try {
-   const other = await reviewerSession(request, `other-${stamp}`);
+   const other = await reviewerThread(request, `other-${stamp}`);
    promoted.push(other.id);
    const root = await agentComment(request, live, other.id, 'line 5 with ordinary text', 'Existing thread');
    await viewer.locator('.cm-scroller').evaluate(e => { e.scrollTop = e.scrollHeight * 0.45; });
