@@ -1,7 +1,8 @@
-"""Sanitize tool results without losing connected-app or media metadata."""
+"""Sanitize tool results without losing connected-app, media or failure metadata."""
 from typing import Any
 
 from host_access.credential_sanitizer import CredentialSafeText, sanitize_credential_text
+from infra.tool_result_errors import carry_failure
 from tools.mcp_stamp import restamp
 
 
@@ -11,7 +12,8 @@ def sanitize_result(result: Any) -> Any:
         return str(result)
     if not isinstance(result, str):
         return result
-    redacted = restamp(result, sanitize_credential_text(result))
+    # Redaction rebuilds the text; the tool's own failure verdict rides along.
+    redacted = carry_failure(result, restamp(result, sanitize_credential_text(result)))
     media = getattr(result, "media", None)
     if media is None:
         return redacted
