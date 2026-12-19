@@ -19,6 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from core.cost_identity import IdentityResolver
+from api.model_groups import LOCAL
 from api.measurement_model_cost import (MODEL_GROUPS_SQL, clear_chain, materialize_chain, query_model_costs,
                                         query_recording_gaps)
 from core.correction_attribution import attributed_facts, run_parents, run_roots, served_step_sql, workflow_run_of
@@ -319,6 +320,10 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
     task (failed, closed, corrected) that no revision replaced, and that no accepted chain reaches or only accepted
     tasks in no run reach (a helper's run), is walked the same way as a seed, to its own terminal time.
 
+    A local-model call has no API price: it adds no dollars and is not unknown, as plan accounting reads it
+    (``plans.usage_cost``). So a run's cost is its priced calls' dollars, and a run whose only calls are local
+    has no price (None), as an all-local task reads ``known`` None there.
+
     Unknown (None), never 0, when the run has no tasks, when any call in a chain counted for it can't be priced or
     failed to reach the ledger, when its plan's owner is unknown, or when a task in the subtree is held by no chain
     of the subtree (still open, a revision still open, or reached by an accepted step of another run).
@@ -342,6 +347,8 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
     first = min(parse_ts(run.started_at) for run in [*runs, *others]).date()
     grain = history_grain(first, parse_ts(snapshot.now))
     unknown: set[str] = set()
+    local: set[str] = set()  # tasks with a local-model call
+    priced: set[str] = set()  # tasks with a call that has an API price
     dollars: defaultdict[str, float] = defaultdict(float)
     held: defaultdict[str, set[str]] = defaultdict(set)  # a chain's task id -> the nodes of its chain
     for user_id in set(owner_of.values()):
@@ -351,9 +358,12 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
         chain = materialize_chain(db, params, tasks, seeded=True)
         try:
             for row in query_model_costs(db, params, IdentityResolver(db), task_ids=tasks, chain_rows=chain):
-                if row["dollars"] is None:
+                if row["outcome"] == LOCAL:
+                    local.add(row["task_id"])
+                elif row["dollars"] is None:
                     unknown.add(row["task_id"])
                 else:
+                    priced.add(row["task_id"])
                     dollars[row["task_id"]] += float(row["dollars"])
             unknown |= query_recording_gaps(db, params, task_ids=tasks, chain_rows=chain)
             for row in db.execute(f"SELECT task_id, node_id FROM {chain}").fetchall():
@@ -366,6 +376,8 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
         if not ids or ids & unknown or owner_of.get(plan_of.get(run.run_id)) is None:
             return None
         if not ids <= set().union(*(held[task_id] for task_id in ids)):
+            return None
+        if ids & local and not ids & priced:
             return None
         return sum(dollars[task_id] for task_id in ids)
 
