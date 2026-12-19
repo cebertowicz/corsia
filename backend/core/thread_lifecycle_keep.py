@@ -86,23 +86,57 @@ def keep_verdicts(db, workspace: Path, now: datetime,
     return answers
 
 
-def purge_folder(db, workspace: Path, now: datetime, thread_root: Path,
-                 report) -> None:
-    """Remove a purged thread's folder, sparing what Keep still holds.
+def purge_folders(db, workspace: Path, now: datetime,
+                  purged: list[tuple[str, Path]], report) -> None:
+    """Remove each purged thread's folder, sparing what Keep still holds.
 
-    The folder goes whole, as before, when nothing in it is held. When something is
+    Every folder is listed first and the reader is asked once for all of them: one
+    ask reads every durable registration, so asking per folder would cost folders
+    times registrations on a night many threads are purged.
+
+    A folder goes whole, as before, when nothing in it is held. When something is
     held, only the rest goes here and the folder stays: the sweep asks again on a
     later night, and once the last held entry's period has ended the whole folder
     goes then. No state remembers the partial removal.
 
     A folder that is missing, a symbolic link or a plain file is removed exactly as
-    before, with no reader call and never by listing through the link.
+    before, with no reader call and never by listing through the link. A folder
+    that cannot be listed or removed is counted and left for a later sweep, and the
+    others go on.
     """
-    if not _is_directory(thread_root):
-        remove_tree(thread_root)
-        return
-    candidates = _purge_candidates(thread_root)
-    verdicts = keep_verdicts(db, workspace, now, candidates)
+    from registry import service as registry_service
+
+    listed: list[tuple[str, Path, list[Path]]] = []
+    for sid, thread_root in purged:
+        try:
+            found = _purge_candidates(thread_root) if _is_directory(thread_root) else []
+        except OSError as exc:
+            _folder_error(report, sid, exc)
+            continue
+        listed.append((sid, thread_root, found))
+    verdicts = keep_verdicts(
+        db, workspace, now, [path for _sid, _root, found in listed for path in found],
+    )
+    for sid, thread_root, found in listed:
+        try:
+            _purge_one(thread_root, found, verdicts, report)
+        except OSError as exc:
+            _folder_error(report, sid, exc)
+            continue
+        registry_service.retire_missing_temporary_under(
+            thread_root, parent_thread_id=sid, db=db, include_archived=True,
+        )
+
+
+def _folder_error(report, sid: str, exc: OSError) -> None:
+    """The purge is committed and a later sweep retries what is left."""
+    report.purge_cleanup_errors += 1
+    logger.warning("retention kept purged thread {} files: {}", sid, exc)
+
+
+def _purge_one(thread_root: Path, candidates: list[Path], verdicts: dict[Path, str],
+               report) -> None:
+    """Remove one purged folder whole, or only what the reader does not hold."""
     if all(verdicts.get(path, UNKNOWN) == NOT_KEPT for path in candidates):
         remove_tree(thread_root)
         return

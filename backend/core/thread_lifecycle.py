@@ -331,8 +331,14 @@ def _evaluate_candidate(
     cfg: LifecycleConfig,
     workspace: Path,
     report: RetentionReport,
+    purged: list[tuple[str, Path]],
 ) -> None:
-    """Revalidate under the writer; only committed purges may remove files."""
+    """Revalidate under the writer; only committed purges may remove files.
+
+    A purged thread's folder is not removed here. It is added to ``purged``, and the
+    sweep removes every such folder once all rows are judged, so the Keep reader is
+    asked once for the night and not once for each folder.
+    """
     with write_transaction(db, scope="thread_lifecycle_candidate"):
         row = db.execute(
             "SELECT s.id, s.project_id, s.lifecycle_state, s.dormant_at, "
@@ -352,23 +358,10 @@ def _evaluate_candidate(
             state = _evaluate_thread(db, row, now, cfg, report)
 
     if state == "purged":
-        from registry import service as registry_service
-
         remove_worker_start_dirs(db, sid)
         thread_root = _thread_dir(db, sid, _row_get(row, "project_id"), workspace)
-        if thread_root is None:
-            return
-        from core.thread_lifecycle_keep import purge_folder
-        try:
-            purge_folder(db, workspace, now, thread_root, report)
-        except OSError as exc:
-            # The purge is committed and a later sweep retries what is left; the sweep goes on.
-            report.purge_cleanup_errors += 1
-            logger.warning("retention kept purged thread {} files: {}", sid, exc)
-            return
-        registry_service.retire_missing_temporary_under(
-            thread_root, parent_thread_id=sid, db=db, include_archived=True,
-        )
+        if thread_root is not None:
+            purged.append((sid, thread_root))
 
 
 def run_retention_sweep(
@@ -399,6 +392,7 @@ def run_retention_sweep(
 
     # Purged rows also let this existing owner finish interrupted physical cleanup.
     candidates = db.execute("SELECT id FROM threads").fetchall()
+    purged: list[tuple[str, Path]] = []
     for candidate in candidates:
         _evaluate_candidate(
             db,
@@ -407,7 +401,13 @@ def run_retention_sweep(
             config,
             workspace,
             report,
+            purged,
         )
+
+    # The purges above are committed; their files go here, Keep asked once for all.
+    from core.thread_lifecycle_keep import purge_folders
+
+    purge_folders(db, workspace, now, purged, report)
 
     from core.thread_lifecycle_trims import _trim_tool_payloads, _trim_working_tmp
 

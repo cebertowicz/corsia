@@ -445,6 +445,27 @@ async def test_p4b_a_purged_row_with_no_folder_reads_nothing(
     assert report.purge_cleanup_errors == 0
 
 
+async def test_p4c_two_purged_folders_are_asked_about_once(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    now = _now()
+    owner = _thread(db, "owner")
+    first, first_root, first_loose = _purged(db, workspace, owner, now)
+    second, second_root, _second_loose = _purged(db, workspace, owner, now)
+    kept = _file(workspace, first, "scratch/report.md")
+    await _keep(kept, owner, workspace)
+    built = _count_work_areas(monkeypatch)
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, first) == "purged" and _state(db, second) == "purged"
+    assert len(built) == 1, "one sweep asks once for every purged folder"
+    assert kept.exists() and not first_loose.exists()
+    assert not second_root.exists(), "a held entry in one folder holds no other folder"
+    assert first_root.is_dir()
+    assert report.purge_cleanup_errors == 0
+
+
 async def test_p5_a_reader_error_keeps_the_folder_until_it_reads(
     db, workspace, on_the_test_connection, monkeypatch
 ):
