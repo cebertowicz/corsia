@@ -8,7 +8,7 @@ Python 3.12+ hangs where 3.11 finishes. An allocation-driven repro of that GC
 interleave is timing-dependent and free-threaded builds defer collection long
 enough that it rarely fires, so this test triggers the same path deterministically:
 ``redact()``'s copy of the registered-value list emits one log through the filter
-while the lock is held. The loop runs in a daemon thread with a hard bound so a
+while the lock is held. The call runs in a daemon thread with a hard bound so a
 hang fails this test instead of stalling the shard.
 """
 
