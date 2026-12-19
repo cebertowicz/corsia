@@ -251,3 +251,40 @@ def test_fast_forward_refuses_a_short_form_pin_without_the_tag(
         )
     assert str(raised.value) == "pinned branch 'heads/main' does not match 'main'"
     assert not [args for args in calls if args[0] == "fetch"]
+
+
+# The staleness probe reads its branch the same exact way.
+def test_staleness_probe_names_the_exact_branch_when_a_tag_shadows_it(
+    tmp_path: Path,
+) -> None:
+    import core.repo_staleness_notice as staleness
+    from tests.test_repo_staleness_notice import _git as staleness_git
+    from tests.test_repo_staleness_notice import _push_extra_commit, _repo_pair
+
+    remote, local = _repo_pair(tmp_path)
+    staleness_git(["tag", "main"], cwd=local)
+    _push_extra_commit(remote, tmp_path, "main", "other")
+
+    probe = staleness._probe(local)
+
+    assert probe is not None
+    assert probe.branch == "main"
+    assert probe.behind is True
+
+
+def test_staleness_probe_ignores_a_remote_branch_that_ends_with_the_name(
+    tmp_path: Path,
+) -> None:
+    import core.repo_staleness_notice as staleness
+    from tests.test_repo_staleness_notice import _git as staleness_git
+    from tests.test_repo_staleness_notice import _push_extra_commit, _repo_pair
+
+    remote, local = _repo_pair(tmp_path)
+    staleness_git(["push", "-q", "origin", "main:refs/heads/other/main"], cwd=local)
+    _push_extra_commit(remote, tmp_path, "main", "other")
+
+    probe = staleness._probe(local)
+
+    assert probe is not None
+    assert probe.branch == "main"
+    assert probe.behind is True

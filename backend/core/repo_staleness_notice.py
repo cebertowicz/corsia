@@ -268,7 +268,7 @@ def _probe(repo_root: Path) -> _RepoProbe | None:
         local_sha = local_result.stdout.strip()
 
         remote_result = _run_git(
-            repo_root, ["ls-remote", "--heads", "origin", branch],
+            repo_root, ["ls-remote", "--heads", "origin", f"refs/heads/{branch}"],
             _NETWORK_GIT_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.SubprocessError):
@@ -293,7 +293,9 @@ def _probe(repo_root: Path) -> _RepoProbe | None:
             },
         )
         return None
-    lines = [line for line in remote_result.stdout.splitlines() if line.strip()]
+    remote_ref = f"refs/heads/{branch}"
+    lines = [line for line in remote_result.stdout.splitlines()
+             if len(parts := line.split()) > 1 and parts[1] == remote_ref]
     if len(lines) != 1:
         return None  # no such remote branch, or an ambiguous match
     remote_sha = lines[0].split()[0]
