@@ -149,7 +149,7 @@
 	@media (hover: hover) {
 		.menu-item:hover:not(:disabled) { background: var(--bg-hover); }
 	}
-	.menu-item:focus-visible { background: var(--bg-hover); }
+	.menu-item:focus-visible { background: var(--bg-hover); outline: 2px solid var(--accent); outline-offset: -2px; }
 	/* A link that lands on one verb marks it: focus moved by script after a click does not match :focus-visible. */
 	.menu-item.landed { background: var(--bg-hover); outline: 2px solid var(--accent); outline-offset: -2px; }
 	.menu-item:disabled { opacity: 0.6; cursor: default; }

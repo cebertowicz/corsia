@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type { KeyFiguresState } from '$lib/stores/keyFigures';
 	import { measurementGrain } from '$lib/stores/measurementGrain';
 	import { loadMeasurementCost, measurementCost } from '$lib/stores/measurementCost';
@@ -28,10 +29,21 @@
 		cost: { error: !!cost.error && !cost.data, retry: () => void loadMeasurementCost() },
 		tokens: { error: !!figures.error, retry: onRetry },
 	});
+	/** A new grain or scope reloads every source at once, and the stores drop the old figures so one
+	 *  selection's values never show under another. The row keeps the height it had while every tile
+	 *  showed a figure, so the page below doesn't jump up and back while the new figures load (#3955). */
+	const allShown = $derived(order.every((slot) => !!tiles[slot.id]));
+	let row = $state<HTMLElement>();
+	let heldHeight = $state<number | null>(null);
+	// A pre-effect runs before the DOM changes, so it reads the height the row had while settled.
+	$effect.pre(() => {
+		const shown = allShown;
+		untrack(() => { heldHeight = shown ? null : (heldHeight ?? (row?.offsetHeight || null)); });
+	});
 </script>
 
 <div class="frame">
-<section class="kpis" aria-label="Key figures for the latest window">
+<section class="kpis" aria-label="Key figures for the latest window" bind:this={row} style:min-height={heldHeight ? `${heldHeight}px` : null}>
 	{#each order as slot (slot.id)}
 		{@const tile = tiles[slot.id]}
 		<div class="tile" data-kpi={slot.id}>

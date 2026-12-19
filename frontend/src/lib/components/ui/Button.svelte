@@ -70,6 +70,10 @@
 	.btn:disabled { opacity: 0.5; cursor: not-allowed; }
 	.btn:not(:disabled):active { transform: scale(0.98); }
 	.btn.loading { cursor: wait; }
+	/* The shared focus mark every other control draws, on the button itself, so no consumer has to
+	   repeat the rule for its own buttons (#3957). Instant, like every other focus mark: the button's
+	   own transition would otherwise animate the outline in from the browser default. */
+	.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; transition: none; }
 	.btn[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
 	@media (prefers-reduced-motion: reduce) { .btn:not(:disabled):active { transform: none; } }
 	@media (max-width: 768px), (pointer: coarse) {
