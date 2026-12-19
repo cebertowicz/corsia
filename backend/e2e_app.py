@@ -43,10 +43,12 @@ async def _lifespan(_: FastAPI):
     # reply; no E2E or matrix cell models it (its own tests cover it).
     no_nudge = patch("infra.reply_not_visible_wake._focus_on", lambda _db: False)
     # Startup reads the public library index and asks the host's ``gh`` who it is
-    # signed in as. A disposable mock backend does neither, so a result never
-    # depends on the network and a run never acts as the host's account. Both are
-    # patched where startup looks the names up, which covers startup and every
-    # reset, since a reset re-enters this lifespan.
+    # signed in as (``gh api user``). A disposable mock backend skips both. Both
+    # are patched where startup looks the names up, which covers startup and every
+    # reset, since a reset re-enters this lifespan. This does not make the mock
+    # backend fully offline: the startup sign-in probe still runs
+    # ``gh auth status``, and the LiteLLM cost-map refresh still goes out unless
+    # LITELLM_LOCAL_MODEL_COST_MAP is set.
     offline_library = patch("app_startup_runtime.library_refresh_loop", _offline_startup_step)
     offline_login = patch("app_startup_runtime._start_github_ownership_refresh", _offline_startup_step)
     with (mock_engine(), checkpoint_hook, no_nudge, e2e_shared_save_race.install_gate(),

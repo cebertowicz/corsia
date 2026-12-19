@@ -1,4 +1,4 @@
-"""The mock E2E backend starts nothing that reaches outside the process."""
+"""The mock E2E backend skips startup's library index read and own-login lookup."""
 
 from __future__ import annotations
 
