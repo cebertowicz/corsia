@@ -11,7 +11,7 @@ from cache_warm_fixtures import (
     install_cache_warm_isolation,
     install_replay_candidates,
     install_resolved_omlx_session,
-    install_warm_endpoint_session,
+    install_warm_endpoint_thread,
     make_checkpoint_tail_replay_selection,
     make_exact_replay_selection,
     _make_mock_agent,
@@ -263,7 +263,7 @@ def test_warm_endpoint_rechecks_turn_ownership_after_prefix_build(
         (32_768,),
     )
     main_db.commit()
-    install_warm_endpoint_session(
+    install_warm_endpoint_thread(
         monkeypatch,
         api_runtime,
         "oMLX/qwen",
@@ -359,7 +359,7 @@ def test_warm_endpoint_rejects_ineligible_catalog_target_before_context_build(
         ),
     )
     main_db.commit()
-    install_warm_endpoint_session(
+    install_warm_endpoint_thread(
         monkeypatch,
         api_runtime,
         "oMLX/qwen",
@@ -403,7 +403,7 @@ def test_warm_endpoint_uses_final_target_for_prefix_probe_and_dispatch(
     )
     main_db.commit()
     selected_model = catalog_id if missing_context else stale_selection
-    install_warm_endpoint_session(
+    install_warm_endpoint_thread(
         monkeypatch,
         api_runtime,
         selected_model,
@@ -500,7 +500,7 @@ def test_warm_endpoint_rejects_unknown_context_after_discovery_before_build_or_p
         (catalog_id,),
     )
     main_db.commit()
-    install_warm_endpoint_session(
+    install_warm_endpoint_thread(
         monkeypatch,
         api_runtime,
         catalog_id,
@@ -549,7 +549,7 @@ def test_warm_endpoint_does_not_fall_back_to_volatile_thread_model(
     from api import thread_cache_warm as api_runtime
     from infra import state
 
-    install_warm_endpoint_session(
+    install_warm_endpoint_thread(
         monkeypatch,
         api_runtime,
         "",
@@ -1009,7 +1009,7 @@ def test_changed_prefix_rechecks_turn_admission_after_join(monkeypatch, main_db)
         "UPDATE threads SET model='oMLX/qwen' WHERE id='main-1'",
     )
     main_db.commit()
-    install_warm_endpoint_session(
+    install_warm_endpoint_thread(
         monkeypatch,
         api_runtime,
         "oMLX/qwen",

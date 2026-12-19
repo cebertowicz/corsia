@@ -326,7 +326,7 @@ async def _launch_over_prior_identity(
     return launch, lock
 
 
-def _registered_session() -> str:
+def _registered_thread() -> str:
     from registry.listing import find_for_thread
 
     with closing(sqlite3.connect(str(database.DB_PATH), timeout=0.05)) as reader:
@@ -366,7 +366,7 @@ async def test_launch_that_loses_its_place_during_the_registration_write_restore
         with pytest.raises(StaleTransition):
             await asyncio.wait_for(launch, timeout=5)
         assert cc_runtime._LIVE.get("main") is None
-        assert _registered_session() == "prior-session"
+        assert _registered_thread() == "prior-session"
     finally:
         if lock.locked():
             lock.release()
@@ -401,7 +401,7 @@ async def test_launch_whose_predecessor_retires_during_the_registration_write_re
         with pytest.raises(CCReplacementPredecessorChanged):
             await asyncio.wait_for(launch, timeout=5)
         assert cc_runtime._LIVE.get("main") is old
-        assert _registered_session() == "prior-session"
+        assert _registered_thread() == "prior-session"
     finally:
         if lock.locked():
             lock.release()
@@ -432,13 +432,13 @@ async def test_launch_cancelled_while_the_registration_write_is_in_flight_restor
     )
     try:
         assert await asyncio.to_thread(committed.wait, 5)
-        assert _registered_session() != "prior-session"  # the write has really landed
+        assert _registered_thread() != "prior-session"  # the write has really landed
         launch.cancel()
         proceed.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(launch, timeout=5)
         assert cc_runtime._LIVE.get("main") is None
-        assert _registered_session() == "prior-session"
+        assert _registered_thread() == "prior-session"
     finally:
         proceed.set()
         if lock.locked():

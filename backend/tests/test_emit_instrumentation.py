@@ -17,10 +17,10 @@ if _BACKEND_DIR not in sys.path:
 
 
 def test_session_started_emits_on_create(mock_posthog, monkeypatch):
-    from api import threads as sessions_mod
+    from api import threads as threads_mod
 
     fake_user = {"id": "steve"}
-    fake_session = {
+    fake_thread = {
         "id": "sess-created",
         "user_id": "steve",
         "profile": "personal",
@@ -34,16 +34,16 @@ def test_session_started_emits_on_create(mock_posthog, monkeypatch):
     }
 
     async def _fake_create_visible_fresh_thread(**kwargs):
-        return fake_session
+        return fake_thread
 
-    monkeypatch.setattr(sessions_mod, "authenticate", lambda token: fake_user)
+    monkeypatch.setattr(threads_mod, "authenticate", lambda token: fake_user)
     monkeypatch.setattr(
-        sessions_mod,
+        threads_mod,
         "create_visible_fresh_thread",
         _fake_create_visible_fresh_thread,
     )
 
-    result = asyncio.run(sessions_mod.create_thread(
+    result = asyncio.run(threads_mod.create_thread(
         token="x", body={"profile": "personal", "title": "Test"},
     ))
     sid = result["thread_id"]

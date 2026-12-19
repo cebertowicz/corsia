@@ -138,7 +138,7 @@ def test_cli_defect_is_logged_and_never_told_to_retry(emit_world, capsys, monkey
     assert any(record.exc_info for record in caplog.records)
 
 
-def test_cli_session_defaults_to_the_shell_thread(emit_world, capsys, monkeypatch):
+def test_cli_thread_defaults_to_the_shell_thread(emit_world, capsys, monkeypatch):
     args = ["event", "emit", "qa.route", "--facts", '{"code":"ok"}']
     monkeypatch.delenv("CORSIA_THREAD_ID", raising=False)
     missing, missing_out, missing_err = _run(args, capsys)

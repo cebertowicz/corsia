@@ -9,7 +9,7 @@ from core.turn_core import TurnIdentity
 
 
 @pytest.mark.asyncio
-async def test_request_host_access_tool_uses_exact_injected_session(
+async def test_request_host_access_tool_uses_exact_injected_thread(
     isolated_db,
     monkeypatch,
 ):

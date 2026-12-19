@@ -15,7 +15,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
 async def test_selected_destination_delivers_retried_refused_input(journeys):
-    thread_id = await journeys.create_session("refused switch exit")
+    thread_id = await journeys.create_thread("refused switch exit")
     window = await journeys.seed_pressured_history(thread_id)
     content = _unfittable_but_recoverable_content(window)
     await journeys.seed_replies([])

@@ -905,7 +905,7 @@ def test_category_writer_can_edit_existing_category_index(durable_scope):
     assert target.read_text(encoding="utf-8") == "# Planning\n\n- roadmap.md\n"
 
 
-def test_ordinary_session_still_cannot_create_a_new_category(durable_scope):
+def test_ordinary_thread_still_cannot_create_a_new_category(durable_scope):
     from registry.durable_writes import write_text
     from registry.shared_write_errors import DurableWritePolicyError
 

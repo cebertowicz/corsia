@@ -969,7 +969,7 @@ def test_agent_send_forged_marker_in_sender_scope_cannot_forge_header(
     assert "\n" not in header
 
 
-def test_agent_send_reply_target_preserves_full_session_id_verbatim(
+def test_agent_send_reply_target_preserves_full_thread_id_verbatim(
     delegation_client, isolated_db, monkeypatch
 ):
     """`from_thread` is the functional reply target — a full-length session id
