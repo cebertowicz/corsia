@@ -12,7 +12,6 @@ def initialize_startup(logger) -> None:
     from automation.worker_start_repair import repair_worker_start_dirs
     from connections.account_projection import repair_moved_projections
     from core.project_path_conversion import convert_legacy_project_paths
-    from infra.short_form_pin_conversion import convert_short_form_pins
     from infra.config import LOGS_DIR, RUNTIME_DIR, STATE_LOGS_DIR, UPLOADS_DIR, WORKSPACE, WORKSPACE_SELECTION
     from infra import setup_progress
     from infra.ignored_environment import drop_ignored_environment, note_ignored_environment
@@ -104,16 +103,13 @@ def _hand_priorities_to_person(workspace, logger) -> None:
 
 
 def _convert_short_form_pins(logger) -> None:
-    """Rewrite pins saved in Git's short form; on error, log it and retry at the next start."""
+    """Rewrite pins saved in Git's short form (#1000); on error, log it and retry at the next start."""
     from infra.short_form_pin_conversion import convert_short_form_pins
 
     try:
-        converted = convert_short_form_pins()
+        convert_short_form_pins()
     except Exception:
         logger.exception("short-form pin conversion failed; it runs again at the next start")
-        return
-    if converted.converted:
-        logger.info("short-form pins converted: {}", converted.converted)
 
 
 async def initialize_startup_off_loop(logger) -> None:

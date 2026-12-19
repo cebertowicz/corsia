@@ -98,7 +98,7 @@ def test_a_pin_saved_by_the_defect_converts(isolated_db, repo: Path) -> None:
 
     result = _convert()
 
-    assert result.converted == 1
+    assert result == 1
     stored = _stored_pin()
     assert stored == "main"
     assert _coalesce_error(repo, stored) is None
@@ -112,7 +112,7 @@ def test_a_real_branch_named_heads_main_stays(isolated_db, repo: Path) -> None:
 
     result = _convert()
 
-    assert result.converted == 0
+    assert result == 0
     assert _stored_pin() == "heads/main"
 
 
@@ -125,7 +125,7 @@ def test_a_deleted_slashed_branch_with_a_tag_converts(isolated_db, repo: Path) -
 
     result = _convert()
 
-    assert result.converted == 1
+    assert result == 1
     assert _stored_pin() == "main"
 
 
@@ -135,7 +135,7 @@ def test_a_slashed_pin_without_the_tag_stays(isolated_db, repo: Path) -> None:
 
     result = _convert()
 
-    assert result.converted == 0
+    assert result == 0
     assert _stored_pin() == "heads/main"
 
 
@@ -149,7 +149,7 @@ def test_a_real_slashed_branch_beside_the_checkout_stays(
 
     result = _convert()
 
-    assert result.converted == 0
+    assert result == 0
     assert _stored_pin() == "heads/main"
 
 
@@ -159,13 +159,13 @@ def test_off_branch_at_one_start_converts_at_the_next(isolated_db, repo: Path) -
     _seed_policy(repo, "heads/main")
     clear_git_state_cache()
 
-    assert _convert().converted == 0
+    assert _convert() == 0
     assert _stored_pin() == "heads/main"
 
     _git(repo, "checkout", "main")
     clear_git_state_cache()
 
-    assert _convert().converted == 1
+    assert _convert() == 1
     assert _stored_pin() == "main"
 
 
@@ -184,10 +184,23 @@ def test_an_unreadable_repository_stays_and_is_logged_unreadable(
     finally:
         logger.remove(sink)
 
-    assert result.converted == 0
+    assert result == 0
     assert _stored_pin() == "heads/main"
     assert [line for line in messages if "unreadable" in line]
     assert not [line for line in messages if "mismatch" in line]
+
+
+def test_an_unreadable_repository_does_not_stop_the_others(
+    isolated_db, repo: Path
+) -> None:
+    _git(repo, "tag", "main")
+    _seed_policy(repo, "heads/main", path=str(repo.parent / "gone"))
+    _seed_policy(repo, "heads/main", repo_name="web")
+    clear_git_state_cache()
+
+    assert _convert() == 1
+    assert _stored_pin("app") == "heads/main"
+    assert _stored_pin("web") == "main"
 
 
 def test_a_second_run_changes_nothing(isolated_db, repo: Path) -> None:
@@ -195,8 +208,8 @@ def test_a_second_run_changes_nothing(isolated_db, repo: Path) -> None:
     _seed_policy(repo, "heads/main")
     clear_git_state_cache()
 
-    assert _convert().converted == 1
-    assert _convert().converted == 0
+    assert _convert() == 1
+    assert _convert() == 0
     assert _stored_pin() == "main"
 
 
@@ -213,7 +226,7 @@ def test_exact_pins_are_never_read_from_git(
 
     monkeypatch.setattr(conversion, "short_form_pin_branch", forbid)
 
-    assert _convert().converted == 0
+    assert _convert() == 0
     assert _stored_pin() == "main"
     assert _stored_pin("web") == "feature/x"
 

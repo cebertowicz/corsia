@@ -139,16 +139,16 @@ def test_checkout_on_the_branch_named_heads_main(repo: Path) -> None:
     assert _short(repo, "heads/main") is None
 
 
-# Case 6: "main" is a different branch, so the pin does not match.
-def test_pin_main_does_not_match_the_heads_main_checkout(repo: Path) -> None:
+# Case 6: "main" is a different branch, so the pin is not a short form.
+def test_pin_main_is_not_a_short_form_on_the_heads_main_checkout(repo: Path) -> None:
     _git(repo, "branch", "heads/main")
     _git(repo, "checkout", "heads/main")
     assert current_repo_branch(repo) == "heads/main"
     assert _short(repo, "main") is None
 
 
-# Case 7: a tag and a real "heads/main" branch together leave nothing to match on.
-def test_tag_beside_a_real_slashed_branch_does_not_match(repo: Path) -> None:
+# Case 7: a tag and a real "heads/main" branch together leave no short form.
+def test_tag_beside_a_real_slashed_branch_is_not_a_short_form(repo: Path) -> None:
     _git(repo, "branch", "heads/main")
     _git(repo, "tag", "main")
     assert current_repo_branch(repo) == "main"
@@ -156,7 +156,7 @@ def test_tag_beside_a_real_slashed_branch_does_not_match(repo: Path) -> None:
 
 
 # Case 8: no tag and no such branch left, the shortened name is no longer Git's answer.
-def test_deleted_slashed_branch_without_a_tag_does_not_match(repo: Path) -> None:
+def test_deleted_slashed_branch_without_a_tag_is_not_a_short_form(repo: Path) -> None:
     _git(repo, "branch", "heads/main")
     _git(repo, "branch", "-D", "heads/main")
     assert current_repo_branch(repo) == "main"
