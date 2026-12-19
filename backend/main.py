@@ -36,6 +36,7 @@ from infra import config  # noqa: F401
 from infra.access_log import install_access_log_redaction
 from infra.log_format import configure_uvicorn_logging, uvicorn_log_config
 from infra.log_locals import drop_traceback_locals
+from infra.service_log_rotation import startup as service_log_startup_rotation
 from infra.json_gzip import JsonGZipMiddleware
 from infra.config import FRONTEND_DIR
 from infra.failure_reference import ReferencedHTTPException
@@ -116,6 +117,9 @@ LOG_CONFIG = uvicorn_log_config()
 configure_uvicorn_logging()
 install_access_log_redaction()
 drop_traceback_locals()
+# Bound the installed service's service.log before the server begins serving: rotate once if an
+# existing log is already over the cap. A no-op unless fd 1 or 2 is the service log file itself.
+service_log_startup_rotation(config.LOGS_DIR / "service.log")
 app = FastAPI(title="CORSIA UI", lifespan=lifespan)
 app.state.litellm_cost_map_offline = _COST_MAP_OFFLINE
 
