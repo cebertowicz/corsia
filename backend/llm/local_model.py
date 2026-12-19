@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from infra.fs_durability import write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -297,12 +298,7 @@ def record_set_up(model: LocalModel) -> None:
     """Keep the model a finished setup installed, for readers in later processes."""
     target = _record_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    staged = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    try:
-        staged.write_text(json.dumps(to_record(model), sort_keys=True), encoding="utf-8")
-        os.replace(staged, target)
-    finally:
-        staged.unlink(missing_ok=True)
+    write_atomic(target, json.dumps(to_record(model), sort_keys=True).encode("utf-8"))
 
 
 def _starter_installed(starter: LocalModel) -> bool:
