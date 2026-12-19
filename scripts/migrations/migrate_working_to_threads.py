@@ -31,13 +31,13 @@ def _scope_groups(
     db,
     workspace: Path,
 ) -> list[tuple[Path, set[str], dict[str, set[str]]]]:
-    """Group DB-known session IDs and durable paths by their exact scope root."""
+    """Group DB-known thread IDs and durable paths by their exact scope root."""
     selected_workspace = resolve_workspace_root(workspace)
     groups: dict[Path, tuple[set[str], dict[str, set[str]]]] = {}
     for row in db.execute(
         "SELECT id, project_id, bootloader_files FROM threads"
     ).fetchall():
-        sid = str(row["id"] if hasattr(row, "keys") else row[0])
+        thread_id = str(row["id"] if hasattr(row, "keys") else row[0])
         project_id = row["project_id"] if hasattr(row, "keys") else row[1]
         scope = (
             resolve_project_root(selected_workspace, str(project_id), db=db)
@@ -47,16 +47,16 @@ def _scope_groups(
         if scope is None:
             continue
         thread_ids, durable_by_thread = groups.setdefault(scope, (set(), {}))
-        thread_ids.add(sid)
+        thread_ids.add(thread_id)
         raw = row["bootloader_files"] if hasattr(row, "keys") else row[2]
         try:
             entries = json.loads(raw) if raw else []
         except (TypeError, json.JSONDecodeError):
             entries = []
         if isinstance(entries, list):
-            durable = thread_working_relpaths([str(entry) for entry in entries], sid)
+            durable = thread_working_relpaths([str(entry) for entry in entries], thread_id)
             if durable:
-                durable_by_thread[sid] = durable
+                durable_by_thread[thread_id] = durable
     return [
         (scope, thread_ids, durable_by_thread)
         for scope, (thread_ids, durable_by_thread) in groups.items()

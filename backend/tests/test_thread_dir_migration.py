@@ -254,12 +254,12 @@ def test_target_from_body_thread_root_workspace_and_project(monkeypatch, tmp_pat
     conn.execute("INSERT INTO projects (id, name, path) VALUES ('p1', 'CORSIA', ?)", (project_ref("corsia"),))
 
     # Workspace-scoped thread (no project).
-    monkeypatch.setattr(cb, "get_thread_for_user", lambda sid, uid, db=None: {"project_id": None})
+    monkeypatch.setattr(cb, "get_thread_for_user", lambda thread_id, uid, db=None: {"project_id": None})
     ws_target = cb._target_from_body({"scope": "thread", "thread_id": "sw"}, conn, "u")
     assert ws_target.root == config.WORKSPACE / ".threads" / "sw" / "context"
 
     # Project-scoped thread → under the project planning dir (projects/corsia).
-    monkeypatch.setattr(cb, "get_thread_for_user", lambda sid, uid, db=None: {"project_id": "p1"})
+    monkeypatch.setattr(cb, "get_thread_for_user", lambda thread_id, uid, db=None: {"project_id": "p1"})
     pj_target = cb._target_from_body({"scope": "thread", "thread_id": "sp"}, conn, "u")
     assert pj_target.root == project / ".threads" / "sp" / "context"
     conn.close()
@@ -276,7 +276,7 @@ def test_target_from_body_rejects_unresolved_project_thread(monkeypatch, tmp_pat
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(cb.config, "WORKSPACE", workspace)
-    monkeypatch.setattr(cb, "get_thread_for_user", lambda sid, uid, db=None: {"project_id": "p1"})
+    monkeypatch.setattr(cb, "get_thread_for_user", lambda thread_id, uid, db=None: {"project_id": "p1"})
 
     with pytest.raises(HTTPException, match="unresolved"):
         cb._target_from_body({"scope": "thread", "thread_id": "sp"}, conn, "u")
@@ -303,7 +303,7 @@ def test_repoint_thread_bootloader_paths_targets_context(tmp_path):
             ),
         ),
     )
-    # A different session's path must not be rewritten under this row.
+    # A different thread's path must not be rewritten under this row.
     conn.execute(
         "INSERT INTO threads (id, bootloader_files) VALUES (?, ?)",
         ("sess2", json.dumps(["/ws/working/sess/foreign.md"])),
