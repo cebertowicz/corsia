@@ -146,7 +146,7 @@ async def test_active_native_stop_requires_exact_turn_identity(
 
     with pytest.raises(
         RuntimeError,
-        match="active turn on session native-session has no exact turn identity",
+        match="active turn on thread native-session has no exact turn identity",
     ):
         await native_turn_control.cancel_and_join_native_turn("native-session")
 

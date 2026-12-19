@@ -78,7 +78,7 @@
       ],
       "commands": [
         "cd frontend && npm run e2e -- --grep \"@surface:chat\"",
-        "cd backend && ../.venv/bin/python -m pytest tests/test_ws_session_snapshot.py tests/test_turn_buffers.py -q"
+        "cd backend && ../.venv/bin/python -m pytest tests/test_ws_thread_snapshot.py tests/test_turn_buffers.py -q"
       ]
     },
     {

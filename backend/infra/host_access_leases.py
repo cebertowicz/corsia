@@ -122,7 +122,7 @@ def _application_hash(
 ) -> str:
     payload = {
         "version": _APPLICATION_VERSION,
-        "requesting_session_id": thread_id,
+        "requesting_thread_id": thread_id,
         "requesting_project_id": requesting_project_id,
         "user_id": user_id,
         "application": application,
