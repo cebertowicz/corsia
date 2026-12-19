@@ -123,6 +123,41 @@ async def test_a_page_that_changed_as_the_files_were_attached_says_so(setup, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("result", [
+    "The browser isn't set up on this computer yet.",
+    "{}",
+    json.dumps({"url": 5}),
+    json.dumps({"url": PAGE, "now": 5}),
+    json.dumps({"success": True, "data": {"url": PAGE}}),
+    "",
+    "Error: the browser stopped.",
+])
+async def test_a_result_that_isnt_the_upload_checks_own_never_reads_as_an_attach_or_a_changed_page(
+        setup, monkeypatch, events, result):
+    # Only attach() answers with the checked page's landing. Any other result doesn't confirm an attach: an error
+    # is passed on as it came, and anything else says the files may not be attached (#3830).
+    workspace, _other, staging, calls = setup
+    (workspace / "a.txt").write_text("a")
+
+    async def run(args, **_kwargs):
+        calls.append(list(args))
+        return result
+
+    monkeypatch.setattr(upload_tool, "_run", run)
+    reply = await _upload(workspace, "@e1", "a.txt")
+    if result.startswith("Error"):
+        assert reply == result
+    else:
+        assert reply.startswith("Error: the browser's answer to the upload isn't one that confirms")
+        assert "Check the file field" in reply and "page changed" not in reply
+        if result:
+            assert reply.endswith(f"The browser answered: {result}")
+        else:
+            assert "answered" not in reply
+    assert not _copies(staging) and not events
+
+
+@pytest.mark.asyncio
 async def test_a_note_after_the_result_is_kept(setup, monkeypatch):
     workspace, *_rest, calls = setup
     (workspace / "a.txt").write_text("a")
