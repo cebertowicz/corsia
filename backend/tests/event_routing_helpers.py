@@ -11,11 +11,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 
-def mk_session(thread_id: str, *, spawned_by: str | None = None, model: str = "opus",
-               project_id: str | None = None) -> str:
-    """Insert a minimal session row and return session_id.
+def mk_thread(thread_id: str, *, spawned_by: str | None = None, model: str = "opus",
+              project_id: str | None = None) -> str:
+    """Insert a minimal thread row and return its id.
 
-    Subagent-ness derives from ``spawned_by``: pass a parent session id to make
+    Subagent-ness derives from ``spawned_by``: pass a parent thread id to make
     the row a subagent; leave it ``None`` for a top-level/chat thread.
     """
     from infra.database import get_db

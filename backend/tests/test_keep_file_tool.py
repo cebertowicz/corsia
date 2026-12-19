@@ -16,7 +16,7 @@ import pytest
 from infra.database import get_db
 from registry.keep_areas import WorkAreas
 from registry.keep_state import keep_state, leave_date
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 # ``tools.keep_file`` is imported inside each test, not here: on dev, where the
 # tool does not exist, every test then fails by its own name instead of the whole
@@ -65,7 +65,7 @@ def on_the_test_connection(monkeypatch):
 
 def _thread(db, prefix: str, *, parent: str | None = None, project: str | None = None) -> str:
     """A thread row, optionally a child of another thread in a project."""
-    thread_id = make_session(db, prefix=prefix)
+    thread_id = make_thread(db, prefix=prefix)
     if parent is not None:
         db.execute("UPDATE threads SET spawned_by=? WHERE id=?", (parent, thread_id))
     if project is not None:

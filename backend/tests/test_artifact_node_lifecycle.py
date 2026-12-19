@@ -11,7 +11,7 @@ from plans.boundary import PlanActor, mutate
 from registry import models, pinning, view
 from registry.registration_writer import RegistrationOrigin
 from tests.plan_review_helpers import submit_review_evidence
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 def _node_and_turn(db, thread_id: str, *, turn_id: str):
@@ -90,7 +90,7 @@ def test_exact_live_turn_binds_and_acceptance_retires_only_registration(monkeypa
             (category, action, kwargs)
         ),
     )
-    thread_id = make_session(db, prefix="origin")
+    thread_id = make_thread(db, prefix="origin")
     _plan, node = _node_and_turn(db, thread_id, turn_id="turn-1")
     artifact = _register(db, thread_id, "bound.md", origin=_origin(thread_id))
 
@@ -117,8 +117,8 @@ def test_exact_live_turn_binds_and_acceptance_retires_only_registration(monkeypa
 @pytest.mark.usefixtures("isolated_db")
 def test_untrusted_wrong_thread_and_terminal_turn_origins_remain_unbound():
     db = get_db()
-    owner = make_session(db, prefix="origin-owner")
-    other = make_session(db, prefix="origin-other")
+    owner = make_thread(db, prefix="origin-owner")
+    other = make_thread(db, prefix="origin-other")
     _plan, node = _node_and_turn(db, owner, turn_id="turn-1")
 
     untrusted = _register(db, owner, "untrusted.md")
@@ -141,7 +141,7 @@ def test_untrusted_wrong_thread_and_terminal_turn_origins_remain_unbound():
 @pytest.mark.usefixtures("isolated_db")
 def test_boundary_delivers_artifact_invalidation_only_after_commit(monkeypatch):
     db = get_db()
-    thread_id = make_session(db, prefix="delivery")
+    thread_id = make_thread(db, prefix="delivery")
     user_id = db.execute(
         "SELECT user_id FROM threads WHERE id=?", (thread_id,)
     ).fetchone()[0]
@@ -209,7 +209,7 @@ def test_boundary_delivers_artifact_invalidation_only_after_commit(monkeypatch):
 @pytest.mark.usefixtures("isolated_db")
 def test_failed_and_follow_up_settlement_retire_bound_registrations():
     db = get_db()
-    failed_thread = make_session(db, prefix="failed")
+    failed_thread = make_thread(db, prefix="failed")
     _failed_plan, failed_node = _node_and_turn(
         db, failed_thread, turn_id="turn-failed"
     )
@@ -226,7 +226,7 @@ def test_failed_and_follow_up_settlement_retire_bound_registrations():
     assert failed_row["surfacing"] == "settled"
     assert failed_row["retired_at"] is not None
 
-    follow_thread = make_session(db, prefix="follow-up")
+    follow_thread = make_thread(db, prefix="follow-up")
     _follow_plan, follow_node = _node_and_turn(
         db, follow_thread, turn_id="turn-follow-up"
     )
@@ -255,7 +255,7 @@ def test_failed_and_follow_up_settlement_retire_bound_registrations():
 @pytest.mark.usefixtures("isolated_db")
 def test_settlement_stamps_quiet_without_changing_surfacing_or_visibility_event():
     db = get_db()
-    thread_id = make_session(db, prefix="quiet")
+    thread_id = make_thread(db, prefix="quiet")
     _plan, node = _node_and_turn(db, thread_id, turn_id="turn-q")
     artifact = _register(
         db, thread_id, "quiet.md", origin=_origin(thread_id, "turn-q")
@@ -289,8 +289,8 @@ def test_settlement_stamps_quiet_without_changing_surfacing_or_visibility_event(
 @pytest.mark.usefixtures("isolated_db")
 def test_reregistration_revives_settled_but_preserves_quiet_and_rebinds_caller_only():
     db = get_db()
-    owner = make_session(db, prefix="owner")
-    subscriber = make_session(db, prefix="subscriber")
+    owner = make_thread(db, prefix="owner")
+    subscriber = make_thread(db, prefix="subscriber")
     _plan_a, node_a = _node_and_turn(db, owner, turn_id="turn-a")
     artifact = _register(
         db, owner, "shared.md", origin=_origin(owner, "turn-a")
@@ -328,7 +328,7 @@ def test_reregistration_revives_settled_but_preserves_quiet_and_rebinds_caller_o
 @pytest.mark.usefixtures("isolated_db")
 def test_pinned_artifact_survives_real_node_settlement():
     db = get_db()
-    thread_id = make_session(db, prefix="pinned-settlement")
+    thread_id = make_thread(db, prefix="pinned-settlement")
     _plan, node = _node_and_turn(db, thread_id, turn_id="turn-pinned")
     artifact = _register(
         db, thread_id, "pinned.md", origin=_origin(thread_id, "turn-pinned")
@@ -364,7 +364,7 @@ def test_pinned_artifact_survives_real_node_settlement():
 @pytest.mark.usefixtures("isolated_db")
 def test_pinning_revives_settled_artifacts_without_overriding_quiet():
     db = get_db()
-    thread_id = make_session(db, prefix="pin-revive")
+    thread_id = make_thread(db, prefix="pin-revive")
     _plan, node = _node_and_turn(db, thread_id, turn_id="turn-revive")
     visible = _register(
         db, thread_id, "visible.md", origin=_origin(thread_id, "turn-revive")
@@ -397,7 +397,7 @@ def test_pinning_revives_settled_artifacts_without_overriding_quiet():
 @pytest.mark.usefixtures("isolated_db")
 def test_settlement_retires_task_scoped_files_shared_documents_included():
     db = get_db()
-    thread_id = make_session(db, prefix="retirement-scope")
+    thread_id = make_thread(db, prefix="retirement-scope")
     _plan, node = _node_and_turn(db, thread_id, turn_id="turn-scope")
     durable_workspace = _register(
         db,

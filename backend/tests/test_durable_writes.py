@@ -16,7 +16,7 @@ from uuid import uuid4
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -57,7 +57,7 @@ def durable_scope(isolated_db, tmp_path, monkeypatch):
             "t",
         ),
     )
-    thread_id = make_session(db, project_id="project-alpha", prefix="durable")
+    thread_id = make_thread(db, project_id="project-alpha", prefix="durable")
     db.execute("UPDATE threads SET agent_enabled=1 WHERE id=?", (thread_id,))
     db.commit()
 

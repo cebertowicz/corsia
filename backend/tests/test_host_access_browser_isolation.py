@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from infra.accounts import issue_token
-from test_host_access_supervisor import _configure_review_fakes, _seed_session
+from test_host_access_supervisor import _configure_review_fakes, _seed_thread
 
 
 @pytest.mark.asyncio
@@ -18,7 +18,7 @@ async def test_interactive_approval_cannot_race_browser_isolation(
     from api.host_access import router
     from host_access import processes, supervisor
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     owner_session, _ = issue_token("steve", kind="session")
     _configure_review_fakes(monkeypatch, supervisor)
     entered, release = asyncio.Event(), asyncio.Event()

@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from infra.database import get_db
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import execute_as, open_turn, registry_of
 from tests.test_lesson_delivery import _row
 from tests.test_workflow_runs import Run, SHIP_BODY, SHIP_STEPS
@@ -95,8 +95,8 @@ async def test_the_worker_doing_a_step_gets_its_trial_when_it_reads_the_step(iso
 
     scans = _scanned(monkeypatch, row, scan_scope(workspace, "workspace", "workspace"))
     monkeypatch.setattr("core.lesson_delivery.draw", lambda *_: "with")
-    worker = mk_session("step-worker", spawned_by=run.thread_id)
-    bystander = mk_session("step-bystander", spawned_by=run.thread_id)
+    worker = mk_thread("step-worker", spawned_by=run.thread_id)
+    bystander = mk_thread("step-bystander", spawned_by=run.thread_id)
     await run.update("start", {"node_id": draft, "expected_revision": run.revision(draft)})
     await run.update("mark_done", {
         "node_id": draft, "expected_revision": run.revision(draft), "verification_result": "passed",
@@ -124,7 +124,7 @@ async def test_a_step_already_settled_draws_nothing_for_its_late_worker(isolated
     row = _row(tmp_path, 1)
     scans = _scanned(monkeypatch, row)
     monkeypatch.setattr("core.lesson_delivery.draw", lambda *_: "with")
-    worker = mk_session("late-worker", spawned_by=run.thread_id)
+    worker = mk_thread("late-worker", spawned_by=run.thread_id)
     await _attach(run, polish, worker)
     read = _reader(run, worker)
 
@@ -151,7 +151,7 @@ async def test_a_worker_on_a_step_the_owner_started_records_its_raw_draw_on_its_
     monkeypatch.setattr("core.lesson_delivery.draw", lambda _id, _sha, node: "with" if node == first else "without")
     started = await run.update("start", {"node_id": first, "expected_revision": run.revision(first)})
     assert "trial_lessons" in started
-    worker = mk_session("reused-worker", spawned_by=run.thread_id)
+    worker = mk_thread("reused-worker", spawned_by=run.thread_id)
     await _attach(run, first, worker)
     read = _reader(run, worker)
 

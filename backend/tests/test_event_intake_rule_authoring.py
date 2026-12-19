@@ -9,7 +9,7 @@ import pytest
 
 from infra.database import get_db
 from infra.measure_registry import REGISTRY, sync
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tools.event_rules import EventRulesTool
 
 EMITTER, WRITER, STRANGER = "rule-emitter", "rule-writer", "rule-stranger"
@@ -31,8 +31,8 @@ events:
 def rule_world(isolated_db, tmp_path: Path):
     REGISTRY.reset()
     for thread in (EMITTER, WRITER):
-        mk_session(thread, project_id="project-a")
-    mk_session(STRANGER, project_id="project-b")
+        mk_thread(thread, project_id="project-a")
+    mk_thread(STRANGER, project_id="project-b")
     folder = tmp_path / ".threads" / EMITTER
     folder.mkdir(parents=True)
     path = folder / "measures.yaml"

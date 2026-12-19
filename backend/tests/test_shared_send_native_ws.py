@@ -11,7 +11,7 @@ from core.turn_core import TurnIdentity
 
 from shared_send_fixtures import (
     _empty_tail,
-    _insert_session,
+    _insert_thread,
     _install_fake_native_context_agent,
     _checkpoint_tail_preflight,
     _messages,
@@ -38,7 +38,7 @@ def _broadcast_messages(payload: dict) -> list[dict]:
 async def test_persist_rechecks_lifecycle_inside_write_transaction(
     isolated_db, monkeypatch
 ):
-    _insert_session(
+    _insert_thread(
         "race-target",
         user_id="user-1",
         model="opus",
@@ -121,7 +121,7 @@ async def test_native_ws_persists_broadcasts_and_starts_browser_turn(
     monkeypatch,
     tmp_path,
 ):
-    _insert_session(
+    _insert_thread(
         "native-ws",
         user_id="user-1",
         model="oMLX/qwen",
@@ -321,7 +321,7 @@ async def test_native_ws_admission_returns_before_provider_response(
     from infra.send_service import send_thread_input
 
     for thread_id in ("native-proof-first", "native-proof-second"):
-        _insert_session(
+        _insert_thread(
             thread_id,
             user_id="user-1",
             model="oMLX/qwen",
@@ -394,7 +394,7 @@ async def test_native_ws_caller_cancel_after_admission_does_not_terminalize_turn
     from infra.send_service import send_thread_input
 
     thread_id = "native-cancel-after-admission"
-    _insert_session(
+    _insert_thread(
         thread_id,
         user_id="user-1",
         model="oMLX/qwen",
@@ -466,7 +466,7 @@ async def test_native_ws_accepted_cancellation_finalizes_committed_send_once(
     isolated_db, monkeypatch,
 ):
     thread_id = "native-ws-cancel-finalize"
-    _insert_session(
+    _insert_thread(
         thread_id,
         user_id="user-1",
         model="oMLX/qwen",
@@ -661,7 +661,7 @@ async def test_send_preflight_renders_exact_destination_payload(monkeypatch):
 async def test_native_ws_rejection_removes_accepted_input_row(
     isolated_db, monkeypatch
 ):
-    _insert_session(
+    _insert_thread(
         "native-ws-error",
         user_id="user-1",
         model="oMLX/qwen",

@@ -59,7 +59,7 @@ def ws_buckets():
         ws_state._ws_user_clients.update(usr)
 
 
-def _seed_session(model: str, thread_id: str = "sA"):
+def _seed_thread(model: str, thread_id: str = "sA"):
     from infra import database
 
     db = database.get_db()
@@ -135,7 +135,7 @@ async def test_inbound_send_reaches_second_device_not_sender(
     from ws import message_dispatch
 
     _install_fake_native_context_agent(monkeypatch)
-    session = _seed_session(model)
+    session = _seed_thread(model)
 
     # No real provider turn — we only assert the inbound message_added broadcast.
     async def _fake_dispatch(provider, ctx):
@@ -235,7 +235,7 @@ async def test_subagent_spawn_chip_reaches_parent_viewers(
 ):
     from infra import fresh_threads
 
-    parent = _seed_session("opus", thread_id="parent")
+    parent = _seed_thread("opus", thread_id="parent")
     assert parent  # parent row exists for the chip insert
 
     viewer = _FakeWS()  # viewing the parent thread

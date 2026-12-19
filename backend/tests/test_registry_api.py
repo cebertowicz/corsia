@@ -25,13 +25,13 @@ _TOKEN = OWNER_TOKEN
 _OTHER_TOKEN = OTHER_TOKEN
 
 
-def _mk_session(project_id: str | None = None, *, user_id: str = "steve") -> str:
+def _mk_thread(project_id: str | None = None, *, user_id: str = "steve") -> str:
     from infra.database import get_db
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     db = get_db()
     try:
-        return make_session(db, project_id=project_id, prefix="rapi", user_id=user_id)
+        return make_thread(db, project_id=project_id, prefix="rapi", user_id=user_id)
     finally:
         db.close()
 
@@ -96,7 +96,7 @@ def test_get_artifact_by_id_checks_access_and_lifecycle(integration_client):
     from infra.database import get_db
     from registry import models
 
-    owner = _mk_session()
+    owner = _mk_thread()
     artifact = _register(integration_client, owner, title="Document").json()["artifact"]
     artifact_id = artifact["id"]
     db = get_db()
@@ -127,7 +127,7 @@ def test_get_artifact_by_id_checks_access_and_lifecycle(integration_client):
 @pytest.mark.integration
 class TestRegisterAndResolve:
     def test_register_then_resolve_roundtrip(self, integration_client):
-        sid = _mk_session()
+        sid = _mk_thread()
         ext = f"roundtrip-{uuid.uuid4().hex[:8]}"
         r = _register(integration_client, sid, external_id=ext,
                       title="x.md", description="a doc")
@@ -171,7 +171,7 @@ class TestRegisterAndResolve:
             target.unlink(missing_ok=True)
 
     def test_reregister_preserves_owner(self, integration_client):
-        a, b = _mk_session(), _mk_session()
+        a, b = _mk_thread(), _mk_thread()
         ext = f"owned-{uuid.uuid4().hex[:8]}"
         first = _register(integration_client, a, external_id=ext).json()["artifact"]
         second = _register(integration_client, b, external_id=ext).json()["artifact"]
@@ -183,7 +183,7 @@ class TestRegisterAndResolve:
     ):
         from infra import state
 
-        a, b = _mk_session(), _mk_session()
+        a, b = _mk_thread(), _mk_thread()
         ext = f"refresh-{uuid.uuid4().hex[:8]}"
         first = _register(integration_client, a, external_id=ext).json()["artifact"]
         seen: list[tuple[str, dict]] = []
@@ -212,7 +212,7 @@ class TestRegisterAndResolve:
     ):
         from infra import state
 
-        owner, opener = _mk_session(), _mk_session()
+        owner, opener = _mk_thread(), _mk_thread()
         ext = f"ownerless-refresh-{uuid.uuid4().hex[:8]}"
         first = _register(integration_client, owner, external_id=ext).json()["artifact"]
         released = integration_client.post(
@@ -249,8 +249,8 @@ class TestRegisterAndResolve:
     ):
         from infra import state
 
-        owner = _mk_session(user_id="steve")
-        other = _mk_session(user_id="leksi")
+        owner = _mk_thread(user_id="steve")
+        other = _mk_thread(user_id="leksi")
         ext = f"cross-user-refresh-{uuid.uuid4().hex[:8]}"
         first = _register(integration_client, owner, external_id=ext).json()["artifact"]
         seen: list[tuple[str, dict]] = []
@@ -293,7 +293,7 @@ class TestRegisterAndResolve:
         assert got.json() == {"found": False, "artifact": None}
 
     def test_auth_and_ownership_edges(self, integration_client):
-        sid = _mk_session()
+        sid = _mk_thread()
         assert _register(integration_client, sid).status_code == 200
         r = integration_client.post(
             "/api/artifacts/register?token=wrong",
@@ -304,13 +304,13 @@ class TestRegisterAndResolve:
         assert r.status_code == 404
 
     def test_out_of_roots_path_is_400(self, integration_client):
-        sid = _mk_session()
+        sid = _mk_thread()
         r = _register(integration_client, sid, path="/tmp/elsewhere/no.md")
         assert r.status_code == 400
         assert "registrable roots" in r.json()["detail"]
 
     def test_blank_identity_is_400(self, integration_client):
-        sid = _mk_session()
+        sid = _mk_thread()
         r = integration_client.post(
             f"/api/artifacts/register?token={_TOKEN}",
             json={"integration": " ", "type": "document", "external_id": "x",
@@ -328,7 +328,7 @@ class TestProjectArtifacts:
 
     def test_lists_thread_owned_and_sentinel_rows(self, integration_client):
         p = self._project(integration_client)
-        sid = _mk_session(p["id"])
+        sid = _mk_thread(p["id"])
         ext = f"proj-doc-{uuid.uuid4().hex[:8]}"
         _register(integration_client, sid, external_id=ext, title="notes.md")
 
@@ -344,7 +344,7 @@ class TestProjectArtifacts:
 
     def test_filters_and_pagination(self, integration_client):
         p = self._project(integration_client)
-        sid = _mk_session(p["id"])
+        sid = _mk_thread(p["id"])
         _register(integration_client, sid, type_="code",
                   external_id=f"c-{uuid.uuid4().hex[:6]}")
         _register(integration_client, sid, type_="upload", retention="ephemeral",
@@ -376,7 +376,7 @@ class TestProjectArtifacts:
         from registry import models
 
         p = self._project(integration_client)
-        sid = _mk_session(p["id"])
+        sid = _mk_thread(p["id"])
         ext = f"released-{uuid.uuid4().hex[:8]}"
         r = _register(integration_client, sid, external_id=ext, title="released.md")
         assert r.status_code == 200, r.text
@@ -428,7 +428,7 @@ class TestProjectArtifacts:
             assert r.status_code == 422, q
 
     def test_register_normalizes_file_paths_and_passes_urls(self, integration_client):
-        sid = _mk_session()
+        sid = _mk_thread()
         rel = f"working/draft-{uuid.uuid4().hex[:6]}.md"
         r = _register(integration_client, sid, path=rel,
                       external_id=f"norm-{uuid.uuid4().hex[:6]}")
@@ -448,8 +448,8 @@ class TestProjectArtifacts:
 @pytest.mark.integration
 class TestArtifactRetention:
     def test_register_rejects_subscriber_durable_promotion(self, integration_client):
-        owner = _mk_session()
-        subscriber = _mk_session()
+        owner = _mk_thread()
+        subscriber = _mk_thread()
         external_id = f"foreign-retention-{uuid.uuid4().hex[:8]}"
         created = _register(
             integration_client,
@@ -475,7 +475,7 @@ class TestArtifactRetention:
 @pytest.mark.integration
 class TestArtifactDisplayAndReconcile:
     def test_display_hide_and_unhide_change_surfacing_only(self, integration_client):
-        sid = _mk_session()
+        sid = _mk_thread()
         art = _register(
             integration_client,
             sid,
@@ -540,7 +540,7 @@ class TestArtifactDisplayAndReconcile:
         assert pane["history"] == []
 
     def test_pinned_patch_toggles_owner_registration(self, integration_client):
-        sid = _mk_session()
+        sid = _mk_thread()
         art = _register(
             integration_client,
             sid,
@@ -563,7 +563,7 @@ class TestArtifactDisplayAndReconcile:
         assert unpinned.json()["artifact"]["relationship_state"] == "owner-active"
 
     def test_pinned_patch_uses_404_for_foreign_artifact(self, integration_client):
-        sid = _mk_session()
+        sid = _mk_thread()
         art = _register(integration_client, sid).json()["artifact"]
 
         denied = integration_client.patch(
@@ -597,7 +597,7 @@ class TestArtifactDisplayAndReconcile:
         from infra.database import get_db, write_transaction
         from registry import removal_events
 
-        sid = _mk_session()
+        sid = _mk_thread()
         observed_write_transaction = Mock(wraps=write_transaction)
         monkeypatch.setattr(
             removal_events, "write_transaction", observed_write_transaction,
@@ -633,7 +633,7 @@ class TestArtifactDisplayAndReconcile:
     def test_display_hide_persists_canonical_removal_event(
         self, integration_client,
     ):
-        sid = _mk_session()
+        sid = _mk_thread()
         art = _register(
             integration_client,
             sid,
@@ -679,7 +679,7 @@ class TestArtifactDisplayAndReconcile:
         from registry import models
         from registry.removal_events import emit_artifact_removal_event
 
-        sid = _mk_session()
+        sid = _mk_thread()
         art = _register(integration_client, sid).json()["artifact"]
         db = get_db()
         try:
@@ -730,7 +730,7 @@ class TestArtifactDisplayAndReconcile:
         self, integration_client,
     ):
         """A no-op hide (already quiet) must not emit a second removal event."""
-        sid = _mk_session()
+        sid = _mk_thread()
         art = _register(
             integration_client,
             sid,
@@ -780,7 +780,7 @@ class TestArtifactDisplayAndReconcile:
     ):
         from registry import models
 
-        sid = _mk_session()
+        sid = _mk_thread()
         art = _register(integration_client, sid).json()["artifact"]
         monkeypatch.setattr(models, "update_surfacing", lambda *args, **kwargs: None)
 
@@ -793,7 +793,7 @@ class TestArtifactDisplayAndReconcile:
         assert response.status_code == 404
 
     def test_display_patch_auth_edges(self, integration_client):
-        sid = _mk_session()
+        sid = _mk_thread()
         art = _register(integration_client, sid).json()["artifact"]
         wrong = integration_client.patch(
             f"/api/artifacts/{art['id']}/display?token=bogus-token",
@@ -810,7 +810,7 @@ class TestArtifactDisplayAndReconcile:
         self,
         integration_client,
     ):
-        sid = _mk_session()
+        sid = _mk_thread()
         art = _register(integration_client, sid).json()["artifact"]
 
         denied = integration_client.patch(
@@ -823,7 +823,7 @@ class TestArtifactDisplayAndReconcile:
         from infra.database import get_db
         from registry import models
 
-        sid = _mk_session()
+        sid = _mk_thread()
         db = get_db()
         try:
             art = models.register_artifact(
@@ -870,8 +870,8 @@ class TestArtifactDisplayAndReconcile:
         from infra.database import get_db
         from registry import models
 
-        owner = _mk_session()
-        subscriber = _mk_session()
+        owner = _mk_thread()
+        subscriber = _mk_thread()
         db = get_db()
         try:
             art = models.register_artifact(
@@ -920,7 +920,7 @@ class TestArtifactDisplayAndReconcile:
         integration_client,
         integration_workspace,
     ):
-        sid = _mk_session()
+        sid = _mk_thread()
         ghost = integration_workspace / "working" / f"ghost-{uuid.uuid4().hex[:8]}.md"
         ghost.parent.mkdir(exist_ok=True)
         assert not ghost.exists()
@@ -963,8 +963,8 @@ class TestArtifactDisplayAndReconcile:
         integration_client,
         integration_workspace,
     ):
-        owner = _mk_session()
-        subscriber = _mk_session()
+        owner = _mk_thread()
+        subscriber = _mk_thread()
         ghost = integration_workspace / "working" / f"ghost-{uuid.uuid4().hex[:8]}.md"
         ghost.parent.mkdir(exist_ok=True)
         assert not ghost.exists()
@@ -1033,7 +1033,7 @@ class TestArtifactDisplayAndReconcile:
         integration_client,
         integration_workspace,
     ):
-        sid = _mk_session()
+        sid = _mk_thread()
         ghost = integration_workspace / "working" / f"ghost-{uuid.uuid4().hex[:8]}.md"
         ghost.parent.mkdir(exist_ok=True)
         from infra.database import get_db
@@ -1077,7 +1077,7 @@ class TestArtifactDisplayAndReconcile:
         assert identity["state"] == "tombstone"
 
     def test_reconcile_auth_edges(self, integration_client):
-        sid = _mk_session()
+        sid = _mk_thread()
         assert integration_client.get(
             f"/api/threads/{sid}/artifacts/reconcile?token=bogus-token"
         ).status_code == 401
@@ -1093,7 +1093,7 @@ class TestArtifactDisplayAndReconcile:
         integration_client,
         integration_workspace,
     ):
-        sid = _mk_session()
+        sid = _mk_thread()
         source = integration_workspace / f"reloc-src-{uuid.uuid4().hex[:8]}.md"
         source.write_text("content")
         target = integration_workspace / f"reloc-dst-{uuid.uuid4().hex[:8]}.md"
@@ -1119,8 +1119,8 @@ class TestArtifactDisplayAndReconcile:
         integration_client,
         integration_workspace,
     ):
-        owner = _mk_session()
-        other = _mk_session()
+        owner = _mk_thread()
+        other = _mk_thread()
         source = integration_workspace / f"reloc-owner-{uuid.uuid4().hex[:8]}.md"
         source.write_text("content")
         target = integration_workspace / f"reloc-owner-dst-{uuid.uuid4().hex[:8]}.md"
@@ -1150,7 +1150,7 @@ class TestArtifactDisplayAndReconcile:
         type) that the pane renders as a disabled "No handler is registered"
         row, whose external id no longer matches its own download URL.
         """
-        sid = _mk_session()
+        sid = _mk_thread()
         source = integration_workspace / f"reloc-up-{uuid.uuid4().hex[:8]}.bin"
         source.write_text("binary-ish")
         target = integration_workspace / f"reloc-up-dst-{uuid.uuid4().hex[:8]}.bin"
@@ -1185,7 +1185,7 @@ class TestArtifactDisplayAndReconcile:
     ):
         """A real collision must be rejected by validation, never escape as a
         UNIQUE violation from the identity UPDATE."""
-        sid = _mk_session()
+        sid = _mk_thread()
         source = integration_workspace / f"reloc-col-{uuid.uuid4().hex[:8]}.md"
         source.write_text("content")
         target = integration_workspace / f"reloc-col-dst-{uuid.uuid4().hex[:8]}.md"
@@ -1249,7 +1249,7 @@ class TestArtifactOwnershipTransfer:
     """A2.5 explicit re-home / release authority + projection (HTTP surface)."""
 
     def test_reregister_reports_current_owner_conflict(self, integration_client):
-        a, b = _mk_session(), _mk_session()
+        a, b = _mk_thread(), _mk_thread()
         ext = _pr_ext()
         first = _register_pr(integration_client, a, ext).json()["artifact"]
 
@@ -1267,7 +1267,7 @@ class TestArtifactOwnershipTransfer:
         }
 
     def test_rehome_current_owner_handoff_moves_pr_owner(self, integration_client):
-        owner, rescue = _mk_session(), _mk_session()
+        owner, rescue = _mk_thread(), _mk_thread()
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
 
@@ -1285,7 +1285,7 @@ class TestArtifactOwnershipTransfer:
         ] == rescue
 
     def test_release_current_owner_handoff_clears_pr_owner(self, integration_client):
-        owner = _mk_session()
+        owner = _mk_thread()
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
 
@@ -1301,7 +1301,7 @@ class TestArtifactOwnershipTransfer:
     def test_register_after_release_reports_subscriber_not_owner(
         self, integration_client
     ):
-        owner, opener = _mk_session(), _mk_session()
+        owner, opener = _mk_thread(), _mk_thread()
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
         assert _release_pr(integration_client, ext, actor=owner).status_code == 200
@@ -1319,9 +1319,9 @@ class TestArtifactOwnershipTransfer:
 
     def test_project_conductor_can_rehome_inside_scope(self, integration_client):
         project_id = _mk_project()
-        conductor = _mk_session(project_id)
-        owner = _mk_session(project_id)
-        rescue = _mk_session(project_id)
+        conductor = _mk_thread(project_id)
+        owner = _mk_thread(project_id)
+        rescue = _mk_thread(project_id)
         _set_project_conductor(project_id, conductor)
         ext = _pr_ext()
         registered = _register_pr(integration_client, owner, ext)
@@ -1340,9 +1340,9 @@ class TestArtifactOwnershipTransfer:
         self, integration_client
     ):
         project_id = _mk_project()
-        conductor = _mk_session(project_id)
-        owner = _mk_session(project_id)
-        rescue = _mk_session(project_id)
+        conductor = _mk_thread(project_id)
+        owner = _mk_thread(project_id)
+        rescue = _mk_thread(project_id)
         _set_project_conductor(project_id, conductor)
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
@@ -1362,9 +1362,9 @@ class TestArtifactOwnershipTransfer:
     def test_project_conductor_cannot_rehome_cross_scope(self, integration_client):
         source_project = _mk_project()
         target_project = _mk_project()
-        conductor = _mk_session(source_project)
-        owner = _mk_session(source_project)
-        rescue = _mk_session(target_project)
+        conductor = _mk_thread(source_project)
+        owner = _mk_thread(source_project)
+        rescue = _mk_thread(target_project)
         _set_project_conductor(source_project, conductor)
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
@@ -1383,9 +1383,9 @@ class TestArtifactOwnershipTransfer:
     ):
         source_project = _mk_project()
         target_project = _mk_project()
-        conductor = _mk_session(source_project)
-        owner = _mk_session(source_project)
-        rescue = _mk_session(target_project)
+        conductor = _mk_thread(source_project)
+        owner = _mk_thread(source_project)
+        rescue = _mk_thread(target_project)
         _set_project_conductor(source_project, conductor)
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
@@ -1406,10 +1406,10 @@ class TestArtifactOwnershipTransfer:
     ):
         source_project = _mk_project()
         target_project = _mk_project()
-        owner = _mk_session(source_project)
-        subscriber = _mk_session(target_project)
-        target_scope_coordinator = _mk_session(target_project)
-        rescue = _mk_session(target_project)
+        owner = _mk_thread(source_project)
+        subscriber = _mk_thread(target_project)
+        target_scope_coordinator = _mk_thread(target_project)
+        rescue = _mk_thread(target_project)
         _set_project_conductor(target_project, target_scope_coordinator)
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
@@ -1435,10 +1435,10 @@ class TestArtifactOwnershipTransfer:
     ):
         source_project = _mk_project()
         target_project = _mk_project()
-        source_conductor = _mk_session(source_project)
-        owner = _mk_session(source_project)
-        rescue = _mk_session(source_project)
-        subscriber = _mk_session(target_project)
+        source_conductor = _mk_thread(source_project)
+        owner = _mk_thread(source_project)
+        rescue = _mk_thread(source_project)
+        subscriber = _mk_thread(target_project)
         _set_project_conductor(source_project, source_conductor)
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
@@ -1462,10 +1462,10 @@ class TestArtifactOwnershipTransfer:
 
         source_project = _mk_project()
         target_project = _mk_project()
-        source_conductor = _mk_session(source_project)
-        owner_a = _mk_session(source_project)
-        owner_b = _mk_session(target_project)
-        attempted_rescue = _mk_session(source_project)
+        source_conductor = _mk_thread(source_project)
+        owner_a = _mk_thread(source_project)
+        owner_b = _mk_thread(target_project)
+        attempted_rescue = _mk_thread(source_project)
         _set_project_conductor(source_project, source_conductor)
         ext = _pr_ext()
         artifact = _register_pr(integration_client, owner_a, ext).json()["artifact"]
@@ -1511,9 +1511,9 @@ class TestArtifactOwnershipTransfer:
     def test_workspace_corsia_can_rehome_cross_scope(self, integration_client):
         source_project = _mk_project()
         target_project = _mk_project()
-        corsia = _mk_session()
-        owner = _mk_session(source_project)
-        rescue = _mk_session(target_project)
+        corsia = _mk_thread()
+        owner = _mk_thread(source_project)
+        rescue = _mk_thread(target_project)
         _set_workspace_conductor(corsia)
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
@@ -1527,9 +1527,9 @@ class TestArtifactOwnershipTransfer:
 
     def test_rehome_rejects_archived_new_owner(self, integration_client):
         project_id = _mk_project()
-        conductor = _mk_session(project_id)
-        owner = _mk_session(project_id)
-        rescue = _mk_session(project_id)
+        conductor = _mk_thread(project_id)
+        owner = _mk_thread(project_id)
+        rescue = _mk_thread(project_id)
         _set_project_conductor(project_id, conductor)
         _archive_thread(rescue)
         ext = _pr_ext()
@@ -1550,9 +1550,9 @@ class TestArtifactOwnershipTransfer:
     ):
         source_project = _mk_project()
         target_project = _mk_project()
-        conductor = _mk_session(source_project)
-        owner = _mk_session(source_project)
-        triage = _mk_session(target_project)
+        conductor = _mk_thread(source_project)
+        owner = _mk_thread(source_project)
+        triage = _mk_thread(target_project)
         _set_project_conductor(source_project, conductor)
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
@@ -1580,8 +1580,8 @@ class TestArtifactOwnershipTransfer:
         """
         source_project = _mk_project()
         target_project = _mk_project()
-        owner = _mk_session(source_project)
-        triage = _mk_session(target_project)
+        owner = _mk_thread(source_project)
+        triage = _mk_thread(target_project)
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
 
@@ -1601,8 +1601,8 @@ class TestArtifactOwnershipTransfer:
     ):
         """Same-project current-owner release-to-triage still succeeds."""
         project_id = _mk_project()
-        owner = _mk_session(project_id)
-        triage = _mk_session(project_id)
+        owner = _mk_thread(project_id)
+        triage = _mk_thread(project_id)
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
 
@@ -1616,9 +1616,9 @@ class TestArtifactOwnershipTransfer:
 
     def test_release_rejects_archived_triage_target(self, integration_client):
         project_id = _mk_project()
-        conductor = _mk_session(project_id)
-        owner = _mk_session(project_id)
-        triage = _mk_session(project_id)
+        conductor = _mk_thread(project_id)
+        owner = _mk_thread(project_id)
+        triage = _mk_thread(project_id)
         _set_project_conductor(project_id, conductor)
         _archive_thread(triage)
         ext = _pr_ext()

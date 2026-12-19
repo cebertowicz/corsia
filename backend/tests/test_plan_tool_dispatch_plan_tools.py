@@ -16,7 +16,7 @@ import pytest
 
 from infra.database import get_db
 from plans import admission, service
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     ProbeTool,
     add_task,
@@ -101,7 +101,7 @@ async def test_a_catalog_plans_tool_runs_under_a_selection_and_records_no_dispat
     it - so the missing row comes from the catalog classification, not from a
     missing selection or Turn.
     """
-    thread_id = mk_session(f"plans-tool-{name}")
+    thread_id = mk_thread(f"plans-tool-{name}")
     connection = get_db()
     identity = open_turn(connection, thread_id)
     _plan, selected = selected_plan(connection, thread_id)
@@ -187,7 +187,7 @@ async def test_requirements_edit_through_the_real_plan_update_tool_runs_at_revis
     `plan_update` call by the executor under the very attempt it invalidates,
     and its result is truthful: running at requirements revision 2.
     """
-    thread_id = mk_session("plan-tools-edit")
+    thread_id = mk_thread("plan-tools-edit")
     connection = get_db()
     identity = open_turn(connection, thread_id)
     plan = service.ensure_plan("thread", thread_id, db=connection)

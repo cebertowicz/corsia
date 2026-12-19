@@ -15,11 +15,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from infra.database import get_db  # noqa: E402
 from registry import chat_cards, models, pane_layout, pinning, reconcile, view  # noqa: E402
-from tests.registry_helpers import make_session  # noqa: E402
+from tests.registry_helpers import make_thread  # noqa: E402
 
 
 def _mk_parent(db) -> str:
-    return make_session(db, prefix="pane-parent")
+    return make_thread(db, prefix="pane-parent")
 
 
 def _node_ids(pane: dict) -> set[str]:

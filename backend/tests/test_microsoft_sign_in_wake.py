@@ -19,7 +19,7 @@ from infra.send_types import SendRejected
 from sign_in_wake_helpers import (
     adopt, break_notice_write, parked_reports, record_drives, refuse_sign_in_wakes, reports_for, wakes,
 )
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.mcp_oauth_listener import REQUEST_CAP
 from tests.test_microsoft_sign_in import (  # noqa: F401  (the fixtures)
     CLIENT_ID, EVERYWHERE, PERSON, TENANT_A, _accounts, _callback, _connect, _finish, _query, agent_adds, microsoft,
@@ -31,7 +31,7 @@ ADDRESS = "same@example.test"
 def _agent() -> str:
     db = get_db()
     try:
-        return make_session(db, prefix="agent")
+        return make_thread(db, prefix="agent")
     finally:
         db.close()
 

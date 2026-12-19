@@ -13,7 +13,7 @@ import pytest
 
 import cli as corsia_cli
 from registry import artifact_record as AR
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +30,7 @@ def _run(argv: list[str], capsys) -> tuple[int, str]:
 
 
 def test_release_deowns_artifact(isolated_db, capsys):
-    owner = mk_session("owner-thr")
+    owner = mk_thread("owner-thr")
     rec = AR.register_or_resolve(IDENTITY, owner_intent=owner)
     assert rec.owner_thread == owner
 
@@ -48,8 +48,8 @@ def test_release_deowns_artifact(isolated_db, capsys):
 
 
 def test_rehome_transfers_owner(isolated_db, capsys):
-    owner = mk_session("owner-thr")
-    target = mk_session("new-owner-thr")
+    owner = mk_thread("owner-thr")
+    target = mk_thread("new-owner-thr")
     AR.register_or_resolve(IDENTITY, owner_intent=owner)
 
     rc, out = _run([
@@ -66,7 +66,7 @@ def test_rehome_transfers_owner(isolated_db, capsys):
 
 
 def test_resolve_reports_missing_without_error(isolated_db, capsys):
-    owner = mk_session("owner-thr")
+    owner = mk_thread("owner-thr")
     rc, out = _run([
         "artifact", "resolve",
         "--as-session", owner,
@@ -80,8 +80,8 @@ def test_resolve_reports_missing_without_error(isolated_db, capsys):
 def test_update_targets_explicit_thread(isolated_db, capsys):
     from registry import models, view
 
-    actor = mk_session("actor-thr")
-    target = mk_session("target-thr")
+    actor = mk_thread("actor-thr")
+    target = mk_thread("target-thr")
     record = AR.register_or_resolve(IDENTITY, owner_intent=target)
 
     rc, out = _run([
@@ -104,8 +104,8 @@ def test_update_targets_explicit_thread(isolated_db, capsys):
 def test_reconcile_targets_explicit_thread(isolated_db, capsys, tmp_path):
     from registry import models, view
 
-    actor = mk_session("actor-thr")
-    target = mk_session("target-thr")
+    actor = mk_thread("actor-thr")
+    target = mk_thread("target-thr")
     missing = tmp_path / "target-only-missing.md"
     artifact = models.register_artifact(
         integration="workspace",

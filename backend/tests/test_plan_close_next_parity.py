@@ -18,7 +18,7 @@ import pytest
 from core.tool_result_invocation import with_invocation_reference
 from infra.database import get_db
 from plans import admission, service
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_close_next_helpers import (
     assert_block_shape,
     close_params,
@@ -163,7 +163,7 @@ async def _codex(scene: dict, arguments: dict, monkeypatch, call_id: str = "call
 async def test_native_claude_code_and_codex_deliver_the_identical_next_block(
     isolated_db, monkeypatch, named,
 ):
-    scenes = {name: _scene(mk_session(f"parity-{name}")) for name in ("native", "claude", "codex")}
+    scenes = {name: _scene(mk_thread(f"parity-{name}")) for name in ("native", "claude", "codex")}
 
     native_text, native_raw = await _native(scenes["native"], _close_arguments(scenes["native"], named=named))
     claude_text, claude_raw = await _claude_code(scenes["claude"], _close_arguments(scenes["claude"], named=named))
@@ -186,7 +186,7 @@ async def test_native_claude_code_and_codex_deliver_the_identical_next_block(
 async def test_a_codex_close_without_next_node_id_is_actionable_from_field_names_alone(
     isolated_db, monkeypatch,
 ):
-    scene = _scene(mk_session("codex-schema-without-next"))
+    scene = _scene(mk_thread("codex-schema-without-next"))
     # The app's pick never passes ready work above, so the queued work ranks first here.
     db = get_db()
     try:
@@ -215,7 +215,7 @@ async def test_a_codex_close_without_next_node_id_is_actionable_from_field_names
 
 @pytest.mark.asyncio
 async def test_the_next_block_stays_whole_in_the_harness_preview_of_a_large_close(isolated_db):
-    scene = _scene(mk_session("preview-large-close"), criteria="Large proof body. " * 1200)
+    scene = _scene(mk_thread("preview-large-close"), criteria="Large proof body. " * 1200)
 
     text, raw = await _claude_code(scene, _close_arguments(scene, named=True))
 
