@@ -65,18 +65,6 @@ def test_explicit_mode_is_exact(tmp_path, umask_022, mode):
 
 
 @posix_only
-def test_keep_mode_copies_the_target_and_falls_back(tmp_path, umask_022):
-    target = tmp_path / "tool"
-    target.write_bytes(b"old")
-    target.chmod(0o750)
-    write_atomic(target, b"new", mode=0o600, keep_mode=True)
-    assert stat.S_IMODE(target.stat().st_mode) == 0o750
-    absent = tmp_path / "absent"
-    write_atomic(absent, b"new", mode=0o600, keep_mode=True)
-    assert stat.S_IMODE(absent.stat().st_mode) == 0o600
-
-
-@posix_only
 def test_file_and_folder_are_flushed(tmp_path, monkeypatch):
     flushed: list[int] = []
     real_fsync = os.fsync

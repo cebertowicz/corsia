@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import stat
 import sys
 from uuid import uuid4
 
@@ -36,14 +35,13 @@ def fsync_file(path: Path) -> None:
         os.close(descriptor)
 
 
-def write_atomic(path: Path, data: bytes, *, mode: int | None = None, keep_mode: bool = False) -> None:
+def write_atomic(path: Path, data: bytes, *, mode: int | None = None) -> None:
     """Replace ``path`` with ``data``: a reader sees the old bytes or the new, never part.
 
     The bytes go to a temporary file beside ``path``, created new and never through
     an existing name or link. With ``mode`` None it gets the umask's default, as
     ``open(path, "w")`` would; otherwise it is created owner-only and set to ``mode``
-    before any byte is written. ``keep_mode`` takes an existing ``path``'s mode instead,
-    and falls back to ``mode`` when there is none.
+    before any byte is written.
 
     The file and its folder's entries are flushed with plain ``os.fsync`` before this
     returns, so the write survives a process or kernel crash but not every power loss
@@ -51,11 +49,6 @@ def write_atomic(path: Path, data: bytes, *, mode: int | None = None, keep_mode:
     A failure before the rename leaves ``path`` unchanged and no temporary file. A
     failed folder flush after the rename is raised, and ``path`` then holds the new bytes.
     """
-    if keep_mode:
-        try:
-            mode = stat.S_IMODE(os.stat(path).st_mode)
-        except FileNotFoundError:
-            pass
     staged = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
     descriptor = os.open(staged, _CREATE_NEW, 0o666 if mode is None else 0o600)
     try:
