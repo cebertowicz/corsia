@@ -1,0 +1,410 @@
+"""The 7-day working sweep and the 180-day archive purge honor Keep (#4254).
+
+Every test here drives the real ``core.thread_lifecycle.run_retention_sweep`` with
+its own ``now`` and ``workspace``; none calls a Keep reader in place of a deleter.
+The fixtures and the ``_thread`` / ``_file`` / ``_keep`` helpers are the merged Keep
+tool test's own (``tests/test_keep_file_tool.py:26-109``), imported the way the
+reproduction imports them, so the setup is the product's and not this file's.
+
+Two date rules shape the cases:
+
+- The sweep cases pass a ``now`` a few days ahead, so a unit created here is stale
+  under ``_unit_is_stale`` (its cutoff is ``now - 7d`` and the entries' newest time
+  is their creation). That is how the reproduction on dev's tree does it.
+- The Keep reader's own dates come off the filesystem, and ``_entry_time`` takes the
+  newest of mtime, ctime and birthtime (``registry/keep_walk.py:16-21``). A file a
+  test creates therefore cannot look older than its creation, whatever ``os.utime``
+  says. Every expected leave date below is computed from that, never assumed.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from core.thread_lifecycle import run_retention_sweep
+from tests.test_keep_file_tool import (  # noqa: F401  (fixtures and helpers)
+    _file,
+    _keep,
+    _thread,
+    db,
+    on_the_test_connection,
+    workspace,
+)
+
+DAY = timedelta(days=1)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _sweep(db, workspace, *, days: int = 8):
+    """One real sweep ``days`` from now, on a committed connection.
+
+    ``run_retention_sweep`` refuses a connection that is inside a transaction
+    (``backend/core/thread_lifecycle.py:387-388``), so every case commits first.
+    """
+    db.commit()
+    return run_retention_sweep(db, now=_now() + days * DAY, workspace=workspace)
+
+
+def _root(workspace: Path, sid: str) -> Path:
+    """A thread's own folder, resolved the way the sweep resolves it."""
+    return workspace / ".threads" / sid
+
+
+def _worker(db, owner: str, now: datetime) -> str:
+    """A worker thread archived 181 days before ``now``: the purge's own candidate.
+
+    The same columns ``tests/test_thread_lifecycle.py:262-271`` writes for a purge
+    candidate, set by UPDATE on a thread built by ``_thread``: archived and
+    dormancy-reasoned so the resume branch cannot pull it back
+    (``backend/core/thread_lifecycle.py:280-295``), unpinned, not an agent, and old
+    enough that ``idle_days`` is past the dormancy threshold.
+    """
+    worker = _thread(db, "worker", parent=owner)
+    db.execute(
+        "UPDATE threads SET lifecycle_state='archived', archived_at=?, "
+        "archived_reason='dormancy', pinned=0, agent_enabled=0, "
+        "created_at=?, updated_at=? WHERE id=?",
+        ((now - 181 * DAY).isoformat(), (now - 400 * DAY).isoformat(),
+         (now - 400 * DAY).isoformat(), worker),
+    )
+    db.commit()
+    return worker
+
+
+def _state(db, sid: str) -> str:
+    return db.execute("SELECT lifecycle_state FROM threads WHERE id=?", (sid,)).fetchone()[
+        "lifecycle_state"]
+
+
+async def _person_keeps(db, monkeypatch, path: Path, thread: str):
+    """Keep one registered file through the person's Files list route.
+
+    The route is the real one (``backend/api/registry_pane.py:88-128``) with its own
+    authentication and every check intact: the caller is the seeded owner, the thread
+    is the row's own owner, and the row is one that list shows. The session-scoped
+    ``integration_client`` cannot carry this test, because it serves the session's
+    workspace while these cases need their own (``conftest.py:337-355``).
+
+    Only ``run_in_db`` is substituted, and that is the seam
+    ``on_the_test_connection`` already substitutes for the Keep tool: the route binds
+    the name at import (``api/registry_pane.py:27``), so patching
+    ``infra.db_async`` alone would not reach it.
+    """
+    import api.registry_pane as pane_module
+    from api.registry_pane import ArtifactKeepPatch, patch_artifact_keep
+    from auth_fixtures import OWNER_TOKEN
+    from infra import db_async
+    from registry import models
+
+    async def immediate(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(db_async, "run_in_db", immediate)
+    monkeypatch.setattr(pane_module, "run_in_db", immediate)
+    artifact = models.register_artifact(
+        integration="local", type="document", external_id=str(path), path=str(path),
+        parent_thread_id=thread, retention="ephemeral", db=db,
+    )
+    return await patch_artifact_keep(
+        artifact["id"], OWNER_TOKEN, ArtifactKeepPatch(thread_id=thread),
+    )
+
+
+def _registrations(db, path: Path) -> list[tuple]:
+    """What registration rows remain for one path: owner thread, state, identity state."""
+    return db.execute(
+        "SELECT r.parent_thread_id, r.relationship_state, i.state"
+        " FROM artifact_registrations r JOIN artifact_identities i ON i.id=r.artifact_id"
+        " WHERE i.path=? ORDER BY r.parent_thread_id",
+        (str(path),),
+    ).fetchall()
+
+
+def _raise_operational(*_args, **_kwargs):
+    raise sqlite3.OperationalError("the marks cannot be read")
+
+
+def _break_collect_marks(monkeypatch) -> None:
+    """Make the batch mark read fail, wherever a deleter reaches it from.
+
+    Patched on the reader's own module and, once it exists, on the helper the
+    deleters call, so the case holds for either import style.
+    """
+    import registry.keep_state as reader
+
+    monkeypatch.setattr(reader, "collect_marks", _raise_operational)
+    try:
+        from core import thread_lifecycle_keep as helper
+    except ImportError:
+        return
+    monkeypatch.setattr(helper, "collect_marks", _raise_operational, raising=False)
+
+
+def _break_work_areas(monkeypatch):
+    """Make the work-area inventory unreadable, so ``WorkAreas`` is invalid.
+
+    Returns the real function, so a case can put it back for its next sweep.
+    """
+    import registry.keep_areas as areas_module
+
+    real = areas_module.list_registered_repo_policies
+
+    def fail(**_kwargs):
+        raise OSError("the repository inventory cannot be read")
+
+    monkeypatch.setattr(areas_module, "list_registered_repo_policies", fail)
+    return real
+
+
+async def test_s1_kept_by_the_tool_survives_the_sweep(db, workspace, on_the_test_connection):
+    owner = _thread(db, "owner")
+    kept = _file(workspace, owner, "working/trip/notes.md")
+
+    reply = json.loads(await _keep(kept, owner, workspace))
+
+    # The entry Keep holds is the top-level unit, the folder holding the file.
+    assert reply["entry"] == str(kept.parent)
+    report = _sweep(db, workspace)
+
+    assert kept.exists(), "a kept unit must not go with the 7-day sweep"
+    assert kept.parent.is_dir()
+    assert report.working_trim_errors == 0
+
+
+async def test_s2_kept_by_the_person_survives_the_sweep(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    owner = _thread(db, "owner")
+    kept = _file(workspace, owner, "working/trip/notes.md")
+
+    await _person_keeps(db, monkeypatch, kept, owner)
+
+    report = _sweep(db, workspace)
+
+    assert kept.exists(), "the person's Keep mark must hold the unit"
+    assert kept.parent.is_dir()
+    assert report.working_trim_errors == 0
+
+
+async def test_s3_a_lapsed_keep_is_removed(db, workspace, on_the_test_connection):
+    owner = _thread(db, "owner")
+    kept = _file(workspace, owner, "working/trip/notes.md")
+    await _keep(kept, owner, workspace)
+
+    report = _sweep(db, workspace, days=91)
+
+    assert not kept.exists(), "the Keep period ended, so cleanup removes it as before"
+    assert not kept.parent.exists()
+    assert report.working_files_trimmed == 1
+
+
+async def test_s4_an_unkept_unit_is_removed(db, workspace, on_the_test_connection):
+    owner = _thread(db, "owner")
+    control = _file(workspace, owner, "working/control/notes.md")
+
+    _sweep(db, workspace)
+
+    assert not control.exists()
+
+
+async def test_s5_a_unit_holding_a_corsia_keep_file_survives(
+    db, workspace, on_the_test_connection
+):
+    owner = _thread(db, "owner")
+    marked = _file(workspace, owner, "working/marked/notes.md")
+    (marked.parent / ".corsia-keep").write_text("")
+
+    _sweep(db, workspace)
+
+    assert marked.parent.is_dir()
+    assert marked.exists()
+
+
+async def test_s6_marks_that_cannot_be_read_keep_every_stale_unit(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    owner = _thread(db, "owner")
+    kept = _file(workspace, owner, "working/trip/notes.md")
+    control = _file(workspace, owner, "working/control/notes.md")
+    await _keep(kept, owner, workspace)
+    _break_collect_marks(monkeypatch)
+
+    report = _sweep(db, workspace)
+
+    assert kept.parent.is_dir(), "an unanswered entry is never read as unkept"
+    assert control.exists(), "an unanswered entry is never read as unkept"
+    assert report.working_trim_errors == 2, "one count per unit left unanswered"
+
+
+async def test_s6_work_areas_that_cannot_be_read_keep_every_stale_unit(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    owner = _thread(db, "owner")
+    kept = _file(workspace, owner, "working/trip/notes.md")
+    control = _file(workspace, owner, "working/control/notes.md")
+    await _keep(kept, owner, workspace)
+    _break_work_areas(monkeypatch)
+
+    report = _sweep(db, workspace)
+
+    assert kept.parent.is_dir(), "an unanswered entry is never read as unkept"
+    assert control.exists(), "an unanswered entry is never read as unkept"
+    assert report.working_trim_errors == 2, "one count per unit left unanswered"
+
+
+def _purged(db, workspace, owner: str, now: datetime):
+    """A parent, a worker due for purge, and one unkept loose file in its folder."""
+    worker = _worker(db, owner, now)
+    root = _root(workspace, worker)
+    loose = _file(workspace, worker, "loose.md")
+    return worker, root, loose
+
+
+async def test_p1_a_tool_keep_survives_the_purge(db, workspace, on_the_test_connection):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, loose = _purged(db, workspace, owner, now)
+    kept = _file(workspace, worker, "working/out/report.md")
+    _file(workspace, worker, "working/tmp/x.md")
+    (root / "context").mkdir(parents=True, exist_ok=True)
+
+    # The parent keeps its worker's entry with the tool, called as the parent.
+    reply = json.loads(await _keep(kept, owner, workspace))
+    assert reply["entry"] == str(root / "working" / "out")
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, worker) == "purged"
+    assert kept.exists(), "the kept entry stays for its Keep period"
+    assert not (root / "working" / "tmp").exists()
+    assert not loose.exists()
+    assert not (root / "context").exists(), "a platform entry is not a work-area entry"
+    assert root.is_dir()
+    assert report.purge_cleanup_errors == 0
+    # Keep writes a mark and no registration, so nothing remains for this path.
+    assert [tuple(row) for row in _registrations(db, kept)] == []
+
+
+async def test_p2_a_person_keep_survives_the_purge(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, loose = _purged(db, workspace, owner, now)
+    kept = _file(workspace, worker, "working/out/report.md")
+    _file(workspace, worker, "working/tmp/x.md")
+    (root / "context").mkdir(parents=True, exist_ok=True)
+
+    await _person_keeps(db, monkeypatch, kept, worker)
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, worker) == "purged"
+    assert kept.exists(), "the person's Keep mark holds the entry"
+    assert not (root / "working" / "tmp").exists()
+    assert not loose.exists()
+    assert not (root / "context").exists()
+    assert root.is_dir()
+    assert report.purge_cleanup_errors == 0
+    # Recorded, not changed by this work. The row stays owned by the purged worker
+    # (``rehome_on_thread_end`` skips a path inside its own folder, so the parent
+    # gains none), and its identity's state is what the repair turns on: today the
+    # file goes with the folder and the purge tombstones it, while a kept file that
+    # survives is only archived by ``retire_owned_temporary`` and never tombstoned,
+    # because tombstoning needs the file to be missing.
+    assert [tuple(row) for row in _registrations(db, kept)] == [
+        (worker, "owner-active", "archived"),
+    ]
+
+
+async def test_p3_a_lapsed_keep_lets_the_purge_finish(db, workspace, on_the_test_connection):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, _loose = _purged(db, workspace, owner, now)
+    kept = _file(workspace, worker, "working/out/report.md")
+    await _keep(kept, owner, workspace)
+
+    _sweep(db, workspace, days=0)
+    assert _state(db, worker) == "purged"
+    assert kept.exists() and root.is_dir()
+
+    # 89 days on: the Keep period (90 days from the mark) has not ended.
+    _sweep(db, workspace, days=89)
+    assert kept.exists(), "the entry is still inside its Keep period"
+
+    # 91 days on: it has, so the first sweep with nothing kept removes the folder.
+    _sweep(db, workspace, days=91)
+    assert not kept.exists()
+    assert not root.exists(), "with nothing kept, the whole folder goes"
+
+
+async def test_p4_nothing_kept_removes_the_whole_folder(db, workspace, on_the_test_connection):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, _loose = _purged(db, workspace, owner, now)
+    _file(workspace, worker, "working/out/report.md")
+
+    report = _sweep(db, workspace, days=0)
+
+    # Every candidate is unkept, so nothing has to be spared and the folder goes
+    # whole in one pass, with no cleanup error counted.
+    assert not root.exists()
+    assert report.purge_cleanup_errors == 0
+
+
+async def test_p5_a_reader_error_keeps_the_folder_until_it_reads(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    import registry.keep_areas as areas_module
+
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, loose = _purged(db, workspace, owner, now)
+    _file(workspace, worker, "working/out/report.md")
+    real = _break_work_areas(monkeypatch)
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, worker) == "purged", "the purge commits before the files are read"
+    assert loose.exists(), "an unanswered candidate is never removed"
+    assert root.is_dir()
+    assert report.purge_cleanup_errors >= 1
+
+    monkeypatch.setattr(areas_module, "list_registered_repo_policies", real)
+    _sweep(db, workspace, days=1)
+    assert not loose.exists(), "a later sweep with the reader working finishes it"
+    assert not root.exists()
+
+
+async def test_p6_a_marker_at_the_top_of_working_keeps_its_entries(
+    db, workspace, on_the_test_connection
+):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, _loose = _purged(db, workspace, owner, now)
+    kept = _file(workspace, worker, "working/out/report.md")
+    marker = root / "working" / ".corsia-keep"
+    marker.write_text("")
+
+    report = _sweep(db, workspace, days=0)
+
+    # What happens, and why: the reader counts a ``.corsia-keep`` at an ancestor as a
+    # mark dated by that file's own time (``registry/keep_state.py:92-105``), and that
+    # time is the newest of mtime, ctime and birthtime
+    # (``registry/keep_walk.py:16-21``). A file this test creates cannot look 181 days
+    # old, so the mark is dated today and has not lapsed, and the marker is itself an
+    # entry the reader keeps on its own time. Both candidates are therefore KEPT:
+    # nothing is removed, no error is counted, and the folder stays. The brief's
+    # "181 days on it has normally lapsed" would need a marker whose own creation is
+    # 181 days old, which no test on this machine can produce.
+    assert _state(db, worker) == "purged"
+    assert kept.exists()
+    assert marker.exists()
+    assert root.is_dir()
+    assert report.purge_cleanup_errors == 0
