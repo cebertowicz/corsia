@@ -23,11 +23,12 @@ import asyncio
 import json
 import logging
 import os
-import tempfile
 from pathlib import Path
 from typing import Any
 
 import httpx
+
+from infra.fs_durability import write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -71,14 +72,7 @@ def _write_cached(body: str, etag: str | None) -> None:
     """
     path = _cache_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as handle:
-            handle.write(f"{(etag or '').strip()}\n{body}")
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    write_atomic(path, f"{(etag or '').strip()}\n{body}".encode("utf-8"), mode=0o600)
 
 
 async def load_catalog() -> tuple[dict, str | None]:
