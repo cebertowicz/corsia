@@ -26,7 +26,7 @@ from automation.continuation.cadence import CONTINUATION_SWEEP_INTERVAL
 from automation.schedules import Schedule, _parse, _row, first_cadence_run, next_slot
 from core.skill_workflow_validation import text_value
 from host_access.credential_sanitizer import sanitize_credential_text
-from infra.database import write_transaction
+from infra.database import get_db, write_transaction
 
 SCRIPT_KIND = "script"
 # Script runs are claimed by the continuation sweep, so a cadence shorter than its
@@ -371,3 +371,29 @@ def worst_status(statuses: list[str]) -> str:
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def errors_holding_key_end(*, db=None) -> list[tuple[str, str]]:
+    """Script rows whose stored error holds a key's END line, for the startup conversion (#4247)."""
+    owns_connection = db is None
+    connection = db or get_db()
+    try:
+        rows = connection.execute(
+            "SELECT id, last_error FROM automation_schedules "
+            "WHERE kind='script' AND last_error LIKE 'exited with code %-----END %PRIVATE KEY-----%'"
+        ).fetchall()
+    finally:
+        if owns_connection:
+            connection.close()
+    return [(row[0], row[1]) for row in rows]
+
+
+def replace_last_error(schedule_id: str, stored: str, new: str, *, db=None) -> bool:
+    """Store ``new`` as the row's error if it still holds ``stored``; for the conversion (#4247)."""
+    with write_transaction(db, scope="replace_last_error") as connection:
+        cursor = connection.execute(
+            "UPDATE automation_schedules SET last_error=? "
+            "WHERE id=? AND kind='script' AND last_error=?",
+            (new[:MAX_ERROR_CHARS], schedule_id, stored),
+        )
+        return cursor.rowcount == 1
