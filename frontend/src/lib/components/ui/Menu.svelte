@@ -66,10 +66,14 @@
 		Math.max(8, Math.min(y, window.innerHeight - (menuH ? menuH + 8 : items.length * ITEM_H + 16)))
 	);
 
-	onMount(() => (entries().find((entry) => focusId && entry.dataset.menuId === focusId) ?? entries()[0])?.focus({ preventScroll: true }));
+	onMount(() => {
+		const usable = entries();
+		(usable.find((entry) => focusId && entry.dataset.menuId === focusId) ?? usable[0])?.focus({ preventScroll: true });
+	});
 
+	// A disabled button can't take focus, so focus and the arrows pass over it (the WAI-ARIA menu pattern).
 	function entries(): HTMLButtonElement[] {
-		return [...(menuEl?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+		return [...(menuEl?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])];
 	}
 
 	// The menu is already in view where it opens: no focus move may scroll the pane under it.
@@ -81,10 +85,12 @@
 		}
 		if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
 		event.preventDefault();
-		const all = entries();
-		const at = all.indexOf(document.activeElement as HTMLButtonElement);
+		const usable = entries();
+		if (!usable.length) return;
+		const at = usable.indexOf(document.activeElement as HTMLButtonElement);
 		const step = event.key === 'ArrowDown' ? 1 : -1;
-		all[(at + step + all.length) % all.length]?.focus({ preventScroll: true });
+		const next = at < 0 ? (step > 0 ? 0 : usable.length - 1) : (at + step + usable.length) % usable.length;
+		usable[next].focus({ preventScroll: true });
 	}
 </script>
 

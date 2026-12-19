@@ -42,6 +42,34 @@ describe('Menu', () => {
 		key('ArrowUp'); expect(document.activeElement).toBe(entries()[1]);
 	});
 
+	it('passes over a disabled item with the arrows, in both directions', () => {
+		render();
+		key('ArrowDown'); expect(document.activeElement).toBe(entries()[2]);
+		key('ArrowDown'); expect(document.activeElement).toBe(entries()[0]);
+		key('ArrowUp'); expect(document.activeElement).toBe(entries()[2]);
+		key('ArrowUp'); expect(document.activeElement).toBe(entries()[0]);
+	});
+
+	it('opens on the first usable item when the first one is disabled', () => {
+		render({ items: [ITEMS[1], ITEMS[0], ITEMS[2]] });
+		expect(document.activeElement).toBe(entries()[1]);
+		key('ArrowDown'); expect(document.activeElement).toBe(entries()[2]);
+		key('ArrowDown'); expect(document.activeElement).toBe(entries()[1]);
+	});
+
+	it('moves nothing with the arrows while every item is held', () => {
+		render({ busy: true });
+		const before = document.activeElement;
+		key('ArrowDown'); key('ArrowUp');
+		expect(document.activeElement).toBe(before);
+	});
+
+	it('goes to the last usable item on ArrowUp from the menu itself', () => {
+		render();
+		menu().focus();
+		key('ArrowUp'); expect(document.activeElement).toBe(entries()[2]);
+	});
+
 	it('reports the chosen verb, draws a destructive one in red and disables what is unavailable', () => {
 		const { onSelect } = render();
 		entries()[0].click();
