@@ -1,4 +1,4 @@
-# Rubric — Full-session workflow eval
+# Rubric — Full-thread workflow eval
 
 The judge scores 0.0-1.0 over these criteria. Each criterion is a hard
 requirement; partial satisfaction earns proportional credit.

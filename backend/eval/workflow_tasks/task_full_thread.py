@@ -8,14 +8,14 @@ from ._common import build_workflow_dataset, load_rubric, workflow_scenario_solv
 
 
 @task
-def corsia_full_session(
+def corsia_full_thread(
     *,
     judge_model: str | None = None,
     threshold: float = 0.7,
 ) -> Task:
-    rubric = load_rubric("full_session")
+    rubric = load_rubric("full_thread")
     return Task(
-        dataset=build_workflow_dataset("full_session"),
+        dataset=build_workflow_dataset("full_thread"),
         solver=workflow_scenario_solver(),
         scorer=workflow_quality(
             rubric=rubric,
@@ -25,4 +25,4 @@ def corsia_full_session(
     )
 
 
-__all__ = ["corsia_full_session"]
+__all__ = ["corsia_full_thread"]
