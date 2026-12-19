@@ -534,16 +534,35 @@ def test_a_local_call_adds_no_dollars_and_leaves_an_all_local_run_without_a_pric
     assert db.execute("SELECT COUNT(*) FROM temp.measurement_task_chain").fetchone()[0] == 0
 
 
+def turn(db, node_id: str) -> None:
+    """One finished turn that worked ``node_id``."""
+    db.execute("INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,ended_at,boot_epoch,"
+               "plan_id,plan_node_id,plan_attempt_id,plan_commitment_id,plan_usage_role) VALUES (?,'root',0,'m',"
+               "'completed','2026-10-02T00:00:00Z','2026-10-02T00:10:00Z','boot','plan',?,'attempt',?,'execution')",
+               (f"turn-{node_id}", node_id, node_id))
+
+
 def test_a_run_worked_when_its_chains_hold_a_call_or_a_turn_and_not_otherwise(db) -> None:
-    """``worked`` is False only for a run with no call, recording gap or turn on any node its tasks' chains hold."""
+    """``worked`` is False only for a run with no call, recording gap or turn on one of its tasks or any node their
+    chains hold: a helper's node its step handed work to, or a task no chain holds yet (an open revision)."""
     node(db, "idle", kind="phase", state="failed")
     step(db, "idle1", "idle", 0, state="failed")
     node(db, "turned", kind="phase")
     step(db, "turned1", "turned", 0)
-    db.execute("INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,ended_at,boot_epoch,"
-               "plan_id,plan_node_id,plan_attempt_id,plan_commitment_id,plan_usage_role) VALUES ('turn-1','root',0,"
-               "'m','completed','2026-10-02T00:00:00Z','2026-10-02T00:10:00Z','boot','plan','turned1','attempt',"
-               "'turned1','execution')")
+    turn(db, "turned1")
+    node(db, "handed", kind="phase")
+    step(db, "handed1", "handed", 0)
+    node(db, "helped", workflow=None)
+    helper(db, "handed1", ("helped",))
+    turn(db, "helped")  # only in the helper's plan, which the step's chain holds
+    node(db, "gapped", kind="phase", state="failed")
+    step(db, "gapped1", "gapped", 0, state="failed")
+    db.execute("INSERT INTO plan_node_events (id,node_id,provenance,event,created_at) "
+               "VALUES ('gap-event','gapped1','test','usage_recording_failed','2026-10-02T00:00:00Z')")
+    node(db, "unheld", kind="phase", state="failed")
+    step(db, "sent", "unheld", 0, state="closed")
+    step(db, "again", "unheld", 0, state="active", revises="sent")
+    turn(db, "again")  # no chain holds an open revision
     node(db, "local", kind="phase")
     step(db, "local1", "local", 0)
     usage(db, "local-only", "local1", model=LOCAL_MODEL, manifest=None)
@@ -555,6 +574,9 @@ def test_a_run_worked_when_its_chains_hold_a_call_or_a_turn_and_not_otherwise(db
             for run in history.runs}
     assert (runs["idle"].cost, runs["idle"].worked) == (0.0, False)
     assert (runs["turned"].cost, runs["turned"].worked) == (0.0, True)
+    assert (runs["handed"].cost, runs["handed"].worked) == (0.0, True)
+    assert (runs["gapped"].cost, runs["gapped"].worked) == (None, True)
+    assert (runs["unheld"].cost, runs["unheld"].worked) == (None, True)
     assert (runs["local"].cost, runs["local"].worked) == (None, True)
     assert runs["paid"].worked is True and runs["paid"].cost > 0
     assert runs["open"].worked is None  # not ended: not priced

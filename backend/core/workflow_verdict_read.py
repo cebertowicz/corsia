@@ -330,8 +330,8 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
     failed to reach the ledger, when its plan's owner is unknown, or when a task in the subtree is held by no chain
     of the subtree (still open, a revision still open, or reached by an accepted step of another run).
 
-    ``worked`` is False for a run with no recorded work: no call, recording gap or turn on any node its tasks'
-    chains hold. Its cost is a true 0, but the per-run resource averages leave it out (``measures``).
+    ``worked`` is False for a run with no recorded work: no call, recording gap or turn on one of its tasks or any
+    node their chains hold. Its cost is a true 0, but the per-run resource averages leave it out (``measures``).
 
     ``among`` names the larger set of runs this snapshot is one part of, for a reader that prices a part at a
     time: each subtree stops at those runs too, and the price chain's weeks start at the first of them, so a
@@ -369,7 +369,7 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
                 held[row["task_id"]].add(row["node_id"])
         finally:
             clear_chain(db)
-    turned_ids = turned(db, set().union(*held.values()))
+    turned_ids = turned(db, set().union(*held.values(), *({node["id"] for node in tree} for tree in trees.values())))
 
     def did_work(run: Run) -> bool:
         return worked({node["id"] for node in trees.get(run.run_id, ())}, held, local | priced | unknown, turned_ids)

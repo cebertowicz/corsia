@@ -1,7 +1,7 @@
 """What a workflow run's tasks recorded, for ``core.workflow_verdict_read.price_snapshot``.
 
 ``sort_costs`` sorts Measurement's cost rows by task; ``turned`` and ``worked`` tell a run that did work from one
-that ended with none (no call, recording gap or turn anywhere in the chains its tasks hold).
+that ended with none (no call, recording gap or turn on its tasks or anywhere in the chains they hold).
 """
 from __future__ import annotations
 
@@ -34,5 +34,6 @@ def turned(db: sqlite3.Connection, node_ids: Iterable[str]) -> set[str]:
 
 
 def worked(ids: set[str], held: Mapping[str, set[str]], recorded: set[str], turned_ids: set[str]) -> bool:
-    """Whether tasks ``ids`` hold any recorded work: a call or recording gap on one, or a turn on a node they hold."""
+    """Whether tasks ``ids`` hold any recorded work: a call or recording gap on one, or a turn on one or a node they
+    hold (``turned_ids`` must cover both)."""
     return bool(ids & recorded or ids.union(*(held.get(task_id, ()) for task_id in ids)) & turned_ids)
