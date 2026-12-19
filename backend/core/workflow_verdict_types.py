@@ -109,8 +109,17 @@ class FrozenPlan:
     skipped_more: int = 0
 
     def encoded(self) -> str:
-        """The plan as the ``measurement.verdict.planned`` text; refusals keep only the KPI names."""
-        return self.fitted()._text()
+        """The plan as the ``measurement.verdict.planned`` text; refusals keep only the KPI names.
+
+        Only the writer calls this, as it stores the plan, so a trimmed plan is logged here and only here.
+        """
+        plan = self.fitted()
+        if plan is not self:
+            dropped = plan.skipped_more - self.skipped_more
+            logger.warning("verdict_plan: {} stored without its MDC{}: {} characters with it; the record holds {}",
+                           self.subject, f" and {plan.skipped_more} oldest skipped versions" if dropped else "",
+                           len(self._text()), PLAN_TEXT_LIMIT)
+        return plan._text()
 
     def fitted(self) -> FrozenPlan:
         """The plan as its record holds it: this plan itself when it fits.
@@ -119,10 +128,9 @@ class FrozenPlan:
         back as none), then its oldest skipped versions, counted in ``skipped_more``, so a long revision history
         alone never stops a version being judged. One still too long without either raises :class:`PlanTooLong`,
         and the writer skips that subject alone. A new plan is decided on in this form, so its reached verdict's
-        inputs match the plan its record keeps.
+        inputs match the plan its record keeps. Pure: :meth:`encoded` logs a trimmed plan when it is stored.
         """
-        full = self._text()
-        if len(full) <= PLAN_TEXT_LIMIT:
+        if len(self._text()) <= PLAN_TEXT_LIMIT:
             return self
         listed = list(self.skipped)
         while True:
@@ -135,10 +143,6 @@ class FrozenPlan:
                 raise PlanTooLong(f"frozen plan for {self.subject} is {len(text)} characters without its MDC "
                                   f"and skipped versions; the record holds {PLAN_TEXT_LIMIT}")
             listed.pop()
-        dropped = plan.skipped_more - self.skipped_more
-        logger.warning("verdict_plan: {} stored without its MDC{}: {} characters with it; the record holds {}",
-                       self.subject, f" and {plan.skipped_more} oldest skipped versions" if dropped else "",
-                       len(full), PLAN_TEXT_LIMIT)
         return plan
 
     def _text(self) -> str:

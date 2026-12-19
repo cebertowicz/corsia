@@ -287,8 +287,10 @@ def compute(snapshot: Snapshot) -> list[Evaluation]:
             if (snapshot.subjects is not None and subject not in snapshot.subjects) or subject in snapshot.reached:
                 continue
             existing = snapshot.plans.get(subject)
-            plan = existing or _as_recorded(freeze_plan(history, version))
+            plan = existing or freeze_plan(history, version)
+            # A new plan is decided in the form the writer stores (``encoded`` fits it again and logs any trim).
+            decided_on = existing or _as_recorded(plan)
             replaced_by = history.successor(version)
-            evaluations.append(Evaluation(subject, history.owner, plan, decide(history, plan, now, replaced_by),
-                                          existing is None))
+            evaluations.append(Evaluation(subject, history.owner, plan,
+                                          decide(history, decided_on, now, replaced_by), existing is None))
     return evaluations
