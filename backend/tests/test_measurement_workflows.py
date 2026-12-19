@@ -918,7 +918,8 @@ def test_every_node_the_bounded_read_returns_is_decided_as_the_whole_scope_decid
     """Over many plan shapes, no rule that follows a row's links can tell the two reads apart.
 
     Each forest hangs nodes under earlier ones, lets any node follow up any earlier one (so follow-ups
-    chain, and a source can sit under another branch) and gives some a workflow. For every node the
+    chain, and a source can sit under another branch), lets some commit to an earlier node (a helper's
+    step serving another node) and gives some a workflow. For every node the
     bounded read returns, ``run_roots`` and ``workflow_run_of`` answer as they do on the whole scope,
     and so does a rule that walks further along the same links than ``run_roots`` does today.
     """
@@ -940,12 +941,13 @@ def test_every_node_the_bounded_read_returns_is_decided_as_the_whole_scope_decid
                     parent = rng.choice(made) if made and rng.random() < 0.7 else None
                     follows = rng.choice(made) if made and rng.random() < 0.35 else None
                     workflow = rng.choice([CLOSE, INVOICE]) if rng.random() < 0.4 else None
+                    commits = rng.choice(made) if made and rng.random() < 0.25 else node
                     connection.execute(
                         "INSERT INTO plan_nodes (id,plan_id,parent_id,follow_up_of,order_key,kind,title,"
                         "acceptance_criteria,state,size,workflow_ref,workflow_version,commitment_id,"
                         "requirements_revision,revision,created_at,updated_at) "
                         "VALUES (?,'plan-root',?,?,?,'task','A node','Check','accepted','M',?,?,?,1,1,'t','t')",
-                        (node, parent, follows, index, workflow, V3 if workflow else None, node))
+                        (node, parent, follows, index, workflow, V3 if workflow else None, commits))
                     made.append(node)
             asked_by_forest.append(rng.sample(made, 5))
         connection.commit()

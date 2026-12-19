@@ -48,7 +48,7 @@ class Prepared(NamedTuple):
 
 #: Every column of a ``scoped_runs`` row that names another plan node. The read selects them and
 #: the bounded read closes over them, so a link added here reaches both at once.
-_NODE_LINKS = ("parent_id", "follow_up_of")
+_NODE_LINKS = ("parent_id", "follow_up_of", "commitment_id")
 
 #: ``:above`` (a JSON list of node ids) and every node reachable from it along ``_NODE_LINKS``.
 _REACHABLE = f"""
@@ -80,7 +80,7 @@ def scoped_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope, *
         chains, bound = _REACHABLE, " AND n.id IN (SELECT id FROM reachable)"
         params = {**params, "above": json.dumps(sorted(set(above)))}
     rows = fetch_all(db, scope_cte() + chains + f"""
-        SELECT n.id,{",".join(f"n.{link}" for link in _NODE_LINKS)},n.workflow_ref,n.workflow_version,n.commitment_id,n.created_at
+        SELECT n.id,{",".join(f"n.{link}" for link in _NODE_LINKS)},n.workflow_ref,n.workflow_version,n.created_at
         FROM plan_nodes n JOIN plans p ON p.id=n.plan_id
         WHERE p.owner_kind='thread' AND p.owner_id IN (SELECT id FROM scope_threads)
     """ + bound, params)
