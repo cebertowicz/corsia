@@ -14,7 +14,7 @@ from tests.plan_writer_authorizer import raw_plan_seed
 from tests.test_measurement_workflows import (  # noqa: F401  (fixtures)
     CLOSE, INVOICE, NOW, V3, db, end_run, measured_owners, read, rows_by_id, seed, step, table, usage,
 )
-from tests.test_workflow_verdict_read import correction
+from tests.test_workflow_verdict_read import LOCAL_MODEL, correction
 
 REVIEW = "close-review"
 
@@ -41,7 +41,30 @@ def test_every_row_reads_what_its_opened_workflow_reads(db, scope) -> None:
         assert row["version"] == {key: entry["versions"][-1][key] for key in ("id", "label", "started")}
         assert row["measures"] == {key: entry["measures"][key] for key in ROW_MEASURES}
         costs = [run["cost"] for run in entry["runs"]]
-        assert row["cost_partial"] == (None in costs and any(cost is not None for cost in costs))
+        assert row["cost_partial"] == (any(run["cost_without_local"] for run in entry["runs"]) or (
+            None in costs and any(cost is not None for cost in costs)))
+
+
+def test_a_run_priced_without_its_local_calls_marks_the_rows_cost_as_priced_calls_only(db) -> None:
+    """A local call has no list price, so a mixed run's dollars cover its priced calls only. The row keeps
+    those dollars and carries the same marker a row with an unpriced run carries."""
+    from infra.database import get_db
+
+    seed()
+    before = {row["ref"]: row for row in table()["workflows"]}
+    assert before[CLOSE]["cost_partial"] is False, "every close run is priced, so the marker must come from the local call"
+    connection = get_db()
+    try:
+        usage(connection, "u-a-local", "a-gather", "2026-10-07T09:25:00Z", model=LOCAL_MODEL, manifest=None)
+        connection.commit()
+    finally:
+        connection.close()
+    after = {row["ref"]: row for row in table()["workflows"]}
+    assert after[CLOSE]["cost_partial"] is True
+    assert after[CLOSE]["measures"]["cost"] == before[CLOSE]["measures"]["cost"]  # the local call adds no dollars
+    opened = rows_by_id(read())
+    assert opened["close-v3-a"]["cost_without_local"] is True and opened["close-v3-a"]["cost"] is not None
+    assert opened["close-v4-c"]["cost_without_local"] is False
 
 
 def test_the_table_pages_in_the_section_order(db) -> None:
