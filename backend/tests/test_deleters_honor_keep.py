@@ -506,3 +506,58 @@ async def test_p6_a_marker_at_the_top_of_working_keeps_its_entries(
     assert not kept.exists()
     assert not marker.exists()
     assert not root.exists()
+
+
+async def test_p7_a_partial_purge_never_follows_a_link(
+    db, workspace, on_the_test_connection, tmp_path
+):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, _loose = _purged(db, workspace, owner, now)
+    kept = _file(workspace, worker, "scratch/report.md")
+    await _keep(kept, owner, workspace)
+    outside = tmp_path / "outside-the-thread"
+    outside.mkdir()
+    theirs = outside / "theirs.md"
+    theirs.write_text("not this thread's file")
+    # A ``working`` that is a link is a candidate itself, never a folder to list.
+    (root / "working").symlink_to(outside, target_is_directory=True)
+    (root / "link").symlink_to(outside, target_is_directory=True)
+
+    report = _sweep(db, workspace, days=0)
+
+    assert _state(db, worker) == "purged"
+    assert kept.exists(), "the kept entry makes this a partial removal"
+    assert not (root / "working").is_symlink() and not (root / "link").is_symlink()
+    assert theirs.exists(), "a link is unlinked, never followed"
+    assert report.purge_cleanup_errors == 0
+
+
+async def test_p8_a_folder_whose_status_cannot_be_read_is_left_whole(
+    db, workspace, on_the_test_connection, monkeypatch
+):
+    now = _now()
+    owner = _thread(db, "owner")
+    worker, root, loose = _purged(db, workspace, owner, now)
+    kept = _file(workspace, worker, "scratch/report.md")
+    await _keep(kept, owner, workspace)
+    real = Path.lstat
+
+    def denied(self, *args, **kwargs):
+        if self == root:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", denied)
+    report = _sweep(db, workspace, days=0)
+    monkeypatch.setattr(Path, "lstat", real)
+
+    # A status read that fails is not "this is no folder": nothing is asked of the
+    # reader, nothing is removed, and the sweep counts it and goes on.
+    assert _state(db, worker) == "purged"
+    assert kept.exists() and loose.exists()
+    assert report.purge_cleanup_errors == 1
+
+    _sweep(db, workspace, days=1)
+    assert kept.exists(), "the next sweep reads the folder and spares the kept entry"
+    assert not loose.exists()

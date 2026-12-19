@@ -155,15 +155,18 @@ def _drop_empty_working(thread_root: Path) -> None:
     try:
         working.rmdir()
     except OSError as exc:
-        if exc.errno != errno.ENOTEMPTY:
+        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
             raise
 
 
 def _is_directory(path: Path) -> bool:
-    """Whether this is a real directory, read by lstat so a link is never followed."""
+    """Whether this is a real directory, read by lstat so a link is never followed.
+
+    A missing path is not one; any other failure raises rather than guessing.
+    """
     try:
         return stat.S_ISDIR(path.lstat().st_mode)
-    except OSError:
+    except FileNotFoundError:
         return False
 
 
