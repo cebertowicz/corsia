@@ -8,7 +8,13 @@ from contextlib import closing
 
 import pytest
 
-from infra.sqlite_deadline import DEADLINE_CHECK_STEPS, Deadline, stop_at
+from infra.sqlite_deadline import (
+    DEADLINE_CHECK_STEPS,
+    Deadline,
+    DeadlineConnection,
+    DeadlineExpired,
+    stop_at,
+)
 
 # Far more VM steps than any deadline in these tests allows: it never finishes on its own.
 ENDLESS = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n"
@@ -32,10 +38,15 @@ def test_a_query_inside_its_deadline_finishes():
         assert db.execute(bounded).fetchone()[0] == 200000
 
 
-def test_a_deadline_reports_once_its_window_has_gone():
-    """A read reaches its connection after the awaiter armed its interrupt, so it can be spent."""
-    assert Deadline(60).expired is False
-    assert Deadline(-1).expired is True
+def test_a_statement_that_starts_after_the_window_went_never_starts():
+    """The per-statement check: a statement begun after the deadline raises before it runs."""
+    deadline = Deadline(-1)
+    with closing(sqlite3.connect(":memory:", factory=DeadlineConnection)) as db:
+        deadline.hold(db)
+        with pytest.raises(DeadlineExpired):
+            db.execute("SELECT 1").fetchone()
+        with pytest.raises(DeadlineExpired):
+            db.cursor()
 
 
 def test_an_interrupt_after_a_read_lets_go_never_touches_a_closed_connection():

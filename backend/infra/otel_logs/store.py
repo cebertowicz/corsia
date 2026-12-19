@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from infra.otel_logs.capture import CapturedRecord
-from infra.sqlite_deadline import Deadline
+from infra.sqlite_deadline import Deadline, DeadlineConnection, DeadlineExpired
 
 SCHEMA_VERSION = "1"
 PAGE_SIZE = 4096
@@ -343,14 +343,14 @@ def read_records(path: Path, query: ReadQuery, deadline: Deadline | None = None)
         + " ORDER BY ts_ns DESC, seq DESC LIMIT ?"
     )
     deadline = deadline if deadline is not None else Deadline(READ_DEADLINE_SECONDS)
+    # The window starts here, where the read begins in its pool thread and before the
+    # connection opens, exactly as before the deadline belonged to the caller.
+    deadline.begin()
     try:
-        db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
+        db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25,
+                             factory=DeadlineConnection)
         try:
             deadline.hold(db)
-            if deadline.expired:
-                # Its window went while this read waited for a pool thread: its interrupt found
-                # no connection, so the read does no work rather than one more VM-step window.
-                raise ReadTimeout("log read passed its deadline")
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA query_only=ON")
             db.execute("PRAGMA busy_timeout=250")
@@ -361,7 +361,8 @@ def read_records(path: Path, query: ReadQuery, deadline: Deadline | None = None)
             deadline.release()
             db.close()
     except sqlite3.OperationalError as exc:
-        if "interrupted" in str(exc).lower() or time.monotonic() >= deadline.expires_at:
+        if (isinstance(exc, DeadlineExpired) or "interrupted" in str(exc).lower()
+                or time.monotonic() >= deadline.expires_at):
             raise ReadTimeout("log read passed its deadline") from exc
         raise StoreUnavailable(str(exc)) from exc
     except sqlite3.DatabaseError as exc:

@@ -144,18 +144,6 @@ def test_read_past_its_deadline_is_interrupted(tmp_path, monkeypatch):
         opened.close()
 
 
-def test_a_read_given_a_deadline_that_already_went_does_no_work(store):
-    """#4049: the awaiter arms its interrupt before the read's thread picks the job up, so an
-    interrupt can fire while the read has no connection to stop. The read checks its own window
-    and does no work, rather than one more window's worth: the same query answers below."""
-    now = time.time_ns()
-    store.insert([_record(n) for n in range(1, 50)], now)
-    query = ReadQuery(since_ns=0, until_ns=1 << 62, min_severity=0, limit=100)
-    assert len(read_records(store.path, query)) == 49
-    with pytest.raises(ReadTimeout):
-        read_records(store.path, query, deadline=sqlite_deadline.Deadline(-1))
-
-
 def test_read_without_store_is_unavailable(tmp_path):
     with pytest.raises(StoreUnavailable):
         _all(tmp_path / "missing.db")

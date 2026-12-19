@@ -14,7 +14,7 @@ from infra.checkpoint_queries import current_installed_through_seq
 from infra.config import DB_PATH
 from infra.product_events import emit_product_event
 from infra.queries import thread_available_sql
-from infra.sqlite_deadline import Deadline
+from infra.sqlite_deadline import Deadline, DeadlineConnection, DeadlineExpired
 from llm.error_cause import harness_cause_kind
 from infra.audit_checkpoint_health import checkpoint_health
 from infra.audit_plan_activity import plan_activity
@@ -268,14 +268,14 @@ def _read_audit_metric(
     if not actor_thread_id:
         raise AuditReadError("scope_denied", "An authenticated caller thread is required.")
     deadline = deadline if deadline is not None else Deadline(TIMEOUT_SECONDS)
+    # The window starts here, where the read begins in its pool thread and before the
+    # connection opens, exactly as before the deadline belonged to the caller.
+    deadline.begin()
     try:
-        db = sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=0.25)
+        db = sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=0.25,
+                             factory=DeadlineConnection)
         try:
             deadline.hold(db)
-            if deadline.expired:
-                # Its window went while the read waited for a pool thread, so its interrupt
-                # found no connection: do no work rather than one more window's worth.
-                raise _timeout_error(metric, start)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA query_only=ON")
             db.execute("PRAGMA busy_timeout=250")
@@ -305,7 +305,8 @@ def _read_audit_metric(
             deadline.release()
             db.close()
     except sqlite3.Error as exc:
-        if "interrupted" in str(exc).lower() or time.monotonic() >= deadline.expires_at:
+        if (isinstance(exc, DeadlineExpired) or "interrupted" in str(exc).lower()
+                or time.monotonic() >= deadline.expires_at):
             raise _timeout_error(metric, start) from exc
         # SQLite's own message names its error class (malformed JSON, locked), never a row.
         logging.getLogger(__name__).warning(

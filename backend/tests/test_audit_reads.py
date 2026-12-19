@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import time
@@ -485,9 +486,8 @@ def test_audit_telemetry_records_only_metric_and_outcome(isolated_db, monkeypatc
 def test_an_audit_read_past_its_deadline_answers_its_own_timeout(isolated_db, monkeypatch):
     """What the read that ran out of time tells the caller, both window shapes.
 
-    The read stops here for the reason #4049 is about -- its window went before it did any work
-    (see ``test_an_audit_read_given_a_deadline_that_already_went_does_no_work``) -- and the
-    interrupt a running read takes maps to this same answer.
+    The read stops here for the reason #4049 is about -- its window is gone by the time its
+    first statement starts -- and the interrupt a running read takes maps to this same answer.
     """
     from infra import audit_reads
 
@@ -520,23 +520,6 @@ _DEADLINE_SECONDS = 0.3
 _SLEEP_PER_ROW_SECONDS = 0.02
 _SLOW_ROWS = 1000  # about 20 s of sleeping steps if nothing interrupts the read
 _HANG_GUARD_SECONDS = 10
-
-
-def test_an_audit_read_given_a_deadline_that_already_went_does_no_work(isolated_db, monkeypatch):
-    """#4049: an interrupt the loop fired before the read reached its connection finds no
-    connection to stop, so the read checks its own window and does no work rather than one more
-    window's worth. The same read answers just above, so the rows are there."""
-    from infra import audit_reads
-    from infra.sqlite_deadline import Deadline
-
-    _seed(isolated_db)
-    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
-    assert audit_reads.read_audit_metric("steve-p1", "steve", "stored_message_pressure")["rows"]
-    with pytest.raises(audit_reads.AuditReadError) as spent:
-        audit_reads.read_audit_metric(
-            "steve-p1", "steve", "stored_message_pressure", deadline=Deadline(-1),
-        )
-    assert spent.value.category == "timeout"
 
 
 @pytest.mark.asyncio
@@ -585,6 +568,60 @@ async def test_a_read_whose_steps_are_slow_stops_near_its_deadline(isolated_db, 
     elapsed = time.monotonic() - started
 
     assert answer["error"] == "timeout"
+    assert elapsed < _HANG_GUARD_SECONDS, (
+        f"the read ran {elapsed:.2f}s against a {_DEADLINE_SECONDS}s deadline"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_statement_that_starts_after_the_window_went_never_starts(isolated_db,
+                                                                         monkeypatch):
+    """#4049, the case the review at e8c81ce7 reproduced: the window went between statements.
+
+    The deadline passes while the read is in Python, not inside a statement, so the loop's
+    interrupt lands on an idle connection and SQLite drops it. On e8c81ce7 the statement after
+    the gap then ran with only the DEADLINE_CHECK_STEPS check: this read took the full twenty
+    seconds of its slow statement. With the deadline checked before every statement starts,
+    the statement after the gap never starts and the read answers its own timeout. The
+    assertion is a hang guard, not a millisecond budget: without the pre-statement check this
+    fails, because the read runs its 1,000 slow rows to the end.
+    """
+    from infra import audit_reads
+    from infra.sqlite_deadline import interrupt_at
+
+    _seed(isolated_db)
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    with sqlite3.connect(isolated_db) as db:
+        db.executemany(
+            "INSERT INTO checkpoints (id,thread_id,history_epoch,through_seq,"
+            "through_message_id,trigger,mode,status,source_harness,source_model,"
+            "writer_harness,writer_model,continuity_base_revision,"
+            "continuity_base_snapshot_json,started_at,raw_result,continuity_snapshot_json) "
+            "VALUES (?,'steve-p1',0,1,'m','idle','warm','installed','x','x',"
+            "'claude-code','x',0,'[]','2026-09-22T02:00:00',?, '[]')",
+            [(f"gap-{index}", "[]") for index in range(_SLOW_ROWS)],
+        )
+
+    def gap_then_slow_statement(db, user_id, since, until, limit):
+        """A reader that waits between its two statements, then reads slowly."""
+        time.sleep(0.5)  # the Python gap: an interrupt landing here is a no-op in SQLite
+        db.create_function(
+            "slow_row", 1,
+            lambda value: (time.sleep(_SLEEP_PER_ROW_SECONDS), value)[1],
+        )
+        return db.execute("SELECT count(slow_row(id)) AS n FROM checkpoints").fetchall()
+
+    started = time.monotonic()
+    async with interrupt_at(_DEADLINE_SECONDS) as deadline:
+        with pytest.raises(audit_reads.AuditReadError) as timed_out:
+            await asyncio.to_thread(
+                audit_reads.read_audit_metric, "steve-p1", "steve", "usage_by_kind",
+                since="2026-09-22T00:00:00Z", until="2026-09-23T00:00:00Z",
+                readers={"usage_by_kind": gap_then_slow_statement}, deadline=deadline,
+            )
+    elapsed = time.monotonic() - started
+
+    assert timed_out.value.category == "timeout"
     assert elapsed < _HANG_GUARD_SECONDS, (
         f"the read ran {elapsed:.2f}s against a {_DEADLINE_SECONDS}s deadline"
     )
