@@ -36,15 +36,14 @@ def reported_failure(result: object) -> bool | None:
     return failed if isinstance(failed, bool) else None
 
 
-# A stored tool-result row's metadata key for the verdict its tool reported itself.
+# A stored tool-result row's metadata key saying its ``is_error`` is the tool's own verdict.
 # Written only for a typed result; a row without it was judged by the prefix rule.
-FAILURE_REPORTED = "failure_reported"
+IS_ERROR_FROM_TOOL = "is_error_from_tool"
 
 
-def stored_failure(metadata: dict) -> bool | None:
-    """The verdict a stored row's tool reported itself, or None when its row has none."""
-    failed = metadata.get(FAILURE_REPORTED)
-    return failed if isinstance(failed, bool) else None
+def is_error_from_tool(metadata: dict) -> bool:
+    """Whether a stored row's ``is_error`` is the verdict its tool reported itself."""
+    return metadata.get(IS_ERROR_FROM_TOOL) is True
 
 
 def is_error_result(result: object) -> bool:

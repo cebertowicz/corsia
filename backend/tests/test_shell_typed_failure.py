@@ -158,6 +158,49 @@ def test_codex_reply_reads_the_flag_behind_a_bridge_projection():
 THREAD, STEP, CALL = "shell-typed-thread", "shell-typed-step", "shell-typed-call"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("text", "failed", "hinted"), [
+    (_ERROR_LINE, False, False),
+    ("Error: refused by policy", True, True),
+    ("Refused by policy", True, True),
+])
+async def test_the_verdict_survives_the_registry_s_own_return(isolated_db, text, failed, hinted):
+    """The registry appends its failure hint to a failed result; the tool's verdict rides along."""
+    from infra import state
+    from infra.database import get_db
+    from infra.tool_result_errors import ToolResultText, reported_failure
+    from tools.base import Tool
+    from tools.registry import ToolRegistry
+
+    class _Typed(Tool):
+        name = "typed_probe"
+        description = "Return one typed result."
+        parameters = {"type": "object", "properties": {}, "additionalProperties": False}
+
+        async def execute(self, **_kwargs):
+            return ToolResultText(text, failed=failed)
+
+    db = get_db()
+    db.execute(
+        "INSERT INTO threads (id,user_id,model,created_at,updated_at) VALUES (?,?,?,?,?)",
+        (THREAD, "fixture-user", "test/model", "t", "t"),
+    )
+    db.commit()
+    db.close()
+    registry = ToolRegistry()
+    registry.register(_Typed())
+    bound = state._current_thread_id.set(THREAD)
+    try:
+        result = await registry.execute("typed_probe", {})
+    finally:
+        state._current_thread_id.reset(bound)
+
+    assert result.startswith(text)
+    assert result.endswith("try a different approach.]") is hinted
+    assert reported_failure(result) is failed
+    assert is_error_result(result) is failed
+
+
 @pytest.fixture
 def native_bash(isolated_db, monkeypatch):
     """One running native Turn whose Step declares one ``bash`` call."""
@@ -273,7 +316,8 @@ def test_error_shaped_output_reads_done_on_reload(native_bash, monkeypatch, tmp_
     _native_complete(native_bash, asyncio.run(_run(tmp_path)))
 
     assert _reload_outcome() == "done"
-    assert _stored_tool_row()[1]["failure_reported"] is False
+    metadata = _stored_tool_row()[1]
+    assert metadata["is_error_from_tool"] is True and "is_error" not in metadata
 
 
 def test_error_shaped_output_reads_done_on_the_harness_path(native_bash):
@@ -289,10 +333,11 @@ def test_a_shell_refusal_reads_failed_on_reload_and_the_harness_path(native_bash
 
     assert _harness_outcome(ToolResultText(_REFUSAL, failed=True)) == "failed"
     assert _reload_outcome() == "failed"
-    assert _stored_tool_row()[1]["failure_reported"] is True
+    metadata = _stored_tool_row()[1]
+    assert metadata["is_error"] is True and metadata["is_error_from_tool"] is True
 
 
 def test_an_untyped_error_row_still_reads_failed_and_stores_no_marker(native_bash):
     assert _harness_outcome("Error: no such page") == "failed"
     assert _reload_outcome() == "failed"
-    assert "failure_reported" not in _stored_tool_row()[1]
+    assert "is_error_from_tool" not in _stored_tool_row()[1]

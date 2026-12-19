@@ -9,7 +9,7 @@ from typing import Any
 import core._tool_result_delivery_support as delivery_support
 from core.tool_result_projection import tool_result_integrity_metadata
 from infra.delivery_states import TOOL_RESULT_BOUND, TOOL_RESULT_PROVISIONAL
-from infra.tool_result_errors import FAILURE_REPORTED, reported_failure
+from infra.tool_result_errors import IS_ERROR_FROM_TOOL, reported_failure
 from infra.queries import insert_message
 from tools.mcp_stamp import result_stamp as mcp_result_stamp
 from tools.tool_display import SettledResult, project_tool_display
@@ -85,9 +85,9 @@ def _result_metadata(
         metadata["provider_tool_call_id"] = provider_call_id
     if is_error:
         metadata["is_error"] = True
-    # A tool that reported its own verdict keeps it on its row, so a reload reads it, not the text.
-    if (failed := reported_failure(content)) is not None:
-        metadata[FAILURE_REPORTED] = failed
+    # A tool that reported its own verdict: a reload reads is_error, not the text.
+    if reported_failure(content) is not None:
+        metadata[IS_ERROR_FROM_TOOL] = True
     if extra_metadata:
         protected = set(metadata).intersection(extra_metadata)
         if protected:
