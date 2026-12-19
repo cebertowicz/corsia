@@ -35,7 +35,7 @@ def test_put_get_contains_pop_roundtrip():
     assert "s1" not in reg and reg.pop("s1") is None
 
 
-def test_lock_is_stable_per_session_and_distinct_across_sessions():
+def test_lock_is_stable_per_thread_and_distinct_across_threads():
     reg: LiveRegistry[_CodexLike] = LiveRegistry()
     a1 = reg.lock("a")
     a2 = reg.lock("a")
@@ -94,7 +94,7 @@ def test_subclass_carries_provider_fields_and_shared_buffers():
 
 
 @pytest.mark.asyncio
-async def test_lock_serializes_transitions_for_one_session():
+async def test_lock_serializes_transitions_for_one_thread():
     reg: LiveRegistry[_CCLike] = LiveRegistry()
     order: list[str] = []
 

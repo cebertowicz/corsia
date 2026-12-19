@@ -76,7 +76,7 @@ def _set_workspace_conductor(conductor_thread_id: str) -> None:
     corsia_agent.set_corsia_agent(conductor_thread_id)
 
 
-def _archive_session(thread_id: str) -> None:
+def _archive_thread(thread_id: str) -> None:
     from infra.database import get_db
 
     db = get_db()
@@ -1531,7 +1531,7 @@ class TestArtifactOwnershipTransfer:
         owner = _mk_session(project_id)
         rescue = _mk_session(project_id)
         _set_project_conductor(project_id, conductor)
-        _archive_session(rescue)
+        _archive_thread(rescue)
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
 
@@ -1620,7 +1620,7 @@ class TestArtifactOwnershipTransfer:
         owner = _mk_session(project_id)
         triage = _mk_session(project_id)
         _set_project_conductor(project_id, conductor)
-        _archive_session(triage)
+        _archive_thread(triage)
         ext = _pr_ext()
         _register_pr(integration_client, owner, ext)
 

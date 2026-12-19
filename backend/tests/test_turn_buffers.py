@@ -175,7 +175,7 @@ def test_set_active_tools_with_empty_list_still_increments_seq():
     assert stb.get("sess-1", TURN).active_tools == []
 
 
-def test_append_to_unknown_session_returns_zero():
+def test_append_to_unknown_thread_returns_zero():
     assert stb.append_reasoning("nope", TURN, "x") == 0
     assert stb.append_content("nope", TURN, "x") == 0
     assert stb.set_active_tools("nope", TURN, []) == 0
@@ -204,7 +204,7 @@ def test_reset_stream_clears_reasoning_and_content_keeps_tools():
     assert buf.active_tools == [{"name": "read_file"}]  # untouched
 
 
-def test_reset_stream_on_unknown_session_returns_zero():
+def test_reset_stream_on_unknown_thread_returns_zero():
     assert stb.reset_stream("nope", TURN) == 0
 
 

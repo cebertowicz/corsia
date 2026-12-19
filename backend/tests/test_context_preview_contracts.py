@@ -389,7 +389,7 @@ def test_external_preview_tool_source_is_not_labeled_native(monkeypatch):
     assert "Native" not in tool_source["label"]
 
 
-def test_model_override_projects_selected_harness_before_session_patch(monkeypatch):
+def test_model_override_projects_selected_harness_before_thread_patch(monkeypatch):
     from core import context_preview
 
     connection, thread_row = _preview_connection()

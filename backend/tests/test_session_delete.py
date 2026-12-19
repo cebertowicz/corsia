@@ -44,7 +44,7 @@ def delete_db(tmp_path, monkeypatch):
     wrapper = _NoClose(conn)
 
     import api.thread_deletion as deletion_mod
-    import api.thread_mutations as sessions_mod
+    import api.thread_mutations as threads_mod
     import infra.database as database
     from registry import models as registry_models
     from subagents import cc_runtime, child_thread, codex_runtime
@@ -54,7 +54,7 @@ def delete_db(tmp_path, monkeypatch):
     # connection factory into the next test.
     _ = cc_runtime, codex_runtime
     factory = lambda: wrapper  # noqa: E731
-    monkeypatch.setattr(sessions_mod, "get_db", factory)
+    monkeypatch.setattr(threads_mod, "get_db", factory)
     monkeypatch.setattr(database, "get_db", factory)
     monkeypatch.setattr(registry_models, "get_db", factory)
     monkeypatch.setattr(child_thread, "get_db", factory)
@@ -62,7 +62,7 @@ def delete_db(tmp_path, monkeypatch):
     async def _inline(fn, *a, **kw):
         return fn(*a, **kw)
 
-    monkeypatch.setattr(sessions_mod, "run_in_db", _inline)
+    monkeypatch.setattr(threads_mod, "run_in_db", _inline)
     monkeypatch.setattr(deletion_mod, "run_in_db", _inline)
 
     # Retiring a harness runtime now moves its SQLite writes off the event loop
@@ -75,16 +75,16 @@ def delete_db(tmp_path, monkeypatch):
 
     for pool in ("_pool", "_read_pool", "_bulk_pool"):
         monkeypatch.setattr(db_async, pool, _InlineExecutor())
-    monkeypatch.setattr(sessions_mod, "authenticate",
+    monkeypatch.setattr(threads_mod, "authenticate",
                         lambda t: {"id": "steve"} if t == "tok" else None)
-    monkeypatch.setattr(sessions_mod, "emit_product_event",
+    monkeypatch.setattr(threads_mod, "emit_product_event",
                         lambda *a, **kw: None)
 
     yield wrapper
     conn.close()
 
 
-def test_patch_and_delete_session_routes_register_once():
+def test_patch_and_delete_thread_routes_register_once():
     from main import app
 
     counts = {"PATCH": 0, "DELETE": 0}
@@ -101,7 +101,7 @@ def test_patch_and_delete_session_routes_register_once():
 class TestDeleteFreesCCSession:
     @pytest.mark.asyncio
     async def test_delete_stops_a_live_cc_process(self, delete_db, monkeypatch):
-        import api.thread_mutations as sessions_mod
+        import api.thread_mutations as threads_mod
         from subagents import cc_runtime
 
         delete_db.execute(
@@ -124,19 +124,19 @@ class TestDeleteFreesCCSession:
             lambda sid: sid == "s-live" and pending,
         )
         monkeypatch.setattr(cc_runtime, "retire", _retire)
-        await sessions_mod.delete_thread("s-live", token="tok")
+        await threads_mod.delete_thread("s-live", token="tok")
         assert retired == ["s-live"]
 
     @pytest.mark.asyncio
     async def test_delete_cascades_thread_rows(self, delete_db):
-        import api.thread_mutations as sessions_mod
+        import api.thread_mutations as threads_mod
 
         delete_db.executescript(
             """
             CREATE TABLE deleted_epoch_audit (
                 thread_id TEXT NOT NULL, history_epoch INTEGER NOT NULL
             );
-            CREATE TRIGGER audit_deleted_session_epoch
+            CREATE TRIGGER audit_deleted_thread_epoch
             AFTER UPDATE OF history_epoch ON threads
             WHEN NEW.history_epoch != OLD.history_epoch
             BEGIN
@@ -159,7 +159,7 @@ class TestDeleteFreesCCSession:
         )
         delete_db.commit()
 
-        await sessions_mod.delete_thread("s-1", token="tok")
+        await threads_mod.delete_thread("s-1", token="tok")
         for table, col in [
             ("threads", "id"),
             ("messages", "thread_id"),
@@ -176,7 +176,7 @@ class TestDeleteFreesCCSession:
     @pytest.mark.asyncio
     async def test_deleted_owner_can_be_claimed_on_next_register(
             self, delete_db):
-        import api.thread_mutations as sessions_mod
+        import api.thread_mutations as threads_mod
         from registry import models
 
         delete_db.execute(
@@ -203,7 +203,7 @@ class TestDeleteFreesCCSession:
         )
         delete_db.commit()
 
-        await sessions_mod.delete_thread("owner-delete", token="tok")
+        await threads_mod.delete_thread("owner-delete", token="tok")
 
         assert delete_db.execute(
             "SELECT COUNT(*) c FROM artifact_registrations "
@@ -232,7 +232,7 @@ class TestDeleteFreesCCSession:
     @pytest.mark.asyncio
     async def test_delete_retires_owned_ephemeral_without_retiring_durable_or_subscribed(
             self, delete_db):
-        import api.thread_mutations as sessions_mod
+        import api.thread_mutations as threads_mod
         from registry import models
 
         for thread_id in ("owner-delete", "other-owner", "replacement"):
@@ -275,7 +275,7 @@ class TestDeleteFreesCCSession:
         )
         delete_db.commit()
 
-        await sessions_mod.delete_thread("owner-delete", token="tok")
+        await threads_mod.delete_thread("owner-delete", token="tok")
 
         assert {
             row["id"]: row["state"]
@@ -307,10 +307,10 @@ class TestDeleteFreesCCSession:
         assert reactivated["parent_thread_id"] == "replacement"
 
     @pytest.mark.asyncio
-    async def test_unknown_or_foreign_session_404s_without_stopping(
+    async def test_unknown_or_foreign_thread_404s_without_stopping(
             self, delete_db, monkeypatch):
         from fastapi import HTTPException
-        import api.thread_mutations as sessions_mod
+        import api.thread_mutations as threads_mod
         from subagents import cc_runtime, codex_runtime
 
         monkeypatch.setattr(
@@ -324,14 +324,14 @@ class TestDeleteFreesCCSession:
             lambda sid, **_kw: pytest.fail("must not retire before 404"),
         )
         with pytest.raises(HTTPException) as e:
-            await sessions_mod.delete_thread("ghost", token="tok")
+            await threads_mod.delete_thread("ghost", token="tok")
         assert e.value.status_code == 404
 
 
 class TestDeleteWakesDelegatingParent:
     @pytest.mark.asyncio
     async def test_hard_delete_wakes_the_delegating_parent(self, delete_db):
-        import api.thread_mutations as sessions_mod
+        import api.thread_mutations as threads_mod
         from plans import service
 
         delete_db.execute(
@@ -360,7 +360,7 @@ class TestDeleteWakesDelegatingParent:
         delete_db.commit()
 
         auth_token = "".join(["t", "o", "k"])
-        await sessions_mod.delete_thread("worker", token=auth_token)
+        await threads_mod.delete_thread("worker", token=auth_token)
 
         wake = delete_db.execute(
             "SELECT content FROM messages WHERE thread_id='parent' "

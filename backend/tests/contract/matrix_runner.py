@@ -108,7 +108,7 @@ class BackendClient:
             response.raise_for_status()
             return response.json()
 
-    async def create_session(self, title: str, model: str | None = None) -> str:
+    async def create_thread(self, title: str, model: str | None = None) -> str:
         """Create a thread on the isolated mock model — one thread per cell."""
         body = await self._request(
             "POST", f"/api/threads?token={TOKEN}",

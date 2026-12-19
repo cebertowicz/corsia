@@ -10,9 +10,9 @@ _TOKEN = OWNER_TOKEN
 
 
 @pytest.mark.integration
-class TestSessionCreateEffort:
+class TestThreadCreateEffort:
 
-    def test_create_session_with_effort_persists(self, integration_client):
+    def test_create_thread_with_effort_persists(self, integration_client):
         resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
             json={"title": "Effort session", "reasoning_effort": "high"},
@@ -25,7 +25,7 @@ class TestSessionCreateEffort:
         assert row is not None
         assert row["reasoning_effort"] == "high"
 
-    def test_create_session_without_effort_is_null(self, integration_client):
+    def test_create_thread_without_effort_is_null(self, integration_client):
         resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
             json={"title": "No effort session"},
@@ -40,9 +40,9 @@ class TestSessionCreateEffort:
 
 
 @pytest.mark.integration
-class TestSessionCreate:
+class TestThreadCreate:
 
-    def test_create_session_returns_session_id(self, integration_client):
+    def test_create_thread_returns_thread_id(self, integration_client):
         resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
             json={"title": "Integration test session"},
@@ -53,7 +53,7 @@ class TestSessionCreate:
         assert isinstance(data["thread_id"], str)
         assert len(data["thread_id"]) > 0
 
-    def test_create_session_requires_auth(self, integration_client):
+    def test_create_thread_requires_auth(self, integration_client):
         resp = integration_client.post(
             "/api/threads?token=invalid-token",
             json={"title": "Should fail"},
@@ -62,7 +62,7 @@ class TestSessionCreate:
 
 
 @pytest.mark.integration
-class TestSessionMetadataPatch:
+class TestThreadMetadataPatch:
 
     def test_patch_updates_and_clears_ordinary_fields(self, integration_client):
         from infra.database import get_db
@@ -94,9 +94,9 @@ class TestSessionMetadataPatch:
 
 
 @pytest.mark.integration
-class TestSessionList:
+class TestThreadList:
 
-    def test_list_sessions_returns_wrapper(self, integration_client):
+    def test_list_threads_returns_wrapper(self, integration_client):
         resp = integration_client.get(f"/api/threads?token={_TOKEN}")
         assert resp.status_code == 200
         data = resp.json()
@@ -104,7 +104,7 @@ class TestSessionList:
         assert "threads" in data
         assert isinstance(data["threads"], list)
 
-    def test_list_sessions_includes_created(self, integration_client):
+    def test_list_threads_includes_created(self, integration_client):
         create_resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
             json={"title": "Listed session"},
@@ -116,7 +116,7 @@ class TestSessionList:
         ids = [s["id"] for s in sessions]
         assert sid in ids
 
-    def test_list_sessions_reads_every_row_in_one_packed_step(self, integration_client, monkeypatch):
+    def test_list_threads_reads_every_row_in_one_packed_step(self, integration_client, monkeypatch):
         """The sidebar read steps once, and returns exactly what a per-row fetch returns."""
         from api import threads as threads_api
         from infra.database import get_db
@@ -164,11 +164,11 @@ class TestSessionList:
         assert by_id[sids[0]]["last_message"] is None
         assert by_id[sids[1]]["title"] == 'Packed "two" é 😀'
 
-    def test_list_sessions_requires_auth(self, integration_client):
+    def test_list_threads_requires_auth(self, integration_client):
         resp = integration_client.get("/api/threads?token=bad-token")
         assert resp.status_code == 401
 
-    def test_list_sessions_derives_legacy_archived_shape_from_canonical_lifecycle(
+    def test_list_threads_derives_legacy_archived_shape_from_canonical_lifecycle(
         self, integration_client
     ):
         from infra.database import get_db
@@ -231,7 +231,7 @@ class TestSessionList:
 
 
 @pytest.mark.integration
-class TestSessionArchiveLifecycle:
+class TestThreadArchiveLifecycle:
     def _create(self, integration_client, title: str) -> str:
         response = integration_client.post(
             f"/api/threads?token={_TOKEN}", json={"title": title}
@@ -322,12 +322,12 @@ class TestSessionArchiveLifecycle:
     def test_product_event_emits_only_for_actual_user_archive(
         self, integration_client, monkeypatch
     ):
-        import api.thread_mutations as sessions_api
+        import api.thread_mutations as thread_mutations_api
 
         sid = self._create(integration_client, "Archive event")
         events = []
         monkeypatch.setattr(
-            sessions_api,
+            thread_mutations_api,
             "emit_product_event",
             lambda *args, **kwargs: events.append((args, kwargs)),
         )
@@ -345,9 +345,9 @@ class TestSessionArchiveLifecycle:
 
 
 @pytest.mark.integration
-class TestSessionGet:
+class TestThreadGet:
 
-    def test_get_messages_for_session(self, integration_client):
+    def test_get_messages_for_thread(self, integration_client):
         create_resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
             json={"title": "Message test"},
@@ -361,7 +361,7 @@ class TestSessionGet:
         assert "messages" in data
         assert isinstance(data["messages"], list)
 
-    def test_get_messages_nonexistent_session(self, integration_client):
+    def test_get_messages_nonexistent_thread(self, integration_client):
         resp = integration_client.get(
             f"/api/threads/nonexistent-id/messages?token={_TOKEN}"
         )
@@ -369,7 +369,7 @@ class TestSessionGet:
 
 
 @pytest.mark.integration
-class TestSessionMessagePaging:
+class TestThreadMessagePaging:
 
     def _seed_thread(self, integration_client, n: int) -> str:
         from infra.database import get_db
@@ -468,19 +468,19 @@ class TestSessionMessagePaging:
 
 
 @pytest.mark.integration
-class TestSessionListRoleFilter:
+class TestThreadListRoleFilter:
 
-    def _session_ids(self, integration_client) -> list[str]:
+    def _thread_ids(self, integration_client) -> list[str]:
         return [s["id"] for s in
                 integration_client.get(f"/api/threads?token={_TOKEN}").json()["threads"]]
 
-    def test_normal_chat_session_is_included(self, integration_client):
+    def test_normal_chat_thread_is_included(self, integration_client):
         resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
             json={"title": "Normal chat"},
         )
         sid = resp.json()["thread_id"]
-        assert sid in self._session_ids(integration_client)
+        assert sid in self._thread_ids(integration_client)
 
     def test_delegation_subagent_excluded(self, integration_client, monkeypatch):
         monkeypatch.setattr(
@@ -503,7 +503,7 @@ class TestSessionListRoleFilter:
         )
         assert resp.status_code == 200
         sid = resp.json()["thread_id"]
-        assert sid not in self._session_ids(integration_client)
+        assert sid not in self._thread_ids(integration_client)
 
     def test_delegation_visible_chat_included(self, integration_client, monkeypatch):
         monkeypatch.setattr(
@@ -519,7 +519,7 @@ class TestSessionListRoleFilter:
         )
         assert resp.status_code == 200
         sid = resp.json()["thread_id"]
-        assert sid in self._session_ids(integration_client)
+        assert sid in self._thread_ids(integration_client)
 
     def test_corsia_agent_excluded(self, integration_client):
         create_resp = integration_client.post(
@@ -528,7 +528,7 @@ class TestSessionListRoleFilter:
         )
         sid = create_resp.json()["thread_id"]
 
-        assert sid in self._session_ids(integration_client)
+        assert sid in self._thread_ids(integration_client)
 
         denied = integration_client.put(
             f"/api/corsia-agent?token={_TOKEN}",
@@ -546,7 +546,7 @@ class TestSessionListRoleFilter:
         assert put_resp.status_code == 200
 
         try:
-            assert sid not in self._session_ids(integration_client)
+            assert sid not in self._thread_ids(integration_client)
         finally:
             integration_client.put(
                 f"/api/corsia-agent?token={OWNER_SESSION_TOKEN}",
@@ -568,7 +568,7 @@ class TestSessionListRoleFilter:
         )
         sid = create_resp.json()["thread_id"]
 
-        assert sid in self._session_ids(integration_client)
+        assert sid in self._thread_ids(integration_client)
 
         put_resp = integration_client.put(
             f"/api/conductor?token={OWNER_SESSION_TOKEN}&scope={project_id}",
@@ -577,7 +577,7 @@ class TestSessionListRoleFilter:
         assert put_resp.status_code == 200
 
         try:
-            assert sid not in self._session_ids(integration_client)
+            assert sid not in self._thread_ids(integration_client)
         finally:
             integration_client.put(
                 f"/api/conductor?token={OWNER_SESSION_TOKEN}&scope={project_id}",

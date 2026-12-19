@@ -106,7 +106,7 @@ def _seed_session(
 
 
 @pytest.mark.asyncio
-async def test_registry_rejects_execution_without_task_local_session():
+async def test_registry_rejects_execution_without_task_local_thread():
     from infra import state
 
     registry = ToolRegistry()
@@ -144,7 +144,7 @@ async def test_registry_validates_sanitized_public_arguments_before_db_lookup(
 
 
 @pytest.mark.asyncio
-async def test_registry_rejects_task_local_session_missing_from_database(
+async def test_registry_rejects_task_local_thread_missing_from_database(
     isolated_db,
 ):
     from infra import state

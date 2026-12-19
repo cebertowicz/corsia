@@ -1052,7 +1052,7 @@ async def test_policy_drift_at_permit_consumption_burns_and_fences(
 
 
 @pytest.mark.asyncio
-async def test_frozen_owner_lineage_survives_raw_session_reparent_for_audit(
+async def test_frozen_owner_lineage_survives_raw_thread_reparent_for_audit(
     isolated_db,
     monkeypatch,
 ):

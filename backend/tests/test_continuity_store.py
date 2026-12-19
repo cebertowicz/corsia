@@ -393,7 +393,7 @@ def test_thread_delete_cascades():
     assert conn.execute("SELECT COUNT(*) FROM continuity_entries").fetchone()[0] == 0
 
 
-def test_purge_drops_continuity_while_the_session_row_survives():
+def test_purge_drops_continuity_while_the_thread_row_survives():
     conn = _db()
     conn.execute("""CREATE TABLE lesson_placement_checks (
         thread_id TEXT, history_epoch INTEGER, entry_id INTEGER, revision INTEGER,

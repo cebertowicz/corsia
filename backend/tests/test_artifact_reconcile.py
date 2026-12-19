@@ -565,7 +565,7 @@ class TestHealthyCandidateClearsStaleAttention:
         ).fetchall()
         assert [r["status"] for r in rows] == ["applied"]
 
-    def test_a_healthy_pass_does_not_clear_another_sessions_receipt(
+    def test_a_healthy_pass_does_not_clear_another_threads_receipt(
         self, tmp_path,
     ):
         db = get_db()
