@@ -17,7 +17,7 @@ PLAN_TEXT_LIMIT = 2_000  # infra.outcome_event_attributes: measurement.verdict.p
 
 
 class PlanTooLong(ValueError):
-    """A frozen plan that does not fit the record even without its MDC."""
+    """A frozen plan that does not fit the record even without its MDC and its skipped versions."""
 
 
 def subject_of(kind: str, name: str, version: str) -> str:
@@ -105,25 +105,39 @@ class FrozenPlan:
     confidence_reason: str | None = None
     # Shown, never read by a rule: per deciding measure, its minimum detectable change at looks 1, 2 and 3.
     mdc: Mapping[str, tuple[float | None, ...]] = field(default_factory=dict)
+    # Shown, never read by a rule: how many earlier skipped versions the record could not list after ``skipped``.
+    skipped_more: int = 0
 
     def encoded(self) -> str:
         """The plan as the ``measurement.verdict.planned`` text; refusals keep only the KPI names.
 
-        A plan too long for the record drops its MDC, which no rule reads (``decoded`` reads it back as none);
-        one still too long raises :class:`PlanTooLong`, and the writer skips that subject alone.
+        A plan too long for the record gives way only in what no rule reads: first its MDC (``decoded`` reads it
+        back as none), then its oldest skipped versions, counted in ``skipped_more``, so a long revision history
+        alone never stops a version being judged. One still too long without either raises :class:`PlanTooLong`,
+        and the writer skips that subject alone.
         """
         data = {**asdict(self), "measures": [list(asdict(m).values()) for m in self.measures],
                 "refusals": [name for name, _why in self.refusals]}
+        if not self.skipped_more:
+            data.pop("skipped_more")
         full = json.dumps(data, sort_keys=True, separators=(",", ":"))
         if len(full) <= PLAN_TEXT_LIMIT:
             return full
         data.pop("mdc")
-        text = json.dumps(data, sort_keys=True, separators=(",", ":"))
-        if len(text) > PLAN_TEXT_LIMIT:
-            raise PlanTooLong(f"frozen plan for {self.subject} is {len(text)} characters without its MDC; "
-                              f"the record holds {PLAN_TEXT_LIMIT}")
-        logger.warning("verdict_plan: {} stored without its MDC: {} characters with it; the record holds {}",
-                       self.subject, len(full), PLAN_TEXT_LIMIT)
+        listed = list(self.skipped)
+        while True:
+            more = self.skipped_more + len(self.skipped) - len(listed)
+            text = json.dumps({**data, "skipped": listed, **({"skipped_more": more} if more else {})},
+                              sort_keys=True, separators=(",", ":"))
+            if len(text) <= PLAN_TEXT_LIMIT:
+                break
+            if not listed:
+                raise PlanTooLong(f"frozen plan for {self.subject} is {len(text)} characters without its MDC "
+                                  f"and skipped versions; the record holds {PLAN_TEXT_LIMIT}")
+            listed.pop()
+        logger.warning("verdict_plan: {} stored without its MDC{}: {} characters with it; the record holds {}",
+                       self.subject, f" and {more} oldest skipped versions" if more > self.skipped_more else "",
+                       len(full), PLAN_TEXT_LIMIT)
         return text
 
     @classmethod
@@ -133,7 +147,8 @@ class FrozenPlan:
                    tuple(PlannedMeasure(*item) for item in data["measures"]), int(data["minimum"]),
                    tuple((name, "") for name in data["refusals"]), int(data["seed"]), data["policy_version"],
                    float(data.get("confidence", DEFAULT_CONFIDENCE)), data.get("confidence_reason"),
-                   {name: tuple(values) for name, values in data.get("mdc", {}).items()})
+                   {name: tuple(values) for name, values in data.get("mdc", {}).items()},
+                   int(data.get("skipped_more", 0)))
 
 
 @dataclass(frozen=True)

@@ -254,11 +254,12 @@ def decide_arms(plan: FrozenPlan, arms: TwoArms, now: datetime, *, inputs: Mappi
 def decide(history: WorkflowHistory, plan: FrozenPlan, now: datetime,
            replaced_by: tuple[str, str] | None = None) -> Verdict:
     """Adapt the workflow-version history into the generic two-arm verdict rule."""
+    skipped = {"skipped": list(plan.skipped), **({"skipped_more": plan.skipped_more} if plan.skipped_more else {})}
     if plan.baseline is None:
-        return Verdict("not_enough_data", "no_baseline", 0, (), {"minimum": plan.minimum, "skipped": list(plan.skipped)})
+        return Verdict("not_enough_data", "no_baseline", 0, (), {"minimum": plan.minimum, **skipped})
     window = max(measure.window_days for measure in plan.measures)
     control, changed = sides(history, plan)
-    inputs = {"baseline": plan.baseline, "skipped": list(plan.skipped)}
+    inputs = {"baseline": plan.baseline, **skipped}
     if replaced_by is not None and all(run.settled(window, now) for run in _side(history, plan.version)):
         reached = decide_arms(plan, TwoArms(tuple(control), tuple(changed)), now, inputs=inputs)
         # A replaced version gets no more runs, so a look it is still waiting for never comes.

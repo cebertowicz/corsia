@@ -38,7 +38,7 @@ def test_daily_verdict_batch_records_and_wakes_in_one_transaction(monkeypatch) -
 
     db = MagicMock()
     evaluation = SimpleNamespace(verdict=SimpleNamespace(word="keep", reason="quality_better"))
-    write = MagicMock(return_value=1)
+    write = MagicMock(return_value=workflow_verdicts.evaluator.Written(1, 0))
     wake = MagicMock(return_value=1)
 
     @contextmanager
