@@ -211,7 +211,7 @@ export async function waitForWsConnected(page: Page) {
  * This is not proof of a live session.
  */
 export async function waitForModelListLoaded(page: Page) {
-	await expect(page.locator('.model-chip-name').first()).toHaveText(/^(?!Select Model$)\S.*$/, { timeout: 30_000 });
+	await expect(page.locator('.model-chip-name').first()).toHaveText(/^(?!Select model$)\S.*$/, { timeout: 30_000 });
 }
 
 export interface SessionSubscribeWatcher {

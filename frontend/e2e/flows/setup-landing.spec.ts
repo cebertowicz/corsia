@@ -160,7 +160,7 @@ test.describe('@surface:first-run setup landing', () => {
 			await appSocket;
 			// Setup chose no model: the CORSIA agent waits on the person's pick, and the first-run message is held until then.
 			const chip = page.locator('button.model-chip');
-			await expect(chip).toContainText('Select Model');
+			await expect(chip).toContainText('Select model');
 			await expect(page.getByText('Hi First.', { exact: false })).toHaveCount(0);
 			const planChip = page.getByRole('button', { name: /^Open plan —/ });
 			if (project === 'chromium-mobile') {

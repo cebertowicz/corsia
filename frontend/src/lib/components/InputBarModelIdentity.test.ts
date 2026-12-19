@@ -149,7 +149,7 @@ describe('composer model identity', () => {
 		flushSync();
 
 		expect(host.textContent).toContain('Model-9B-mlx-mxfp8');
-		expect(host.textContent).not.toContain('Select Model');
+		expect(host.textContent).not.toContain('Select model');
 	});
 
 	it('keeps a saved selector visible when discovery no longer returns it', () => {
@@ -159,7 +159,7 @@ describe('composer model identity', () => {
 		flushSync();
 
 		expect(host.textContent).toContain('Unavailable · codex/gpt-5-codex');
-		expect(host.textContent).not.toContain('Select Model');
+		expect(host.textContent).not.toContain('Select model');
 	});
 
 	it('persists the dispatch string when selecting a catalog-backed model', async () => {
