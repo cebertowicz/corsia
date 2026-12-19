@@ -25,6 +25,7 @@ from infra.project_repo_policy_writes import (
     clear_repo_policy as clear_repo_policy,
     register_prepared_repo_policy as register_prepared_repo_policy,
 )
+from infra import repo_branch_identity as branch_identity
 
 
 @dataclass(frozen=True)
@@ -336,18 +337,9 @@ def _run_git(
 def current_repo_branch(repo_path: Path) -> str:
     """Return the checkout's current named local branch."""
     repo = repo_path.expanduser().resolve(strict=False)
-    result = _run_git(
-        repo, ["symbolic-ref", "--quiet", "--short", "HEAD"],
-        operation="current branch read", timeout=5,
+    return branch_identity.read_current_branch(
+        lambda args: _run_git(repo, args, operation="current branch read", timeout=5)
     )
-    branch = result.stdout.strip()
-    if result.returncode != 0 or not branch:
-        detail = (result.stderr or result.stdout).strip()[:160]
-        raise ValueError(
-            "repository must be on a local branch"
-            + (f": {detail}" if detail else "")
-        )
-    return branch
 
 
 def _git_lines(repo: Path, args: list[str], *, operation: str) -> list[str]:
@@ -610,10 +602,10 @@ def fast_forward_repo(
         return lines[0]
 
     def _branch() -> str:
-        return _one(
-            ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        return branch_identity.branch_from_head_ref(_one(
+            ["symbolic-ref", "--quiet", "HEAD"],
             operation="current branch verification",
-        )
+        ))
 
     def _clean() -> bool:
         return not _query(
@@ -649,10 +641,10 @@ def fast_forward_repo(
 
     recover_stale_git_index_lock(repo / ".git")  # Shared runtime rule before mutation.
     branch = _branch()
-    if policy.pinned_branch is not None and branch != policy.pinned_branch:
-        raise ValueError(
-            f"pinned branch {policy.pinned_branch!r} does not match {branch!r}"
-        )
+    branch_identity.require_pinned_branch(
+        policy.pinned_branch, branch,
+        lambda args: _run(args, operation="pinned branch compatibility check"),
+    )
     if not _clean():
         raise ValueError("dirty checkout cannot be fast-forwarded")
     original_oid = _one(
@@ -931,7 +923,11 @@ def coalesce_repo_policies(
                     f"could not verify pinned branch {pinned_branch!r}: {exc}"
                 )
             else:
-                if actual_branch != pinned_branch:
+                if not branch_identity.pinned_branch_matches(
+                    pinned_branch, actual_branch,
+                    lambda args: _run_git(
+                        path, args, operation="pin compatibility", timeout=5),
+                ):
                     errors.append(
                         f"current branch {actual_branch!r} differs from pinned "
                         f"branch {pinned_branch!r}"

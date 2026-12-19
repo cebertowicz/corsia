@@ -54,6 +54,7 @@ from infra.project_repo_policy import (
     RepoPolicyQueryError,
     list_registered_repo_policies,
 )
+from infra.repo_branch_identity import branch_from_head_ref
 from tools.filesystem_gate import join_and_resolve
 from tools.sandbox_config import registered_repo_for_path, repo_worktree_root
 
@@ -251,12 +252,13 @@ def _probe(repo_root: Path) -> _RepoProbe | None:
     """Answer whether ``repo_root`` is behind its remote, or None if unknown."""
     try:
         branch_result = _run_git(
-            repo_root, ["symbolic-ref", "--quiet", "--short", "HEAD"],
+            repo_root, ["symbolic-ref", "--quiet", "HEAD"],
             _LOCAL_GIT_TIMEOUT_SECONDS,
         )
-        if branch_result.returncode != 0:
+        ref = branch_result.stdout.strip()
+        if branch_result.returncode != 0 or not ref.startswith("refs/heads/"):
             return None  # detached HEAD
-        branch = branch_result.stdout.strip()
+        branch = branch_from_head_ref(ref)
 
         local_result = _run_git(
             repo_root, ["rev-parse", "HEAD"], _LOCAL_GIT_TIMEOUT_SECONDS,
