@@ -95,35 +95,45 @@ def carried_places(live, judgement: tuple[Any, dict[str, tuple[int, int]]]) -> d
         text.unobserve(observer)
     if str(text) != live.text:
         log.warning("The page changed differently while comments were judged against an outside write; they follow its diff")
-        return {}
+        return None
     return {identifier: span for identifier, span in zip(ids, spans) if identifier in live.ranges}
 
 
 async def judge_outside_write(live, fork, artifact_id: str | None):
-    """``outside_write_judgement`` that never refuses the import: without an answer the live ranges follow the diff, as they did before."""
+    """``outside_write_judgement`` that never refuses the import: without an answer the live ranges follow the diff, as they did before.
+
+    Returns the judgement, or None, and whether the judgement *failed*: the one case that is a fallback.
+    Nothing to judge, and a document with no id to ask about, are not failures.
+    """
     if not artifact_id:
-        return None
+        return None, False
     try:
-        return await outside_write_judgement(live, fork, artifact_id)
+        return await outside_write_judgement(live, fork, artifact_id), False
     except Exception:
         log.warning("Could not judge comments against an outside write; they follow its diff", exc_info=True)
-        return None
+        return None, True
 
 
-def settle_places(live, judgement) -> None:
-    """Replace the live range of each judged comment with its place in the text now held: the span the closed path accepts, or a point where it refuses."""
+def settle_places(live, judgement) -> bool:
+    """Replace the live range of each judged comment with its place in the text now held: the span the closed path accepts, or a point where it refuses.
+
+    Returns whether the comments ended up following the diff because the judgement could not be used.
+    """
     if judgement is None:
-        return
+        return False
     try:
         places = carried_places(live, judgement)
     except Exception:
         log.warning("Could not place comments after an outside write; they follow its diff", exc_info=True)
-        return
+        return True
+    if places is None:
+        return True
     for identifier, (start, end) in places.items():
         try:
             live.track_range(identifier, start, end)
         except ValueError:
             log.warning("A comment's place after an outside write is outside the document: %s", identifier)
+    return False
 
 
 def _rows_and_versions(artifact_id: str):

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import replace
 import logging
 
-from doceditor import comments, comment_anchoring, comment_snapshots, snapshot_reanchor
+from doceditor import comments, comment_anchoring, comment_snapshots, health_records, snapshot_reanchor
 from doceditor.feedback_edit_discard import discard_new_edit_item
 from doceditor.live_publication_record import OwedPublication, Publication
 from doceditor.live_store import LiveStore, StoreRefused
@@ -115,7 +115,9 @@ def register_publication(publication: Publication, text: str, result_hash: str, 
             comment_snapshots.adopt_legacy(db, artifact["id"], before.decode("utf-8"), eligible=eligible)
             if positions:
                 comments.update_positions(artifact["id"], [p for p in positions if p['id'] in eligible - preserved], db=db)
-            comment_snapshots.pair_published_positions(db, artifact["id"], text, preserve=preserved, eligible=eligible)
+            health_records.reanchored(db, artifact["id"], "live_edit",
+                                      comment_snapshots.pair_published_positions(
+                                          db, artifact["id"], text, preserve=preserved, eligible=eligible))
             if shared:
                 record_post_write_events(shared, artifact, before=before, after=after,
                                          actor_thread_id=publication.actor, db=db, prepared=payload)

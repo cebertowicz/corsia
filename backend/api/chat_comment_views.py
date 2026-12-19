@@ -8,6 +8,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 from doceditor.reply_attention import chat_reply_items
+from doceditor import health_records
 from infra.auth import owns_thread, require_user_header_only
 from infra.chat_comment_answers import has_comment_cid
 from infra.chat_comment_index import attach_comments, comment_only
@@ -184,7 +185,36 @@ async def post_chat_comment(thread_id: str, body: PostRequest, user: dict = Depe
     no chat message: its broadcast reaches chat clients as a `chat_comments_changed`
     notice (infra/send_broadcast.py), and chat never draws its row. The response is the
     box's whole answer. A subagent pane posts to the child thread the same way.
+
+    How the post went is one health event read off this answer, so no refusal site can go
+    uncounted. A chat that does not exist is not recorded: like a document's 401, that is
+    not a post the server refused.
     """
+    try:
+        answer = await _post_chat_comment(thread_id, body, user)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            await _record_post(thread_id, body, _posted_result(exc))
+        raise
+    except Exception:
+        await _record_post(thread_id, body, "server_error")
+        raise
+    await _record_post(thread_id, body, _posted_result(answer))
+    return answer
+
+
+def _posted_result(answer) -> str:
+    """How an endpoint's answer reads as a health result: taken, refused, or the server failed."""
+    status = getattr(answer, "status_code", 200)
+    return "server_error" if status >= 500 else ("refused" if status >= 400 else "ok")
+
+
+async def _record_post(thread_id: str, body: PostRequest, result: str) -> None:
+    """One health event for this post; the post's own input id is what makes it one fact."""
+    await run_in_db(health_records.posted_chat, thread_id, body.retry_of or body.input_id, result)
+
+
+async def _post_chat_comment(thread_id: str, body: PostRequest, user: dict) -> dict:
     thread_row = await run_in_db(_owned_thread, user['id'], thread_id)
     if thread_row is None:
         raise HTTPException(404, 'chat_not_found')

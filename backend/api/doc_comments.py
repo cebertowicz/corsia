@@ -27,7 +27,7 @@ from api.doc_comment_models import CommentCreate
 
 from doceditor import (
     comment_audience, comments as store, doc_images, feedback_batches, feedback_state,
-    image_regions, snapshot_reanchor,
+    health_records, image_regions, snapshot_reanchor,
 )
 from doceditor.comment_anchoring import anchored_threads
 from doceditor.comment_action_errors import CLIENT_ID_CLASH_KIND, CommentSelectionChanged
@@ -86,12 +86,48 @@ async def list_comments(
     return {"comments": comments, "anchors_checked": anchors_checked, "feedback": feedback}
 
 
+def _posted_result(answer) -> str:
+    """How an endpoint's answer reads as a health result: taken, refused, or the server failed."""
+    status = getattr(answer, "status_code", 200)
+    return "server_error" if status >= 500 else ("refused" if status >= 400 else "ok")
+
+
+def _posted_comment_id(answer):
+    """The stored comment's id, when the answer carries one."""
+    comment = answer.get("comment") if isinstance(answer, dict) else None
+    return str(comment["id"]) if isinstance(comment, dict) and comment.get("id") else None
+
+
 @router.post("/artifacts/{artifact_id}/comments")
 async def create_comment(
     artifact_id: str, token: str, body: CommentCreate,
     timing: Annotated[str | None, Header(alias=COMMENT_TIMING_HEADER)] = None,
 ):
-    """Create a comment. Idempotent on ``client_id``."""
+    """Create a comment. Idempotent on ``client_id``.
+
+    How the post went is one health event read off this answer, so no refusal site can go uncounted.
+    The 401 is not recorded: an unauthenticated request is not a post the server refused.
+    """
+    def record(result, comment_id=None):
+        return run_in_db(health_records.posted_document, artifact_id, body.client_id, result, comment_id)
+
+    try:
+        answer = await _post_comment(artifact_id, token, body, timing)
+    except HTTPException as exc:
+        if exc.status_code != 401:
+            await record(_posted_result(exc))
+        raise
+    except Exception:
+        await record("server_error")
+        raise
+    await record(_posted_result(answer), _posted_comment_id(answer))
+    return answer
+
+
+async def _post_comment(
+    artifact_id: str, token: str, body: CommentCreate,
+    timing: Annotated[str | None, Header(alias=COMMENT_TIMING_HEADER)] = None,
+):
     user = authenticate(token)
     if not user:
         raise HTTPException(401)
