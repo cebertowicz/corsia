@@ -95,7 +95,7 @@ RUN_NODES_SQL = f"""WITH RECURSIVE reach(node_id) AS (
       WHERE n.workflow_ref IS NOT NULL)"""
 
 
-def chain_ctes(*, only_tasks: bool = False, seeded: bool = False) -> str:
+def chain_ctes(*, only_tasks: bool = False, seeded: bool = False, nested_runs: bool = False) -> str:
     """CTEs ``chain(task_id, node_id, plan_id)`` for the accepted tasks in the grain's range.
 
     Append to ``scope_cte() + outcome_ctes(grain, limited_to_range=False)``. Stopping
@@ -116,12 +116,21 @@ def chain_ctes(*, only_tasks: bool = False, seeded: bool = False) -> str:
     seeds' attempts; the accepted walk is unchanged, and seed chains are read only by the run pricing that asked
     for them, never added to an accepted task's figure.
 
+    With ``nested_runs`` a task is withheld only when a reaching accepted task in a run sits in the task's own
+    plan: a task that only an accepted step in another plan reaches (through a delegation edge) is a nested
+    run's, done by a helper for another workflow's run, and is still a seed. That run is then priced in its own
+    workflow while the delegating step's figure keeps it rolled up; each workflow's figures are its own, and no
+    reader adds run costs across workflows. Inside one plan the guard stands, so a failed task under an accepted
+    task of the same run is counted once, in the accepted task's chain.
+
     ``seeded`` also needs ``:run_nodes``, the JSON array :data:`RUN_NODES_SQL` returns for the same ``:task_ids``,
     read beforehand in its own statement: SQLite 3.54 refuses this statement when any recursive walk is read
     inside ``seeds`` ("no such table" or "VIEWs and/or subqueries nested too deep"), while 3.53 and earlier
     accept it.
     """
     seed = "AND a.task_id IN (SELECT value FROM json_each(:task_ids))" if only_tasks else ""
+    same_plan = ("AND (SELECT plan_id FROM plan_nodes WHERE id=t.task_id)=(SELECT plan_id FROM plan_nodes WHERE id=a.task_id)"
+                 if nested_runs else "")
     accepted = _walk(
         "attempts", "chain", "SELECT id, id FROM outcome_rows",
         f"""SELECT a.task_id, a.node_id, m.plan_id FROM attempts a JOIN outcome_rows o ON o.id=a.task_id
@@ -154,7 +163,7 @@ def chain_ctes(*, only_tasks: bool = False, seeded: bool = False) -> str:
           SELECT task_id, settled_at FROM seed_candidates WHERE task_id NOT IN (
             SELECT a.task_id FROM above a JOIN attempts t ON t.node_id=a.node_id
             JOIN outcome_rows o ON o.id=t.task_id WHERE o.period IS NOT NULL
-            AND t.task_id IN (SELECT value FROM json_each(:run_nodes)))
+            AND t.task_id IN (SELECT value FROM json_each(:run_nodes)) {same_plan})
         )""" + _walk(
         "seed_attempts", "seed_chain", "SELECT task_id, task_id FROM seeds",
         "SELECT a.task_id, a.node_id, m.plan_id FROM seed_attempts a JOIN plan_nodes m ON m.id=a.node_id",

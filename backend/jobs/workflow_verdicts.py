@@ -64,7 +64,7 @@ def run_daily(*, now: datetime | None = None, batch_limit: int = OPEN_BATCH_LIMI
     db = get_db()
     try:
         snapshot = read_open_snapshot(db, now=current, limit=batch_limit)
-        priced = price_snapshot(db, snapshot)
+        priced = price_snapshot(db, snapshot, nested_runs=True)
         lessons = evaluate_trials(db, current, limit=batch_limit)
     finally:
         db.close()

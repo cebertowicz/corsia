@@ -314,11 +314,11 @@ def test_cost_prices_every_terminal_run_once_and_is_unknown_never_zero_only_when
     assert db.execute("SELECT COUNT(*) FROM temp.measurement_task_chain").fetchone()[0] == 0
 
 
-def run_costs(db) -> tuple[dict, dict]:
+def run_costs(db, *, nested_runs: bool = False) -> tuple[dict, dict]:
     """Each run's priced cost, and Measurement's own figure for every accepted task (no seeds)."""
     from core.workflow_verdict_read import history_grain
 
-    priced = price_snapshot(db, read_snapshot(db, now=NOW))
+    priced = price_snapshot(db, read_snapshot(db, now=NOW), nested_runs=nested_runs)
     runs = {run.run_id: run for history in priced.workflows for run in history.runs}
     params = {"user_id": "steve", "scope_project": "all", "scope_agent": None,
               "grain": history_grain(datetime(2026, 10, 1).date(), NOW)}
@@ -353,12 +353,13 @@ def test_a_failed_phase_run_counts_every_call_in_its_steps_once(db) -> None:
     assert costs["run"] == pytest.approx(15 * figures["ok"])
 
 
-def test_a_failed_task_under_an_accepted_task_is_counted_once_inside_it(db) -> None:
+@pytest.mark.parametrize("nested_runs", [False, True])
+def test_a_failed_task_under_an_accepted_task_is_counted_once_inside_it(db, nested_runs) -> None:
     node(db, "run", kind="phase")
     step(db, "unit", "run", 1)
     step(db, "top", "run", 1)
     step(db, "broke", "top", 2, state="failed")
-    costs, figures = run_costs(db)
+    costs, figures = run_costs(db, nested_runs=nested_runs)
     assert figures["top"] == pytest.approx(3 * figures["unit"]) and "broke" not in figures
     assert costs["run"] == pytest.approx(figures["unit"] + figures["top"])
 
@@ -382,14 +383,17 @@ def test_a_nested_failed_phase_run_is_priced_in_the_nested_run_only(db) -> None:
     assert costs["outer"] == pytest.approx(figures["o1"]) and costs["inner"] == pytest.approx(2 * figures["o1"])
 
 
+@pytest.mark.parametrize("nested_runs", [False, True])
 @pytest.mark.parametrize("outer_state", ["accepted", "active"])
-def test_a_run_nested_under_an_accepted_step_is_unknown_whether_or_not_the_outer_run_is_settled(db, outer_state) -> None:
+def test_a_run_nested_under_an_accepted_step_is_unknown_whether_or_not_the_outer_run_is_settled(
+        db, outer_state, nested_runs) -> None:
     node(db, "outer", kind="phase", state=outer_state)
     step(db, "o1", "outer", 1)
     node(db, "inner", kind="phase", workflow="decision-brief", parent="o1", state="failed")
     step(db, "i1", "inner", 2, state="failed")
-    costs, _ = run_costs(db)
-    assert costs["inner"] is None  # the accepted step's chain holds the inner run's calls
+    costs, _ = run_costs(db, nested_runs=nested_runs)
+    # In one plan the accepted step's chain holds the inner run's calls, for the workflow reads too.
+    assert costs["inner"] is None
 
 
 def helper(db, delegating: str, nodes: tuple[str, ...]) -> None:
@@ -433,6 +437,26 @@ def test_a_helpers_run_stays_unknown_when_a_step_of_another_run_handed_it_off(db
     costs, figures = run_costs(db)
     # The outer run's step holds the helper's calls; pricing the helper's run too would count them twice.
     assert costs["outer"] == pytest.approx(figures["o1"]) and costs["run"] is None
+
+
+def test_the_workflow_reads_price_a_helpers_run_in_its_own_workflow_and_keep_it_in_the_outer_step(db) -> None:
+    """A run a helper did for another workflow's step counts in its own workflow, at its own calls, while the
+    outer step's figure keeps them rolled up. Measurement's per-task figures, which every total across
+    workflows adds, still count each call once."""
+    node(db, "ref", kind="phase")
+    step(db, "unit", "ref", 1)
+    node(db, "outer", kind="phase", workflow="planning")
+    step(db, "o1", "outer", 1)
+    node(db, "run", kind="phase")
+    step(db, "build", "run", 2)
+    step(db, "broke", "run", 4, state="failed")
+    helper(db, "o1", ("run", "build", "broke"))
+    before, _ = run_costs(db)
+    costs, figures = run_costs(db, nested_runs=True)
+    unit = figures["unit"]
+    assert before["run"] is None and costs["run"] == pytest.approx(6 * unit)
+    assert costs["outer"] == before["outer"] == pytest.approx(figures["o1"]) == pytest.approx(7 * unit)
+    assert set(figures) == {"unit", "o1"} and sum(figures.values()) == pytest.approx(8 * unit)
 
 
 def test_a_helpers_step_of_a_run_is_not_a_run_of_its_own(db) -> None:
