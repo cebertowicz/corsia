@@ -459,6 +459,24 @@ def test_the_workflow_reads_price_a_helpers_run_in_its_own_workflow_and_keep_it_
     assert set(figures) == {"unit", "o1"} and sum(figures.values()) == pytest.approx(8 * unit)
 
 
+def test_a_helpers_run_of_the_delegating_runs_own_workflow_stays_unknown(db) -> None:
+    """A helper's run of the same workflow as the run whose step it serves is not priced on its own: the outer
+    run already holds its calls, and that workflow's sums would hold them twice. It reads unknown, as the
+    same nesting does inside one plan."""
+    node(db, "ref", kind="phase")
+    step(db, "unit", "ref", 1)
+    node(db, "outer", kind="phase")
+    step(db, "o1", "outer", 1)
+    node(db, "run", kind="phase")
+    step(db, "build", "run", 2)
+    step(db, "broke", "run", 4, state="failed")
+    helper(db, "o1", ("run", "build", "broke"))
+    before, figures = run_costs(db)
+    costs, _ = run_costs(db, nested_runs=True)
+    assert before["run"] is None and costs["run"] is None
+    assert costs["outer"] == before["outer"] == pytest.approx(figures["o1"]) == pytest.approx(7 * figures["unit"])
+
+
 def test_a_helpers_step_of_a_run_is_not_a_run_of_its_own(db) -> None:
     """A run sits under a plain phase, as the agent tool path makes it, so nothing above the step names the run
     but the step it was delegated from."""
