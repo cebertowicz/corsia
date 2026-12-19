@@ -236,7 +236,7 @@ async def call_llm(
             return response, bool(callbacks.streamed_tool_indices)
         except asyncio.CancelledError:
             logger.info(
-                f"run_turn_with_steps: LLM call cancelled for session {thread_id}"
+                f"run_turn_with_steps: LLM call cancelled for thread {thread_id}"
             )
             cancel_event.set()
             callbacks.end_previews("stopped")
@@ -244,7 +244,7 @@ async def call_llm(
         except Exception as llm_err:
             callbacks.end_previews("failed")
             logger.error(
-                "run_turn_with_steps: LLM call failed for session "
+                "run_turn_with_steps: LLM call failed for thread "
                 f"{thread_id}: {llm_err}"
             )
             raise
