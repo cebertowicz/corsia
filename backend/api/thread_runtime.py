@@ -98,7 +98,7 @@ def _load_next_turn_context_snapshot_provider(
 async def active_turn_state(thread_id: str, token: str = ""):
     """Return a snapshot of the in-flight turn buffer for this session.
 
-    WS ``subscribe_session`` is the primary rehydration path; this is fallback.
+    WS ``subscribe_thread`` is the primary rehydration path; this is fallback.
     """
     user = authenticate(token)
     if not user:

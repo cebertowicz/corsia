@@ -80,7 +80,7 @@ async def ensure_thread_title(
 
         saved = await run_in_db(_save_title)
         if saved:
-            await ws_send({"type": "session_updated", "thread_id": thread_id, "title": title})
+            await ws_send({"type": "thread_updated", "thread_id": thread_id, "title": title})
     except Exception as e:
         logger.warning("Session title generation failed: {}", e)
 

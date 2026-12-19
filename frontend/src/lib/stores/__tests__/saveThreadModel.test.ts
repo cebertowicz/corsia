@@ -108,7 +108,7 @@ describe('saveThreadModel', () => {
 		const saving = saveThreadModel('thread-1', 'model-after');
 		await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
 		handleMessage({
-			type: 'session_updated',
+			type: 'thread_updated',
 			thread_id: 'thread-1',
 			model: 'newer-model-truth',
 			updated_at: '2026-07-17T10:00:02.000000',

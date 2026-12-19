@@ -76,10 +76,10 @@ async def _receive_frames(
                 )
                 _handle_stop(user, data.get("thread_id"), expected_turn_id, ws=ws)
                 continue
-            if msg_type == "subscribe_session":
+            if msg_type == "subscribe_thread":
                 await _handle_subscribe(ws, user, data.get("thread_id", ""))
                 continue
-            if msg_type == "unsubscribe_session":
+            if msg_type == "unsubscribe_thread":
                 _handle_unsubscribe(ws, data.get("thread_id", ""))
                 continue
             if msg_type == "presence":

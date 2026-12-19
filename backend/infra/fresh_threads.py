@@ -56,7 +56,7 @@ def _field(row: Any, key: str) -> Any:
 _EVENT_FIELD_SOURCE = {"parent_session_id": "parent_thread_id"}
 
 
-def session_payload(row: Any) -> dict:
+def thread_payload(row: Any) -> dict:
     """Return the stable client-visible session shape for creation events."""
     return {
         key: _field(row, _EVENT_FIELD_SOURCE.get(key, key))
@@ -158,17 +158,17 @@ def create_fresh_thread(
 
         bind_model_account(sid, model, account_id=account_id,
                            actor_thread_id=actor_thread_id or spawned_by, db=_db)
-    return session_payload(row)
+    return thread_payload(row)
 
 
-def emit_session_created(session: dict) -> None:
+def emit_thread_created(session: dict) -> None:
     """Publish the fresh-thread visibility contract for WebSocket clients."""
     from infra import state
 
     try:
         state.broadcast_to_user(
             session["user_id"],
-            {"type": "session_created", "session": session_payload(session)},
+            {"type": "thread_created", "thread": thread_payload(session)},
         )
     except Exception as exc:
         logger.warning(f"fresh-thread visibility broadcast failed: {exc}")
@@ -252,7 +252,7 @@ async def create_visible_fresh_thread(
             thread_kind=thread_kind,
             provider=provider_label(model),
         )
-    emit_session_created(session)
+    emit_thread_created(session)
     return session
 
 

@@ -114,7 +114,7 @@ async def test_recovery_observation_uses_terminal_already_received_with_snapshot
     driver = TurnDriver.__new__(TurnDriver)
     received = [
         {"type": "turn_complete", "thread_id": "s1", "turn_id": "t1"},
-        {"type": "session_snapshot", "thread_id": "s1", "turn_id": "t1"},
+        {"type": "thread_snapshot", "thread_id": "s1", "turn_id": "t1"},
     ]
 
     async def subscribe(thread_id: str) -> list[dict]:
@@ -142,7 +142,7 @@ async def test_recovery_observation_waits_for_snapshot_active_turn(
     driver = TurnDriver.__new__(TurnDriver)
     received = [
         {"type": "turn_complete", "thread_id": "s1", "turn_id": "old"},
-        {"type": "session_snapshot", "thread_id": "s1", "turn_id": "active"},
+        {"type": "thread_snapshot", "thread_id": "s1", "turn_id": "active"},
     ]
     active_terminal = {
         "type": "turn_complete", "thread_id": "s1", "turn_id": "active",
@@ -170,7 +170,7 @@ async def test_recovery_failure_reports_frame_turn_matches(monkeypatch) -> None:
     driver = TurnDriver.__new__(TurnDriver)
 
     async def subscribe(thread_id: str) -> list[dict]:
-        return [{"type": "session_snapshot", "turn_id": "active"}]
+        return [{"type": "thread_snapshot", "turn_id": "active"}]
 
     async def collect(*args, **kwargs) -> list[dict]:
         return [{"type": "turn_complete", "turn_id": "old"}]
@@ -179,7 +179,7 @@ async def test_recovery_failure_reports_frame_turn_matches(monkeypatch) -> None:
     monkeypatch.setattr(driver, "collect", collect)
     _, violation = await driver.observe_recovery("s1", timeout=0.01)
     assert violation is not None
-    assert "('session_snapshot', True)" in violation
+    assert "('thread_snapshot', True)" in violation
     assert "('turn_complete', False)" in violation
 
 

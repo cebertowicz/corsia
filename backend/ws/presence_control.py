@@ -138,7 +138,7 @@ async def handle_presence(ws: WebSocket, user: dict, data: dict, *, owned_thread
             if await owned_thread_fn(user, thread_id) is None:
                 await state.send_to_client(ws, {
                     "type": "error", "thread_id": thread_id,
-                    "message": "not_authorized_for_session",
+                    "message": "not_authorized_for_thread",
                 })
                 return
             await _apply(presence.claim, user_id=user["id"], surface=surface,

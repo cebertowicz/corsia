@@ -200,7 +200,7 @@ async def test_visible_creation_registers_descendant_before_broadcast(
         assert owner.lineages[session["id"]] == ("root", session["id"])
         observed.append(session["id"])
 
-    monkeypatch.setattr(fresh_threads, "emit_session_created", broadcast)
+    monkeypatch.setattr(fresh_threads, "emit_thread_created", broadcast)
     child = await fresh_threads.create_visible_fresh_thread(
         user_id="steve",
         title="Child",

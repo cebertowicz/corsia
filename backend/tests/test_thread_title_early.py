@@ -86,7 +86,7 @@ async def test_start_title_early_generates_for_new_chat(isolated_db):
             await start_title_early("s-early-1", "user-1")
 
     assert _get_title("s-early-1") == "Login Flow Debug"
-    updated = [m for m in broadcasts if m.get("type") == "session_updated"]
+    updated = [m for m in broadcasts if m.get("type") == "thread_updated"]
     assert len(updated) == 1
     assert updated[0]["title"] == "Login Flow Debug"
     assert updated[0]["thread_id"] == "s-early-1"
@@ -125,7 +125,7 @@ async def test_start_title_early_skips_explicit_title(isolated_db):
 
     assert _get_title("s-early-2") == "Existing Custom Title"
     mock_llm.assert_not_called()
-    assert not any(m.get("type") == "session_updated" for m in broadcasts)
+    assert not any(m.get("type") == "thread_updated" for m in broadcasts)
 
 
 @pytest.mark.asyncio
@@ -208,7 +208,7 @@ async def test_failed_title_keeps_the_placeholder_until_a_later_turn_names_it(is
 
     assert _get_title("s-retry-1") == "Long Message Title"
     assert sends == [
-        {"type": "session_updated", "thread_id": "s-retry-1", "title": "Long Message Title"}
+        {"type": "thread_updated", "thread_id": "s-retry-1", "title": "Long Message Title"}
     ]
 
 

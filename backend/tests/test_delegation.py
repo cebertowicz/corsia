@@ -180,8 +180,8 @@ class TestCreateThread:
             (
                 "u-test",
                 {
-                    "type": "session_created",
-                    "session": {
+                    "type": "thread_created",
+                    "thread": {
                         "id": sid,
                         "user_id": "u-test",
                         "profile": "personal",
@@ -192,8 +192,8 @@ class TestCreateThread:
                         "spawned_by": "par-emit",
                         "local_only": 0,
                         "reasoning_effort": None,
-                        "created_at": emitted[0][1]["session"]["created_at"],
-                        "updated_at": emitted[0][1]["session"]["updated_at"],
+                        "created_at": emitted[0][1]["thread"]["created_at"],
+                        "updated_at": emitted[0][1]["thread"]["updated_at"],
                     },
                 },
             )

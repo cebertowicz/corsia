@@ -236,10 +236,10 @@ class TurnDriver:
 
     async def subscribe(self, thread_id: str) -> list[dict]:
         """Join the session's broadcast list and wait for its snapshot reply."""
-        frame = {"type": "subscribe_session", "thread_id": thread_id}
+        frame = {"type": "subscribe_thread", "thread_id": thread_id}
         await self._ws.send(json.dumps(frame))
         return await self.collect(
-            thread_id, until=("session_snapshot",), timeout=15,
+            thread_id, until=("thread_snapshot",), timeout=15,
         )
 
     async def observe_recovery(
@@ -249,7 +249,7 @@ class TurnDriver:
         recovered = await self.subscribe(thread_id)
         snapshots = [
             frame for frame in recovered
-            if frame.get("type") == "session_snapshot"
+            if frame.get("type") == "thread_snapshot"
         ]
         if not snapshots:
             return recovered, "subscription never delivered an authoritative session snapshot"

@@ -125,7 +125,7 @@ def send_to_thread_sessions(thread_id: str, sessions: frozenset[str], message: d
 # no ``turn_complete``); omitting it left off-thread spinners stuck until reconnect.
 CROSS_TAB_EVENTS = frozenset({
     "turn_complete", "turn_cancelled", "turn_interrupted", "error",
-    "session_updated",
+    "thread_updated",
 })
 
 
