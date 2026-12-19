@@ -24,14 +24,12 @@ validation error, never a silent drop.
 
 from __future__ import annotations
 
-import os
 import re
 import stat
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Literal, get_args
 
 from loguru import logger
@@ -42,6 +40,7 @@ from core.skill_scanning import skill_files
 from core.skill_validation import FRONTMATTER_KEY, frontmatter_span, validate_skill_text
 from core.workspace_layout import THREADS_DIR, resolve_workspace_root
 from infra.database import get_db
+from infra.fs_durability import write_atomic
 from infra.settings import get_setting, set_setting
 
 RETIRED_KEY = "maestro"
@@ -112,17 +111,10 @@ def _skill_roots(scope_root: Path, unresolved: list[str]) -> list[Path]:
 def _replace(path: Path, expected: bytes, raw: bytes) -> bool:
     """Atomically swap in ``raw`` with the file's mode; False when it changed since it was read."""
     mode = stat.S_IMODE(path.stat().st_mode)
-    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as handle:
-        handle.write(raw)
-        temporary = Path(handle.name)
-    try:
-        os.chmod(temporary, mode)
-        if path.read_bytes() != expected:
-            return False
-        os.replace(temporary, path)
-        return True
-    finally:
-        temporary.unlink(missing_ok=True)
+    if path.read_bytes() != expected:
+        return False
+    write_atomic(path, raw, mode=mode)
+    return True
 
 
 def _refuse(path: Path, reason: str) -> Outcome:
