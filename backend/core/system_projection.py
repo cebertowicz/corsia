@@ -282,18 +282,15 @@ def _projection_is_owned_or_empty(projection: Path) -> bool:
 def _materialize(
     projection: Path, resources: tuple[_Resource, ...], changed: set[PurePosixPath] | None
 ) -> None:
-    """Synchronize the projection from the manifest-verified package bytes."""
+    """Synchronize the projection from the manifest-verified package bytes.
+
+    The manifest lands before any content file: it is what marks the projection
+    as CORSIA's own, so a write that stops partway is finished by the next call
+    instead of being refused as content someone else put there.
+    """
     _ensure_directory(projection)
     package = system_package_dir()
     expected = {item.path for item in resources}
-    for item in resources:
-        if changed is not None and item.path not in changed:
-            continue
-        target = _target(projection, item.path)
-        raw = system_resource_source(item.path).read_bytes()
-        if hashlib.sha256(raw).hexdigest() != item.sha256:
-            raise ValueError(f"System source digest mismatch for {item.path}")
-        _write_verified(target, raw, item.sha256)
     generated = {
         PurePosixPath(_MANIFEST_NAME): (package / _MANIFEST_NAME).read_bytes(),
         PurePosixPath(_README_NAME): _GENERATED_README,
@@ -302,6 +299,14 @@ def _materialize(
     for path, raw in generated.items():
         if changed is None or path in changed:
             _write_generated(projection / Path(*path.parts), raw)
+    for item in resources:
+        if changed is not None and item.path not in changed:
+            continue
+        target = _target(projection, item.path)
+        raw = system_resource_source(item.path).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != item.sha256:
+            raise ValueError(f"System source digest mismatch for {item.path}")
+        _write_verified(target, raw, item.sha256)
     _remove_undeclared(projection, expected)
 
 
