@@ -63,6 +63,21 @@ def _successor_claimed(connection, thread_id: str, turn_id: str | None) -> bool:
     ).fetchone() is not None
 
 
+def _tell_stopped_open(connection, thread_id: str, turn_id: str | None, after) -> None:
+    """Tell the parent its worker stopped with work open, unless its next Turn is already claimed.
+
+    A claimed successor means the worker is running; that Turn's own end is the one told.
+    """
+    from plans import public
+
+    if not (_stopped_open(after) or _stopped_below_cut(connection, thread_id, after)):
+        return
+    if _successor_claimed(connection, thread_id, turn_id):
+        return
+    wake_id = str(after["id"]) if after is not None else f"later:{thread_id}"
+    public.notify_stopped_open(connection, thread_id, wake_id=wake_id)
+
+
 def _runs_again(connection, thread_id: str, turn_id: str | None, error: str) -> bool:
     """Whether the thread runs again with nobody waking it; that run answers for this error.
 
@@ -301,12 +316,6 @@ def on_thread_turn_complete(
             told = public.on_worker_turn_end(
                 connection, thread_id, changed_plan_ids=effects.changed_plan_ids,
             )
-        # The successor's own end is the one that is told.
-        if (
-            not told
-            and not _successor_claimed(connection, thread_id, turn_id)
-            and (_stopped_open(after) or _stopped_below_cut(connection, thread_id, after))
-        ):
-            wake_id = str(after["id"]) if after is not None else f"later:{thread_id}"
-            public.notify_stopped_open(connection, thread_id, wake_id=wake_id)
+        if not told:
+            _tell_stopped_open(connection, thread_id, turn_id, after)
         return wake
