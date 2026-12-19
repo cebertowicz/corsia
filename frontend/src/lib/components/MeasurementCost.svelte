@@ -110,7 +110,4 @@
 	   toggle's buttons inside their bordered group, outside the standalone link. */
 	.toggle button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 	.billing-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-	/* Touch targets: the toggle's buttons meet the 44px minimum on a phone and any touch screen
-	   (#3956), the same media rule ui/Button.svelte uses for its hit-target extension. */
-	@media (max-width: 768px), (pointer: coarse) { .toggle button { min-height: var(--touch-target); } }
 </style>

@@ -209,10 +209,12 @@
 		background: var(--bg-primary); color: var(--text-primary); cursor: pointer; font: inherit; font-size: var(--text-footnote);
 	}
 	.picker-trigger:hover { background: var(--bg-hover); }
-	/* The design system's focus mark on every control the picker owns (#3957): outside the trigger
-	   and the search field, inset on the option rows, as the rest of the app draws it. */
-	.picker-trigger:focus-visible, .picker-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	/* The design system's focus marks (#3957): the shared outline, outside the trigger and inset on
+	   the option rows. The search is a text field, so it takes the text field's mark from
+	   ui/text-field.css instead: an accent border and the focus ring. */
+	.picker-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.picker-option:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+	.picker-search:focus { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
 	.picker-label { overflow-wrap: anywhere; text-align: left; }
 	/* Popover owns the overlay surface; the picker only lays out its contents. */
 	.picker-panel { display: flex; flex-direction: column; gap: 6px; }
@@ -244,15 +246,9 @@
 	/* The browser's own placeholder grey measured 4.41:1 in light and 3.99:1 in dark against the
 	   field, so the sheet names the token instead of leaving the hint colour to the user agent. */
 	.picker-search::placeholder { color: var(--text-secondary); opacity: 1; }
-	/* At the narrow phone width, the scope control sits beside its label on the controls row. */
+	/* At the narrow phone width, the scope control fills the controls column like its peers. */
 	@media (max-width: 393px) {
-		/* The picker shares the controls row with its "Showing" label and takes the space that row
-		   leaves, so the header controls stay within two rows at phone width (#3956). Sizes and
-		   wrapping only: no control moves, is removed or is renamed. */
-		.scope-picker { display: flex; flex: 1 1 200px; min-width: 0; }
+		.scope-picker { display: flex; width: 100%; }
 		.picker-trigger { justify-content: space-between; width: 100%; max-width: none; }
 	}
-	/* Touch targets: the trigger meets the 44px minimum on a phone and any touch screen (#3956),
-	   the same media rule ui/Button.svelte uses for its hit-target extension. */
-	@media (max-width: 768px), (pointer: coarse) { .picker-trigger { min-height: var(--touch-target); } }
 </style>

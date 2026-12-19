@@ -203,8 +203,5 @@
 	@media (max-width: 380px) {
 		th, td { padding: 6px 2px; }
 	}
-	/* Touch targets: the sort and filter buttons meet the 44px minimum on a phone and any touch
-	   screen (#3956), the same media rule ui/Button.svelte uses for its hit-target extension. */
-	@media (max-width: 768px), (pointer: coarse) { .sort, .filter { min-height: var(--touch-target); } }
 	@keyframes pulse { to { opacity: .55; } }
 </style>

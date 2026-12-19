@@ -179,8 +179,4 @@
 	   inset their outline; standalone controls draw it outside, as the rest of the app does. */
 	.seg button:focus-visible, .agent-chip button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 	.close-page:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-	/* Touch targets: the page's controls meet the 44px minimum on a phone and any touch screen
-	   (#3956), the same media rule ui/Button.svelte uses for its hit-target extension. Sizes only:
-	   no control moves, is removed or is renamed. */
-	@media (max-width: 768px), (pointer: coarse) { .seg button, .close-page { min-height: var(--touch-target); } }
 </style>
