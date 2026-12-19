@@ -56,8 +56,7 @@ from infra.thread_driver import delete_thread_turns
 from infra.thread_inputs import invalidate_markers_for_archive
 from core.thread_lifecycle_workers import (  # noqa: F401 - this module is the one import path
     RETIRED_WORKER_REASONS, SETTLED_WORKER_REASON,
-    archive_settled_worker, archive_stopped_worker,
-    reactivate_retired_worker,
+    archive_settled_worker, archive_stopped_worker, reactivate_retired_worker,
 )
 from core.thread_lifecycle_paths import remove_tree as _remove_tree, thread_dir as _thread_dir
 from core.thread_lifecycle_paths import remove_worker_start_dirs
@@ -93,6 +92,8 @@ class RetentionReport:
     working_files_trimmed: int = 0
     working_trim_errors: int = 0
     purge_cleanup_errors: int = 0
+    ask_places_removed: int = 0
+    ask_places_trim_errors: int = 0
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -409,10 +410,9 @@ def run_retention_sweep(
             report,
         )
 
-    from core.thread_lifecycle_trims import _trim_tool_payloads, _trim_working_tmp
+    from core.thread_lifecycle_trims import run_trims
 
-    _trim_tool_payloads(db, now, config, report)
-    _trim_working_tmp(db, now, config, workspace, report)
+    run_trims(db, now, config, workspace, report)
 
     return report
 

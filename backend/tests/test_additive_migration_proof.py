@@ -10,6 +10,7 @@ import pytest
 
 from infra.database import initialize_schema
 from infra.database_migrations import ADDITIVE_STEPS, MIGRATIONS, migrate_to_current
+from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
 from tests.plan_writer_authorizer import _original_connect
 
 
@@ -145,7 +146,7 @@ _CLASSIFICATION_FLOOR = 208
 #: prove it writes nothing existing, here when it cannot. Nothing reads this set
 #: at runtime -- the runner still reads only ``ADDITIVE_STEPS`` -- so an
 #: unclassified step is caught by the guard test below rather than by behaviour.
-FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220, 221, 222, 223})
+FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220, 221, 222, 223, ASK_PLACES_FROM_VERSION})
 
 _NAMED_READ_PRAGMAS = {"table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list"}
 _READ_PRAGMAS = _NAMED_READ_PRAGMAS | {"database_list", "table_list", "compile_options", "data_version", "page_count", "page_size", "freelist_count", "schema_version", "user_version"}

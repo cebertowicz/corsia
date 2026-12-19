@@ -1,6 +1,7 @@
-"""The retention sweep's two trims: stale tool payloads and stale ``working/`` files.
+"""The retention sweep's trims: stale tool payloads, stale ``working/`` files, and Activity
+placement rows whose ask has been gone for 30 days.
 
-Owned by ``core.thread_lifecycle``'s sweep and run from it; split out so the
+Owned by ``core.thread_lifecycle``'s sweep and run from it (``run_trims``); split out so the
 lifecycle module holds the state machine and its writers.
 """
 
@@ -81,6 +82,22 @@ _TRIMMABLE_TOOL_PAYLOAD = f"""
           )
     )
 """
+
+
+def run_trims(db, now: datetime, cfg: LifecycleConfig, workspace: Path, report: RetentionReport) -> None:
+    """Each trim in turn; a failed placement-row pass is logged, counted and doesn't stop the sweep."""
+    _trim_tool_payloads(db, now, cfg, report)
+    _trim_working_tmp(db, now, cfg, workspace, report)
+    from plans.public import remove_orphan_ask_places
+
+    try:
+        orphan_pass = remove_orphan_ask_places(db, now=now)
+    except Exception:  # noqa: BLE001 - the trims above have already run; the next night retries
+        report.ask_places_trim_errors += 1
+        logger.exception("retention: the Activity placement-row pass failed")
+        return
+    report.ask_places_removed += orphan_pass.removed
+    report.ask_places_trim_errors += orphan_pass.errors
 
 
 def _trim_candidates(db, cutoff: str) -> list:

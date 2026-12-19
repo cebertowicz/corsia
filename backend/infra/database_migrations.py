@@ -308,6 +308,8 @@ from infra.migration_225_to_226_plan_revision_trigger import migrate_225_to_226
 from infra.migration_226_to_227_usage_node_covering import migrate_226_to_227
 from infra.migration_mcp_secrets import FROM_VERSION as MCP_SECRETS_FROM_VERSION
 from infra.migration_mcp_secrets import migrate_mcp_secrets
+from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
+from infra.migration_ask_places import migrate_ask_places
 
 log = logging.getLogger(__name__)
 
@@ -1039,6 +1041,10 @@ MIGRATIONS[223] = migrate_223_to_224
 MIGRATIONS[224] = migrate_224_to_225
 MIGRATIONS[225] = migrate_225_to_226
 MIGRATIONS[226] = migrate_226_to_227
+# Its number lives only in its module; a step registered under it first must not be replaced silently.
+if ASK_PLACES_FROM_VERSION in MIGRATIONS:
+    raise RuntimeError(f"two migration steps from version {ASK_PLACES_FROM_VERSION}: renumber one")
+MIGRATIONS[ASK_PLACES_FROM_VERSION] = migrate_ask_places
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:
