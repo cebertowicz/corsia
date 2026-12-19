@@ -23,7 +23,7 @@ from infra.queries import insert_message
 from infra.send_broadcast import broadcast_message_rows
 
 
-_SESSION_EVENT_FIELDS = (
+_THREAD_EVENT_FIELDS = (
     "id",
     "user_id",
     "profile",
@@ -60,7 +60,7 @@ def thread_payload(row: Any) -> dict:
     """Return the stable client-visible thread shape for creation events."""
     return {
         key: _field(row, _EVENT_FIELD_SOURCE.get(key, key))
-        for key in _SESSION_EVENT_FIELDS
+        for key in _THREAD_EVENT_FIELDS
     }
 
 
