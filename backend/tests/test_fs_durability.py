@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from infra import fs_durability
-from infra.fs_durability import write_atomic
+from infra.fs_durability import fsync_file, write_atomic
 
 posix_only = pytest.mark.skipif(sys.platform.startswith("win"), reason="POSIX modes and folder flushes")
 
@@ -85,6 +85,26 @@ def test_file_and_folder_are_flushed(tmp_path, monkeypatch):
     write_atomic(target, b"new")
     assert target.stat().st_ino in flushed
     assert tmp_path.stat().st_ino in flushed
+
+
+def test_fsync_file_flushes_that_file_and_always_closes_it(tmp_path, monkeypatch):
+    target = tmp_path / "written-elsewhere.db"
+    target.write_bytes(b"pages")
+    flushed: list[int] = []
+    closed: list[int] = []
+    real_fsync, real_close = os.fsync, os.close
+    monkeypatch.setattr(os, "close", lambda fd: (closed.append(fd), real_close(fd))[1])
+    monkeypatch.setattr(os, "fsync", lambda fd: (flushed.append(os.fstat(fd).st_ino), real_fsync(fd))[1])
+    fsync_file(target)
+    assert flushed == [target.stat().st_ino] and len(closed) == 1
+
+    def refuse(_fd):
+        raise OSError("planted flush failure")
+
+    monkeypatch.setattr(os, "fsync", refuse)
+    with pytest.raises(OSError, match="planted flush failure"):
+        fsync_file(target)
+    assert len(closed) == 2
 
 
 def test_failed_rename_leaves_target_and_no_temp(tmp_path, monkeypatch):

@@ -27,6 +27,15 @@ def fsync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
+def fsync_file(path: Path) -> None:
+    """Flush a file's written bytes to disk, whichever process or library wrote them."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def write_atomic(path: Path, data: bytes, *, mode: int | None = None, keep_mode: bool = False) -> None:
     """Replace ``path`` with ``data``: a reader sees the old bytes or the new, never part.
 
