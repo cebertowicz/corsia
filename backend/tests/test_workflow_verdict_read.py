@@ -436,16 +436,17 @@ def test_a_helpers_run_stays_unknown_when_a_step_of_another_run_handed_it_off(db
 
 
 def test_a_helpers_step_of_a_run_is_not_a_run_of_its_own(db) -> None:
+    """A run sits under a plain phase, as the agent tool path makes it, so nothing above the step names the run
+    but the step it was delegated from."""
     node(db, "ref", kind="phase")
     step(db, "unit", "ref", 1)
-    node(db, "outer", kind="phase")
-    step(db, "o1", "outer", 1)
-    node(db, "fix", workflow="sdlc-process")  # a step of ``outer`` the helper took, at the top of its plan
+    node(db, "work", kind="phase", workflow=None)
+    node(db, "outer", kind="phase", parent="work")
+    node(db, "o1", parent="outer")  # a step carries its run's workflow, as ``build_run`` makes it
+    usage(db, "call-o1", "o1")
+    node(db, "fix")  # the step of ``outer`` the helper took, at the top of its plan
     node(db, "brief", workflow="decision-brief")  # another workflow's run the helper did for the same step
     usage(db, "call-fix", "fix", prompt=2_000_000)
-    with raw_plan_seed(db):
-        db.execute("UPDATE plan_nodes SET commitment_id='outer', workflow_step='+fix' WHERE id='fix'")
-        db.execute("UPDATE plan_nodes SET commitment_id='outer' WHERE id='brief'")
     helper(db, "o1", ("fix", "brief"))
     costs, figures = run_costs(db)
     assert set(costs) == {"ref", "outer", "brief"}  # the step is no run; ``brief`` is another workflow's run
@@ -453,17 +454,15 @@ def test_a_helpers_step_of_a_run_is_not_a_run_of_its_own(db) -> None:
 
 
 def test_a_helpers_step_brings_its_corrections_to_the_run_it_serves(db) -> None:
-    """The step is no run, so its facts and those of the work under it go to the run its commitment names.
-
-    A different workflow's run done for the same step keeps its own facts.
-    """
-    node(db, "outer", kind="phase")
+    """The step is no run, so its facts and those of the work under it go to the run of the step it was
+    delegated from. A different workflow's run done for the same step keeps its own facts."""
+    node(db, "work", kind="phase", workflow=None)
+    node(db, "outer", kind="phase", parent="work")
     node(db, "o1", parent="outer")
-    node(db, "fix")  # a step of ``outer`` the helper took, at the top of its plan
+    node(db, "fix")  # the step of ``outer`` the helper took, at the top of its plan
     node(db, "fix-work", parent="fix", workflow=None)
     node(db, "brief", workflow="decision-brief", version="b1")
-    with raw_plan_seed(db):
-        db.execute("UPDATE plan_nodes SET commitment_id='outer' WHERE id IN ('fix','brief')")
+    helper(db, "o1", ("fix", "fix-work", "brief"))
     correction(db, "m1", "fix")
     correction(db, "m2", "fix-work", at="2026-10-07T00:00:00Z")
     correction(db, "m3", "brief", at="2026-10-08T00:00:00Z")

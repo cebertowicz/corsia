@@ -15,8 +15,8 @@ recorded target thread is carried in ``agent_thread_id``. Decision answers inten
 the workflow verdict because they are correction sources that feed the learning loop. A node outside
 every workflow is **Not in a workflow**, which is not the same as Unattributed; ``workflow_run_of``
 makes that split, walking the steps ``run_parents`` gives up to the runs ``run_roots`` names (a
-helper's step steps up to the run its commitment serves). Facts labelled ``unreadable`` are never counted (``core.corrections_recording``),
-and neither are retracted ones.
+worker's step of a run steps up to the step it was delegated from). Facts labelled ``unreadable``
+are never counted (``core.corrections_recording``), and neither are retracted ones.
 
 Sent-back and self-caught facts come from plan events, not the classifier: each sits on the node its
 ``review_rejected`` or ``correction_created`` event names, and carries no classifier version.
@@ -50,6 +50,7 @@ from core.corrections_recording import (
     decision_answer_subject_key_sql,
     version_key_sql,
 )
+from plans.public import newest_attachment_sql
 
 NOT_IN_WORKFLOW = "not_in_workflow"
 UNATTRIBUTED = "unattributed"
@@ -325,40 +326,53 @@ def workflow_run_of(node_id: str | None, parents: Mapping[str, str | None], runs
     return NOT_IN_WORKFLOW
 
 
-def _commitment_run(node: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) -> str | None:
-    """The run a helper's step serves: its commitment, when that is another node carrying the same workflow."""
-    commitment = by_id.get(node["commitment_id"]) if node["commitment_id"] != node["id"] else None
-    if node["workflow_ref"] and commitment is not None and commitment["workflow_ref"] == node["workflow_ref"]:
-        return str(commitment["id"])
-    return None
+def served_step_sql(node_alias: str) -> str:
+    """Trusted node alias: the step a top-level node's plan was delegated from, else NULL.
+
+    The plan tree, the plan's cost and its Pause and Resume all place a worker's plan under that step by
+    the one newest-attachment rule (``plans.public.newest_attachment_sql``); run membership reads the same
+    rule here, so a run's steps are the nodes the plan tree shows under it. Readers select it as
+    ``served_step``.
+    """
+    return (f"CASE WHEN {node_alias}.parent_id IS NULL THEN (SELECT {newest_attachment_sql('served_plan')}"
+            f" FROM plans served_plan WHERE served_plan.id={node_alias}.plan_id"
+            " AND served_plan.owner_kind='thread') END")
+
+
+def _step_up(node: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) -> str | None:
+    """The node a run walk visits next: the parent, or, for the top node of a worker's plan that carries the
+    workflow of the step it was delegated from (``served_step``), that step, whose run it continues."""
+    served = by_id.get(node["served_step"]) if node["parent_id"] is None else None
+    if served is not None and node["workflow_ref"] and served["workflow_ref"] == node["workflow_ref"]:
+        return str(served["id"])
+    return node["parent_id"]
 
 
 def run_parents(nodes: Sequence[Mapping[str, Any]]) -> dict[str, str | None]:
-    """Each node's next step up for run membership (``workflow_run_of``): its parent, except that a
-    helper's step goes to the run it serves, so its facts and its task count under that run."""
+    """Each node's next step up for run membership (``workflow_run_of``) and for ``run_roots``."""
     by_id = {node["id"]: node for node in nodes}
-    return {node["id"]: _commitment_run(node, by_id) or node["parent_id"] for node in nodes}
+    return {node["id"]: _step_up(node, by_id) for node in nodes}
 
 
 def run_roots(nodes: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """Nodes carrying a workflow with no ancestor carrying the same workflow (design §3.1).
 
-    A send-back's revision and an accepted step's follow-up keep their source's workflow
-    and continue that run. A helper's step is not a run either: its commitment is the run it serves, which
-    carries the same workflow, though it sits in another plan.
+    Ancestors are the steps up ``run_parents`` gives, so a worker's step of a run continues that run
+    though it sits in the worker's plan. A send-back's revision and an accepted step's follow-up keep
+    their source's workflow and continue that run.
     """
-    by_id = {node["id"]: node for node in nodes}
+    by_id, parents = {node["id"]: node for node in nodes}, run_parents(nodes)
     roots = []
     for node in nodes:
-        if not node["workflow_ref"] or _commitment_run(node, by_id):
+        if not node["workflow_ref"]:
             continue
         source = by_id.get(node["follow_up_of"])
         if source is not None and source["workflow_ref"] == node["workflow_ref"]:
             continue
-        parent, seen = by_id.get(node["parent_id"]), set()
+        parent, seen = by_id.get(parents[node["id"]]), set()
         while parent is not None and parent["id"] not in seen and parent["workflow_ref"] != node["workflow_ref"]:
             seen.add(parent["id"])
-            parent = by_id.get(parent["parent_id"])
+            parent = by_id.get(parents[parent["id"]])
         if parent is None or parent["workflow_ref"] != node["workflow_ref"]:
             roots.append(node)
     return roots

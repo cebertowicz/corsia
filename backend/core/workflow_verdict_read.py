@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from core.cost_identity import IdentityResolver
 from api.measurement_model_cost import (MODEL_GROUPS_SQL, clear_chain, materialize_chain, query_model_costs,
                                         query_recording_gaps)
-from core.correction_attribution import attributed_facts, run_parents, run_roots, workflow_run_of
+from core.correction_attribution import attributed_facts, run_parents, run_roots, served_step_sql, workflow_run_of
 from core.measurement_scope import Grain
 from infra.measure_registry import workflow_for_file
 from infra.packed_rows import fetch_all
@@ -105,20 +105,20 @@ def _nodes(db: sqlite3.Connection, plan_ids: Iterable[str] | None = None,
         refs = json_ids(workflow_refs)
         if refs == "[]":
             return []
-        query = """
+        query = f"""
             WITH selected_plans AS (
               SELECT DISTINCT plan_id FROM plan_nodes
               WHERE workflow_ref IN (SELECT value FROM json_each(:workflow_refs))
             )
             SELECT id, plan_id, parent_id, follow_up_of, kind, state, assignee, workflow_ref, workflow_version, difficulty, size,
-              commitment_id, created_at, updated_at FROM plan_nodes
+              {served_step_sql('n')} AS served_step, created_at, updated_at FROM plan_nodes n
             WHERE plan_id IN selected_plans
         """
         params = {"workflow_refs": refs}
     else:
-        query = """
+        query = f"""
             SELECT id, plan_id, parent_id, follow_up_of, kind, state, assignee, workflow_ref, workflow_version, difficulty, size,
-              commitment_id, created_at, updated_at FROM plan_nodes
+              {served_step_sql('n')} AS served_step, created_at, updated_at FROM plan_nodes n
         """
         params = {} if plan_ids is None else {"plans": json_ids(plan_ids)}
         if plan_ids is not None:
