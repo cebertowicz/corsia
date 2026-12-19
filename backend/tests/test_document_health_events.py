@@ -354,14 +354,19 @@ async def test_a_live_publication_records_only_the_roots_whose_offsets_moved(
         assert states[gone]["orphaned"] is True
         assert states[moved]["orphaned"] is False
 
-        # A second edit after the deletion adds no second text_gone row for the same root and day.
+        # The next day, a second edit. The moved root moves again and gets that day's row. The root
+        # that stays unplaced keeps the snapshot it last held, so it is judged again and adds no row:
+        # one row per loss, not one per day the page is edited while the comment stays gone.
         # The wait is on the moved root's stored offsets: the offsets and the record are committed
         # together, so once the second publication has moved them its record is already in.
+        monkeypatch.setattr(health_records, "_today", lambda: "2099-01-01")
         typing(entry, 0, insert="Q")
         await _publish(entry, ownership_scope, until=lambda: page.offset(moved) == (6, 12))
-        second = [row for row in _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
-                  if row["comment_id"] == gone]
-        assert len(second) == 1, f"one row per root, result and day, got {len(second)}"
+        after = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
+        assert [row["result"] for row in after if row["comment_id"] == moved] == ["kept", "kept"], \
+            "the next day's move is its own row"
+        second = [row for row in after if row["comment_id"] == gone]
+        assert len(second) == 1, f"one row per loss, got {len(second)}"
     finally:
         await manager.close()
 
@@ -387,7 +392,9 @@ async def test_a_live_publication_of_fifty_moved_comments_writes_fifty_rows(
         await _publish(entry, ownership_scope, until=lambda: len(
             _outcome_rows(ownership_scope["db"], "document.comment.reanchored")) == 50)
         typing(entry, 0, insert="Y")
-        await _publish(entry, ownership_scope)
+        # Wait for the second publication itself: the first root's stored offsets reach their second
+        # place in the same transaction as its record would.
+        await _publish(entry, ownership_scope, until=lambda: page.offset(roots[0]) == (2, 7))
         rows = _outcome_rows(ownership_scope["db"], "document.comment.reanchored")
         kept = [attrs for attrs in rows if attrs["result"] == "kept"]
         assert len(kept) == 50, f"one row per root and day, not per save, got {len(kept)}"

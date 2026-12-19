@@ -122,6 +122,10 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _today():
+    return datetime.now(timezone.utc).date().isoformat()
+
+
 def _record(db, event, dedupe, thread_id, attributes):
     """One health event: in the caller's transaction when it has one, in one of its own when it has none.
 
@@ -170,11 +174,15 @@ def reanchored(db, artifact_id, path, items):
     publication re-records every root below the edit point, so counting each publication would read
     typing volume rather than anchoring; the day is the boundary. A comment that loses its words and
     then regains them the same day keeps its one row, which is the direction the measure reads.
+
+    A root a live publication could not place (cause ``unplaced``) is the exception. It keeps the
+    snapshot it last held, by design, so every later publication judges it again for as long as it
+    stays gone; keyed on that snapshot it is one row per loss, not one per day the page is edited.
     """
     if not items:
         return
     thread_id = owner_thread(db, registry_models.get_artifact(artifact_id, db=db))
-    day = datetime.now(timezone.utc).date().isoformat()
+    day = _today()
     for comment_id, version, result, cause in items:
         # A reason meaning the server could not tell is no evidence the words are gone, so the row
         # is left out rather than called text gone.
@@ -185,8 +193,9 @@ def reanchored(db, artifact_id, path, items):
             attrs["snapshot_id"] = str(version)
         if cause:
             attrs["cause"] = cause
-        _record(db, "document.comment.reanchored", f"document.comment.reanchored:{comment_id}:{result}:{day}",
-                thread_id, attrs)
+        boundary = version if cause == "unplaced" else day
+        _record(db, "document.comment.reanchored",
+                f"document.comment.reanchored:{comment_id}:{result}:{boundary}", thread_id, attrs)
 
 
 def outside_write_reanchored(artifact_id):
