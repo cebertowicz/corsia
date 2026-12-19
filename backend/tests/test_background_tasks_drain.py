@@ -89,6 +89,50 @@ async def test_drain_cancels_the_three_document_editor_tasks(drained, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_drain_cancels_the_mcp_sign_in_tasks(drained, monkeypatch) -> None:
+    """Each MCP sign-in start hands its detached task to the keeper, so drain cancels it.
+
+    The two starts, exercised as production exercises them: the report a rejected refresh
+    spawns (``mcp_oauth_auth._spawn``) and the connect a completed sign-in starts
+    (``mcp_oauth_flow._connect_in_background``).
+    """
+    import tools.connected_apps_runtime as runtime
+    import tools.mcp_oauth_auth as mcp_oauth_auth
+    import tools.mcp_oauth_flow as mcp_oauth_flow
+
+    blocked = asyncio.Event()
+
+    async def blocking(*_args) -> None:
+        blocked.set()
+        await asyncio.Event().wait()
+
+    already = {task for task in background_tasks if not task.done()}
+
+    def new_tasks() -> set[asyncio.Task]:
+        return {task for task in background_tasks if not task.done()} - already
+
+    # mcp_oauth_auth: a lost sign-in spawns the report that withdraws the app's tools.
+    monkeypatch.setattr(mcp_oauth_auth, "_report_lost", blocking)
+    mcp_oauth_auth._spawn(mcp_oauth_auth._report_lost("app-1"))
+    await asyncio.sleep(0)
+    report = new_tasks()
+
+    # mcp_oauth_flow: a completed sign-in connects the app in the background.
+    monkeypatch.setattr(runtime, "apply_connected_app_runtime", blocking)
+    mcp_oauth_flow._connect_in_background("app-2")
+    await asyncio.sleep(0)
+    connect = new_tasks() - report
+
+    observed = {"mcp_oauth_auth": report, "mcp_oauth_flow": connect}
+    await drain()
+    missing = [name for name, tasks in observed.items() if not tasks]
+    assert not missing, f"MCP sign-in tasks the keeper does not track: {missing}"
+    for name, tasks in observed.items():
+        assert all(task.cancelled() for task in tasks), f"{name} survived the drain"
+    assert remaining() == 0
+
+
+@pytest.mark.asyncio
 async def test_drain_repeats_to_catch_a_task_started_during_a_pass(drained) -> None:
     child: asyncio.Task | None = None
 
