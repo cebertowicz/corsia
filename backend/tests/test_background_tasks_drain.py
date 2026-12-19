@@ -11,10 +11,25 @@ from infra.background_tasks import background_tasks, drain, remaining, track_bac
 async def drained():
     """Drain whatever this test tracked, so the process keeper is left as found."""
     yield
-    for task in tuple(background_tasks):
-        if not task.done():
-            task.cancel()
     await drain()
+
+
+@pytest.mark.asyncio
+async def test_a_task_stranded_on_a_closed_loop_is_dropped_not_joined(drained) -> None:
+    """A pending task whose loop closed (an earlier test's) can never finish or be joined.
+
+    It must not count as residue or make the drain fail on the next loop's shutdown.
+    """
+    earlier = asyncio.new_event_loop()
+    stranded = earlier.create_task(asyncio.Event().wait())
+    track_background_task(stranded)
+    earlier.close()
+    try:
+        assert remaining() == 0
+        await drain()
+        assert stranded not in background_tasks
+    finally:
+        background_tasks.discard(stranded)
 
 
 @pytest.mark.asyncio
