@@ -13,8 +13,8 @@ WebSocket route mounted on ``main.app`` and calls it with no credential:
 - WebSocket: the handshake frame carries no token. Closed means the socket is refused
   or closed with nothing sent but an error frame.
 
-Anything else (200, a handler's 404, 405, 500, no answer in time) answered without
-sign-in. ``OPEN`` lists the routes that do so today, each with why; a route outside it
+Anything else (200, a handler's 404, 405, 500, no answer within ``SECONDS``) answered
+without sign-in. ``OPEN`` lists the routes that do so today, each with why; a route outside it
 that answers fails this test, and so does an entry for a route that now refuses or no
 longer exists, so the list only shrinks.
 
@@ -48,6 +48,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 PLACEHOLDER = "1"
 INVALID = "not-a-real-credential"
+# A refusal is decided before the handler does its work. Measured on a laptop over
+# the 309 refusals among all 331 routes (329 HTTP, 2 WebSocket): median 0.7 ms,
+# slowest 339 ms (sign-in, which hashes the password it is given), the other 308
+# under 5 ms. Five seconds is about 15 times the slowest, room for a much slower CI
+# runner, so running out of it means the handler went on to work for a caller
+# without sign-in.
 SECONDS = 5.0
 CLIENT = ("testclient", 50000)
 CLOSED = {401, 403}
@@ -283,12 +289,22 @@ async def test_every_http_route_refuses_a_caller_without_sign_in(isolated_db, se
 async def test_every_websocket_route_refuses_a_caller_without_sign_in(isolated_db, sealed):
     from main import app
 
-    answered = []
+    answered, now_closed = [], []
     for path, _route in _websocket_routes():
         answer = await _websocket_answer(app, path)
-        if answer != "closed" and ("WS", path) not in OPEN:
+        listed = ("WS", path) in OPEN
+        if answer != "closed" and not listed:
             answered.append(f"WS {path} -> {answer}")
-    assert not answered, "\n".join(answered)
+        elif answer == "closed" and listed:
+            now_closed.append(f"WS {path}")
+    assert not answered, (
+        "These sockets answer a caller without sign-in. Check the caller, or list the route "
+        "in OPEN with why it must be open:\n" + "\n".join(answered)
+    )
+    assert not now_closed, (
+        "These OPEN sockets now refuse a caller without sign-in; remove them from OPEN so "
+        "this test keeps them closed:\n" + "\n".join(now_closed)
+    )
 
 
 def test_every_open_entry_names_a_route_that_exists():
