@@ -15,7 +15,6 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from tempfile import NamedTemporaryFile
 
 from core.system_projection_cache import (
     ProjectionState,
@@ -27,6 +26,7 @@ from core.system_projection_cache import (
 )
 from core.workspace_layout import resolve_workspace_root
 from infra.context_preview_timing import record_projection_lock_wait
+from infra.fs_durability import write_atomic
 from infra.system_package import (
     COORDINATION_MODELS_ROOT,
     system_package_dir,
@@ -345,15 +345,14 @@ def _write_generated(target: Path, raw: bytes) -> None:
 
 
 def _atomic_write(target: Path, raw: bytes) -> None:
-    """Write bytes beside their target, atomically replace it, and make it read-only."""
-    with NamedTemporaryFile(dir=target.parent, delete=False) as handle:
-        handle.write(raw)
-        temporary = Path(handle.name)
-    try:
-        os.replace(temporary, target)
-        target.chmod(0o444)
-    finally:
-        temporary.unlink(missing_ok=True)
+    """Write bytes through the shared safe write and land the target read-only.
+
+    ``write_atomic`` stages a fresh exclusive temp beside the target, flushes the
+    file and its folder, renames over the target, and removes the temp on failure.
+    The read-only mode is set before the rename, so the target is never visible
+    writable.
+    """
+    write_atomic(target, raw, mode=0o444)
 
 
 def _has_undeclared(projection: Path, resources: set[_Resource]) -> bool:
