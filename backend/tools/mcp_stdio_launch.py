@@ -27,8 +27,15 @@ _FORWARD_LINE_BYTES = 65536
 _OVERSIZE_MARKER = f"[REDACTED: stderr line over {_FORWARD_LINE_BYTES} bytes]"
 
 
+def _key_block(text: str, inside: bool) -> tuple[bool, bool]:
+    """``(hidden, inside_after)`` for ``text`` when a private key block is ``inside``."""
+    begins = "-----BEGIN " in text and "PRIVATE KEY-----" in text
+    ends = "-----END " in text and "PRIVATE KEY-----" in text
+    return inside or begins, (inside or begins) and not ends
+
+
 class StderrTail:
-    """Relay masked child stderr and keep a short tail for connection errors."""
+    """Relay masked child stderr and keep a short tail for connection errors, a key block as one marker."""
 
     def __init__(self, name: str, secrets: Iterable[str]):
         self.name = name
@@ -36,6 +43,7 @@ class StderrTail:
         self._lines: deque[str] = deque(maxlen=TAIL_LINES)
         self._lock = threading.Lock()
         self._dropped_lines = 0
+        self._tail_in_key = False
         read_fd, write_fd = os.pipe()
         self.file = open(write_fd, "w", encoding="utf-8", closefd=True)
         try:
@@ -57,10 +65,8 @@ class StderrTail:
             nonlocal private_block, forward
             try:
                 text = line.decode("utf-8", "replace")
-                begins_key = "-----BEGIN " in text and "PRIVATE KEY-----" in text
-                ends_key = "-----END " in text and "PRIVATE KEY-----" in text
-                hidden = truncated or private_block or begins_key or any("\n" in secret for secret in self._secrets)
-                private_block = (private_block or begins_key) and not ends_key
+                in_key, private_block = _key_block(text, private_block)
+                hidden = truncated or in_key or any("\n" in secret for secret in self._secrets)
                 safe = _OVERSIZE_MARKER if truncated else REDACTION_MARKER if hidden else self.mask(text)
                 if forward is not None:
                     forward = _write_all(forward, (safe + ("\n" if newline else "")).encode("utf-8"))
@@ -94,7 +100,14 @@ class StderrTail:
     def _keep(self, lines: Iterable[bytes]) -> None:
         decoded = [line.decode("utf-8", "replace").rstrip("\r") for line in lines]
         with self._lock:
-            self._lines.extend(decoded)
+            for line in decoded:
+                was_inside = self._tail_in_key
+                hidden, self._tail_in_key = _key_block(line, was_inside)
+                if not hidden:
+                    self._lines.append(line)
+                elif not was_inside:
+                    # One marker stands for the whole block, so its body never reaches the tail.
+                    self._lines.append(REDACTION_MARKER)
 
     def mask(self, text: str) -> str:
         """``text`` without any key CORSIA gave the app, stored grant, or credential-shaped value."""
