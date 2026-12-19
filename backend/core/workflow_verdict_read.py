@@ -312,6 +312,19 @@ def _subtrees(nodes: Sequence[Mapping[str, Any]], run_ids: Iterable[str],
     return trees
 
 
+def _sort_costs(rows: Iterable[Mapping[str, Any]], local: set[str], unknown: set[str], priced: set[str],
+                dollars: defaultdict[str, float]) -> None:
+    """Each cost row's task: local (no API price), unknown (can't be priced) or priced, adding its dollars."""
+    for row in rows:
+        if row["outcome"] == LOCAL:
+            local.add(row["task_id"])
+        elif row["dollars"] is None:
+            unknown.add(row["task_id"])
+        else:
+            priced.add(row["task_id"])
+            dollars[row["task_id"]] += float(row["dollars"])
+
+
 def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterable[Run] = ()) -> Snapshot:
     """Each settled run's cost: the API-equivalent price of the chains held by the tasks in its subtree.
 
@@ -357,14 +370,8 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
         params = {"user_id": user_id, "scope_project": "all", "scope_agent": None, "grain": grain}
         chain = materialize_chain(db, params, tasks, seeded=True)
         try:
-            for row in query_model_costs(db, params, IdentityResolver(db), task_ids=tasks, chain_rows=chain):
-                if row["outcome"] == LOCAL:
-                    local.add(row["task_id"])
-                elif row["dollars"] is None:
-                    unknown.add(row["task_id"])
-                else:
-                    priced.add(row["task_id"])
-                    dollars[row["task_id"]] += float(row["dollars"])
+            _sort_costs(query_model_costs(db, params, IdentityResolver(db), task_ids=tasks, chain_rows=chain),
+                        local, unknown, priced, dollars)
             unknown |= query_recording_gaps(db, params, task_ids=tasks, chain_rows=chain)
             for row in db.execute(f"SELECT task_id, node_id FROM {chain}").fetchall():
                 held[row["task_id"]].add(row["node_id"])
