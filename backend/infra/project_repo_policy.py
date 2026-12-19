@@ -351,6 +351,14 @@ def _git_lines(repo: Path, args: list[str], *, operation: str) -> list[str]:
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
+def short_form_pin_branch(repo: Path, pinned: str) -> str | None:
+    """Return the exact branch a pin saved in Git's short form names (#1000), else None."""
+    return branch_identity.short_form_pin_branch(
+        pinned, current_repo_branch(repo),
+        lambda args: _git_lines(repo, args, operation="short-form pin read"),
+    )
+
+
 def _branch_inventory(
     repo_path: Path,
 ) -> tuple[set[str], dict[str, set[str]]]:
@@ -641,10 +649,10 @@ def fast_forward_repo(
 
     recover_stale_git_index_lock(repo / ".git")  # Shared runtime rule before mutation.
     branch = _branch()
-    branch_identity.require_pinned_branch(
-        policy.pinned_branch, branch,
-        lambda args: _run(args, operation="pinned branch compatibility check"),
-    )
+    if policy.pinned_branch is not None and branch != policy.pinned_branch:
+        raise ValueError(
+            f"pinned branch {policy.pinned_branch!r} does not match {branch!r}"
+        )
     if not _clean():
         raise ValueError("dirty checkout cannot be fast-forwarded")
     original_oid = _one(
@@ -923,11 +931,7 @@ def coalesce_repo_policies(
                     f"could not verify pinned branch {pinned_branch!r}: {exc}"
                 )
             else:
-                if not branch_identity.pinned_branch_matches(
-                    pinned_branch, actual_branch,
-                    lambda args: _run_git(
-                        path, args, operation="pin compatibility", timeout=5),
-                ):
+                if actual_branch != pinned_branch:
                     errors.append(
                         f"current branch {actual_branch!r} differs from pinned "
                         f"branch {pinned_branch!r}"

@@ -1,5 +1,5 @@
 # Exact local branch identity (#1000): a checkout's branch is the name after
-# refs/heads/, never Git's shortened form, and a saved pin is matched to it.
+# refs/heads/, never Git's shortened form, and a saved pin compares to it exactly.
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from collections.abc import Callable
 _REF_PREFIX = "refs/heads/"
 
 _GitRun = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
+_GitLines = Callable[[list[str]], list[str]]
 
 
 def branch_from_head_ref(ref: str) -> str:
@@ -16,22 +17,6 @@ def branch_from_head_ref(ref: str) -> str:
     if not ref.startswith(_REF_PREFIX) or len(ref) == len(_REF_PREFIX):
         raise ValueError("repository must be on a local branch")
     return ref[len(_REF_PREFIX):]
-
-
-def pinned_branch_matches(pinned: str, actual: str, run: _GitRun) -> bool:
-    """Return whether a saved pin still names ``actual``, reading short pins once."""
-    if pinned == actual:
-        return True
-    if pinned != f"heads/{actual}":
-        return False
-    try:
-        absent = run(["show-ref", "--verify", "--quiet", f"refs/heads/{pinned}"])
-        if absent.returncode != 1:
-            return False
-        shortened = run(["symbolic-ref", "--quiet", "--short", "HEAD"])
-    except (ValueError, OSError, TimeoutError, subprocess.SubprocessError):
-        return False
-    return shortened.returncode == 0 and shortened.stdout.strip() == pinned
 
 
 def read_current_branch(run: _GitRun) -> str:
@@ -47,7 +32,19 @@ def read_current_branch(run: _GitRun) -> str:
     return branch_from_head_ref(ref)
 
 
-def require_pinned_branch(pinned: str | None, actual: str, run: _GitRun) -> None:
-    """Raise when a saved pin does not name the checkout's branch."""
-    if pinned is not None and not pinned_branch_matches(pinned, actual, run):
-        raise ValueError(f"pinned branch {pinned!r} does not match {actual!r}")
+def short_form_pin_branch(pinned: str, branch: str, lines: _GitLines) -> str | None:
+    """Return ``branch`` when ``pinned`` is that branch saved in Git's short form, else None.
+
+    Before #1000 a repository linked while a tag shared its branch's name saved the pin
+    as ``heads/<branch>``. A pin is one of those only while it is ``heads/`` plus the
+    checkout's branch, no branch is literally named the pin, and Git still shortens
+    HEAD to the pin.
+    """
+    if pinned != f"heads/{branch}":
+        return None
+    ref = f"refs/heads/{pinned}"
+    if ref in lines(["for-each-ref", "--format=%(refname)", ref]):
+        return None
+    if lines(["symbolic-ref", "--quiet", "--short", "HEAD"]) != [pinned]:
+        return None
+    return branch
