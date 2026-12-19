@@ -1,6 +1,8 @@
-# Stored script errors that hold a private key's body (#4212, converted under #4247): the
-# code before the fix cut a failed run's stderr before sanitizing it, so a row written then
-# can hold a key's body with its END line and no BEGIN line. A startup pass redacts them.
+# Script errors stored before #4212 was fixed (the conversion is removed under #4247): that
+# code cut a failed run's stderr before sanitizing it, so a row written then can hold the
+# rest of a credential the cut split. A startup pass redacts the one shape that can be
+# recognized, a key's body with its END line and no BEGIN line, and clears the stored error
+# of cancelled schedules, which nothing else would ever replace.
 
 from __future__ import annotations
 
@@ -11,9 +13,13 @@ import pytest
 from automation import script_readings
 from automation import script_schedules as store
 from automation.script_sandbox import ScriptRun
-from automation.stored_error_key_conversion import (
-    convert_stored_key_errors,
+from automation import schedules
+from automation import stored_error_conversion as conversion
+from automation.stored_error_conversion import (
+    clear_cancelled_errors,
+    convert_stored_errors,
     redact_headless_key,
+    redact_stored_key_errors,
 )
 from host_access.credential_sanitizer import sanitize_credential_text
 from infra.schema import SCHEMA_SQL
@@ -221,12 +227,12 @@ def test_a_stored_headless_key_converts_once(setup_db):
     connection, schedule = setup_db
     set_error(connection, schedule.id, stored_by_old_code(headless_stderr()))
 
-    assert convert_stored_key_errors(db=connection) == 1
+    assert redact_stored_key_errors(db=connection) == 1
 
     converted = read_error(connection, schedule.id)
     assert FAKE_VALUE.upper()[:12] not in converted
     assert converted.endswith("boom: it failed")
-    assert convert_stored_key_errors(db=connection) == 0
+    assert redact_stored_key_errors(db=connection) == 0
     assert read_error(connection, schedule.id) == converted
 
 
@@ -238,7 +244,7 @@ def test_rows_with_nothing_to_convert_stay(setup_db, tmp_path):
     second = make_script(connection, tmp_path, "second.py")
     set_error(connection, second.id, whole)
 
-    assert convert_stored_key_errors(db=connection) == 0
+    assert convert_stored_errors(db=connection) == (0, 0)
     assert read_error(connection, schedule.id) == ordinary
     assert read_error(connection, second.id) == whole
 
@@ -247,8 +253,63 @@ def test_a_row_that_no_longer_holds_the_stored_text_is_not_replaced(setup_db):
     connection, schedule = setup_db
     set_error(connection, schedule.id, "exited with code 1: boom: no such file")
 
-    assert store.replace_last_error(schedule.id, "not what is stored", "x", db=connection) is False
+    assert conversion._replace_error(schedule.id, "not what is stored", "x", db=connection) is False
     assert read_error(connection, schedule.id) == "exited with code 1: boom: no such file"
+
+
+class InfoLines:
+    def __init__(self):
+        self.lines = []
+
+    def info(self, message, *args):
+        self.lines.append(message.format(*args))
+
+
+def test_a_cancelled_schedule_loses_its_stored_error_and_no_other_does(setup_db, tmp_path, monkeypatch):
+    # A cancelled schedule never runs again, so nothing would replace its stored error, and
+    # automation_list hands it to the owning agent on every call. Each row gets its state
+    # through the product's own path.
+    connection, active = setup_db
+    cancelled = make_script(connection, tmp_path, "cancelled.py")
+    owner_gone = make_script(connection, tmp_path, "owner_gone.py")
+    stopped = make_script(connection, tmp_path, "stopped.py")
+    text = "exited with code 1: " + FAKE_VALUE + " then the rest of the error"
+    for schedule in (active, cancelled, owner_gone, stopped):
+        set_error(connection, schedule.id, text)
+    assert schedules.cancel(cancelled.id, thread_id="owner", actor_id="owner", db=connection)
+    store.cancel_for_missing_owner(owner_gone.id, now=NOW, db=connection)
+    store.stop_runs(stopped.id, status="hash_mismatch", error="changed on disk", now=NOW, db=connection)
+    listed = {row.id: row for row in schedules.list_for_actor(thread_id="owner", actor_id="owner", db=connection)}
+    assert [listed[s.id].state for s in (cancelled, owner_gone, stopped)] == ["cancelled", "cancelled", "paused"]
+    # The reader in question: a cancelled row's text does come back before the pass.
+    assert listed[cancelled.id].last_error == text
+    log = InfoLines()
+    monkeypatch.setattr(conversion, "logger", log)
+
+    assert convert_stored_errors(db=connection) == (2, 0)
+
+    assert read_error(connection, cancelled.id) is None
+    assert read_error(connection, owner_gone.id) is None
+    assert read_error(connection, active.id) == text
+    assert read_error(connection, stopped.id) == "changed on disk"
+    # The log line carries the count and never the text.
+    assert log.lines == ["stored error conversion: cleared 2 cancelled script schedules"]
+    # A second start changes nothing and opens no write.
+    assert convert_stored_errors(db=connection) == (0, 0)
+    assert clear_cancelled_errors(db=connection) == 0
+    assert len(log.lines) == 1
+
+
+def test_a_cancelled_schedule_of_another_kind_keeps_its_row(setup_db):
+    connection, schedule = setup_db
+    set_error(connection, schedule.id, "kept")
+    connection.execute(
+        "UPDATE automation_schedules SET kind='cadence', state='cancelled', next_run_at=? WHERE id=?",
+        (NOW, schedule.id),
+    )
+
+    assert clear_cancelled_errors(db=connection) == 0
+    assert read_error(connection, schedule.id) == "kept"
 
 
 class FakeLogger:
@@ -260,15 +321,14 @@ class FakeLogger:
 
 
 def test_a_failed_conversion_is_logged_and_does_not_stop_the_start(monkeypatch):
-    import automation.stored_error_key_conversion as conversion
     import app_startup_init
 
     def boom(*_args, **_kwargs):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(conversion, "convert_stored_key_errors", boom)
+    monkeypatch.setattr(conversion, "convert_stored_errors", boom)
     fake = FakeLogger()
 
-    app_startup_init._convert_stored_key_errors(fake)
+    app_startup_init._convert_stored_errors(fake)
 
     assert len(fake.exceptions) == 1

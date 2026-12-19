@@ -38,7 +38,7 @@ def initialize_startup(logger) -> None:
     sweep_private_launch_files()
     convert_legacy_project_paths(WORKSPACE_SELECTION)
     _convert_short_form_pins(logger)
-    _convert_stored_key_errors(logger)
+    _convert_stored_errors(logger)
     elapsed = time.monotonic() - phase_started
     logger.info("startup phase: database initialization complete in {:.1f}s", elapsed)
     recover_write_intents()
@@ -113,14 +113,14 @@ def _convert_short_form_pins(logger) -> None:
         logger.exception("short-form pin conversion failed; it runs again at the next start")
 
 
-def _convert_stored_key_errors(logger) -> None:
-    """Redact stored script errors holding a private key's body (#4212); on error, retry at the next start."""
-    from automation.stored_error_key_conversion import convert_stored_key_errors
+def _convert_stored_errors(logger) -> None:
+    """Convert script errors stored before #4212 was fixed; on error, retry at the next start."""
+    from automation.stored_error_conversion import convert_stored_errors
 
     try:
-        convert_stored_key_errors()
+        convert_stored_errors()
     except Exception:
-        logger.exception("stored error key conversion failed; it runs again at the next start")
+        logger.exception("stored error conversion failed; it runs again at the next start")
 
 
 async def initialize_startup_off_loop(logger) -> None:
