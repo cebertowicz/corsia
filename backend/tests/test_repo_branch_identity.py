@@ -64,6 +64,55 @@ def _coalesce_error(repo: Path, pin: str) -> str | None:
     return effective[0].enforcement_error
 
 
+def _upstream_ahead(tmp_path: Path, repo: Path) -> str:
+    # Put one commit on a bare remote ahead of the checkout, and name it.
+    remote = tmp_path / "remote.git"
+    subprocess.run(
+        ["git", "init", "--bare", "--initial-branch=main", str(remote)],
+        check=True, capture_output=True, text=True,
+    )
+    _git(repo, "remote", "add", "origin", str(remote))
+    _git(repo, "push", "-u", "origin", "main")
+    producer = tmp_path / "producer"
+    subprocess.run(
+        ["git", "clone", str(remote), str(producer)],
+        check=True, capture_output=True, text=True,
+    )
+    (producer / "remote.txt").write_text("remote\n", encoding="utf-8")
+    _git(producer, "add", "remote.txt")
+    _git(producer, "commit", "-m", "remote")
+    _git(producer, "push", "origin", "main")
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=producer,
+        check=True, capture_output=True, text=True,
+    )
+    return head.stdout.strip()
+
+
+def _runner_recording(calls: list[list[str]]):
+    # The runner the fast-forward uses, recording every command it runs.
+    def runner(repo_path, args, operation, timeout):
+        calls.append(list(args))
+        return subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", *args],
+            cwd=str(repo_path), capture_output=True, text=True, timeout=timeout,
+        )
+
+    return runner
+
+
+def _fast_forward(repo: Path, pinned: str):
+    from infra.project_repo_policy import RepoPolicy, fast_forward_repo
+
+    policy = RepoPolicy("p1", "app", repo, pinned, True)
+    calls: list[list[str]] = []
+    result = fast_forward_repo(
+        policy, runner=_runner_recording(calls),
+        policy_loader=lambda: [policy], timeout=20,
+    )
+    return result, calls
+
+
 # Case 1: a plain checkout, with nothing else named "main".
 def test_plain_branch_reads_its_name(repo: Path) -> None:
     assert current_repo_branch(repo) == "main"
@@ -156,3 +205,49 @@ def test_coalesce_reports_a_real_branch_named_heads_main(repo: Path) -> None:
     error = _coalesce_error(repo, "heads/main")
     assert error is not None
     assert "differs from pinned" in error
+
+
+# The controlled fast-forward reads its branch through the same exact identity.
+def test_fast_forward_with_a_tag_named_like_the_pinned_branch(
+    tmp_path: Path, repo: Path
+) -> None:
+    upstream = _upstream_ahead(tmp_path, repo)
+    _git(repo, "tag", "main")
+    result, _calls = _fast_forward(repo, "main")
+    assert result.branch == "main"
+    assert result.upstream == "origin/main"
+    assert result.current_oid == upstream
+    assert result.updated is True
+
+
+def test_fast_forward_accepts_a_saved_short_form_pin(
+    tmp_path: Path, repo: Path
+) -> None:
+    upstream = _upstream_ahead(tmp_path, repo)
+    _git(repo, "tag", "main")
+    result, calls = _fast_forward(repo, "heads/main")
+    assert result.branch == "main"
+    assert result.upstream == "origin/main"
+    assert result.current_oid == upstream
+    assert result.updated is True
+    assert ["config", "--local", "--includes", "--get-all",
+            "branch.main.remote"] in calls
+    assert ["show-ref", "--verify", "--quiet",
+            "refs/heads/heads/main"] in calls
+
+
+def test_fast_forward_refuses_a_short_form_pin_without_the_tag(
+    tmp_path: Path, repo: Path
+) -> None:
+    _upstream_ahead(tmp_path, repo)
+    from infra.project_repo_policy import RepoPolicy, fast_forward_repo
+
+    policy = RepoPolicy("p1", "app", repo, "heads/main", True)
+    calls: list[list[str]] = []
+    with pytest.raises(ValueError) as raised:
+        fast_forward_repo(
+            policy, runner=_runner_recording(calls),
+            policy_loader=lambda: [policy], timeout=20,
+        )
+    assert str(raised.value) == "pinned branch 'heads/main' does not match 'main'"
+    assert not [args for args in calls if args[0] == "fetch"]
