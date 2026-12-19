@@ -65,8 +65,9 @@ export function createViewerSuggestionHistory(source: {
  *
  * Decisions overlap: a second Accept can start before the first answers, and Accept all or an undo of an accept can
  * run beside a card's. Each takes a hold and gives back that same hold when it ends, so the editor stays read-only
- * until the last one ends, not the first. The marked suggestion is the latest still-running Accept; '' marks none
- * (a Reject, Accept all, an undo).
+ * until the last one ends, not the first. The marked suggestion is the one named by the latest hold still taken: an
+ * Accept names its suggestion; a Reject, Accept all or an undo names none (''), so while one of those is the latest,
+ * nothing is marked even if an earlier Accept is still running.
  */
 export function createSuggestionBusy() {
 	let holds = $state<string[]>([]);
