@@ -59,7 +59,7 @@ from core.thread_lifecycle_workers import (  # noqa: F401 - this module is the o
     archive_settled_worker, archive_stopped_worker,
     reactivate_retired_worker,
 )
-from core.thread_lifecycle_paths import remove_tree as _remove_tree, thread_dir as _thread_dir
+from core.thread_lifecycle_paths import thread_dir as _thread_dir
 from core.thread_lifecycle_paths import remove_worker_start_dirs
 from core.thread_lifecycle_plans import (
     announce_lifecycle as _announce_lifecycle, on_archived as _on_archived,
@@ -358,11 +358,11 @@ def _evaluate_candidate(
         thread_root = _thread_dir(db, sid, _row_get(row, "project_id"), workspace)
         if thread_root is None:
             return
+        from core.thread_lifecycle_keep import purge_folder
         try:
-            _remove_tree(thread_root)
+            purge_folder(db, workspace, now, thread_root, report)
         except OSError as exc:
-            # The purge is committed and a later sweep retries its retained
-            # bytes; one stuck tree must not stop the other candidates or trims.
+            # The purge is committed and a later sweep retries what is left; the sweep goes on.
             report.purge_cleanup_errors += 1
             logger.warning("retention kept purged thread {} files: {}", sid, exc)
             return

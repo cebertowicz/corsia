@@ -21,10 +21,15 @@ repository registration that cannot be read does not stop the cleanup.
 
 from __future__ import annotations
 
+import errno
 import sqlite3
+import stat
 from datetime import datetime
 from pathlib import Path
 
+from loguru import logger
+
+from core.thread_lifecycle_paths import remove_tree
 from registry import keep_state as reader
 from registry.keep_areas import WorkAreas
 
@@ -37,6 +42,9 @@ UNKNOWN = "unknown"
 
 #: Reads that fail leave the answer unknown rather than raising into a deleter.
 _UNREADABLE = (sqlite3.Error, OSError, RuntimeError, ValueError)
+
+#: A purged thread's own working folder, whose children cleanup may reach.
+_WORKING = "working"
 
 
 def keep_verdicts(db, workspace: Path, now: datetime,
@@ -78,8 +86,85 @@ def keep_verdicts(db, workspace: Path, now: datetime,
     return answers
 
 
+def purge_folder(db, workspace: Path, now: datetime, thread_root: Path,
+                 report) -> None:
+    """Remove a purged thread's folder, sparing what Keep still holds.
+
+    The folder goes whole, as before, when nothing in it is held. When something is
+    held, only the rest goes here and the folder stays: the sweep asks again on a
+    later night, and once the last held entry's period has ended the whole folder
+    goes then. No state remembers the partial removal.
+
+    A folder that is missing, a symbolic link or a plain file is removed exactly as
+    before, with no reader call and never by listing through the link.
+    """
+    if not _is_directory(thread_root):
+        remove_tree(thread_root)
+        return
+    candidates = _purge_candidates(thread_root)
+    verdicts = keep_verdicts(db, workspace, now, candidates)
+    if all(verdicts.get(path, UNKNOWN) == NOT_KEPT for path in candidates):
+        remove_tree(thread_root)
+        return
+    for path in candidates:
+        verdict = verdicts.get(path, UNKNOWN)
+        if verdict == KEPT:
+            logger.info("purge kept {}: its Keep period has not ended", path)
+        elif verdict == UNKNOWN:
+            report.purge_cleanup_errors += 1
+            logger.warning("purge kept {}: the Keep reader could not say", path)
+        else:
+            _remove_candidate(path, report)
+    _drop_empty_working(thread_root)
+
+
 def _unknown(paths: list[Path]) -> dict[Path, str]:
     return {path: UNKNOWN for path in paths}
+
+
+def _purge_candidates(thread_root: Path) -> list[Path]:
+    """What taking the whole folder would take: its own children, with a real
+    ``working/`` answered by its children in place of itself."""
+    candidates: list[Path] = []
+    for child in sorted(thread_root.iterdir()):
+        if child.name == _WORKING and _is_directory(child):
+            candidates.extend(sorted(child.iterdir()))
+        else:
+            candidates.append(child)
+    return candidates
+
+
+def _remove_candidate(path: Path, report) -> None:
+    """Remove one candidate cleanup may take; a failure counts and the rest go on."""
+    try:
+        if _is_directory(path):
+            remove_tree(path)
+        else:
+            path.unlink()
+    except OSError as exc:
+        report.purge_cleanup_errors += 1
+        logger.warning("purge kept {} after a filesystem error: {}", path, exc)
+
+
+def _drop_empty_working(thread_root: Path) -> None:
+    """Drop ``working/`` once nothing is left in it; a folder still holding an entry
+    is the normal case, and either way the thread folder stays."""
+    working = thread_root / _WORKING
+    if not _is_directory(working):
+        return
+    try:
+        working.rmdir()
+    except OSError as exc:
+        if exc.errno != errno.ENOTEMPTY:
+            raise
+
+
+def _is_directory(path: Path) -> bool:
+    """Whether this is a real directory, read by lstat so a link is never followed."""
+    try:
+        return stat.S_ISDIR(path.lstat().st_mode)
+    except OSError:
+        return False
 
 
 def _rollout(db) -> str:
