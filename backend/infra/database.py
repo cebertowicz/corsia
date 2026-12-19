@@ -68,9 +68,9 @@ def is_lock_refusal(error: BaseException) -> bool:
     Classify on the type as well as the message: this codebase re-raises strings
     like "bridge error: OperationalError: database is locked" as ordinary errors,
     so text alone would report a downstream report of a lock as fresh contention.
-    By code, only the BUSY family names another writer. So does not LOCKED, a table
-    lock within one connection or shared cache, nor a commit SQLite refuses while one
-    of the writer's own statements still runs, BUSY code and all (#3725).
+    By code, only the BUSY family names another writer, and not all of it: a commit
+    refused while one of the writer's own statements still runs carries BUSY too
+    (#3725). LOCKED, a table lock within one connection or shared cache, is not one.
     """
     code = getattr(error, "sqlite_errorcode", None)
     return isinstance(error, sqlite3.OperationalError) and not has_unfinished_statements(error) and (
