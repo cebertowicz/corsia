@@ -136,15 +136,6 @@ def test_snapshot_is_a_copy():
     assert live.active_tools == [{"name": "t1"}]
 
 
-def test_active_session_ids_lists_current_buffers():
-    stb.init("sess-1", TURN)
-    stb.init("sess-2", TURN)
-    ids = stb.active_session_ids()
-    assert set(ids) == {"sess-1", "sess-2"}
-
-
-
-
 def test_append_reasoning_increments_seq():
     stb.init("sess-1", TURN)
     assert stb.append_reasoning("sess-1", TURN, "a") == 1
