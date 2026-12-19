@@ -22,7 +22,7 @@ CLOSED = frozenset({
     "coordination_instruction_file_create", "coordination_instruction_file_replace", "agent_roster_update",
     "project_create", "project_repo_register", "conversation_set_project", "project_discovery_list",
     "measure_key", "measure_sync", "event_rules", "attention_rank", "bulletin_disposition",
-    "automation_schedule", "automation_cancel",
+    "automation_schedule", "automation_cancel", "keep_file",
     # Starting, stopping or changing workers.
     "delegate_task", "delegate_create_thread", "delegate_stop", "delegate_set_model",
     # Plan writes the scope can't narrow to a follow-up on the page's task.
