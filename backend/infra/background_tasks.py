@@ -53,19 +53,30 @@ def remaining() -> int:
     return sum(1 for task in background_tasks if not task.done() and not _stranded(task))
 
 
+def _drop(task: asyncio.Task[Any]) -> None:
+    background_tasks.discard(task)
+    logger.warning("Dropped background task stranded on a closed loop: {}", task.get_name())
+
+
 def _drop_stranded() -> None:
     """Stop tracking tasks stranded on a closed loop, naming each one dropped."""
     for task in [task for task in background_tasks if _stranded(task)]:
-        background_tasks.discard(task)
-        logger.warning("Dropped background task stranded on a closed loop: {}", task.get_name())
+        _drop(task)
 
 
 def _cancel_on_other_loops(running: asyncio.AbstractEventLoop) -> None:
-    """Ask each task on another, still-open loop to cancel there; this loop cannot join it."""
+    """Ask each task on another, still-open loop to cancel there; this loop cannot join it.
+
+    A loop that closes after the stranded check refuses the call; its task is stranded.
+    """
     for task in tuple(background_tasks):
         if task.done() or task.get_loop() is running:
             continue
-        task.get_loop().call_soon_threadsafe(task.cancel)
+        try:
+            task.get_loop().call_soon_threadsafe(task.cancel)
+        except RuntimeError:
+            _drop(task)
+            continue
         logger.warning("Background task on another loop was asked to cancel, not joined: {}", task.get_name())
 
 

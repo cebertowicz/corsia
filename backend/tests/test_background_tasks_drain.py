@@ -68,16 +68,47 @@ async def test_a_task_on_another_open_loop_is_cancelled_there_not_joined(drained
     try:
         task = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(start_there(), other))
         await drain()
-        for _ in range(200):
-            if task.done():
-                break
-            await asyncio.sleep(0.01)
+        ended = asyncio.run_coroutine_threadsafe(asyncio.wait({task}), other)
+        await asyncio.wait_for(asyncio.wrap_future(ended), timeout=60)  # hang guard only
         assert task.cancelled()
         assert any("on-another-loop" in line for line in warnings_logged)
     finally:
         other.call_soon_threadsafe(other.stop)
-        runner.join(timeout=5)
+        runner.join(timeout=60)
         other.close()
+
+
+def _suspend_on_an_idle_loop() -> tuple[asyncio.AbstractEventLoop, asyncio.Task]:
+    """A tracked task suspended on a future of an open loop that is not running."""
+    idle = asyncio.new_event_loop()
+    task = idle.create_task(asyncio.Event().wait(), name="loop-closed-mid-drain")
+    track_background_task(task)
+    idle.run_until_complete(asyncio.sleep(0))
+    return idle, task
+
+
+@pytest.mark.asyncio
+async def test_a_loop_closing_mid_drain_still_lets_this_loop_join_its_own(
+    drained, warnings_logged, monkeypatch
+) -> None:
+    """Another loop closing between the stranded check and its cancel must not skip this loop's join."""
+    idle, foreign = await asyncio.to_thread(_suspend_on_an_idle_loop)
+
+    def closed_since(*_args) -> None:
+        raise RuntimeError("Event loop is closed")
+
+    monkeypatch.setattr(idle, "call_soon_threadsafe", closed_since)
+    own = asyncio.get_running_loop().create_task(asyncio.Event().wait(), name="own-loop")
+    track_background_task(own)
+    try:
+        await drain()
+        assert own.cancelled()
+        assert foreign not in background_tasks
+        assert any("loop-closed-mid-drain" in line and "stranded" in line for line in warnings_logged)
+        assert not any("loop-closed-mid-drain" in line and "asked to cancel" in line for line in warnings_logged)
+    finally:
+        background_tasks.discard(foreign)
+        idle.close()
 
 
 @pytest.mark.asyncio
