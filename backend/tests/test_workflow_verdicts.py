@@ -707,6 +707,15 @@ def test_a_long_run_of_skipped_versions_still_records_the_plan_and_its_verdict()
     (line,) = logged
     assert f"without its MDC and {40 - listed} oldest skipped versions" in line
 
+    # The nightly path decides a new plan in its stored form, so the reached record keeps the inputs it decided on.
+    nightly = _wake_db(("owner", "active", None))
+    (first,) = [e for e in compute(Snapshot(NOW.isoformat(), (source,))) if e.plan.version == "v9"]
+    assert first.plan_is_new and first.plan == stored
+    assert evaluator.write_verdicts(nightly, [first]) == (1, 0)
+    (detail,) = [json.loads(json.loads(row[0])["detail"]) for row in nightly.execute(
+        "SELECT attributes FROM outcome_events WHERE event_name='measurement.verdict.reached'")]
+    assert detail["inputs"]["baseline"] == "v0" and detail["inputs"]["skipped_more"] == 40 - listed
+
 
 def test_a_skipped_count_alone_still_reads_as_earlier_versions_not_a_first_version() -> None:
     from api.measurement_workflow_copy import summary

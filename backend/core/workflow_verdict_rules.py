@@ -16,7 +16,7 @@ from core.workflow_verdicts import (
 )
 from core.workflow_verdict_looks import LOOK_MULTIPLES, look_confidence, planned_mdc
 from core.workflow_verdict_types import (
-    Definition, Evaluation, FrozenPlan, Snapshot, TwoArms, Verdict, WorkflowHistory, subject_of,
+    Definition, Evaluation, FrozenPlan, PlanTooLong, Snapshot, TwoArms, Verdict, WorkflowHistory, subject_of,
 )
 from infra.measure_validation import deciding_refusal
 
@@ -270,6 +270,14 @@ def decide(history: WorkflowHistory, plan: FrozenPlan, now: datetime,
     return decide_arms(plan, TwoArms(tuple(control), tuple(changed)), now, inputs=inputs)
 
 
+def _as_recorded(plan: FrozenPlan) -> FrozenPlan:
+    """A new plan in the form its record will keep, so its first verdict decides on the inputs stored with it."""
+    try:
+        return plan.fitted()
+    except PlanTooLong:
+        return plan  # the writer logs it, counts it and skips this subject
+
+
 def compute(snapshot: Snapshot) -> list[Evaluation]:
     """Every judged version's evaluation; a version with a reached verdict is never recomputed."""
     now, evaluations = parse_ts(snapshot.now), []
@@ -279,7 +287,7 @@ def compute(snapshot: Snapshot) -> list[Evaluation]:
             if (snapshot.subjects is not None and subject not in snapshot.subjects) or subject in snapshot.reached:
                 continue
             existing = snapshot.plans.get(subject)
-            plan = existing or freeze_plan(history, version)
+            plan = existing or _as_recorded(freeze_plan(history, version))
             replaced_by = history.successor(version)
             evaluations.append(Evaluation(subject, history.owner, plan, decide(history, plan, now, replaced_by),
                                           existing is None))

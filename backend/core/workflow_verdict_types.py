@@ -6,7 +6,7 @@ size standard; the rules read these, nothing here decides.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Mapping
 
 from loguru import logger
@@ -109,36 +109,46 @@ class FrozenPlan:
     skipped_more: int = 0
 
     def encoded(self) -> str:
-        """The plan as the ``measurement.verdict.planned`` text; refusals keep only the KPI names.
+        """The plan as the ``measurement.verdict.planned`` text; refusals keep only the KPI names."""
+        return self.fitted()._text()
+
+    def fitted(self) -> FrozenPlan:
+        """The plan as its record holds it: this plan itself when it fits.
 
         A plan too long for the record gives way only in what no rule reads: first its MDC (``decoded`` reads it
         back as none), then its oldest skipped versions, counted in ``skipped_more``, so a long revision history
         alone never stops a version being judged. One still too long without either raises :class:`PlanTooLong`,
-        and the writer skips that subject alone.
+        and the writer skips that subject alone. A new plan is decided on in this form, so its reached verdict's
+        inputs match the plan its record keeps.
         """
-        data = {**asdict(self), "measures": [list(asdict(m).values()) for m in self.measures],
-                "refusals": [name for name, _why in self.refusals]}
-        if not self.skipped_more:
-            data.pop("skipped_more")
-        full = json.dumps(data, sort_keys=True, separators=(",", ":"))
+        full = self._text()
         if len(full) <= PLAN_TEXT_LIMIT:
-            return full
-        data.pop("mdc")
+            return self
         listed = list(self.skipped)
         while True:
-            more = self.skipped_more + len(self.skipped) - len(listed)
-            text = json.dumps({**data, "skipped": listed, **({"skipped_more": more} if more else {})},
-                              sort_keys=True, separators=(",", ":"))
+            plan = replace(self, mdc={}, skipped=tuple(listed),
+                           skipped_more=self.skipped_more + len(self.skipped) - len(listed))
+            text = plan._text()
             if len(text) <= PLAN_TEXT_LIMIT:
                 break
             if not listed:
                 raise PlanTooLong(f"frozen plan for {self.subject} is {len(text)} characters without its MDC "
                                   f"and skipped versions; the record holds {PLAN_TEXT_LIMIT}")
             listed.pop()
+        dropped = plan.skipped_more - self.skipped_more
         logger.warning("verdict_plan: {} stored without its MDC{}: {} characters with it; the record holds {}",
-                       self.subject, f" and {more} oldest skipped versions" if more > self.skipped_more else "",
+                       self.subject, f" and {plan.skipped_more} oldest skipped versions" if dropped else "",
                        len(full), PLAN_TEXT_LIMIT)
-        return text
+        return plan
+
+    def _text(self) -> str:
+        """Empty ``mdc`` and zero ``skipped_more`` are left out, so a fitted plan encodes to the same text again."""
+        data = {**asdict(self), "measures": [list(asdict(m).values()) for m in self.measures],
+                "refusals": [name for name, _why in self.refusals]}
+        for key in ("mdc", "skipped_more"):
+            if not data[key]:
+                data.pop(key)
+        return json.dumps(data, sort_keys=True, separators=(",", ":"))
 
     @classmethod
     def decoded(cls, text: str) -> FrozenPlan:
