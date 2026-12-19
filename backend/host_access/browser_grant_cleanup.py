@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Sequence
 
-from host_access import browser_grant_copy, browser_grant_records as records, browser_site_clear
+from host_access import browser_grant_copy, browser_grant_effects, browser_grant_records as records, browser_site_clear
+from host_access.browser_cli import CommandResult
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 from infra.product_events import emit_product_event
 
@@ -66,21 +67,48 @@ async def _acquire(lock: asyncio.Lock) -> None:
     await asyncio.wait_for(lock.acquire(), COMMAND_TIMEOUT)
 
 
-async def _clear_runtime(runtime: Any, sites: list[str], origins: tuple[str, ...]) -> bool:
+async def _endpoint(owner: Any, runtime: Any) -> str | None:
+    """The running browser's endpoint to clear, or None when the session runs no browser yet.
+
+    CORSIA launches Chrome itself only on macOS (browser_session_launch.start_chrome); elsewhere agent-browser's
+    daemon launches it, so its endpoint is read from the daemon, under the locks the clear holds.
+    """
+    if runtime.chrome is not None:
+        if not runtime.chrome.endpoint:
+            raise RuntimeError("browser endpoint unavailable")
+        return runtime.chrome.endpoint
+    if browser_grant_effects.saved_profile_used():
+        return None
+    if runtime.record.binding is None:
+        # Never observed is not never started: a launch whose observation failed may have loaded the site.
+        if runtime.attempt is None:
+            return None
+        raise BrowserSessionError("browser endpoint unavailable")
+    # A dead daemon's command could start a new, unbound browser on the session; read only from a live one.
+    if not (await owner._observe(runtime)).alive:
+        raise BrowserSessionError("browser endpoint unavailable")
+    from host_access import browser_cdp
+
+    async def run(args: Sequence[str], timeout: float) -> CommandResult:
+        result: CommandResult = await owner._invoke(owner._session_argv(runtime, args), timeout=timeout)
+        return result
+    return await browser_cdp.browser_endpoint(run, "browser endpoint unavailable")
+
+
+async def _clear_runtime(owner: Any, runtime: Any, sites: list[str], origins: tuple[str, ...]) -> bool:
     from host_access.browser_session_commands import require_settled
     await _acquire(runtime.action_lock)
     try:
         await _acquire(runtime.command_lock)
         try:
             require_settled(runtime)
-            if runtime.chrome is None:
+            endpoint = await _endpoint(owner, runtime)
+            if endpoint is None:
                 from host_access.browser_session_launch import drop_copy
                 drop_copy(runtime.record)
                 return False
-            if not runtime.chrome.endpoint:
-                raise RuntimeError("browser endpoint unavailable")
             for site in sites:
-                await _clear_site(runtime.chrome.endpoint, site, origins)
+                await _clear_site(endpoint, site, origins)
             return True
         finally:
             runtime.command_lock.release()
@@ -90,21 +118,26 @@ async def _clear_runtime(runtime: Any, sites: list[str], origins: tuple[str, ...
 
 async def _close_failed(owner: Any, runtime: Any, cause: str) -> bool:
     """Close a browser whose clear failed, terminating Chrome if the close is not confirmed."""
+    # A close that can't be confirmed stops the browser's leftovers and drops it; runtime.leftover says
+    # whether any part is still running, and only a browser confirmed gone lowers the fence.
     try:
         result = await asyncio.wait_for(owner._close_one(runtime), COMMAND_TIMEOUT)
-        if result is None:
+        if result is None and not runtime.leftover:
             await _emit("browser_closed", cause)
             return True
-        log.warning("browser close after a failed site clear was not confirmed (%s)", type(result).__name__)
+        log.warning("browser close after a failed site clear was not confirmed (%s)",
+                    "leftover" if result is None else type(result).__name__)
     except Exception as exc:
         log.warning("browser close after a failed site clear was not confirmed (%s)", type(exc).__name__)
+    if runtime.leftover:
+        return False
     # Cancellation propagates: the caller then keeps the record and fence, so commands stay refused.
     try:
         if runtime.chrome is not None:
             await asyncio.wait_for(runtime.chrome.close(), COMMAND_TIMEOUT)
-            if await asyncio.wait_for(owner._close_one(runtime), COMMAND_TIMEOUT) is None:
-                await _emit("browser_closed", cause)
-                return True
+        if await asyncio.wait_for(owner._close_one(runtime), COMMAND_TIMEOUT) is None and not runtime.leftover:
+            await _emit("browser_closed", cause)
+            return True
     except Exception as exc:
         log.warning("browser termination after a failed site clear failed (%s)", type(exc).__name__)
     return False
@@ -113,6 +146,40 @@ async def _close_failed(owner: Any, runtime: Any, cause: str) -> bool:
 async def _holders(owner: Any, profile: str) -> tuple[Any, ...]:
     async with owner._owner_lock:
         return tuple(runtime for runtime in owner._sessions.values() if runtime.record.site_profile == profile)
+
+
+async def lift_stranded_fence(owner: Any, runtime: Any, *, pane: bool = False) -> None:
+    """Before a fresh saved-profile browser starts, lower a fence that no running browser holds.
+
+    The fence keeps agents off the profile's running browsers while a site is cleared from them. A failed clear
+    keeps it up while a browser on the profile can't be confirmed closed; once none holds the profile it guards
+    nothing. The launch this runtime is about to make stops or refuses any leftover on the profile
+    (close_orphans: BrowserProfileInUse names a live one) and clears every PENDING site before its first
+    command (recover_launch), and a copy can't start without a running holder. A runtime a failed close left
+    unverified is reaped first, so it no longer holds the profile. Lowered only for a domain still PENDING,
+    whose clear is still owed to that launch, and never for the person's own pane commands, which no fence stops.
+    Where no browser launches on the saved profile (Linux), a throwaway whose daemon hasn't started yet holds no
+    site, so it may lower it the same way; one already started may still hold the site, and agent-browser's daemon,
+    not CORSIA, launched its Chrome, so its binding, not runtime.chrome, says it started.
+    """
+    profile = runtime.record.site_profile
+    if browser_grant_effects.saved_profile_used():
+        fresh = runtime.record.profile == profile
+    else:
+        fresh = not runtime.record.copy_of and runtime.record.binding is None
+    if (pane or not profile or not fresh or runtime.chrome is not None
+            or runtime.attempt is not None or not records.fenced(profile)):
+        return
+    from host_access.browser_session_reap import reap_unverified
+    for other in await _holders(owner, profile):
+        if other is not runtime:
+            await reap_unverified(owner, other)
+    async with owner._grant_cleanup_lock:
+        if any(other is not runtime for other in await _holders(owner, profile)):
+            return
+        lifted = records.lift(profile, await asyncio.to_thread(records.pending, profile))
+    if lifted:
+        log.info("site-clear fence lowered with no browser on the profile; the launch clears %d site(s) first", len(lifted))
 
 
 async def clear_running(owner: Any, profile: str, domain: str, cause: str) -> None:
@@ -144,7 +211,7 @@ async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> b
     holder_cleared = False
     for runtime in await _holders(owner, profile):
         try:
-            cleared = await _clear_runtime(runtime, sites, origins)
+            cleared = await _clear_runtime(owner, runtime, sites, origins)
             holder_cleared |= cleared and runtime.record.profile == profile
         except Exception as exc:
             log.warning("site clear failed for %s (%s)", domain, type(exc).__name__)
@@ -154,9 +221,10 @@ async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> b
                 return False
     if not confirmed:
         return True  # The record stays for the next launch; every failed browser was closed.
-    if not holder_cleared:
+    if not holder_cleared and browser_grant_effects.saved_profile_used():
         await _emit("deferred", cause)  # No saved-profile browser is running; its next launch clears.
         return True
+    # Every browser that held the site is cleared, and no saved profile keeps it unrun (or its browser was cleared).
     completed = await asyncio.to_thread(records.complete, profile, domain, generation)
     await _emit("cleared" if completed else "superseded", cause)
     return True

@@ -57,20 +57,6 @@ def request_native_restart(
     return True
 
 
-def native_restart_boundary_stopped(
-    thread_id: str,
-    expected_turn_id: str,
-) -> bool:
-    """Return whether this exact Native Turn committed to stopping."""
-    cancel_event = state._active_turns.get(thread_id)
-    if cancel_event is None:
-        return False
-    identity = _require_native_turn_identity(thread_id, cancel_event)
-    if identity.turn_id != expected_turn_id:
-        return False
-    return bool(getattr(cancel_event, "restart_boundary_stopped", False))
-
-
 def cancel_native_restart(
     thread_id: str,
     expected_turn_id: str,

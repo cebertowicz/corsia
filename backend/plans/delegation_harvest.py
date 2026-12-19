@@ -187,7 +187,7 @@ def waiting_on_answer(connection, plan_id: str) -> bool:
     Not the worker's to move, and not finished either, so it holds the return
     (matrix G10, G22): the parent judges the work once the answer has landed.
     """
-    from plans import delegation_needs, service
+    from plans import delegation_needs
 
     if delegation_needs.open_for(service._plan_row(connection, plan_id), db=connection):
         return True

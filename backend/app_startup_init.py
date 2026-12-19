@@ -37,6 +37,7 @@ def initialize_startup(logger) -> None:
     key_store_values.sweep_at_startup()
     sweep_private_launch_files()
     convert_legacy_project_paths(WORKSPACE_SELECTION)
+    _convert_short_form_pins(logger)
     elapsed = time.monotonic() - phase_started
     logger.info("startup phase: database initialization complete in {:.1f}s", elapsed)
     recover_write_intents()
@@ -49,6 +50,17 @@ def initialize_startup(logger) -> None:
     # first default-owner code showed must be taken out before that hand-over or it stays shown.
     _retire_instruction_owner_rows(WORKSPACE, logger)
     _own_instruction_files(WORKSPACE, logger)
+    _correct_instruction_owners(WORKSPACE, logger)
+
+
+def _correct_instruction_owners(workspace, logger) -> None:
+    """Move the owners earlier comment builds recorded; on error, log it and retry next start."""
+    from registry.instruction_owner_corrections import run_startup_backfill
+
+    try:
+        run_startup_backfill(workspace, logger)
+    except Exception:
+        logger.exception("instruction owner corrections failed; it runs again at the next start")
 
 
 def _retire_instruction_owner_rows(workspace, logger) -> None:
@@ -88,6 +100,16 @@ def _hand_priorities_to_person(workspace, logger) -> None:
             migrate_priorities_ownership(workspace, db=db)
     except Exception:
         logger.exception("priorities ownership repair failed; it runs again at the next start")
+
+
+def _convert_short_form_pins(logger) -> None:
+    """Rewrite pins saved in Git's short form (#1000); on error, log it and retry at the next start."""
+    from infra.short_form_pin_conversion import convert_short_form_pins
+
+    try:
+        convert_short_form_pins()
+    except Exception:
+        logger.exception("short-form pin conversion failed; it runs again at the next start")
 
 
 async def initialize_startup_off_loop(logger) -> None:

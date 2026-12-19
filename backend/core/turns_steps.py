@@ -13,7 +13,7 @@ from infra.state.context import tool_invocation_context
 
 from infra.delivery_states import USER_INTERRUPTION_REASON
 from core.turns_instrument import tool_loop_span
-from tools.tool_surface import dispatch_metadata
+from tools.tool_surface import dispatch_metadata, resolve_dispatch
 from tools.recorded_call import (
     CompletedToolCall,
     CompletedToolFailure,
@@ -309,7 +309,6 @@ def _with_result_notices(projected, plan_notices, thread_id, tc, canonical, work
     from core.plan_notice import with_notice
     from core.repo_staleness_notice import repo_staleness_notice
     from events.connectors.github_pr_notice import pr_event_notice
-    from tools.tool_surface import resolve_dispatch
 
     # Each notice classifies the tool the call dispatches to, not its wrapper.
     name, arguments, _ = resolve_dispatch(tc.name, tc.arguments)

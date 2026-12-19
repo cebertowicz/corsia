@@ -22,9 +22,9 @@ from tests.registry_helpers import artifact_rows_for_thread, make_session
 from tools import shell as shell_module
 from tools.registry import ToolRegistry
 from tools.shell import (
-    BASH_REGISTRATION_WARNING_RESULT_CAP,
     BashTool,
 )
+from tools.shell_output import REGISTRATION_WARNING_RESULT_CAP as BASH_REGISTRATION_WARNING_RESULT_CAP
 
 
 _URL = "https://github.com/owner/repo/pull/42"

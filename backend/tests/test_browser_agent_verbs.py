@@ -101,12 +101,24 @@ async def test_a_key_off_the_list_is_refused_with_the_allowed_keys(saved, args):
     await saved.owner.shutdown()
 
 
+@pytest.mark.parametrize("args", [["open", "https://example.com"], ["click", "@e1"], ["snapshot"]])
+async def test_any_command_refused_for_launch_scripts_names_that_cause_and_says_to_stop(saved, monkeypatch, args):
+    """The saved-sign-in text blamed the sign-in and pointed back at the browser tools, which are all refused too."""
+    monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
+    with pytest.raises(BrowserSessionError) as refused:
+        await saved.owner.run("a", args)
+    assert str(refused.value) == verbs.LAUNCH_SCRIPTS_REFUSAL
+    assert "No browser command can run" in verbs.LAUNCH_SCRIPTS_REFUSAL and "Don't try other browser tools" in verbs.LAUNCH_SCRIPTS_REFUSAL
+    assert saved.calls == []
+    await saved.owner.shutdown()
+
+
 async def test_a_listed_key_refused_for_launch_scripts_gets_the_script_refusal(saved, monkeypatch):
     """With init scripts configured every command is refused; the key-list message would name Enter as allowed."""
     monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
     with pytest.raises(BrowserSessionError) as refused:
         await saved.owner.run("a", ["press", "Enter"])
-    assert str(refused.value) == commands._SCRIPT_REFUSAL
+    assert str(refused.value) == verbs.LAUNCH_SCRIPTS_REFUSAL
     assert saved.calls == []
     await saved.owner.shutdown()
 
@@ -126,7 +138,7 @@ async def test_eval_with_launch_scripts_names_no_tool_since_every_command_is_ref
     monkeypatch.setenv("AGENT_BROWSER_INIT_SCRIPTS", "/tmp/init.js")
     with pytest.raises(BrowserSessionError) as refused:
         await saved.owner.run("a", ["eval", "document.title"])
-    assert str(refused.value) == commands._SCRIPT_REFUSAL
+    assert str(refused.value) == verbs.LAUNCH_SCRIPTS_REFUSAL
     assert saved.calls == []
     await saved.owner.shutdown()
 
@@ -520,15 +532,12 @@ async def test_a_history_failure_leaves_the_page_unreadable(saved, monkeypatch, 
     await saved.owner.shutdown()
 
 
-async def test_a_close_that_fails_after_a_failed_blank_is_recorded_and_blocks_the_session(saved, monkeypatch, caplog):
-    """The restored page may still be open, so the close failure is logged, reported, and the session stays blocked."""
-    from unittest.mock import AsyncMock
-
-    from host_access import browser_reporting
+async def test_a_close_that_fails_after_a_failed_blank_is_recorded_and_the_next_command_starts_fresh(saved, monkeypatch, caplog):
+    """The restored page may still be open, so the close failure is logged and the browser's leftovers are
+    stopped; the session is dropped rather than blocked, and the next command gets a fresh browser."""
     from host_access.browser_sessions import BrowserSessionCleanupError
-    report = AsyncMock(return_value=("a", "notice"))
-    monkeypatch.setattr(browser_reporting, "report_cleanup", report)
     await _held_page(saved, monkeypatch, [])
+    seen = []
 
     async def reopen_fresh(_endpoint):
         raise RuntimeError("target gone")
@@ -537,24 +546,32 @@ async def test_a_close_that_fails_after_a_failed_blank_is_recorded_and_blocks_th
     real = saved.owner._run_admitted
 
     async def run_admitted(runtime, args, **kwargs):
+        seen.append(runtime)
         if tuple(args) == ("open", "about:blank"):
             raise BrowserSessionError("browser is gone")
         return await real(runtime, args, **kwargs)
 
-    async def end_session(*_args, **_kwargs):
-        # Fails inside the real close, so the close's own failure recording is what's under test.
-        raise BrowserSessionCleanupError("browser client settlement is unresolved")
+    real_end = commands.end_session
+    failed = []
+
+    async def end_session(*args, **kwargs):
+        # Fails inside the real close once, so the close's own failure recording is what's under test.
+        if not failed:
+            failed.append(True)
+            raise BrowserSessionCleanupError("browser client settlement is unresolved")
+        await real_end(*args, **kwargs)
 
     monkeypatch.setattr(saved.owner, "_run_admitted", run_admitted)
     monkeypatch.setattr(commands, "end_session", end_session)
     with pytest.raises(RuntimeError, match="target gone"):
         await saved.owner.run("a", ["back"])
-    assert any(record.levelname == "ERROR" and "could not be closed after history" in record.message
-               for record in caplog.records)
-    report.assert_awaited_once()
-    with pytest.raises(BrowserSessionCleanupError) as blocked:
-        await saved.owner.run("a", ["snapshot"])
-    assert blocked.value.recovery == "operator_required"
+    assert "browser close not confirmed (BrowserSessionCleanupError)" in caplog.text
+    before = seen[0]
+    assert not before.leftover and "daemon=left" not in caplog.text
+    assert before.record.terminal_state == "closed" and "a" not in saved.owner._sessions
+    monkeypatch.setattr(saved.owner, "_run_admitted", real)
+    result = await saved.owner.run("a", ["snapshot"])
+    assert "browser restarted" in result and saved.owner._sessions["a"] is not before
 
 
 COVER_TEXT = ("Element '#pay' is covered by <div class=\"modal\" data-account=\"4417\">Account 4417</div> at its click "

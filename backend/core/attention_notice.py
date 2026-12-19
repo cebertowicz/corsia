@@ -224,17 +224,13 @@ def _decision_notice(thread_id: str, arguments: dict, result: Any) -> str | None
 
 def _linked_documents(db, text: str, user_id: str, project_id: str | None) -> list[Path]:
     """The documents chat shows the person as cards under this agent's saved update."""
-    from doceditor.document_scope import scope_roots
-    from infra import config
+    from doceditor.document_scope import card_roots
     from registry.path_cards import reference_cards
 
-    # The text, the roots and the second origin are the ones ``api.thread_cards.attach_cards``
-    # gives the same reader; ``test_attention_notice_update_links`` holds the two together.
-    origin, bases = scope_roots(project_id, db)
-    cards = reference_cards(
-        db, text, bases, str(user_id), origin=origin,
-        fallback_origin=config.WORKSPACE.resolve() if project_id else None,
-    )
+    # The roots and second origin are chat's own (``card_roots``); the text is the one
+    # ``api.thread_cards.attach_cards`` reads, which ``test_attention_notice_update_links`` holds.
+    origin, bases, fallback = card_roots(project_id, db)
+    cards = reference_cards(db, text, bases, str(user_id), origin=origin, fallback_origin=fallback)
     paths: list[Path] = []
     for card in cards:
         if card.get("type") != _READ_TYPE or not card.get("available"):

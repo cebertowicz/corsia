@@ -372,7 +372,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		await expect(headerSend(page)).toHaveCount(0);
 		await expect.poll(() => claimed.length).toBe(2);
 		expect(claimed.reduce((sum, count) => sum + count, 0), `each comment is claimed by exactly one send: ${JSON.stringify(claimed)}`).toBe(4);
-		await expect(page.locator('.toast').filter({ hasText: "Couldn't send" })).toHaveCount(0);
+		await expect(page.locator('.toast').filter({ hasText: "Couldn’t send" })).toHaveCount(0);
 		for (const document of [first, second]) {
 			expect(deliveredBatches(document.artifactId, 'document-held'), `${document.fileName} delivered once`).toBe(1);
 			expect(heldIn(document.artifactId, 'document-held')).toBe(0);

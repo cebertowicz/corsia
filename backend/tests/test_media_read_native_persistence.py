@@ -221,6 +221,7 @@ async def test_native_checkpoint_source_excludes_tool_media_bytes(monkeypatch) -
         ]
 
     monkeypatch.setattr(turn_iteration.turns_steps, "execute_tool_calls", execute_tools)
+    monkeypatch.setattr("core.native_last_send._LAST_SEND", {})
     state = SimpleNamespace(
         messages=[{"role": "user", "content": "start"}],
         tools_used=[],
@@ -228,6 +229,9 @@ async def test_native_checkpoint_source_excludes_tool_media_bytes(monkeypatch) -
         turn_model="openai/selected",
         iteration=0,
         fit_ledger=None,
+        tool_definitions=[],
+        last_measured_call_usage=None,
+        last_measured_rendered_input_tokens=None,
     )
 
     stopped = await turn_iteration._run_tool_phase(

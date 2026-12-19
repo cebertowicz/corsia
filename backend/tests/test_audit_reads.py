@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import time
 from datetime import datetime
 
 import pytest
@@ -481,8 +483,13 @@ def test_audit_telemetry_records_only_metric_and_outcome(isolated_db, monkeypatc
     ]
 
 
-def test_audit_query_deadline_interrupts_large_read(isolated_db, monkeypatch):
-    from infra import audit_reads, sqlite_deadline
+def test_an_audit_read_past_its_deadline_answers_its_own_timeout(isolated_db, monkeypatch):
+    """What the read that ran out of time tells the caller, both window shapes.
+
+    The read stops here for the reason #4049 is about -- its window is gone by the time its
+    first statement starts -- and the interrupt a running read takes maps to this same answer.
+    """
+    from infra import audit_reads
 
     _seed(isolated_db)
     with sqlite3.connect(isolated_db) as db:
@@ -493,12 +500,9 @@ def test_audit_query_deadline_interrupts_large_read(isolated_db, monkeypatch):
         )
     monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
     monkeypatch.setattr(audit_reads, "TIMEOUT_SECONDS", 0)
-    # Check on every step so the progress handler, not the after-query check, stops the read.
-    monkeypatch.setattr(sqlite_deadline, "DEADLINE_CHECK_STEPS", 1)
     with pytest.raises(audit_reads.AuditReadError) as timed_out:
         audit_reads.read_audit_metric("steve-p1", "steve", "stored_message_pressure")
     assert timed_out.value.category == "timeout"
-    assert "interrupted" in str(timed_out.value.__cause__).lower()
     assert "since and until" in timed_out.value.detail
     with pytest.raises(audit_reads.AuditReadError) as narrowed_timeout:
         audit_reads.read_audit_metric(
@@ -507,6 +511,120 @@ def test_audit_query_deadline_interrupts_large_read(isolated_db, monkeypatch):
         )
     assert narrowed_timeout.value.category == "timeout"
     assert "narrow the activity window" in narrowed_timeout.value.detail
+
+
+#: The read's deadline and the per-row cost of its slowest step in the test below, and the
+#: hang guard the read must stay inside. The guard is many times the deadline, not a
+#: millisecond budget: the row count is sized so a read with no interrupt runs past it.
+_DEADLINE_SECONDS = 0.3
+_SLEEP_PER_ROW_SECONDS = 0.02
+_SLOW_ROWS = 1000  # about 20 s of sleeping steps if nothing interrupts the read
+_HANG_GUARD_SECONDS = 10
+
+
+@pytest.mark.asyncio
+async def test_a_read_whose_steps_are_slow_stops_near_its_deadline(isolated_db, monkeypatch):
+    """#4049: the deadline bounds the read's wall time, not its SQLite step count.
+
+    Every row's classification here sleeps inside SQLite, so a million VM steps run far past
+    the deadline and the in-VM checks alone cannot stop the read in time. What stops
+    it is the interrupt the awaiting tool arms on the event loop. The assertion is a hang guard:
+    without that interrupt the read runs to the end of its 1,000 rows and this fails.
+    """
+    from infra import audit_reads
+    from tools.audit_reads import AuditReadTool
+
+    _seed(isolated_db)
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    monkeypatch.setattr(audit_reads, "TIMEOUT_SECONDS", _DEADLINE_SECONDS)
+    register = audit_reads._register_functions
+
+    def sleeping_functions(db):
+        """The real classifiers, with the usage-limit one costing time per row."""
+        register(db)
+        db.create_function(
+            "usage_limit_refusal", 2,
+            lambda harness, text: (time.sleep(_SLEEP_PER_ROW_SECONDS), 0)[1],
+        )
+
+    monkeypatch.setattr(audit_reads, "_register_functions", sleeping_functions)
+    with sqlite3.connect(isolated_db) as db:
+        db.executemany(
+            "INSERT INTO checkpoints (id,thread_id,history_epoch,through_seq,"
+            "through_message_id,trigger,mode,status,source_harness,source_model,"
+            "writer_harness,writer_model,continuity_base_revision,"
+            "continuity_base_snapshot_json,started_at,raw_result,continuity_snapshot_json) "
+            "VALUES (?,'steve-p1',0,1,'m','idle','warm','installed','x','x',"
+            "'claude-code','x',0,'[]','2026-09-22T02:00:00',?, '[]')",
+            [(f"slow-{index}", "429 you have hit your usage limit")
+             for index in range(_SLOW_ROWS)],
+        )
+
+    started = time.monotonic()
+    answer = json.loads(await AuditReadTool().execute(
+        _thread_id="steve-p1", metric="checkpoint_health",
+        since="2026-09-22T00:00:00Z", until="2026-09-23T00:00:00Z",
+    ))
+    elapsed = time.monotonic() - started
+
+    assert answer["error"] == "timeout"
+    assert elapsed < _HANG_GUARD_SECONDS, (
+        f"the read ran {elapsed:.2f}s against a {_DEADLINE_SECONDS}s deadline"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_statement_that_starts_after_the_window_went_never_starts(isolated_db,
+                                                                         monkeypatch):
+    """#4049, the case the review at e8c81ce7 reproduced: the window went between statements.
+
+    The deadline passes while the read is in Python, not inside a statement, so the loop's
+    interrupt lands on an idle connection and SQLite drops it. On e8c81ce7 the statement after
+    the gap then ran with only the DEADLINE_CHECK_STEPS check: this read took the full twenty
+    seconds of its slow statement. With the deadline checked before every statement starts,
+    the statement after the gap never starts and the read answers its own timeout. The
+    assertion is a hang guard, not a millisecond budget: without the pre-statement check this
+    fails, because the read runs its 1,000 slow rows to the end.
+    """
+    from infra import audit_reads
+    from infra.sqlite_deadline import interrupt_at
+
+    _seed(isolated_db)
+    monkeypatch.setattr(audit_reads, "DB_PATH", isolated_db)
+    with sqlite3.connect(isolated_db) as db:
+        db.executemany(
+            "INSERT INTO checkpoints (id,thread_id,history_epoch,through_seq,"
+            "through_message_id,trigger,mode,status,source_harness,source_model,"
+            "writer_harness,writer_model,continuity_base_revision,"
+            "continuity_base_snapshot_json,started_at,raw_result,continuity_snapshot_json) "
+            "VALUES (?,'steve-p1',0,1,'m','idle','warm','installed','x','x',"
+            "'claude-code','x',0,'[]','2026-09-22T02:00:00',?, '[]')",
+            [(f"gap-{index}", "[]") for index in range(_SLOW_ROWS)],
+        )
+
+    def gap_then_slow_statement(db, user_id, since, until, limit):
+        """A reader that waits between its two statements, then reads slowly."""
+        time.sleep(0.5)  # the Python gap: an interrupt landing here is a no-op in SQLite
+        db.create_function(
+            "slow_row", 1,
+            lambda value: (time.sleep(_SLEEP_PER_ROW_SECONDS), value)[1],
+        )
+        return db.execute("SELECT count(slow_row(id)) AS n FROM checkpoints").fetchall()
+
+    started = time.monotonic()
+    async with interrupt_at(_DEADLINE_SECONDS) as deadline:
+        with pytest.raises(audit_reads.AuditReadError) as timed_out:
+            await asyncio.to_thread(
+                audit_reads.read_audit_metric, "steve-p1", "steve", "usage_by_kind",
+                since="2026-09-22T00:00:00Z", until="2026-09-23T00:00:00Z",
+                readers={"usage_by_kind": gap_then_slow_statement}, deadline=deadline,
+            )
+    elapsed = time.monotonic() - started
+
+    assert timed_out.value.category == "timeout"
+    assert elapsed < _HANG_GUARD_SECONDS, (
+        f"the read ran {elapsed:.2f}s against a {_DEADLINE_SECONDS}s deadline"
+    )
 
 
 def test_http_route_authenticates_and_refuses_foreign_thread(isolated_db, monkeypatch):
@@ -798,6 +916,45 @@ def test_checkpoint_health_counts_limit_refusal_by_the_canonical_classifier(isol
     } for row in rows)
 
 
+def test_checkpoint_health_failure_recovered_after_the_window_counts_as_recovered(
+    isolated_db, monkeypatch
+):
+    """Recovery is looked up across the thread's history, not only inside the window."""
+    rows = _health_rows(isolated_db, monkeypatch, [
+        ("late-failure", "steve-p1", "failed", "warm", "2026-09-22T23:00:00", None, None, "claude-code"),
+        _installed("next-day-install", started="2026-09-23T01:00:00"),
+        ("still-failed", "steve-p2", "failed", "warm", "2026-09-22T23:00:00", None, None, "claude-code"),
+    ])
+    assert [(row["status"], row["n"], row["recovered"], row["unrecovered"]) for row in rows] == [
+        ("failed", 1, 1, 0),
+    ]
+
+
+def test_checkpoint_health_size_guards_decide_by_characters_not_bytes(isolated_db, monkeypatch):
+    """The byte guards in front of both tests never change which rows count.
+
+    A refusal of at most LIMIT_REFUSAL_MAX_CHARS characters can run to four bytes a
+    character, so it still counts when its bytes pass that many; a text past four
+    bytes a character is skipped unread. An empty list written with spacing is
+    still empty within the snapshot's byte bound.
+    """
+    from infra import audit_checkpoint_health
+
+    limit = audit_checkpoint_health.LIMIT_REFUSAL_MAX_CHARS
+    # Three bytes a character: under the character limit, over it in bytes.
+    multibyte_refusal = _USAGE_LIMIT_TEXT + " " + "再" * (limit - len(_USAGE_LIMIT_TEXT) - 1)
+    assert len(multibyte_refusal) == limit and len(multibyte_refusal.encode()) > 2 * limit
+    oversized = _USAGE_LIMIT_TEXT + " " + "x" * (4 * limit)
+    rows = _health_rows(isolated_db, monkeypatch, [
+        _installed("multibyte-refusal", raw=multibyte_refusal),
+        _installed("oversized-refusal", raw=oversized),
+        _installed("spaced-empty", snap="[ ]"),
+    ])
+    assert rows[0]["n"] == 3
+    assert rows[0]["limit_refusal"] == 1
+    assert rows[0]["zero_entry"] == 1
+
+
 def test_checkpoint_health_counts_only_the_window_and_caller_project(isolated_db, monkeypatch):
     rows = _health_rows(isolated_db, monkeypatch, [
         _installed("old", started="2026-08-01T00:00:00"),
@@ -847,14 +1004,63 @@ def test_checkpoint_health_result_limit_still_holds(isolated_db, monkeypatch):
 
 def test_checkpoint_health_starts_reading_at_the_windows_first_checkpoint(isolated_db, monkeypatch):
     """The read skips older checkpoints by generation order, not by reading each one's started_at."""
-    from infra import audit_reads
+    from infra import audit_checkpoint_health
 
     _health_rows(isolated_db, monkeypatch, [
         _installed(f"day-{day}", started=f"2026-09-{day:02d}T12:00:00") for day in range(1, 31)
     ])
     with sqlite3.connect(isolated_db) as db:
-        first = audit_reads._first_order_in_window(db, "2026-09-22T00:00:00+00:00")
+        first = audit_checkpoint_health.first_order_in_window(db, "2026-09-22T00:00:00+00:00")
         day_21 = db.execute("SELECT generation_order FROM checkpoints WHERE id='day-21'").fetchone()[0]
         day_20 = db.execute("SELECT generation_order FROM checkpoints WHERE id='day-20'").fetchone()[0]
     # One day of margin: the day before the window is still read, the one before that is not.
     assert day_20 < first <= day_21
+
+
+def test_checkpoint_health_classifies_rows_in_a_block_that_does_not_group_them(
+    isolated_db, monkeypatch
+):
+    """Reading a long text inside a grouping costs the text's whole contents.
+
+    SQLite answers a column's length from the row's stored size only in a query
+    block without a GROUP BY: grouping drops that decode, so a checkpoint's
+    narrative is read however it is guarded once the block that names it groups.
+    The read therefore classifies each row in ``classified``, a block SQLite
+    materializes, and groups those small results instead. This holds that shape —
+    checkpoint rows are read inside the block, any other read of the table uses
+    only an index that covers it (the latest install of a thread with a failure),
+    and the grouping reads the block rather than the table. What the shape saves is measured, not asserted here:
+    a timing assertion in a suite is noise, and the cost only shows on a fixture
+    of gigabytes.
+    """
+    from infra import audit_checkpoint_health, audit_reads
+
+    statement = audit_checkpoint_health._CHECKPOINT_HEALTH_SQL
+    with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
+        audit_reads._register_functions(db)
+        # The plan's shape does not depend on the values, so the statement is
+        # planned with unbound parameters rather than a second copy of its own.
+        plan = db.execute(
+            "EXPLAIN QUERY PLAN " + statement, (None,) * statement.count("?")
+        ).fetchall()
+    details = [row["detail"] for row in plan]
+    blocks = [row["id"] for row in plan if row["detail"] == "MATERIALIZE classified"]
+    assert len(blocks) == 1, details
+    by_id = {row["id"]: row for row in plan}
+
+    def inside_block(row) -> bool:
+        parent = row["parent"]
+        while parent in by_id:
+            if parent == blocks[0]:
+                return True
+            parent = by_id[parent]["parent"]
+        return False
+
+    reading_table = [row for row in plan if "checkpoints" in row["detail"]]
+    assert reading_table, details
+    assert any(inside_block(row) for row in reading_table), details
+    assert all(
+        inside_block(row) or "USING COVERING INDEX" in row["detail"] for row in reading_table
+    ), details
+    assert "SCAN classified" in details, details

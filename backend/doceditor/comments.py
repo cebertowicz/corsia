@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from doceditor import comment_acks, comment_notifications, comment_recipients, feedback_reopens, feedback_settlement, live_events
+from doceditor import comment_acks, comment_closure, comment_notifications, comment_recipients, feedback_reopens, feedback_settlement, live_events
 from infra.database import get_db, write_transaction
 from registry.keep_store import keep_person_comment
 
@@ -138,11 +138,6 @@ def _check_existing_identity(row: dict, artifact_id: str, author: str, cid: str)
 _ACCEPTED_INSERTION = {"insert_after": 1, "decision": "accepted"}
 
 
-def is_accepted_insertion(row: dict) -> bool:
-    """One predicate for accepted insertion siblings in single and batch decisions."""
-    return all(row.get(field) == value for field, value in _ACCEPTED_INSERTION.items())
-
-
 def accepted_insertions(artifact_id: str, anchor_texts: list[str], *, db) -> dict[str, list[dict]]:
     """Accepted insertion siblings on one artifact for each quoted text, oldest first, read in one query.
 
@@ -175,30 +170,6 @@ def _next_region_number(connection, cid: str, artifact_id: str, image_src: str |
     ).fetchone()[0]
 
 
-def closed_by_decision(connection, comment_id: str) -> bool:
-    """Whether a suggestion is resolved because its decision resolved it, not a person.
-
-    The decision sets ``closed_by_decision`` (``comment_actions._record_decision_row``); every other
-    change to ``resolved`` clears it (``update``).
-    """
-    root = connection.execute(
-        "SELECT decision, resolved, closed_by_decision FROM doc_comments WHERE id=?", (comment_id,)
-    ).fetchone()
-    return root is not None and bool(root["decision"] and root["resolved"] and root["closed_by_decision"])
-
-
-def closed_by_agreement(connection, comment_id: str) -> bool:
-    """Whether a thread is resolved because everyone in it agreed, not because someone resolved it.
-
-    The agreement sets ``closed_by_agreement`` (``comment_state_updates``); every other change to
-    ``resolved`` clears it (``update``).
-    """
-    row = connection.execute(
-        "SELECT resolved, closed_by_agreement FROM doc_comments WHERE id=?", (comment_id,)
-    ).fetchone()
-    return row is not None and bool(row["resolved"] and row["closed_by_agreement"])
-
-
 def reopen_unless_agreed(connection, root_id: str, *, replier: str | None = None) -> None:
     """Re-open a thread that closed on agreement once someone in it has not agreed.
 
@@ -209,7 +180,7 @@ def reopen_unless_agreed(connection, root_id: str, *, replier: str | None = None
     """
     from doceditor.feedback_comments import agreed
 
-    if not closed_by_agreement(connection, root_id):
+    if not comment_closure.closed_by_agreement(connection, root_id):
         return
     if (replier is not None and replier not in comment_acks.acknowledgers(connection, root_id)) or not agreed(
             connection, root_id):
@@ -275,10 +246,14 @@ def create_with_status(
         r = dict(row)
         _check_existing_identity(r, artifact_id, author, cid)
         created = inserted.rowcount == 1
-        if created and parent_id and closed_by_decision(connection, r["parent_id"]):
+        if created and parent_id and comment_closure.closed_by_decision(connection, r["parent_id"]):
             update(r["parent_id"], {"resolved": False}, db=connection)  # the rule on comment_actions.reopen_fields
         elif created and parent_id:
             reopen_unless_agreed(connection, r["parent_id"], replier=replier)
+        if created and parent_id and author_kind == "agent":
+            from doceditor import feedback_answered
+            # A reply answers the thread's items given to its author.
+            feedback_answered.mark_thread(connection, r["parent_id"], author_thread_id)
         if created:
             keep_person_comment(artifact_id, author_kind, now, connection)
             # Only a new top-level agent comment or suggestion names itself; replies and user comments do not.

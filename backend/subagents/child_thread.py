@@ -23,7 +23,7 @@ from core.reasoning_provenance import normalize_reasoning_provenance
 from infra.database import get_db, write_transaction
 from infra.fresh_threads import create_fresh_thread
 from infra.queries import insert_message
-from subagents.assistant_step_display import load_assistant_step_display
+from subagents.assistant_step_display import load_assistant_step_display as load_assistant_step_display
 from subagents.assistant_step_tool_append import append_tool_use_locked
 from subagents.model_display_name import external_model_display_name
 
@@ -179,7 +179,7 @@ def _insert_message_once(
 def create_child_thread(
     *, user_id: str, parent_thread_id: str, thread_id: str | None = None,
     title: str | None = None, model: str, project_id: str | None = None,
-    account_id: str | None = None, db=None,
+    account_id: str | None = None, reasoning_effort: str | None = None, db=None,
 ) -> str:
     """Create a hidden child via the shared scoped creation transaction."""
     sid = thread_id or str(uuid.uuid4())
@@ -187,7 +187,7 @@ def create_child_thread(
         user_id=user_id, thread_id=sid, title=title or "Subagent", model=model,
         project_id=project_id, spawned_by=parent_thread_id,
         parent_thread_id=parent_thread_id, created_at=_now(),
-        account_id=account_id, actor_thread_id=parent_thread_id, db=db,
+        account_id=account_id, actor_thread_id=parent_thread_id, reasoning_effort=reasoning_effort, db=db,
     )
     return sid
 

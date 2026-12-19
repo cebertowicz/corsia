@@ -18,7 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
@@ -45,7 +45,7 @@ from doceditor.comment_actions import (
 from doceditor.comment_batch_actions import accept_all_open, decide_all_from_author
 from doceditor.comments import CommentTargetMoved, CrossArtifactIdError
 from doceditor.doc_text import read_doc_text
-from infra.auth import authenticate, require_user_header_only
+from infra.auth import authenticate
 from infra.database import get_db, write_transaction
 from api.doc_comment_access import NotCommentable, _artifact_for_read, _artifact_for_write, _assert_owns_artifact, not_commentable_response
 from api.doc_comment_decisions import comment_action_status, decision_refusal, selection_refusal

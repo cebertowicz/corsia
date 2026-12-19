@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 
-from core.turn_core import TurnIdentity
 from infra.db_async import run_in_db
 from infra.turn_usage_receipts import UsageReceiptError
 from subagents.cc_event_context import (
@@ -13,6 +12,7 @@ from subagents.cc_event_context import (
 )
 from subagents.cc_event_result import (
     on_result,
+    result_is_error,
 )
 from subagents.cc_event_simple import (
     on_final_call_usage,
@@ -144,7 +144,6 @@ def _make_on_event(live: _Live, child_id: str, bcast: Broadcast, db):
 
             if not await quiesce_result_tools(child_id, live, event.get("_corsia_turn_identity")):
                 return None
-            from subagents.cc_event_result import result_is_error
             from subagents.turn_account_error import claude_login_verdict
 
             # The login check can take its full bound; Stop and accept take event_lock, so it runs first.

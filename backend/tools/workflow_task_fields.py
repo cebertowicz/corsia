@@ -8,6 +8,7 @@ from typing import Any
 
 from core.skill_sidecar import SIDECAR_FILE
 from core.skill_validation import declares_sidecar, instruction_section, parse_frontmatter
+from core.skill_validation import is_skill_file
 from core.skills_registry import resolve_effective_skills
 from infra import config
 from infra.database import get_db
@@ -333,7 +334,6 @@ async def skill_read_notice(path: Path, data: bytes | None, offset: int | None) 
     The skill's own text never has to say it, so a workflow written or shared by
     anyone starts the same way.
     """
-    from core.skill_validation import is_skill_file
 
     if data is None or offset not in (None, 1) or not is_skill_file(path):
         return None

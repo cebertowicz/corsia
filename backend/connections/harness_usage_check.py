@@ -22,7 +22,7 @@ import time
 from datetime import datetime, timezone
 
 from connections import harness_usage
-from connections.account_evidence import check_verdict
+from connections.account_evidence import check_verdict, mark_check
 from connections.usage_windows import parse_time
 from connections.vendor_accounts import VENDORS
 from infra.db_async import run_in_db
@@ -276,7 +276,6 @@ def _commit_check(provider: str, receipt, ok: bool) -> None:
 
     The catalog publish stays where it already is: ``_check`` owns it for every call here.
     """
-    from connections.account_evidence import mark_check
     from connections.account_holds import refresh_account_holds
     from infra.database import write_transaction
 

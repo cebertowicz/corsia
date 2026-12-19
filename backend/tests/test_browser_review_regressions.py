@@ -85,7 +85,7 @@ async def test_close_race_resolves_saved_profile_for_replacement(synthetic_brows
     await fake.owner.shutdown()
 
 
-async def test_secondary_chrome_cleanup_failure_keeps_original_cause_and_handle(synthetic_browser, monkeypatch):
+async def test_a_chrome_that_wont_close_is_named_as_left_and_the_thread_starts_fresh(synthetic_browser, monkeypatch, caplog):
     fake = synthetic_browser
     await fake.owner.run('a', ('open', 'about:blank'))
     runtime = fake.owner._sessions['a']
@@ -93,8 +93,7 @@ async def test_secondary_chrome_cleanup_failure_keeps_original_cause_and_handle(
     chrome.close.side_effect = RuntimeError('chrome cleanup failed')
     original = BrowserSessionCleanupError('original daemon cleanup failure')
     monkeypatch.setattr(fake.owner, '_observe', AsyncMock(side_effect=original))
-    with pytest.raises(BrowserSessionCleanupError) as raised:
-        await fake.owner.close_thread('a')
-    assert raised.value.__cause__ is original
-    assert runtime.chrome is chrome
-    assert runtime.record.terminal_state == 'death_unverified'
+    await fake.owner.close_thread('a')
+    # The daemon goes through its recorded identity; the Chrome that refused to close is not claimed gone.
+    assert runtime.leftover and runtime.chrome is None and fake.owner.live_count() == 0
+    assert 'daemon=gone chrome=left' in caplog.text

@@ -276,13 +276,13 @@ async def test_busy_reviewer_pass_writes_as_reviewer_without_turn_or_node(review
         assert state._current_thread_id.get() == "reviewer"
         return next(replies)
 
-    async def busy_source(request_):
+    async def cold_start(request_, _kind):
         return request_
 
     monkeypatch.setattr(native, "_get_agent", agent)
     monkeypatch.setattr(native, "_provider_params", lambda *_args: {})
     monkeypatch.setattr(native, "_chat_completion", complete)
-    monkeypatch.setattr("core.artifact_review_runtime._source", busy_source)
+    monkeypatch.setattr("core.fork_last_send.fork_request", cold_start)
     before_turns = db.execute("SELECT COUNT(*) FROM active_turns WHERE thread_id='reviewer'").fetchone()[0]
     await _run(row["id"], provider, asyncio.Event())
     comment = db.execute("SELECT * FROM doc_comments WHERE body='The claim needs evidence.'").fetchone()
@@ -445,11 +445,11 @@ async def test_review_fork_usage_records_each_call_once_unattributed(review_env,
         await request_.on_usage("call-2", "native/test", measured)
         return ProviderForkResult("", None)
 
-    async def busy_source(request_):
+    async def cold_start(request_, _kind):
         return request_
 
     monkeypatch.setattr(native, "invoke_fork", invoke)
-    monkeypatch.setattr("core.artifact_review_runtime._source", busy_source)
+    monkeypatch.setattr("core.fork_last_send.fork_request", cold_start)
     await _run(row["id"], provider, asyncio.Event())
 
     rows = db.execute("SELECT * FROM llm_usage WHERE thread_id='reviewer'").fetchall()

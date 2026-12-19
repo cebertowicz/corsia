@@ -11,7 +11,7 @@ from typing import Any, Sequence
 from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
-from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_own_open, browser_pane_state, browser_saved_fills, browser_step_lifecycle, browser_upload
+from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
 from infra.product_events import emit_product_event
 
@@ -33,7 +33,7 @@ def raise_cleanup_failures(failures: Sequence[BaseException | None]) -> None:
     unresolved = [failure for failure in failures if failure is not None]
     if unresolved:
         pending = all(isinstance(failure, BrowserSessionCleanupError) and failure.recovery == "pending" for failure in unresolved)
-        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "operator_required") from unresolved[0]
+        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "restart") from unresolved[0]
 
 
 def require_settled(runtime: Any) -> None:
@@ -152,14 +152,15 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
     except identity.BrowserIdentityError as exc:
         raise BrowserSetupError(str(exc)) from exc
     await owner._pin_native()
-    runtime = await owner._admit(thread_id, lease_id=lease_id, show_window=show_window, session=session)
+    runtime = await browser_session_reap.admit(owner, thread_id, lease_id=lease_id, show_window=show_window, session=session)
     if not pane and runtime.chrome is not None and runtime.chrome.exited:
         runtime = await _start_again(owner, runtime, lease_id=lease_id, show_window=show_window, session=session)
     trusted_navigation, open_url = browser_own_open.own_open(
         args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
     if (saved_sign_in := bool(runtime.record.profile or runtime.record.copy_of)) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
         if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2")):
-            raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
+            raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted, launch_scripts=scripted and not pane) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
+    await browser_grant_cleanup.lift_stranded_fence(owner, runtime, pane=pane)
     browser_grant_cleanup.require_unfenced(runtime, pane=pane)
     owner._queued_actions += 1
     try:
@@ -241,16 +242,16 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
                 # browser_agent_verbs), never as a fill turned into one here.
                 raise BrowserSessionError(_SAVED_DROPDOWN_REFUSAL)
             args = ("select", args[1], args[2])
-        landing = None
-        if args[0] == "upload":
-            if not guarded:
-                raise BrowserSessionError("there is no page open to upload to")
-            landing = await browser_upload.require_top_document_field(command, endpoint, args[1], timeout, thread_id)
+        if args[0] == "upload" and not guarded:
+            raise BrowserSessionError("there is no page open to upload to")
         history = saved_sign_in and not pane and args[0] in {"back", "forward"}
         browser_pane_state.page_command_starting(thread_id, tuple(args))
         async with browser_history.after_history_move(owner, runtime, thread_id, command, active=history):
             try:
-                result, unfinished = await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
+                if args[0] == "upload":  # attached on the checked page's own target, never by agent-browser
+                    result, unfinished = browser_cli.CommandResult(0, await browser_upload.attach(command, endpoint, args[1], args[2:], timeout, thread_id), ""), False
+                else:
+                    result, unfinished = await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
                 finished(not unfinished and not result.timed_out)
             finally:
                 # Rule 7's marks land before the held pane restarts, and it restarts however the command ends.
@@ -267,9 +268,8 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
     rendered = owner._model_result(result, runtime.record)
     if saved_sign_in and not pane:
         rendered = browser_agent_verbs.saved_result(args, rendered, unfinished)
-    if landing is not None and not unfinished and not rendered.startswith("Error:"):
-        # The site the reply names comes from the document the check marked, confirmed still showing after the upload.
-        rendered = await browser_upload.landed(command, landing)
+    if args[0] == "upload":
+        rendered = result.stdout  # the checked document's address, and what shows now if it changed
     if args[0] == "tab" and len(args) == 2 and args[1] != "list" and not unfinished and not rendered.startswith("Error:"):
         browser_pane_state.target_changed(thread_id)
     # Only the open that starts a session reveals the pane tab, so a tab the person closed stays shut until
@@ -333,14 +333,15 @@ async def close_thread(owner: Any, thread_id: str, *, agent_close: bool = False)
     runtime = owner._sessions.get(thread_id)
     if runtime is None:
         return "Browser session is already closed."
-    if browser_step_lifecycle.has_step(thread_id):
-        await guard_close(owner, runtime)
-    await owner._close_runtime(runtime, agent_close=agent_close)
-    return "Browser session closed."
+    if not await browser_session_reap.reap_unverified(owner, runtime):
+        if browser_step_lifecycle.has_step(thread_id):
+            await guard_close(owner, runtime)
+        await owner._close_runtime(runtime, agent_close=agent_close)
+    return browser_session_reap.close_message(runtime)
 
 
 async def guard_close(owner: Any, runtime: Any) -> None:
-    """Refuse a healthy page still owned by a step; unreachable pages cannot block cleanup."""
+    """Refuse a healthy page still owned by a step; a declined step or an unreachable page cannot block cleanup."""
     if runtime.record.terminal_state != "running":
         return
     command = partial(_command, owner, runtime, None)
@@ -353,7 +354,8 @@ async def guard_close(owner: Any, runtime: Any) -> None:
     except BrowserSessionCleanupError:
         return
     except BrowserSessionError as exc:
-        if str(exc) not in {browser_control.PAGE_CHECK_FAILED, browser_control.PAGE_CHECK_REFUSED, browser_cli.BROWSER_BUSY}:
+        if str(exc) not in {browser_control.PAGE_CHECK_FAILED, browser_control.PAGE_CHECK_REFUSED, browser_cli.BROWSER_BUSY,
+                            browser_control.PASSWORD_DECLINED}:
             raise
 
 

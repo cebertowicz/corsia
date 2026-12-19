@@ -95,8 +95,6 @@ async def test_main_ws_protocol_intent_controls_canonical_contract_not_metadata(
             send_thread_input_fn=lambda *args, **kwargs: _persist_queue(
                 db, *args, **kwargs,
             ),
-            handle_cc_main_message_fn=lambda *_args, **_kwargs: None,
-            handle_codex_main_message_fn=lambda *_args, **_kwargs: None,
         )
 
         contract = db.execute(

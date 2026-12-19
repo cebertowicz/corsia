@@ -36,14 +36,14 @@
 	</SettingsRow>
 	{#if !known && $settingsLoadError}
 		<p class="note failed" role="alert">
-			<span>Could not read this setting.</span>
+			<span>Couldn’t read this setting.</span>
 			<Button variant="ghost" size="sm" disabled={$settingsLoading} onclick={loadSettings}>Retry</Button>
 		</p>
 	{:else if !known}
 		<p class="note" role="status">Loading saved setting…</p>
 	{:else if $settingsLoadError}
 		<p class="note failed" role="alert">
-			<span>Could not refresh this setting. The switch shows the last confirmed value.</span>
+			<span>Couldn’t refresh this setting. The switch shows the last confirmed value.</span>
 			<Button variant="ghost" size="sm" disabled={$settingsLoading} onclick={loadSettings}>Retry</Button>
 		</p>
 	{/if}

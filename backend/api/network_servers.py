@@ -100,6 +100,13 @@ async def list_servers():
         s.update(await run_in_db(_network_view, s["id"]))
         s.update(billing[s["id"]])
         s["corsia_omlx"] = own is not None and s["id"] == own["id"]
+        if s["corsia_omlx"]:
+            # Agent-readable only: an adopted server can run an older build than this app ships until it is
+            # replaced. "running" is the build its spawn record names; None when that record can't say.
+            from llm.omlx_release import OMLX_VERSION
+            from llm.providers.omlx_upgrade import recorded_version
+
+            s["omlx_version"] = {"running": await recorded_version(s["id"]), "bundled": OMLX_VERSION}
         if s["provider"] == "omlx":
             from llm.providers.omlx_supervisor import is_restarting
 

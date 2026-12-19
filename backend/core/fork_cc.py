@@ -15,12 +15,14 @@ from llm.resolution import ExecutionTarget
 from core import fork_cc_commands
 from subagents.cc_invocation import CONFINEMENT_NONE, ClaudeInvocation
 
-from core.fork_runtime import ForkKind
+from core.fork_runtime import ForkKind, running_fork
 from core.fork_failures import ForkBinaryResolutionError
 from core.fork_types import (
     ProviderForkRejected,
     ProviderForkRequest,
     ProviderForkResult,
+    WARM_PREFIX_CHANGED,
+    WarmForkUnusable,
 )
 from core.fork_types import ColdInputCallback
 from core.fork_capture import warm_capture_refused
@@ -119,13 +121,29 @@ async def capture_warm_source(
     prefix_bytes: int | None = None,
 ) -> CCWarmSource | None:
     """Freeze exactly the transcript prefix present at the safe boundary."""
+    source = await capture_or_refusal(
+        thread_id, boundary, target=target, binary=binary, live=live, prefix_bytes=prefix_bytes,
+    )
+    return warm_capture_refused(thread_id, "claude-code", source) if isinstance(source, str) else source
+
+
+async def capture_or_refusal(
+    thread_id: str,
+    boundary: HistoryBoundary,
+    *,
+    target: ExecutionTarget,
+    binary: str,
+    live: Any | None = None,
+    prefix_bytes: int | None = None,
+) -> CCWarmSource | str:
+    """Like ``capture_warm_source``, returning the refusal's reason instead of logging it."""
     if target.harness != "claude-code" or boundary.thread_id != thread_id:
-        return warm_capture_refused(thread_id, "claude-code", "target_mismatch")
+        return "target_mismatch"
     identity = _identity_from_live(live) if live is not None else await _live_identity(thread_id)
     if identity is None:
         identity = _registered_identity(thread_id)
     if identity is None:
-        return warm_capture_refused(thread_id, "claude-code", "no_identity")
+        return "no_identity"
     provider_id, invocation, claude_dir, transcript_path = identity[:4]
     path = Path(transcript_path)
     if prefix_bytes is not None and (
@@ -133,26 +151,26 @@ async def capture_warm_source(
         or not isinstance(prefix_bytes, int)
         or prefix_bytes <= 0
     ):
-        return warm_capture_refused(thread_id, "claude-code", "prefix_past_transcript")
+        return "prefix_past_transcript"
     try:
         prefix = await asyncio.to_thread(_read_prefix, path, prefix_bytes)
     except OSError:
-        return warm_capture_refused(thread_id, "claude-code", "transcript_unreadable")
+        return "transcript_unreadable"
     if prefix_bytes is not None and len(prefix) != prefix_bytes:
-        return warm_capture_refused(thread_id, "claude-code", "prefix_past_transcript")
+        return "prefix_past_transcript"
     if not prefix:
-        return warm_capture_refused(thread_id, "claude-code", "empty_prefix")
+        return "empty_prefix"
     if identity[6] != CONFINEMENT_NONE:
         # A confined launch has only CORSIA's confined read tools, and resuming
         # its session must never widen what it may read.
-        return warm_capture_refused(thread_id, "claude-code", "confined_launch")
+        return "confined_launch"
     from subagents.cc_git_snapshot import ensure_registered_git_snapshot
 
     disabled = await ensure_registered_git_snapshot(thread_id, provider_id, invocation)
     invocation = replace(invocation, binary=binary, disable_git_snapshot=disabled)
     launch_files = invocation.seed_file, invocation.mcp_config
     if not all(path and Path(path).is_file() for path in launch_files):
-        return warm_capture_refused(thread_id, "claude-code", "launch_files_missing")
+        return "launch_files_missing"
     restored_seed_text = None
     return CCWarmSource(
         thread_id,
@@ -174,7 +192,6 @@ def _fork_env(source: CCWarmSource | None, request: ProviderForkRequest):
     env = clean_claude_env()
     env["CORSIA_THREAD_ID"] = request.thread_id
     env["CORSIA_FORK_ID"] = request.fork_id
-    from core.fork_runtime import running_fork
 
     handle = running_fork(request.thread_id, request.fork_id)
     if handle is not None:
@@ -214,7 +231,8 @@ def _snapshot(source: CCWarmSource) -> tuple[str, Path]:
         len(prefix) != source.transcript_bytes
         or hashlib.sha256(prefix).hexdigest() != source.transcript_sha256
     ):
-        raise RuntimeError("Claude fork transcript prefix changed")
+        # Raised before the process starts, so the fork has written nothing and can still start cold.
+        raise WarmForkUnusable("Claude fork transcript prefix changed", reason=WARM_PREFIX_CHANGED)
     snapshot_id = str(uuid4())
     snapshot = path.with_name(f"{snapshot_id}.jsonl")
     with open(snapshot, "xb") as stream:

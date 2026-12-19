@@ -774,11 +774,6 @@ async def test_cold_feed_main_forwards_prepared_replay_to_spawn() -> None:
     with (
         patch.object(
             codex_runtime,
-            "_codex_connection",
-            return_value={"status": "available"},
-        ),
-        patch.object(
-            codex_runtime,
             "_working_dir_for_reconstruction",
             return_value="/workspace",
         ),
@@ -2229,11 +2224,9 @@ class TestFeedMain:
 
         codex_runtime._APP_SESSIONS["main-1"] = _make_mock_app_session("thread_live")
 
-        with patch("subagents.codex_runtime._codex_connection") as connection:
-            result = _run(codex_runtime.has_thread_id("main-1"))
+        result = _run(codex_runtime.has_thread_id("main-1"))
 
         assert result is True
-        connection.assert_not_called()
 
     def test_feed_main_uses_app_server(self):
         from subagents import codex_runtime
@@ -2375,7 +2368,6 @@ class TestFeedMain:
             return app_session
 
         with (
-            patch("subagents.codex_runtime.get_db", return_value=main_db),
             patch("connections.models.get_connection", return_value=conn),
         ):
             with patch(
@@ -2474,28 +2466,27 @@ class TestFeedMain:
             captured.update(kwargs)
             return app_session
 
-        with patch("subagents.codex_runtime.get_db", return_value=main_db):
-            with patch("connections.models.get_connection", return_value=conn):
+        with patch("connections.models.get_connection", return_value=conn):
+            with patch(
+                "subagents.codex_app_server.CodexAppServerSession",
+                side_effect=app_ctor,
+            ):
                 with patch(
-                    "subagents.codex_app_server.CodexAppServerSession",
-                    side_effect=app_ctor,
+                    "subagents.codex_runtime._restore_thread_id",
+                    new=AsyncMock(return_value=None),
                 ):
-                    with patch(
-                        "subagents.codex_runtime._restore_thread_id",
-                        new=AsyncMock(return_value=None),
-                    ):
-                        result = _run(
-                            codex_runtime.feed_main(
-                                "main-1",
-                                "current request",
-                                target=_codex_target("gpt-5-codex"),
-                                successor_turn_id=preadmitted.turn_id,
-                                current_input_message_id="current-u",
-                                bind_input_turn=_bind_input_turn,
-                                project_id=None,
-                                preadmitted_turn=preadmitted,
-                            )
+                    result = _run(
+                        codex_runtime.feed_main(
+                            "main-1",
+                            "current request",
+                            target=_codex_target("gpt-5-codex"),
+                            successor_turn_id=preadmitted.turn_id,
+                            current_input_message_id="current-u",
+                            bind_input_turn=_bind_input_turn,
+                            project_id=None,
+                            preadmitted_turn=preadmitted,
                         )
+                    )
 
         assert result is not None
         assert len(captured["history_items"]) == 18
@@ -2556,7 +2547,6 @@ class TestFeedMain:
             return app_session
 
         with (
-            patch("subagents.codex_runtime.get_db", return_value=main_db),
             patch("connections.models.get_connection", return_value=conn),
         ):
             with patch(
@@ -2726,7 +2716,6 @@ class TestFeedMain:
             return app_session
 
         with (
-            patch("subagents.codex_runtime.get_db", return_value=main_db),
             patch("connections.models.get_connection", return_value=conn),
         ):
             with patch(
@@ -2841,7 +2830,6 @@ class TestFeedMain:
         }
 
         with (
-            patch("subagents.codex_runtime.get_db", return_value=main_db),
             patch(
                 "connections.models.get_connection",
                 return_value=conn,

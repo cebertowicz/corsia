@@ -8,6 +8,7 @@
 		type WhereToLookState,
 	} from '$lib/stores/measurementWhereToLook';
 	import { periodName } from '$lib/stores/measurementPeriod';
+	import Button from './ui/Button.svelte';
 
 	let { state, onRetry, children }: { state: WhereToLookState; onRetry: () => void; children?: Snippet } = $props();
 
@@ -25,7 +26,7 @@
 	{#if state.loading && !state.period}
 		<div class="skeleton" aria-label="Loading the biggest changes"></div>
 	{:else if state.error && !state.period}
-		<p class="error" role="alert">{state.error}<button onclick={onRetry}>Retry</button></p>
+		<p class="error-text" role="alert">{state.error} <Button variant="ghost" size="sm" onclick={onRetry}>Retry</Button></p>
 	{:else}
 		<p class="stat">
 			{#if state.period}{periodName(state.period.latest)} against {periodName(state.period.previous)}, worst change first{/if}
@@ -61,7 +62,7 @@
 			{/if}
 			{/if}
 		{/each}
-		{#if state.error}<p class="error" role="alert">{state.error}<button onclick={onRetry}>Retry</button></p>
+		{#if state.error}<p class="error-text" role="alert">{state.error} <Button variant="ghost" size="sm" onclick={onRetry}>Retry</Button></p>
 		{:else if state.loading}<p class="refreshing" aria-live="polite">Refreshing…</p>{/if}
 	{/if}
 	{#if children}<div class="agents-slot">{@render children()}</div>{/if}
@@ -121,8 +122,6 @@
 	@media (max-width: 480px) {
 		.stat, .empty { font-size: var(--text-footnote); }
 	}
-	.error { color: var(--red-text); display: flex; align-items: center; gap: 8px; }
-	.error button { border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); background: var(--bg-primary); color: var(--text-primary); padding: 4px 8px; cursor: pointer; }
 	.skeleton { height: 96px; border-radius: var(--radius-xs); background: var(--bg-hover); animation: pulse 1.2s ease-in-out infinite alternate; }
 	@keyframes pulse { to { opacity: 0.55; } }
 </style>

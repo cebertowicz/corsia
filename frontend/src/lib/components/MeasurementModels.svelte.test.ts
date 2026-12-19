@@ -146,7 +146,8 @@ describe('MeasurementModels', () => {
 		host?.remove(); component && unmount(component); component = null;
 		expect(render({ rows: [], tokenShares: [] }).textContent).toContain('No models were used for this selection.');
 		host?.remove(); component && unmount(component); component = null;
-		expect(render({ rows: [], tokenShares: [], error: 'Could not load models.' }).querySelector('button')?.textContent).toBe('Retry');
+		// The shared Button keeps the whitespace of its own template around its label.
+		expect(render({ rows: [], tokenShares: [], error: 'Couldn’t load models.' }).querySelector('button')?.textContent?.trim()).toBe('Retry');
 	});
 	const cell = { size: 'M' as const, tasks: 20, cost_per_task: 3.09, cost_change: -0.07, change_reason: 'none' as const, first_try: 0.92, partial: false, recording_gap: false };
 	it('replaces the blended rate with one column per size class that any row has', () => {

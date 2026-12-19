@@ -16,14 +16,11 @@ import sqlite3
 from collections import defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from core.cost_identity import IdentityResolver
 from api.measurement_model_cost import (MODEL_GROUPS_SQL, clear_chain, materialize_chain, query_model_costs,
                                         query_recording_gaps)
-from api.measurement_queries import outcome_ctes
-from api.measurement_scope import query_params, scope_cte
 from core.correction_attribution import attributed_facts, workflow_run_of
 from core.measurement_scope import Grain
 from infra.measure_registry import workflow_for_file
@@ -341,13 +338,13 @@ def price_snapshot(db: sqlite3.Connection, snapshot: Snapshot, *, among: Iterabl
     """Each settled run's cost: the API-equivalent price of the chains held by the tasks in its subtree.
 
     Measurement's own walk (``measurement_chain``) prices each accepted task, its non-accepted descendants and
-    sent-back predecessors included, so every recorded call is counted once, in the chain that holds it. A
-    terminal task that no accepted chain reaches and no revision replaced (failed, closed, corrected) is walked
-    the same way as a seed and read to its own terminal time.
+    sent-back predecessors included, so every recorded call is counted once, in the chain that holds it. A terminal
+    task (failed, closed, corrected) that no revision replaced, and that no accepted chain reaches or only accepted
+    tasks in no run reach (a helper's run), is walked the same way as a seed, to its own terminal time.
 
     Unknown (None), never 0, when the run has no tasks, when any call in a chain counted for it can't be priced or
-    failed to reach the ledger, when its plan's owner is unknown, or when a task in the subtree is held by no
-    chain of the subtree (still open, a revision still open, or counted in another run's chain).
+    failed to reach the ledger, when its plan's owner is unknown, or when a task in the subtree is held by no chain
+    of the subtree (still open, a revision still open, or reached by an accepted step of another run).
 
     ``among`` names the larger set of runs this snapshot is one part of, for a reader that prices a part at a
     time: each subtree stops at those runs too, and the price chain's weeks start at the first of them, so a

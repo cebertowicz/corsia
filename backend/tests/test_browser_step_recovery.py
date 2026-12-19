@@ -73,15 +73,11 @@ async def test_unreachable_step_page_does_not_block_owned_close(plan, synthetic_
 
 
 async def test_hook_failure_does_not_hide_teardown_failure_or_its_recovery(plan, synthetic_browser, monkeypatch):
-    from host_access import browser_reporting
-
     owner = synthetic_browser.owner
     await owner.run("thread", ["snapshot"])
     runtime = owner._sessions["thread"]
     runtime.record = replace(runtime.record, terminal_state="resetting")
     _open_step()
-    report = AsyncMock(return_value=("thread", "notice"))
-    monkeypatch.setattr(browser_reporting, "report_cleanup", report)
     close = owner._request_close
 
     async def fail_hook(*_args, **_kwargs):
@@ -92,10 +88,9 @@ async def test_hook_failure_does_not_hide_teardown_failure_or_its_recovery(plan,
 
     monkeypatch.setattr(lifecycle, "step_event", fail_hook)
     monkeypatch.setattr(owner, "_request_close", fail_close)
-    with pytest.raises(BrowserSessionCleanupError, match="could not be verified"):
-        await owner.close_thread("thread")
-    assert runtime.record.terminal_state == "death_unverified"
-    report.assert_awaited_once_with("thread")
+    # The failed close stops what is left of the browser and drops it; nothing stays blocked.
+    assert await owner.close_thread("thread") == "Browser session closed."
+    assert runtime.record.terminal_state == "closed" and owner.live_count() == 0
     assert "thread" not in lifecycle._steps
     monkeypatch.setattr(owner, "_request_close", close)
     await owner.close_thread("thread")

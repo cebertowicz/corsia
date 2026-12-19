@@ -6,7 +6,6 @@ import asyncio
 import logging
 import secrets
 import time
-from types import SimpleNamespace
 from typing import Any, Callable
 
 import httpx
@@ -22,17 +21,6 @@ log = logging.getLogger(__name__)
 LOCAL_HOST = "127.0.0.1"
 HEALTH_WAIT_SECONDS = 120.0
 LOCAL_SERVER_NAME = "CORSIA"
-
-
-async def omlx_answers(port: int) -> bool:
-    """Whether oMLX answers its health check on ``port`` right now."""
-    from llm.providers.omlx_endpoints import health_url
-
-    try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            return (await client.get(health_url(LOCAL_HOST, port))).status_code == 200
-    except httpx.HTTPError:
-        return False
 
 
 async def wait_for_health(port: int) -> None:

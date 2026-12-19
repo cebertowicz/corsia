@@ -108,7 +108,7 @@ describe('checkpoint actions', () => {
 		const error = await requestManualCheckpoint(THREAD_ID).catch((exc) => exc);
 
 		expect(error).toBeInstanceOf(CheckpointRefusalError);
-		expect(error.message).toBe('Could not start a checkpoint. Try again.');
+		expect(error.message).toBe('Couldn’t start a checkpoint. Try again.');
 		expect(error.reason).toBe('unknown');
 	});
 

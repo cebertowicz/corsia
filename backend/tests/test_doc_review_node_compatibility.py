@@ -80,6 +80,21 @@ def test_undelivered_batch_stays_open_then_retry_settles(review_env):
     assert public.get_node(result["node_id"], db=db).state == "accepted"
 
 
+def test_a_continuation_whose_feedback_never_delivers_stays_open_at_turn_end(review_env):
+    """Failed for good with nothing delivered: the review stays open, as on dev."""
+    db, aid = review_env
+    result = request(db, aid)
+    db.execute("UPDATE threads SET lifecycle_state='archived',archived_reason='user' WHERE id='owner'")
+    db.commit()
+    add_comment(db, aid, author_id="reviewer")
+    feedback_batches.close_due("9999-12-31T00:00:00+00:00", db=db)
+    with write_transaction(db, scope="test_reviewer_turn_end") as connection:
+        feedback_batches.close_for_turn_end(connection, "reviewer")
+    assert batches(db)[0]["state"] == "undelivered"
+    assert stored(db, result["id"])["state"] == "handed_back"
+    assert public.review_is_open(db, result["node_id"])
+
+
 def test_nonterminal_settlement_failure_rolls_back_delivery_and_request(review_env, monkeypatch):
     db, aid = review_env
     result = request(db, aid)
@@ -95,3 +110,28 @@ def test_nonterminal_settlement_failure_rolls_back_delivery_and_request(review_e
     assert batches(db)[0]["state"] == "open"
     assert public.get_node(result["node_id"], db=db).state == "active"
     assert db.execute("SELECT COUNT(*) FROM plan_node_artifact_links WHERE provenance='document.feedback_batch'").fetchone()[0] == 0
+
+
+def test_an_escalated_review_joins_the_reviewers_open_task_for_the_page(review_env):
+    """An escalated review joins the page's one task, not a new one."""
+    from doc_feedback_helpers import feedback_nodes
+    from plans.review_request_framing import REVIEW_ACCEPTANCE
+
+    db, aid = review_env
+    # The reviewer is in a comment thread on the page, so the person's reply opens its page task.
+    root, _ = add_comment(db, aid, author_id="reviewer", author="Reviewer")
+    for batch in batches(db, state="open"):
+        feedback_batches.close_batch(db, batch["id"], "quiet")
+    _, feedback = add_comment(db, aid, author_kind="user", author_id=None, author="Sam", parent_id=root["id"])
+    feedback_batches.deliver_person_comment(db, feedback["batch_ids"], aid)
+    (page,) = feedback_nodes(db, "reviewer")
+    count = db.execute("SELECT COUNT(*) FROM plan_nodes").fetchone()[0]
+
+    result = request(db, aid)
+
+    assert result["node_id"] == page["id"]
+    assert db.execute("SELECT COUNT(*) FROM plan_nodes").fetchone()[0] == count
+    joined = public.get_node(page["id"], db=db)
+    assert joined.description.startswith(page["description"])
+    assert "A review of `" in joined.description
+    assert REVIEW_ACCEPTANCE in joined.acceptance_criteria

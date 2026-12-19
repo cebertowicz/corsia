@@ -60,8 +60,9 @@ from core.thread_lifecycle_workers import (  # noqa: F401 - this module is the o
     reactivate_retired_worker,
 )
 from core.thread_lifecycle_paths import remove_tree as _remove_tree, thread_dir as _thread_dir
+from core.thread_lifecycle_paths import remove_worker_start_dirs
 from core.thread_lifecycle_plans import (
-    announce_lifecycle as _announce_lifecycle,
+    announce_lifecycle as _announce_lifecycle, on_archived as _on_archived,
     wake_parent_of_ended_child as _wake_parent_of_ended_child,
     withdraw_owned_decisions as _withdraw_owned_decisions,
 )
@@ -186,7 +187,7 @@ def set_user_archive_state(
     if cursor.rowcount:
         if archived:
             _rehome_on_end(db, sid, "archived")
-            _withdraw_owned_decisions(db, sid, reason="owner thread archived")
+            _on_archived(db, sid)
             invalidate_markers_for_archive(db, sid)
             from plans import public
             public.on_child_thread_archived(db, sid, archived_at=timestamp)
@@ -224,7 +225,7 @@ def _apply_archive(db, sid: str, now: datetime, reason: str) -> None:
     )
     if cursor.rowcount:
         _rehome_on_end(db, sid, "archived")
-        _withdraw_owned_decisions(db, sid, reason="owner thread archived")
+        _on_archived(db, sid)
 
 
 def _apply_purge(db, sid: str, now: datetime) -> None:
@@ -351,7 +352,6 @@ def _evaluate_candidate(
             state = _evaluate_thread(db, row, now, cfg, report)
 
     if state == "purged":
-        from core.thread_lifecycle_paths import remove_worker_start_dirs
         from registry import service as registry_service
 
         remove_worker_start_dirs(db, sid)

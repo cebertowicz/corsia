@@ -16,7 +16,6 @@ from subagents.codex_runtime_errors import CodexPreparedContextStale
 from subagents.codex_runtime_state import (
     _APP_SESSIONS,
     _CODEX_THREADS,
-    _LIVE,
     _LiveCodex,
 )
 from subagents.codex_compaction_retire import retire_compacting_handle

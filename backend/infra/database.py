@@ -18,7 +18,7 @@ from infra.db_wal_checkpoint import WalCheckpoint, checkpoint_after_write
 from infra.config import DB_PATH
 from infra.db_connection import (
     _NoOpClose, PooledConnection, ThreadConnectionLifetime, apply_thread_lane, checkpoint_and_close,
-    refuse_lane_write, register_message_sql_functions, report_unfinished_statements,
+    has_unfinished_statements, refuse_lane_write, register_message_sql_functions, report_unfinished_statements,
 )
 
 log = logging.getLogger(__name__)
@@ -65,15 +65,15 @@ def _finish_write_hold(scope: str, started_at: float | None, admission: write_ad
 def is_lock_refusal(error: BaseException) -> bool:
     """Whether SQLite refused this write because another writer holds the lock.
 
-    Classify on the exception type as well as the message: this codebase builds
-    strings like "bridge error: OperationalError: database is locked" and can
-    re-raise them as ordinary errors, so matching on text alone would report a
-    downstream report of a lock as if it were fresh contention. By code, only
-    the BUSY family names another writer; LOCKED is a table lock within one
-    connection or shared cache that waiting never clears, so it is not one.
+    Classify on the type as well as the message: this codebase re-raises strings
+    like "bridge error: OperationalError: database is locked" as ordinary errors,
+    so text alone would report a downstream report of a lock as fresh contention.
+    By code, only the BUSY family names another writer, and not all of it: a commit
+    refused while one of the writer's own statements still runs carries BUSY too
+    (#3725). LOCKED, a table lock within one connection or shared cache, is not one.
     """
     code = getattr(error, "sqlite_errorcode", None)
-    return isinstance(error, sqlite3.OperationalError) and (
+    return isinstance(error, sqlite3.OperationalError) and not has_unfinished_statements(error) and (
         "database is locked" in str(error).lower()
         or (isinstance(code, int) and code & 0xFF == sqlite3.SQLITE_BUSY)
     )
@@ -128,7 +128,7 @@ class TransactionOwnershipError(RuntimeError):
 
 
 class SchemaVersionError(RuntimeError):
-    """The database is not the exact clean-cutover schema."""
+    """The database cannot reach the current schema: any upgrade MigrationError, or empty at another version."""
 
 
 def _rollback_thread_transaction() -> bool:
@@ -348,7 +348,7 @@ def initialize_schema(conn: sqlite3.Connection) -> bool:
 
 
 def init_db():
-    """Create or open the exact current schema; never upgrade an older one."""
+    """Create the current schema, or migrate an older database forward to it."""
     conn = get_db()
     initialize_schema(conn)
     # Before serving, where the migrations ran: never inside a request.

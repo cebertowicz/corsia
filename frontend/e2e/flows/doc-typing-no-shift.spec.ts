@@ -23,7 +23,7 @@ const RENDERED = ['# Typing never moves this', INTRO, 'Paragraph below the table
 const TYPING_MS = 2500;
 /** Long enough after the last keystroke for the save's 700 ms wait, the write itself and its settling. */
 const AFTER_TYPING_MS = 2500;
-/** The wait the status component allows an unsettled write before it says so (SETTLING_NOTICE_AFTER_MS in DocLiveStatus.svelte, which a spec cannot import); the held-write case runs past it. */
+/** The wait the status component allows an unsettled write before it says so (WRITE_STUCK_AFTER_MS in stores/deviceSaveWatch.ts, which a spec cannot import); the held-write case runs past it. */
 const NOTICE_AFTER_MS = 2000;
 /** How long the held-write case watches before the wait ends, leaving room for a slow screenshot or a loaded host. */
 const WATCH_MS = NOTICE_AFTER_MS - 1000;

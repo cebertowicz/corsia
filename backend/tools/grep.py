@@ -145,7 +145,7 @@ class GrepTool(Tool):
                     fence,
                 )
                 return fence.notice(result)
-            except PermissionError as exc:
+            except (FileNotFoundError, PermissionError) as exc:
                 return f"Error: {exc}"
 
         if not search_dir.exists():

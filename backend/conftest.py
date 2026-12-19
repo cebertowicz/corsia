@@ -393,6 +393,8 @@ def integration_client(integration_workspace):
         (network_discovery, "health_sweep_loop"),
         (app_startup_runtime, "nightly_job_loop"),
         (app_startup_runtime, "idle_retirement_loop"),
+        # One faulthandler timer per process: the session app must not hold it for every test.
+        (app_startup_runtime, "loop_stall_stacks_loop"),
         (presence_control, "presence_sweep_loop"),
         (bulletin_live, "live_bulletin_loop"),
     )

@@ -9,9 +9,15 @@ import json
 from dataclasses import asdict, dataclass, field
 from typing import Mapping
 
+from loguru import logger
+
 from core.workflow_verdicts import DEFAULT_CONFIDENCE, POLICY_VERSION, MeasureCall, PlannedMeasure, Run, parse_ts
 
 PLAN_TEXT_LIMIT = 2_000  # infra.outcome_event_attributes: measurement.verdict.planned plan
+
+
+class PlanTooLong(ValueError):
+    """A frozen plan that does not fit the record even without its MDC."""
 
 
 def subject_of(kind: str, name: str, version: str) -> str:
@@ -101,12 +107,23 @@ class FrozenPlan:
     mdc: Mapping[str, tuple[float | None, ...]] = field(default_factory=dict)
 
     def encoded(self) -> str:
-        """The plan as the ``measurement.verdict.planned`` text; refusals keep only the KPI names."""
+        """The plan as the ``measurement.verdict.planned`` text; refusals keep only the KPI names.
+
+        A plan too long for the record drops its MDC, which no rule reads (``decoded`` reads it back as none);
+        one still too long raises :class:`PlanTooLong`, and the writer skips that subject alone.
+        """
         data = {**asdict(self), "measures": [list(asdict(m).values()) for m in self.measures],
                 "refusals": [name for name, _why in self.refusals]}
+        full = json.dumps(data, sort_keys=True, separators=(",", ":"))
+        if len(full) <= PLAN_TEXT_LIMIT:
+            return full
+        data.pop("mdc")
         text = json.dumps(data, sort_keys=True, separators=(",", ":"))
         if len(text) > PLAN_TEXT_LIMIT:
-            raise ValueError(f"frozen plan for {self.subject} is {len(text)} characters; the record holds {PLAN_TEXT_LIMIT}")
+            raise PlanTooLong(f"frozen plan for {self.subject} is {len(text)} characters without its MDC; "
+                              f"the record holds {PLAN_TEXT_LIMIT}")
+        logger.warning("verdict_plan: {} stored without its MDC: {} characters with it; the record holds {}",
+                       self.subject, len(full), PLAN_TEXT_LIMIT)
         return text
 
     @classmethod

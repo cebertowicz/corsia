@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import uuid
 
-from connections.account_policy import AccountAdmissionError
+from connections.account_policy import AccountAdmissionError, admit_account, thread_project_scopes
 from connections.vendor_accounts import get_account
 from infra.time import utc_now_iso
 from infra.write_effects import after_commit, after_commit_merged
@@ -182,7 +182,6 @@ def apply_pending_accounts(thread_id: str, *, db) -> None:
     rows = [row for row in rows if row['provider'] == running]
     if not rows or not movable_thread(thread_id, db=db):
         return
-    from connections.account_policy import admit_account, thread_project_scopes
 
     for row in rows:
         try:

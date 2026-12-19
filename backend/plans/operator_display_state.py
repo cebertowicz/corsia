@@ -150,10 +150,14 @@ def display_from_facts(
     child_working: bool = False,
     executor_stopped: bool = False,
     worker_needs_input: bool = False,
+    page_claim_held: bool = False,
 ) -> dict[str, str]:
     """Reduce compact lifecycle facts into the canonical four-state display.
 
     ``asks_user`` is ``asks_user_from_facts``: a pause defers an ask's attention, never its look.
+    ``page_claim_held``: a side run of the agent has this page task's page (``doceditor.page_claims``), so
+    the row reads as working the way a working delegated child makes it.
+    Display only: admission and eligibility never read it.
     A task in Later asks no one (Later design PS1): look and attention.
     """
     if state in TERMINAL_DISPLAY:
@@ -172,13 +176,35 @@ def display_from_facts(
         }
     if executor_stopped and condition == "running":
         return {"label_key": "waiting", "tone_key": "waiting"}
-    if condition == "running" or child_working:
+    if condition == "running" or child_working or page_claim_held:
         return {"label_key": "working", "tone_key": "active"}
     if condition in {"waiting", "paused", "blocked", "ready"}:
         # Ready work nobody is moving waits its turn: an agent moves one task
         # at a time, so Working means moving (owner, 2026-09-30).
         return {"label_key": "waiting", "tone_key": "waiting"}
     return {"label_key": "working", "tone_key": "active"}
+
+
+def shown_condition_from_facts(
+    condition: str, *, label: str, child_working: bool, quiet_block: bool,
+    unactionable_user_block: bool, page_claim_held: bool = False,
+) -> str:
+    """One shown-condition adapter for full nodes and narrow facts.
+
+    ``page_claim_held``: a side run of the agent has this page task's page, so it shows as running.
+    Display only: admission, eligibility and selection never read it.
+    """
+    if label == "working" and (condition == "running" or child_working or page_claim_held):
+        return "running"
+    if label == "waiting":
+        if condition == "running":
+            # A provider-reset deadline is displayed as a wait while the
+            # selected Turn remains durable. Every roll-up follows the shown
+            # condition instead of treating it as ready work.
+            return "waiting"
+        if condition == "blocked" and (quiet_block or unactionable_user_block):
+            return "waiting"
+    return condition
 
 
 def queued_reason(node: dict) -> str | None:

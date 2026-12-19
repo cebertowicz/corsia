@@ -19,6 +19,8 @@ PROFILE_ROOT_NAME = "browser-profile"
 # Copies of the saved sign-in for sessions that cannot share the profile; they live inside the profile root.
 COPIES_DIR_NAME = "copies"
 STEALTH_INIT_SCRIPT = Path(__file__).with_name("browser_stealth_init.js")
+# No spaces: agent-browser splits --args on whitespace.
+HEADLESS_SCREEN = "--screen-info={1920x1080}"
 _OWNER_KEY = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _CHROME_VERSION = re.compile(r"(\d+)\.\d+\.\d+\.\d+")
 _PLATFORM_TOKENS = {
@@ -118,6 +120,11 @@ def inherited_args() -> list[str]:
     return inherited
 
 
+def has_switch(args: list[str], name: str) -> bool:
+    """Whether ``args`` already set the switch ``name``, with or without a value."""
+    return any(re.split(r"[=\s]", arg.lstrip("-"), maxsplit=1)[0].lower() == name for arg in args)
+
+
 def managed_launch_args(ua: str | None, *, headless: bool) -> str:
     """Inherited switches plus the ones every managed launch adds, separated by newlines for direct Chrome launch.
 
@@ -129,4 +136,8 @@ def managed_launch_args(ua: str | None, *, headless: bool) -> str:
     ours = ["--disable-blink-features=AutomationControlled", "--use-fake-device-for-media-stream"]
     if headless and ua:
         ours.append(f"--user-agent={ua}")
+    if headless:
+        # Headless Chrome reports an 800x600 screen, which no desktop display has (#3897).
+        if not has_switch(inherited, "screen-info"):
+            ours.append(HEADLESS_SCREEN)
     return "\n".join([*inherited, *(arg for arg in ours if arg not in inherited)])

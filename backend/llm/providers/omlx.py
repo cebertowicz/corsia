@@ -31,13 +31,14 @@ pass a sparse cfg (just ``server_id``), ``_resolve_endpoint`` fills in
 host/port from the row + active endpoint.
 
 The module is split for size: endpoint/URL helpers live in
-``omlx_endpoints``, server+model lifecycle in ``omlx_lifecycle``, settings
-ops in ``omlx_settings``, inference shaping in ``omlx_thinking``. Public
-surface is preserved here via re-export.
+``omlx_endpoints``, server+model lifecycle in ``omlx_lifecycle``, cache reads
+in ``omlx_cache``, settings ops in ``omlx_settings``, inference shaping in
+``omlx_thinking``. Public surface is preserved here via re-export.
 """
 
 from __future__ import annotations
 
+from llm.providers.omlx_cache import get_cache_stats, probe_cache
 from llm.providers.omlx_endpoints import (
     _TIMEOUT,
     _admin_base,
@@ -52,12 +53,10 @@ from llm.providers.omlx_lifecycle import (
     OmlxModelNotLoadedError,
     _check_single,
     check_server,
-    get_cache_stats,
     list_disk_models,
     list_loaded,
     load_model,
     log,
-    probe_cache,
     require_loaded_model,
     shutdown,
     start_server,

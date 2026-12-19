@@ -174,25 +174,3 @@ def test_a_thread_whose_project_row_is_gone_is_refused(bound):
     with pytest.raises(AccountAdmissionError) as refused:
         fork_account_id(THREAD, PROVIDER, MODEL, db=db)
     assert refused.value.reason == PROJECT_POLICY_MISSING
-
-
-@pytest.mark.parametrize("moved", [True, False])
-def test_artifact_review_takes_a_warm_source_only_on_the_threads_own_account(bound, monkeypatch, moved):
-    """The warm source is the reviewer's live session on its bound account; a moved review starts cold."""
-    from core import artifact_review_runtime, fork_render
-
-    db, default, second = bound
-    captured = []
-
-    async def capture(*_args, **_kwargs):
-        captured.append(True)
-        return None
-
-    monkeypatch.setattr(fork_render, "capture_warm_fork_source", capture)
-    request = SimpleNamespace(
-        thread_id=THREAD, target=_target(), vendor_account_id=second["id"] if moved else default["id"],
-        cold_source=SimpleNamespace(projection=SimpleNamespace(sealed_boundary=None)),
-        binary=None, reasoning_effort=None,
-    )
-    assert asyncio.run(artifact_review_runtime._source(request)) is request
-    assert captured == ([] if moved else [True])

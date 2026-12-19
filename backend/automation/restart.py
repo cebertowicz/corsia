@@ -6,19 +6,15 @@ import asyncio
 
 from loguru import logger
 
-from automation.restart_messages import RESTART_DRAIN_REFUSAL, TURN_STOPPED_REFUSAL
 from automation.restart_settlement import (
     abort_restart_control as abort_restart_control,
-    release_restart_control as _release_restart_control,
+    release_restart_control as _release_restart_control,  # noqa: F401 — seam: restart_settlement/restart_startup call restart._release_restart_control at call time
 )
 from infra.database import get_db
 
 RESTART_PENDING_MESSAGE = (
     "A system restart is pending. Finish at the next safe boundary. If unfinished "
     "work must continue after startup, call restart_resume now."
-)
-RESTART_CANCELLED_MESSAGE = (
-    "The pending restart was cancelled. Continue on this instance."
 )
 STEER_TIMEOUT_SECONDS = 4.0
 

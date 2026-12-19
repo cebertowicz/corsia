@@ -21,6 +21,10 @@ from host_access.failure_reasons import (
 )
 from host_access.redaction import validate_action_descriptor
 from host_access.refusal_messages import exception_chain_summary, single_line
+from host_access.review_invocation import (
+    invoke_action_review as _invoke_action_review,
+    invoke_application_review as _invoke_application_review,
+)
 from host_access.review_records import application_review_record
 from host_access import reviewer_target
 from host_access.reviewer_target import ReviewerBinding
@@ -474,42 +478,6 @@ def _missing_policy_exception_error(
                 f"'{repo.repo_name}'."
             )
     return None
-
-
-def _reviewer_binary(target) -> str | None:
-    if target.harness == "native":
-        return None
-    from connections.models import get_connection
-
-    connection = get_connection(target.harness) or {}
-    configured = (connection.get("config") or {}).get("binary")
-    if configured and str(configured).strip():
-        return str(configured).strip()
-    return "claude" if target.harness == "claude-code" else "codex"
-
-
-async def _invoke_application_review(target, payload, *, auto_approve: bool):
-    from host_access.reviewer import review_application
-
-    return await review_application(
-        target,
-        payload,
-        auto_approve=auto_approve,
-        binary=_reviewer_binary(target),
-        usage_thread_id=payload.get("root_thread_id"),
-    )
-
-
-async def _invoke_action_review(target, application, action):
-    from host_access.reviewer import review_action
-
-    return await review_action(
-        target,
-        application,
-        action,
-        binary=_reviewer_binary(target),
-        usage_thread_id=application.get("root_thread_id"),
-    )
 
 
 async def _reviewer_target_or_unavailable(
@@ -1150,7 +1118,7 @@ async def approve_and_activate(
                 return approved
             try:
                 binding = reviewer_target.reviewer_binding(approved)
-                target = await reviewer_target.resolve_bound_reviewer_target(
+                await reviewer_target.resolve_bound_reviewer_target(
                     approved["reviewer_model"],
                     binding,
                     approved["root_thread_id"],
