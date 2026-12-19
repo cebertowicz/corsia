@@ -13,7 +13,7 @@ from infra.database import write_transaction
 from infra.held_admission import connection_limit_gate
 from infra.idle_checkpoints import cancel_timer_and_record
 from infra.queries import thread_unavailable_reason
-from infra.queued_input_settlement import still_claimable
+from infra.queued_input_settlement import still_claimable, fail_queued
 from infra.send_types import SendRejected
 from infra.thread_input_rows import starts_turn
 from infra.turn_errors import last_turn_error_id
@@ -239,7 +239,6 @@ def fail_claimable_prefix(
     prefix = _claimable_prefix(connection, thread_id)
     if prefix is None:
         return None
-    from infra.queued_input_settlement import fail_queued
     from infra.failed_child_admission import record_failed_child
 
     message_ids = fail_queued(connection, thread_id, prefix[2], error=error)

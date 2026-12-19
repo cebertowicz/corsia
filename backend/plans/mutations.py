@@ -4,6 +4,7 @@ from __future__ import annotations
 
 
 from plans import aggregates, errors, intent_creation, later_fields, regroup, service, writer_context
+from plans.intent_creation import validate_intent
 from plans.models import PlanNode
 
 _UNSET = object()
@@ -151,7 +152,6 @@ def edit_node(
 
             _user_step_description({"kind": node["kind"], "assignee": "user", "description": description})
         if intent is not _UNSET:
-            from plans.intent_creation import validate_intent
             intent = validate_intent(intent)
         next_title, next_description, next_dod, next_intent, next_watchdog, next_size, restated = _next_edit_values(
             node, title, description, acceptance_criteria, intent, watchdog_budget_seconds, size,
