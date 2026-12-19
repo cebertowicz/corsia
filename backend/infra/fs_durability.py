@@ -27,14 +27,20 @@ def fsync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
-def stage_beside(path: Path, data: bytes, *, mode: int | None = None, keep_mode: bool = False) -> Path:
-    """Write ``data`` to a new temporary file beside ``path``, flush it, and return its path.
+def write_atomic(path: Path, data: bytes, *, mode: int | None = None, keep_mode: bool = False) -> None:
+    """Replace ``path`` with ``data``: a reader sees the old bytes or the new, never part.
 
-    Nothing at ``path`` changes. The temporary file is created new, never through an
-    existing name or link. With ``mode`` None it gets the umask's default, as
+    The bytes go to a temporary file beside ``path``, created new and never through
+    an existing name or link. With ``mode`` None it gets the umask's default, as
     ``open(path, "w")`` would; otherwise it is created owner-only and set to ``mode``
     before any byte is written. ``keep_mode`` takes an existing ``path``'s mode instead,
-    and falls back to ``mode`` when there is none. On failure the temporary file is removed.
+    and falls back to ``mode`` when there is none.
+
+    The file and its folder's entries are flushed with plain ``os.fsync`` before this
+    returns, so the write survives a process or kernel crash but not every power loss
+    (macOS ``F_FULLFSYNC`` is not used; it costs tens of milliseconds per call on APFS).
+    A failure before the rename leaves ``path`` unchanged and no temporary file. A
+    failed folder flush after the rename is raised, and ``path`` then holds the new bytes.
     """
     if keep_mode:
         try:
@@ -53,34 +59,7 @@ def stage_beside(path: Path, data: bytes, *, mode: int | None = None, keep_mode:
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
-    except BaseException:
-        staged.unlink(missing_ok=True)
-        raise
-    return staged
-
-
-def publish(staged: Path, path: Path) -> None:
-    """Rename ``staged`` over ``path``, then flush the folder's entries.
-
-    If the folder flush fails, the error is raised after the rename: ``path``
-    already holds the new bytes.
-    """
-    os.replace(staged, path)
-    fsync_directory(path.parent)
-
-
-def write_atomic(path: Path, data: bytes, *, mode: int | None = None, keep_mode: bool = False) -> None:
-    """Replace ``path`` with ``data``: a reader sees the old bytes or the new, never part.
-
-    ``mode`` and ``keep_mode`` are as for :func:`stage_beside`. The file and its folder's
-    entries are flushed with plain ``os.fsync`` before this returns, so the write
-    survives a process or kernel crash but not every power loss (macOS ``F_FULLFSYNC``
-    is not used; it costs tens of milliseconds per call on APFS). A failure before the
-    rename leaves ``path`` unchanged and no temporary file. A failed folder flush after
-    the rename is raised, and ``path`` then holds the new bytes.
-    """
-    staged = stage_beside(path, data, mode=mode, keep_mode=keep_mode)
-    try:
-        publish(staged, path)
+        os.replace(staged, path)
     finally:
         staged.unlink(missing_ok=True)
+    fsync_directory(path.parent)

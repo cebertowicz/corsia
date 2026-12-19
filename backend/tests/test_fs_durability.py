@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from infra import fs_durability
-from infra.fs_durability import publish, stage_beside, write_atomic
+from infra.fs_durability import write_atomic
 
 posix_only = pytest.mark.skipif(sys.platform.startswith("win"), reason="POSIX modes and folder flushes")
 
@@ -35,16 +35,6 @@ def test_write_atomic_replaces_and_leaves_nothing_beside(tmp_path):
     write_atomic(target, b"new")
     assert target.read_bytes() == b"new"
     assert _leftovers(tmp_path, "state.json") == []
-
-
-def test_stage_is_a_sibling_and_target_is_unchanged_until_publish(tmp_path):
-    target = tmp_path / "state.json"
-    target.write_bytes(b"old")
-    staged = stage_beside(target, b"new")
-    assert staged.parent == tmp_path and staged.name.startswith(".state.json.") and staged.name.endswith(".tmp")
-    assert target.read_bytes() == b"old"
-    publish(staged, target)
-    assert target.read_bytes() == b"new" and not staged.exists()
 
 
 def test_existing_temp_name_is_refused_and_kept(tmp_path, monkeypatch):
@@ -138,12 +128,3 @@ def test_failed_folder_flush_after_rename_is_raised_with_new_bytes_in_place(tmp_
     assert target.read_bytes() == b"new"
     assert _leftovers(tmp_path, "state.json") == []
 
-
-def test_compare_then_discard_leaves_target_and_no_temp(tmp_path):
-    target = tmp_path / "skill.md"
-    target.write_bytes(b"changed by someone else")
-    staged = stage_beside(target, b"converted")
-    if target.read_bytes() != b"as read":
-        staged.unlink()
-    assert target.read_bytes() == b"changed by someone else"
-    assert _leftovers(tmp_path, "skill.md") == []
