@@ -10,7 +10,7 @@ from typing import Any
 from core.plan_result_delivery import attach_at_worker_read, attach_plan_result
 from core.step_standards_attach import attach_at_call, attach_at_own_read, attach_listing
 from infra.database import get_db
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_off_db
 from infra.state.context import running_call_ids
 from plans import public
 from plans.public import (
@@ -151,7 +151,7 @@ async def _execute_current(kwargs: dict[str, Any], *, ensure: bool) -> str:
         return "Error: current plan is outside the execution actor scope"
     except public.PlanError as exc:
         return f"Error: {exc}"
-    emit_read(thread_id, read, foreign, len(reply.encode()), started)
+    await run_off_db(emit_read, thread_id, read, foreign, len(reply.encode()), started)
     return reply
 
 
