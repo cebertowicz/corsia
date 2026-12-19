@@ -37,6 +37,58 @@ async def test_drain_cancels_and_joins_a_running_tracked_task(drained) -> None:
 
 
 @pytest.mark.asyncio
+async def test_drain_cancels_the_three_document_editor_tasks(drained, monkeypatch, tmp_path) -> None:
+    """Each document-editor start hands its detached task to the keeper, so drain cancels it.
+
+    The three starts, exercised as production exercises them: the preview fragment feed,
+    ``comment_turn._spawn`` and ``section_turn._spawn``.
+    """
+    from doceditor import agent_comment_writes
+    from doceditor.live_preview import PreviewRoute
+    from ws import comment_turn, section_turn
+
+    blocked = asyncio.Event()
+
+    async def blocking(*_args) -> None:
+        blocked.set()
+        await asyncio.Event().wait()
+
+    already = {task for task in background_tasks if not task.done()}
+
+    def new_tasks() -> set[asyncio.Task]:
+        return {task for task in background_tasks if not task.done()} - already
+
+    # live_preview: a complete fragment starts the call's resolve task.
+    route = PreviewRoute()
+    route.loop = asyncio.get_running_loop()
+    monkeypatch.setattr(route, "_resolve", blocking)
+    route.start("call-1", thread_id="thread-1", turn_id=None, tool="write_file", workspace=tmp_path)
+    route.update("call-1", '{"path": "notes.md"}')
+    assert route.calls["call-1"].resolving, "the fragment feed did not start a resolve"
+    await asyncio.wait_for(blocked.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+    preview = new_tasks()
+
+    # comment_turn and section_turn: serving a freed hold is the spawned work.
+    blocked.clear()
+    monkeypatch.setattr(agent_comment_writes, "serve_freed", blocking)
+    comment_turn._spawn(comment_turn._serve(["root-1"]))
+    await asyncio.sleep(0)
+    comment = new_tasks() - preview
+    section_turn._spawn(["artifact-1:Section"])
+    await asyncio.sleep(0)
+    section = new_tasks() - preview - comment
+
+    observed = {"live_preview": preview, "comment_turn": comment, "section_turn": section}
+    await drain()
+    missing = [name for name, tasks in observed.items() if not tasks]
+    assert not missing, f"document-editor tasks the keeper does not track: {missing}"
+    for name, tasks in observed.items():
+        assert all(task.cancelled() for task in tasks), f"{name} survived the drain"
+    assert remaining() == 0
+
+
+@pytest.mark.asyncio
 async def test_drain_repeats_to_catch_a_task_started_during_a_pass(drained) -> None:
     child: asyncio.Task | None = None
 
