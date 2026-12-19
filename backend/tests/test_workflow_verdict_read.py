@@ -435,6 +435,44 @@ def test_a_helpers_run_stays_unknown_when_a_step_of_another_run_handed_it_off(db
     assert costs["outer"] == pytest.approx(figures["o1"]) and costs["run"] is None
 
 
+def test_a_helpers_step_of_a_run_is_not_a_run_of_its_own(db) -> None:
+    """A run sits under a plain phase, as the agent tool path makes it, so nothing above the step names the run
+    but the step it was delegated from."""
+    node(db, "ref", kind="phase")
+    step(db, "unit", "ref", 1)
+    node(db, "work", kind="phase", workflow=None)
+    node(db, "outer", kind="phase", parent="work")
+    node(db, "o1", parent="outer")  # a step carries its run's workflow, as ``build_run`` makes it
+    usage(db, "call-o1", "o1")
+    node(db, "fix")  # the step of ``outer`` the helper took, at the top of its plan
+    node(db, "brief", workflow="decision-brief")  # another workflow's run the helper did for the same step
+    usage(db, "call-fix", "fix", prompt=2_000_000)
+    helper(db, "o1", ("fix", "brief"))
+    costs, figures = run_costs(db)
+    assert set(costs) == {"ref", "outer", "brief"}  # the step is no run; ``brief`` is another workflow's run
+    assert costs["outer"] == pytest.approx(figures["o1"]) == pytest.approx(3 * figures["unit"])
+
+
+def test_a_helpers_step_brings_its_corrections_to_the_run_it_serves(db) -> None:
+    """The step is no run, so its facts and those of the work under it go to the run of the step it was
+    delegated from. A different workflow's run done for the same step keeps its own facts."""
+    node(db, "work", kind="phase", workflow=None)
+    node(db, "outer", kind="phase", parent="work")
+    node(db, "o1", parent="outer")
+    node(db, "fix")  # the step of ``outer`` the helper took, at the top of its plan
+    node(db, "fix-work", parent="fix", workflow=None)
+    node(db, "brief", workflow="decision-brief", version="b1")
+    helper(db, "o1", ("fix", "fix-work", "brief"))
+    correction(db, "m1", "fix")
+    correction(db, "m2", "fix-work", at="2026-10-07T00:00:00Z")
+    correction(db, "m3", "brief", at="2026-10-08T00:00:00Z")
+    snapshot = read_snapshot(db, now=NOW)
+    runs, _ = runs_of(snapshot)
+    assert set(runs) == {"outer"}
+    assert [fact.source_id for fact in runs["outer"].corrections] == ["m1", "m2"]
+    assert [fact.source_id for fact in runs_of(snapshot, "decision-brief")[0]["brief"].corrections] == ["m3"]
+
+
 def test_phase_runs_price_late_calls_gaps_unpriceable_calls_and_empty_runs(db) -> None:
     node(db, "late", kind="phase", state="failed")
     step(db, "late1", "late", 1, state="failed")

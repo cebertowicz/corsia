@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from core.cost_identity import IdentityResolver
 from api.measurement_model_cost import (MODEL_GROUPS_SQL, clear_chain, materialize_chain, query_model_costs,
                                         query_recording_gaps)
-from core.correction_attribution import attributed_facts, workflow_run_of
+from core.correction_attribution import attributed_facts, run_parents, run_roots, served_step_sql, workflow_run_of
 from core.measurement_scope import Grain
 from infra.measure_registry import workflow_for_file
 from infra.packed_rows import fetch_all
@@ -105,48 +105,25 @@ def _nodes(db: sqlite3.Connection, plan_ids: Iterable[str] | None = None,
         refs = json_ids(workflow_refs)
         if refs == "[]":
             return []
-        query = """
+        query = f"""
             WITH selected_plans AS (
               SELECT DISTINCT plan_id FROM plan_nodes
               WHERE workflow_ref IN (SELECT value FROM json_each(:workflow_refs))
             )
             SELECT id, plan_id, parent_id, follow_up_of, kind, state, assignee, workflow_ref, workflow_version, difficulty, size,
-              created_at, updated_at FROM plan_nodes
+              {served_step_sql('n')} AS served_step, created_at, updated_at FROM plan_nodes n
             WHERE plan_id IN selected_plans
         """
         params = {"workflow_refs": refs}
     else:
-        query = """
+        query = f"""
             SELECT id, plan_id, parent_id, follow_up_of, kind, state, assignee, workflow_ref, workflow_version, difficulty, size,
-              created_at, updated_at FROM plan_nodes
+              {served_step_sql('n')} AS served_step, created_at, updated_at FROM plan_nodes n
         """
         params = {} if plan_ids is None else {"plans": json_ids(plan_ids)}
         if plan_ids is not None:
             query += " WHERE plan_id IN (SELECT value FROM json_each(:plans))"
     return [dict(row) for row in fetch_all(db, query, params)]
-
-
-def run_roots(nodes: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """Nodes carrying a workflow with no ancestor carrying the same workflow (design §3.1).
-
-    A send-back's revision and an accepted step's follow-up keep their source's workflow
-    and continue that run.
-    """
-    by_id = {node["id"]: node for node in nodes}
-    roots = []
-    for node in nodes:
-        if not node["workflow_ref"]:
-            continue
-        source = by_id.get(node["follow_up_of"])
-        if source is not None and source["workflow_ref"] == node["workflow_ref"]:
-            continue
-        parent, seen = by_id.get(node["parent_id"]), set()
-        while parent is not None and parent["id"] not in seen and parent["workflow_ref"] != node["workflow_ref"]:
-            seen.add(parent["id"])
-            parent = by_id.get(parent["parent_id"])
-        if parent is None or parent["workflow_ref"] != node["workflow_ref"]:
-            roots.append(node)
-    return roots
 
 
 def workflow_definitions(db: sqlite3.Connection) -> tuple[dict[str, list[Definition]], dict[str, str]]:
@@ -242,7 +219,7 @@ def read_snapshot(db: sqlite3.Connection, *, now: datetime | None = None,
     selected = None if workflow_refs is None else frozenset(workflow_refs)
     definitions, owners = workflow_definitions(db)
     nodes = _nodes(db, workflow_refs=selected)
-    parents = {node["id"]: node["parent_id"] for node in nodes}
+    parents = run_parents(nodes)
     roots = run_roots(nodes)
     if selected is not None:
         roots = [root for root in roots if root["workflow_ref"] in selected]

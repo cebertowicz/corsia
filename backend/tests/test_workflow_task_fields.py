@@ -238,7 +238,8 @@ def test_split_copies_workflow_fields_but_follow_up_does_not(db):
 
 
 def test_a_standalone_workflow_task_sent_back_stays_one_run(db):
-    from core.workflow_verdict_read import _nodes, run_roots
+    from core.correction_attribution import run_roots
+    from core.workflow_verdict_read import _nodes
 
     plan = service.ensure_plan("thread", "owner", db=db)
     source = _mutate(db, plan.id, "add", {
