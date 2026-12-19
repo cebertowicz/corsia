@@ -555,8 +555,10 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		expect(revokeBoxAtRest!.y + revokeBoxAtRest!.height).toBeLessThanOrEqual(viewport!.height);
 		// Revoke ends where a request sheet's Approve ends: the content's right edge.
 		expect(Math.abs(revokeBoxAtRest!.x + revokeBoxAtRest!.width - (activeBodyBox!.x + activeBodyBox!.width))).toBeLessThanOrEqual(1);
-		await expect(activeDialog.locator('.decision-head')).toHaveCSS('padding-bottom', '12px');
-		await expect(activeDialog.locator('.decision-head')).toHaveCSS('border-bottom-width', '1px');
+		// The drawer's own head carries the kind (as every sheet uses), and the agent heads the body.
+		await expect(activeDialog.locator('.drawer-head h2')).toHaveText('Temporary host access');
+		await expect(activeDialog.locator('.decision-head')).toHaveCount(0);
+		await expect(activeDialog.locator('.active-drawer-body > .lease-heading .lease-owner')).toBeVisible();
 		await expect(activeDialog.locator('.active-drawer-actions')).toHaveCSS('border-top-width', '1px');
 		await footerSitsOnScrollerEdge(activeDialog, '.active-drawer-actions');
 
