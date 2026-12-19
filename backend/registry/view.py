@@ -32,6 +32,7 @@ from registry.doc_freshness import freshness
 from registry.identity_bridge import (
     OWNER_REGISTRATION_STATES,
     PANE_REGISTRATION_STATES,
+    public_row_from_normalized,
 )
 from registry.identity_metadata import parse_metadata
 from registry.shared_principals import is_under_shared_roots, shared_roots
@@ -268,7 +269,6 @@ def _artifacts_for_thread(
     registration_states: tuple[str, ...] = PANE_REGISTRATION_STATES,
 ) -> list[dict]:
     """Return only active, visible registrations rendered by the live pane."""
-    from registry.identity_bridge import public_row_from_normalized
 
     where, where_params = _pane_visible_where(registration_states)
     rows = db.execute(

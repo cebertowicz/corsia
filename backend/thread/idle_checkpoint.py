@@ -17,10 +17,11 @@ from core.checkpoint_types import (
     IdleCheckpointAdmissionResult,
     IdleCheckpointReason,
     IdleCheckpointSkip,
+    IdleCheckpointDisposition,
 )
 from infra.checkpoint_admission import IDLE_MIN_DELTA_TOKENS, admits_idle_checkpoint
 from infra.db_async import run_in_db
-from infra.idle_checkpoints import IdleCheckpointDue
+from infra.idle_checkpoints import IdleCheckpointDue, recover_idle_markers
 
 if TYPE_CHECKING:
     from core.checkpoint_native_admission import NativeIdleReceipt
@@ -268,7 +269,6 @@ def _emit_result(
     result: IdleCheckpointAdmissionResult,
     skip: IdleCheckpointSkip | None = None,
 ) -> None:
-    from core.checkpoint_types import IdleCheckpointDisposition
     from infra.product_events import emit_product_event
     from loguru import logger
 
@@ -372,7 +372,6 @@ def arm_idle_checkpoint(due: IdleCheckpointDue) -> None:
 
 async def rearm_idle_checkpoints() -> int:
     """At boot, re-arm still-warm markers; expired ones were cleared unfolded."""
-    from infra.idle_checkpoints import recover_idle_markers
     from infra.time import utc_now
 
     live = await run_in_db(recover_idle_markers, now=utc_now())

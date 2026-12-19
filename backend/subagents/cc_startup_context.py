@@ -13,6 +13,7 @@ from subagents.cc_invocation import CONFINEMENT_NONE, LaunchConfinement
 from subagents.cc_replay_authority import require_cc_replay_authority
 from subagents.cc_runtime_errors import CCPreparedDestinationStale
 from subagents.cc_runtime_helpers import _artifact_cc_session_id, _write_seed_file
+from subagents.cc_runtime_helpers import _artifact_cc_session_invocation
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,8 +103,6 @@ def build_cc_startup_context(
     confinement = _launch_confinement(destination.confinement, destination.working_dir, session_id)
     prior_invocation = None
     if authority.source == "provider_resume":
-        from subagents.cc_runtime_helpers import _artifact_cc_session_invocation
-
         prior_invocation = _artifact_cc_session_invocation(session_id, db)
     reconstruction = destination.seed_reconstruction
     if reconstruction is None:
