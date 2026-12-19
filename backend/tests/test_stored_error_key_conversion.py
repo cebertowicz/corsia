@@ -45,7 +45,7 @@ def test_a_headless_key_body_is_converted():
     stored = stored_by_old_code(headless_stderr())
     # The fixture reproduces the defect: the old cut left the body in the stored error.
     assert FAKE_VALUE.upper()[:12] in stored
-    assert "-----BEGIN PRIVATE KEY-----" not in stored
+    assert key()[0] not in stored
 
     new = redact_headless_key(stored)
 
