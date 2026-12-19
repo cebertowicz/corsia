@@ -6,8 +6,8 @@ import { createSession, e2eModel, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN
 test.describe('@flow:sidebar @surface:navigation sidebar renders', () => {
 	test('surfaces the scope-filtered conversation switcher + empty-state UI', async ({ page, request }, testInfo) => {
 		const stamp = Date.now();
-		const sessionTitles = [`s1-${stamp}`, `s2-${stamp}`, `s3-${stamp}`];
-		for (const title of sessionTitles) {
+		const threadTitles = [`s1-${stamp}`, `s2-${stamp}`, `s3-${stamp}`];
+		for (const title of threadTitles) {
 			const r = await request.post(`/api/threads?token=${encodeURIComponent(TEST_TOKEN)}`, {
 				data: { title, model: e2eModel() },
 			});
@@ -22,9 +22,9 @@ test.describe('@flow:sidebar @surface:navigation sidebar renders', () => {
 
 		await expect(page.locator('button.section-header').filter({ hasText: 'Projects' })).toHaveCount(0);
 
-		await expect(page.getByText(sessionTitles[0]).first()).toBeVisible({ timeout: 10_000 });
+		await expect(page.getByText(threadTitles[0]).first()).toBeVisible({ timeout: 10_000 });
 
-		await page.getByText(sessionTitles[0]).first().click();
+		await page.getByText(threadTitles[0]).first().click();
 		await expect(page.getByRole('textbox', { name: 'Message CORSIA' })).toBeVisible({ timeout: 10_000 });
 
 		await saveEvidenceScreenshot(page, testInfo, 'sidebar-renders');

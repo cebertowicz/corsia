@@ -53,8 +53,8 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 				await saveEvidenceScreenshot(page, testInfo, `doc-links-${width}-${name}-${scheme}`, { fullPage: false });
 			};
 			const stamp = Date.now();
-			const sessionTitle = `doc-links-${width}-${scheme}-${stamp}`;
-			const sessionId = await createSession(request, sessionTitle);
+			const threadTitle = `doc-links-${width}-${scheme}-${stamp}`;
+			const sessionId = await createSession(request, threadTitle);
 
 			const tree = await (await request.get(`/api/files/tree?${query()}`)).json();
 			const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
@@ -97,7 +97,7 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 
 				await loginByUrl(page);
 				if (touch) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-				await page.getByText(sessionTitle).first().click();
+				await page.getByText(threadTitle).first().click();
 
 				const content = page.locator('.cm-content');
 				const scroller = page.locator('.cm-scroller');

@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { captureConsoleErrors, createSession, openAppPastLanding, TEST_TOKEN, waitForWsConnected, watchSessionSubscriptions, sidebarThread } from '../support/corsia';
+import { captureConsoleErrors, createSession, openAppPastLanding, TEST_TOKEN, waitForWsConnected, watchThreadSubscriptions, sidebarThread } from '../support/corsia';
 import { setFocusMode } from '../support/focusMode';
 import { injectMessage } from '../support/mock';
 
@@ -28,7 +28,7 @@ test.describe('@flow:markdown-xss @surface:chat renderMarkdown sanitizes chat me
 
 	test('an injected assistant message with script/handler payload is neutralized', async ({ page, request }) => {
 		const errors = captureConsoleErrors(page);
-		const subscriptions = watchSessionSubscriptions(page);
+		const subscriptions = watchThreadSubscriptions(page);
 		const title = `e2e md-xss chat ${Date.now()}`;
 		const sessionId = await createSession(request, title);
 
@@ -65,7 +65,7 @@ test.describe('@flow:markdown-copy @surface:chat code-block copy still works aft
 
 	test('the delegated copy button copies the code (the inline onclick was removed)', async ({ page, request, context }) => {
 		await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-		const subscriptions = watchSessionSubscriptions(page);
+		const subscriptions = watchThreadSubscriptions(page);
 		const title = `e2e md-copy ${Date.now()}`;
 		const sessionId = await createSession(request, title);
 

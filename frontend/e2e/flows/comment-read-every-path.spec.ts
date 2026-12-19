@@ -270,7 +270,7 @@ test('image file 1440: pressing a comment’s number disc in the list reads its 
 	const root = await apiComment(request, seeded.artifactId, 'What is this box?', { x: 0.2, y: 0.25, w: 0.25, h: 0.25 });
 	await agentDocReply(request, root, seeded.sessionId, 'It is the header.');
 	expect(await threadUnread(request, seeded.artifactId, root), 'setup: the agent reply is unread').toBe(true);
-	await openImageThread(page, seeded.sessionTitle, 1440);
+	await openImageThread(page, seeded.threadTitle, 1440);
 	await page.locator('.image-viewer [data-image-comments-pill]').click();
 	const card = page.locator('[data-comment-card]').filter({ hasText: 'What is this box?' }).first();
 	await expect(card).toBeVisible();

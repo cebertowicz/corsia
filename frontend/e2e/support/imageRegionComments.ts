@@ -10,7 +10,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 export const NATURAL = { width: 1600, height: 1000 };
 const tok = () => encodeURIComponent(TEST_TOKEN);
 
-export interface Seeded { sessionId: string; sessionTitle: string; imagePath: string; artifactId: string }
+export interface Seeded { sessionId: string; threadTitle: string; imagePath: string; artifactId: string }
 export type Region = { x: number; y: number; w: number; h: number };
 type Box = { x: number; y: number; width: number; height: number };
 
@@ -35,8 +35,8 @@ export function asAgent(seeded: Seeded, commentId: string) {
 /** An image artifact open in the canvas of its own thread; `png` replaces the synthetic gradient. */
 export async function seedImage(page: Page, request: APIRequestContext, label: string, artifactWidth: number | null = null, png?: Buffer): Promise<Seeded> {
 	const stamp = Date.now();
-	const sessionTitle = `${label}-${stamp}`;
-	const sessionId = await createSession(request, sessionTitle);
+	const threadTitle = `${label}-${stamp}`;
+	const sessionId = await createSession(request, threadTitle);
 	const tree = await (await request.get(`/api/files/tree?token=${tok()}`)).json();
 	const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 	const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;
@@ -46,7 +46,7 @@ export async function seedImage(page: Page, request: APIRequestContext, label: s
 	const registered = await request.post(`/api/files/register?token=${tok()}`, { data: { path: imagePath, thread_id: sessionId } });
 	expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 	const artifactId = (await registered.json()).artifact.id as string;
-	const seeded = { sessionId, sessionTitle, imagePath, artifactId };
+	const seeded = { sessionId, threadTitle, imagePath, artifactId };
 	await restoreImageTab(page, seeded, artifactWidth);
 	return seeded;
 }

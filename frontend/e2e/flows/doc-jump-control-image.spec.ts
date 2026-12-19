@@ -22,8 +22,8 @@ for (const width of [393, 1440]) {
 			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 			await page.emulateMedia({ colorScheme: theme });
 			const seeded = await seedImageDocument(page, request, 'image-reply', width === 393 ? null : 420);
-			const sessionTitle = `Walkthrough review ${RUN}-${(titleSeq += 1)}`;
-			const renamed = await request.patch(`/api/threads/${seeded.sessionId}`, { params: { token: TEST_TOKEN }, data: { title: sessionTitle } });
+			const threadTitle = `Walkthrough review ${RUN}-${(titleSeq += 1)}`;
+			const renamed = await request.patch(`/api/threads/${seeded.sessionId}`, { params: { token: TEST_TOKEN }, data: { title: threadTitle } });
 			expect(renamed.ok(), await renamed.text()).toBeTruthy();
 			const writerTitle = `Maya Chen ${RUN}-${(titleSeq += 1)}`;
 			const writerId = await createSession(request, writerTitle);
@@ -60,7 +60,7 @@ for (const width of [393, 1440]) {
 
 			await loginByUrl(page);
 			if (width === 393) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-			await page.getByText(sessionTitle, { exact: true }).click();
+			await page.getByText(threadTitle, { exact: true }).click();
 			await clickDocImage(page);
 			await expect(overlay(page)).toBeVisible();
 			const viewport = overlay(page).locator('.viewport');

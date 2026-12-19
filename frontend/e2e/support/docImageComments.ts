@@ -16,7 +16,7 @@ export const DOC = ['# Design walkthrough', '', filler(1, 4), '![Mock screen](sh
 export const DOC_TWO = ['# Design walkthrough', '', filler(1, 2), '![Mock screen](shots/screen.png)', '', filler(2, 4), '![Settings screen](shots/settings.png)', '', filler(4, 12)].join('\n');
 const query = `?token=${encodeURIComponent(TEST_TOKEN)}`;
 
-export interface SeededImageDocument { sessionId: string; sessionTitle: string; artifactId: string; imagePath: string }
+export interface SeededImageDocument { sessionId: string; threadTitle: string; artifactId: string; imagePath: string }
 
 /** A document with one image near its top, open in its thread's canvas. */
 export async function seedImageDocument(
@@ -25,8 +25,8 @@ export async function seedImageDocument(
 	seedOnce = false,
 ): Promise<SeededImageDocument> {
 	const stamp = Date.now();
-	const sessionTitle = `${label}-${stamp}`;
-	const sessionId = await createSession(request, sessionTitle);
+	const threadTitle = `${label}-${stamp}`;
+	const sessionId = await createSession(request, threadTitle);
 	const tree = await (await request.get(`/api/files/tree${query}`)).json();
 	const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 	const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;
@@ -55,7 +55,7 @@ export async function seedImageDocument(
 		},
 		{ threadId: sessionId, id: artifactId, tabPath: docPath, width: splitWidth, once: seedOnce },
 	);
-	return { sessionId, sessionTitle, artifactId, imagePath: path.join(dir, 'shots', 'screen.png') };
+	return { sessionId, threadTitle, artifactId, imagePath: path.join(dir, 'shots', 'screen.png') };
 }
 
 export const overlay = (page: Page) => page.locator('.image-overlay');
@@ -64,10 +64,10 @@ export const docImage = (page: Page) => page.locator('.cm-md-image img').first()
 export const imageSurface = (page: Page) => overlay(page).locator('[data-image-regions]');
 export const imageTag = (page: Page, number: number) => overlay(page).locator(`[data-region-tag="${number}"]:not([inert])`);
 
-export async function openDocument(page: Page, seeded: { sessionTitle: string }, width: number) {
+export async function openDocument(page: Page, seeded: { threadTitle: string }, width: number) {
 	await loginByUrl(page);
 	if (width <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-	await page.getByText(seeded.sessionTitle).first().click();
+	await page.getByText(seeded.threadTitle).first().click();
 	await expect(docImage(page)).toBeVisible();
 	await expect.poll(() => docImage(page).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(DOC_IMAGE_NATURAL.width);
 	await turnOffDocumentComments(page);

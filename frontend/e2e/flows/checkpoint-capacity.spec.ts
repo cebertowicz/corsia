@@ -2,7 +2,7 @@ import { test } from '../support/test';
 import { expect, type APIRequestContext } from '@playwright/test';
 import {
 	chatComposer, createSession, lastAssistantMessage, saveEvidenceScreenshot,
-	TEST_TOKEN, watchSessionSubscriptions,
+	TEST_TOKEN, watchThreadSubscriptions,
 } from '../support/corsia';
 import { focusSetting, openOutcomeThread } from '../support/focusOutcomeProof';
 import { setFocusMode } from '../support/focusMode';
@@ -27,7 +27,7 @@ test('@flow:chat @surface:chat impossible checkpoint cap preserves draft and exp
 	test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires the isolated synthetic model catalog');
 	const title = `e2e checkpoint capacity ${Date.now()}`;
 	const threadId = await createSession(request, title);
-	const subscriptions = watchSessionSubscriptions(page);
+	const subscriptions = watchThreadSubscriptions(page);
 	await page.goto(`/?token=${encodeURIComponent(TEST_TOKEN)}`);
 	await expect(page.getByRole('button', { name: 'Toggle sidebar' })).toBeVisible();
 	await focusSetting(page, false);

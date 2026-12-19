@@ -404,7 +404,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 
 		// A reload lands on the workspace home, not on the conversation; opening the conversation restores the
 		// document's canvas tab (the image viewer itself is not restored) and the remainder is sent as it mounts.
-		await page.getByText(seeded.sessionTitle).first().click();
+		await page.getByText(seeded.threadTitle).first().click();
 		await expect(page.locator('[data-document-details]')).toBeVisible();
 		await expect(overlay(page)).toHaveCount(0);
 		await openComments(page);

@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { agentComment, reviewerSession } from '../support/liveConcurrency';
+import { agentComment, reviewerThread } from '../support/liveConcurrency';
 import { openLiveDocument, seedLiveDocument } from '../support/liveDocument';
 import { expectDiscussionVisible, expectDiscussionReachableByScroll, expectNewestReplyWhole, expectIdleFieldUsable, expectNoCardScroller } from '../support/discussionVisible';
 import { commentedMessage, QUOTE } from '../support/chatCommentedMessage';
@@ -17,7 +17,7 @@ const twoParagraphs = 'Short first paragraph.\n\nA second short paragraph that w
 async function openJustOpened(page: Page, request: APIRequestContext, width: number, height: number, theme: string, body: string) {
 	await page.setViewportSize({ width, height });
 	const doc = await seedLiveDocument(request, `new-reply-${width}-${height}-${theme}-${body}`, text);
-	const reviewer = await reviewerSession(request, `new-reply-${width}-${height}-${theme}-${body}`);
+	const reviewer = await reviewerThread(request, `new-reply-${width}-${height}-${theme}-${body}`);
 	await agentComment(request, doc, reviewer.id, quote, body === 'two' ? twoParagraphs : original);
 	await openLiveDocument(page, doc, 'document line 0');
 	await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
