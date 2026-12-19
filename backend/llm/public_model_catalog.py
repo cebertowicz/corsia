@@ -55,7 +55,7 @@ def _cache_path() -> Path:
 def _read_cached() -> tuple[dict | None, str | None]:
     """The cached catalog and the ETag it was served with, always as one pair."""
     try:
-        etag_line, _, body = _cache_path().read_text().partition("\n")
+        etag_line, _, body = _cache_path().read_text(encoding="utf-8").partition("\n")
         catalog = json.loads(body)
     except (OSError, ValueError):
         return None, None
