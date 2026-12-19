@@ -161,3 +161,43 @@ def test_a_key_cut_short_by_the_stream_cap_is_redacted_whole(setup_run):
     cause = script_readings.build_report(schedule, run, run_id=run_id, step_run=True).step_cause
     assert cause.startswith("crashed")
     assert FAKE_VALUE[:12] not in cause and FAKE_VALUE.upper()[:12] not in cause
+
+
+def test_a_key_body_that_starts_before_the_tail_is_redacted(setup_run):
+    # The key's BEGIN line is more than the stored error keeps away from the end, so the tail
+    # starts inside the body: the body must still be redacted, because the sanitizer saw it whole.
+    _, _, schedule, run_id, _ = setup_run
+    begin = "-----BEGIN " + "PRIVATE KEY-----"
+    body = "\n".join(FAKE_VALUE.upper() + str(i) * 30 for i in range(10))
+    stderr = "starting\n" + begin + "\n" + body
+    run = ScriptRun(1, b"", stderr.encode(), False)
+    report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
+    assert FAKE_VALUE.upper()[:12] not in report.error
+    assert FAKE_VALUE.upper()[:12] not in report.signals[0].summary
+    assert FAKE_VALUE.upper()[:12] not in report.step_cause
+
+
+def test_the_tail_of_a_long_error_fits_the_stored_error(setup_run):
+    _, _, schedule, run_id, _ = setup_run
+    stderr = ("x" * 2000 + "\nlast line of the script").encode()
+    run = ScriptRun(1, b"", stderr, False)
+    report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
+    assert len(report.error) <= store.MAX_ERROR_CHARS
+    assert len(report.error) == store.MAX_ERROR_CHARS
+    assert report.error.startswith("exited with code 1: ")
+    assert report.error.endswith("last line of the script")
+
+
+def test_a_short_error_is_kept_whole(setup_run):
+    _, _, schedule, run_id, _ = setup_run
+    run = ScriptRun(1, b"", b"boom: no such file\n", False)
+    report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
+    assert report.error == "exited with code 1: boom: no such file"
+
+
+def test_no_error_output_is_said_plainly(setup_run):
+    _, _, schedule, run_id, _ = setup_run
+    run = ScriptRun(1, b"", b"", False)
+    report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
+    assert report.error == "exited with code 1: no error output"
+    assert report.step_cause == "crashed"
