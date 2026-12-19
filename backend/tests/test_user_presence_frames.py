@@ -212,7 +212,13 @@ def test_socket_cleanup_releases_its_claims(pdb):
         )
         assert presence.live_view(USER, thread) == ("here", None)
         cleanup_ws(USER, socket)
-        await asyncio.gather(*presence_control._release_tasks)
+        from infra.background_tasks import background_tasks
+
+        loop = asyncio.get_running_loop()
+        releasing = [task for task in background_tasks
+                     if task.get_name() == "presence_control:release_socket"
+                     and task.get_loop() is loop]
+        await asyncio.gather(*releasing)
 
     asyncio.run(_scenario())
 

@@ -89,6 +89,34 @@ async def test_drain_cancels_the_three_document_editor_tasks(drained, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_drain_cancels_the_presence_socket_release(drained, monkeypatch) -> None:
+    """The socket-close release hands its detached task to the keeper, so drain cancels it.
+
+    Exercised as production exercises it: ``release_socket`` on a closing socket,
+    with the release itself blocked on an ``asyncio.Event``.
+    """
+    from ws import presence_control
+
+    blocked = asyncio.Event()
+
+    async def blocking(_session: str) -> None:
+        blocked.set()
+        await asyncio.Event().wait()
+
+    already = {task for task in background_tasks if not task.done()}
+
+    monkeypatch.setattr(presence_control, "_release_socket", blocking)
+    presence_control.release_socket(object())
+    await asyncio.wait_for(blocked.wait(), timeout=2.0)
+    released = {task for task in background_tasks if not task.done()} - already
+    assert released, "the socket release is not in the keeper"
+    assert remaining() >= len(released)
+    await drain()
+    assert all(task.cancelled() for task in released), "the socket release survived the drain"
+    assert remaining() == 0
+
+
+@pytest.mark.asyncio
 async def test_drain_repeats_to_catch_a_task_started_during_a_pass(drained) -> None:
     child: asyncio.Task | None = None
 
