@@ -635,7 +635,7 @@ async def test_release_ends_live_authority_and_allows_a_new_scope(
 ):
     from host_access import supervisor
     from infra.db_async import run_in_db
-    from infra.host_access_leases import get_open_lease_for_session
+    from infra.host_access_leases import get_open_lease_for_thread
 
     _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
@@ -669,7 +669,7 @@ async def test_release_ends_live_authority_and_allows_a_new_scope(
     assert cleaned == [active["id"]]
     assert not supervisor.supervisor_is_healthy(active["id"])
     assert await supervisor.resolve_active_host_access_lease("root") is None
-    assert await run_in_db(lambda: get_open_lease_for_session("root")) is None
+    assert await run_in_db(lambda: get_open_lease_for_thread("root")) is None
 
     replacement = await supervisor.request_reviewed_lease(
         "root",
@@ -699,14 +699,14 @@ async def test_release_cannot_end_another_threads_lease(
 ):
     from host_access import supervisor
     from infra.db_async import run_in_db
-    from infra.host_access_leases import get_open_lease_for_session
+    from infra.host_access_leases import get_open_lease_for_thread
 
     _seed_thread(isolated_db, "root")
     _seed_thread(isolated_db, "other")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
 
     assert await supervisor.release_requested_lease("other") is None
-    still_open = await run_in_db(lambda: get_open_lease_for_session("root"))
+    still_open = await run_in_db(lambda: get_open_lease_for_thread("root"))
     assert still_open["id"] == reviewed["id"]
     assert still_open["state"] == "awaiting_user"
 
