@@ -58,6 +58,9 @@ class WebSearchTool(Tool):
     """
 
     name = "web_search"
+    # Its failure lines are what agents' instructions key their next step on;
+    # the registry's generic "try a different approach" hint would contradict them.
+    self_describing_errors = True
     description = "Search the web. Returns titles, URLs, and snippets."
     parameters = {
         "type": "object",
@@ -102,6 +105,8 @@ class WebFetchTool(Tool):
     """Fetch and extract content from a URL using Readability."""
 
     name = "web_fetch"
+    # Its error JSON names the failed address and cause; no generic hint after it.
+    self_describing_errors = True
     description = "Fetch URL and extract readable content (HTML -> markdown/text)."
     parameters = {
         "type": "object",

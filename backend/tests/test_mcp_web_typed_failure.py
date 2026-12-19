@@ -22,7 +22,7 @@ _STAMP = {"mcp_app": "https://mcp.example.com", "mcp_tool": "search_issues"}
 # A connected app's successful answer that happens to start with "Error".
 _ERROR_TEXT = "Error: rate limit reached at 10:02 (from the issue body)"
 THREAD = "typed-mcp-web-thread"
-# The registry's standard hint on a failed result from a tool whose errors don't name their fix.
+# The registry's generic hint, added to a failed result unless its tool's errors describe themselves.
 _HINT = "\n\n[Analyze the error above and try a different approach.]"
 
 
@@ -189,8 +189,8 @@ def test_web_search_says_whether_it_failed(isolated_db, monkeypatch, outcome, fi
     assert result.splitlines()[0] == first_line
     assert is_error_result(result) is failed
     if failed:
-        # The failure gains the standard hint once, and its verdict rides past it.
-        assert result == first_line + _HINT
+        # The text agents' instructions key on arrives exactly as the tool wrote it.
+        assert result == first_line
         assert reported_failure(result) is True
 
 
@@ -219,7 +219,19 @@ def test_a_web_search_key_store_error_is_still_a_failed_call(isolated_db, monkey
 
     result, _seen = _run(monkeypatch, web.WebSearchTool(), {"query": "q"}, turn="typed-search-keystore")
 
-    assert result.startswith("Error: saved keys are unreadable")
+    assert result == "Error: saved keys are unreadable"
+    assert is_error_result(result) is True
+
+
+@pytest.mark.parametrize("tool_class", ["WebSearchTool", "WebFetchTool"])
+def test_a_web_tool_s_invalid_parameters_carry_no_generic_hint(isolated_db, monkeypatch, tool_class):
+    from tools import web
+
+    tool = getattr(web, tool_class)()
+    result, _seen = _run(monkeypatch, tool, {}, turn=f"typed-invalid-{tool.name}")
+
+    assert result.startswith(f"Error: Invalid parameters for tool '{tool.name}'")
+    assert _HINT not in result
     assert is_error_result(result) is True
 
 
@@ -258,8 +270,8 @@ def test_a_web_fetch_error_is_a_failed_call(isolated_db, monkeypatch, url, answe
 
     result, _seen = _run(monkeypatch, web.WebFetchTool(), {"url": url}, turn=f"typed-fetch-{url[:3]}")
 
-    # The tool's JSON is unchanged; the registry adds its standard hint once after it.
-    assert result == json.dumps({"error": error, "url": url}, ensure_ascii=False) + _HINT
+    # The tool's JSON arrives unchanged, with nothing after it.
+    assert result == json.dumps({"error": error, "url": url}, ensure_ascii=False)
     assert is_error_result(result) is True
     assert reported_failure(result) is True
 
@@ -368,7 +380,10 @@ def test_the_stored_web_fetch_error_row_reads_failed(native_step, monkeypatch):
     asyncio.run(handler.handle("tool_complete", {"id": CALL, "name": "web_fetch", "result": result}))
 
     content, metadata = _stored_row()
-    assert content.endswith(_HINT) and content.count(_HINT) == 1
+    assert content == json.dumps(
+        {"error": "URL validation failed: Only http/https allowed, got 'ftp'", "url": arguments["url"]},
+        ensure_ascii=False,
+    )
     assert metadata["is_error"] is True and metadata["is_error_from_tool"] is True
     assert _reload_outcome("web_fetch", arguments) == "failed"
 
