@@ -40,9 +40,9 @@ class Socket:
     async def receive_json(self):
         return await self.inbound.get()
 
-    async def next(self, kind):
+    async def next(self, kind, timeout=2):
         while True:
-            frame = await asyncio.wait_for(self.sent.get(), 2)
+            frame = await asyncio.wait_for(self.sent.get(), timeout)
             if frame["type"] == kind:
                 return frame
 

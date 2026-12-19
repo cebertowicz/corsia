@@ -161,3 +161,86 @@ def test_a_key_cut_short_by_the_stream_cap_is_redacted_whole(setup_run):
     cause = script_readings.build_report(schedule, run, run_id=run_id, step_run=True).step_cause
     assert cause.startswith("crashed")
     assert FAKE_VALUE[:12] not in cause and FAKE_VALUE.upper()[:12] not in cause
+
+
+def test_a_key_body_that_starts_before_the_tail_is_redacted(setup_run):
+    # The key's BEGIN line is more than the stored error keeps away from the end, so the tail
+    # starts inside the body: the body must still be redacted, because the sanitizer saw it whole.
+    _, _, schedule, run_id, _ = setup_run
+    begin = "-----BEGIN " + "PRIVATE KEY-----"
+    body = "\n".join(FAKE_VALUE.upper() + str(i) * 30 for i in range(10))
+    stderr = "starting\n" + begin + "\n" + body
+    run = ScriptRun(1, b"", stderr.encode(), False)
+    report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
+    assert FAKE_VALUE.upper()[:12] not in report.error
+    assert FAKE_VALUE.upper()[:12] not in report.signals[0].summary
+    assert FAKE_VALUE.upper()[:12] not in report.step_cause
+
+
+@pytest.mark.parametrize("line", [
+    "Author" + "ization: " + "Bearer " + FAKE_VALUE,
+    "api" + "_key=" + FAKE_VALUE,
+])
+def test_a_one_line_credential_the_tail_starts_inside_is_redacted(setup_run, line):
+    # These are recognized by the text in front of the value. The tail is cut after the
+    # sanitizer ran, so no cut separates a value from that text; the sweep puts the tail's
+    # start at every character of the line.
+    _, _, schedule, run_id, _ = setup_run
+    tail = script_readings.ERROR_TAIL_CHARS
+    for pad in range(tail - len(line) - 2, tail):
+        run = ScriptRun(1, b"", ("starting\n" + line + "\n" + "z" * pad).encode(), False)
+        report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
+        assert FAKE_VALUE[-12:] not in report.error, pad
+        assert FAKE_VALUE[-12:] not in report.signals[0].summary, pad
+
+
+def test_a_long_error_keeps_the_end_of_stderr_and_fits_the_stored_error(setup_run):
+    _, _, schedule, run_id, _ = setup_run
+    stderr = ("x" * 2000 + "\nlast line of the script").encode()
+    run = ScriptRun(1, b"", stderr, False)
+    report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
+    prefix = "exited with code 1: "
+    assert len(report.error) == len(prefix) + script_readings.ERROR_TAIL_CHARS <= store.MAX_ERROR_CHARS
+    assert report.error.startswith(prefix)
+    assert report.error.endswith("last line of the script")
+
+
+def test_a_short_error_is_kept_whole(setup_run):
+    _, _, schedule, run_id, _ = setup_run
+    run = ScriptRun(1, b"", b"boom: no such file\n", False)
+    report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
+    assert report.error == "exited with code 1: boom: no such file"
+
+
+def test_no_error_output_is_said_plainly(setup_run):
+    _, _, schedule, run_id, _ = setup_run
+    run = ScriptRun(1, b"", b"", False)
+    report = script_readings.build_report(schedule, run, run_id=run_id, step_run=True)
+    assert report.error == "exited with code 1: no error output"
+    assert report.step_cause == "crashed"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_stores_no_key_body(setup_run, monkeypatch):
+    # Through the runner: what is stored on the schedule and what the step's author is told.
+    db, _, schedule, _, calls = setup_run
+    begin = "-----BEGIN " + "PRIVATE KEY-----"
+    body = "\n".join(FAKE_VALUE.upper() + str(i) * 30 for i in range(10))
+    async def run(*args, **kwargs):
+        return ScriptRun(1, b"", ("starting\n" + begin + "\n" + body).encode(), False)
+    async def db_call(owned, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+    async def admit(schedule, report, *args, **kwargs):
+        return report
+    monkeypatch.setattr(script_runner, "run_script", run)
+    monkeypatch.setattr(script_runner, "run_in_db_unless_owned", db_call)
+    monkeypatch.setattr(script_runner.script_event_lines, "admit_events", admit)
+    claims = step_script_runs.claim(NOW, 1, set(), db)
+    await script_runner.run_claimed(*claims[0][:1], NOW, db=db, step_run=claims[0][1])
+    stored = db.execute(
+        "SELECT last_status, last_error FROM automation_schedules WHERE id=?", (schedule.id,),
+    ).fetchone()
+    assert stored["last_status"] == "error"
+    assert stored["last_error"].startswith("exited with code 1: ")
+    assert FAKE_VALUE.upper()[:12] not in stored["last_error"]
+    assert FAKE_VALUE.upper()[:12] not in calls[0]["cause"]
