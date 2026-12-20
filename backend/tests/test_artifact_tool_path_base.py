@@ -36,7 +36,7 @@ def _working_dir_and_tools(workspace: Path, sid: str):
     """A harness working directory below the workspace root, and its tools."""
     from subagents.harness_tool_bridge import build_tool_registry
 
-    working_dir = workspace / ".threads" / sid / "working"
+    working_dir = workspace / ".threads" / sid / "harness"
     working_dir.mkdir(parents=True)
     return working_dir.resolve(), build_tool_registry(str(working_dir))
 
