@@ -110,7 +110,7 @@ class _LiveCodex(LiveBase):
 
 log = logging.getLogger(__name__)
 
-# Codex's live-turn registry and per-session transition locks.
+# Codex's live-turn registry and per-thread transition locks.
 _LIVE: LiveRegistry[_LiveCodex] = LiveRegistry()
 _DEAD: set[str] = set()
 _CODEX_THREADS: dict[str, str] = {}

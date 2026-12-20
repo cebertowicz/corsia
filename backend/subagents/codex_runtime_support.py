@@ -226,7 +226,7 @@ async def restore_thread_id(
     codex_thread_id = await run_in_db(_lookup)
     if codex_thread_id:
         log.info(
-            "codex_runtime: restored thread_id=%s from registry for session=%s",
+            "codex_runtime: restored codex_thread=%s from registry for corsia_thread=%s",
             codex_thread_id,
             thread_id,
         )

@@ -299,7 +299,7 @@ async def _on_thread_started(ctx, ev: dict) -> None:
     ctx.live.codex_thread_id = codex_thread_id
     ctx.thread_registry[ctx.thread_id] = codex_thread_id
     log.info(
-        "codex_runtime: thread_id=%s captured for session=%s (rollout=%s)",
+        "codex_runtime: codex_thread=%s captured for corsia_thread=%s (rollout=%s)",
         codex_thread_id, ctx.thread_id, rollout_path)
 
     artifact = await run_in_db(
