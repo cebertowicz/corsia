@@ -70,7 +70,8 @@ def validate_accepted_effects(accepted_effects: dict | None) -> dict | None:
     return normalized
 
 
-def _log_title_effect_result(task: asyncio.Task, thread_id: str) -> None:
+def _release_title_task(task: asyncio.Task, thread_id: str) -> None:
+    """Free the thread's title-task slot and warn on cancel; the keeper logs failures."""
     if _ACCEPTED_TITLE_TASKS.get(thread_id) is task:
         _ACCEPTED_TITLE_TASKS.pop(thread_id, None)
     if task.cancelled():
@@ -116,7 +117,7 @@ def _schedule_title_effect(
             _ACCEPTED_TITLE_TASKS[thread_id] = title_task
             track_background_task(title_task)
             title_task.add_done_callback(
-                lambda task: _log_title_effect_result(task, thread_id)
+                lambda task: _release_title_task(task, thread_id)
             )
     except Exception:
         logger.exception(
