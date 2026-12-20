@@ -70,7 +70,7 @@ def _cli(*args: str) -> list[str]:
     return ["event", "emit", *args, "--as-session", OWNER]
 
 
-def test_cli_accepted_event_delivers_to_its_session_and_retries(emit_world, capsys):
+def test_cli_accepted_event_delivers_to_its_thread_and_retries(emit_world, capsys):
     args = _cli("qa.route", "--facts", '{"code":"ok"}', "--id", "hook-1")
     rc, out, err = _run(args, capsys)
     again, repeat_out, repeat_err = _run(args, capsys)

@@ -64,7 +64,7 @@ class TestSpawnVisibility:
     def test_visible_thread_unowned_parent_rejected(self, client, deleg_db):
         """Re-homing a visible thread's spawned_by → parent_session_id must STILL
         validate ownership (it bypasses create_visible_fresh_thread's guard): a
-        peer may not point its lineage at a foreign-user session."""
+        peer may not point its lineage at a foreign-user thread."""
         deleg_db.execute(
             "INSERT INTO threads (id, user_id, title, created_at, updated_at) "
             "VALUES ('foreign-parent', 'u-other', 'Other', '2026-01-01', '2026-01-01')"

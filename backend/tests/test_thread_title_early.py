@@ -73,7 +73,7 @@ def _get_title(thread_id: str) -> str | None:
 
 @pytest.mark.asyncio
 async def test_start_title_early_generates_for_new_chat(isolated_db):
-    """Early trigger generates and persists a title for a 'New Chat' session."""
+    """Early trigger generates and persists a title for a 'New Chat' thread."""
     _insert_thread("s-early-1", title="New Chat")
     _insert_message("s-early-1", "user", "Help me debug the login flow")
 
@@ -244,12 +244,12 @@ async def test_native_ws_defers_new_chat_title_until_send_acceptance(
             pass
 
     fake_ws = _FakeWS()
-    # Use a plain dict so handle_message's session["reasoning_effort"] access
+    # Use a plain dict so handle_message's thread["reasoning_effort"] access
     # doesn't depend on the migration columns missing from isolated_db.
-    session = {
+    thread = {
         "id": "ws-native-1", "title": "New Chat", "model": None,
         "user_id": "user-n", "reasoning_effort": None,
-        "project_id": None, "spawned_by": None, "parent_session_id": None,
+        "project_id": None, "spawned_by": None, "parent_thread_id": None,
     }
 
     send_kwargs = {}
@@ -284,7 +284,7 @@ async def test_native_ws_defers_new_chat_title_until_send_acceptance(
         },
         get_db_fn=_real_get_db,
         run_in_db_fn=_run_in_db_sync,
-        get_thread_for_user_fn=lambda *a, **k: session,
+        get_thread_for_user_fn=lambda *a, **k: thread,
         touch_thread_fn=lambda *a, **k: None,
         send_thread_input_fn=_fake_send_thread_input,
     )
@@ -315,10 +315,10 @@ async def test_native_ws_skips_early_title_for_retry(isolated_db, monkeypatch):
             pass
 
     fake_ws = _FakeWS()
-    session = {
+    thread = {
         "id": "ws-retry-1", "title": "New Chat", "model": None,
         "user_id": "user-r", "reasoning_effort": None,
-        "project_id": None, "spawned_by": None, "parent_session_id": None,
+        "project_id": None, "spawned_by": None, "parent_thread_id": None,
     }
 
     send_kwargs = {}
@@ -354,7 +354,7 @@ async def test_native_ws_skips_early_title_for_retry(isolated_db, monkeypatch):
         },
         get_db_fn=_real_get_db,
         run_in_db_fn=_run_in_db_sync,
-        get_thread_for_user_fn=lambda *a, **k: session,
+        get_thread_for_user_fn=lambda *a, **k: thread,
         touch_thread_fn=lambda *a, **k: None,
         send_thread_input_fn=_fake_send_thread_input,
     )
@@ -384,10 +384,10 @@ async def test_cc_defers_new_chat_title_until_send_acceptance(
         async def send_json(self, _):
             pass
 
-    session = {
+    thread = {
         "id": "cc-1", "title": "New Chat", "user_id": "user-cc",
         "model": "claude-code/sonnet", "reasoning_effort": None,
-        "project_id": None, "spawned_by": None, "parent_session_id": None,
+        "project_id": None, "spawned_by": None, "parent_thread_id": None,
     }
 
     send_kwargs = {}
@@ -403,7 +403,7 @@ async def test_cc_defers_new_chat_title_until_send_acceptance(
 
     await handle_cc_main_message(
         _FakeWS(),
-        session,
+        thread,
         "cc-1",
         "build a feature",
         [],
@@ -440,10 +440,10 @@ async def test_cc_no_early_title_on_send_failure(isolated_db, monkeypatch):
         async def send_json(self, msg):
             self.sent.append(msg)
 
-    session = {
+    thread = {
         "id": "cc-fail-1", "title": "New Chat", "user_id": "user-cf",
         "model": "claude-code/sonnet", "reasoning_effort": None,
-        "project_id": None, "spawned_by": None, "parent_session_id": None,
+        "project_id": None, "spawned_by": None, "parent_thread_id": None,
     }
     fake_ws = _FakeWS()
 
@@ -452,7 +452,7 @@ async def test_cc_no_early_title_on_send_failure(isolated_db, monkeypatch):
 
     await handle_cc_main_message(
         fake_ws,
-        session,
+        thread,
         "cc-fail-1",
         "some content",
         [],

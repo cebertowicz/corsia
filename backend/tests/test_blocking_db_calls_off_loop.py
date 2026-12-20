@@ -16,7 +16,7 @@ import threading
 
 import pytest
 
-# The db fixture and session helper come from the plan-read suites.
+# The db fixture and thread helper come from the plan-read suites.
 from tests.test_current_plan_delivery import _session, db  # noqa: F401
 
 

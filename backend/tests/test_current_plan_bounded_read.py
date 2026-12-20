@@ -2,7 +2,7 @@
 
 ``mode='full'`` never carries node bodies (``plan_read(node_id=...)`` does), is
 cut into byte-capped pages in depth-first order with a keyset cursor, and ``known_revision`` turns an unchanged read into a one-line reply.
-Reuses ``test_current_plan_delivery``'s ``db`` fixture and session/proxy helpers
+Reuses ``test_current_plan_delivery``'s ``db`` fixture and thread/proxy helpers
 rather than duplicating them.
 """
 

@@ -2,7 +2,7 @@
 
 Extracted from test_event_routing.py, test_event_delivery.py, and
 test_event_routing_noise_filter.py to prevent schema drift on the
-sessions-table column list.
+threads-table column list.
 """
 
 from __future__ import annotations

@@ -179,7 +179,7 @@ def test_attachment_added_emits_on_upload(mock_posthog, monkeypatch, tmp_path):
     import io
 
     monkeypatch.setattr(uploads, "authenticate", lambda token: {"id": "steve"})
-    monkeypatch.setattr(uploads, "_thread_upload_root", lambda session_id, user_id: tmp_path)
+    monkeypatch.setattr(uploads, "_thread_upload_root", lambda thread_id, user_id: tmp_path)
     monkeypatch.setattr(uploads.registry_service, "register_upload", lambda *args, **kwargs: None)
 
     upload = UploadFile(

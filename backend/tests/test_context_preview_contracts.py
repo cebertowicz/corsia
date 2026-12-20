@@ -681,7 +681,7 @@ def test_checkpoint_preview_ignores_older_measured_receipt(
         attach_context_receipt,
     )
 
-    db, _session = _checkpointed_preview_connection(isolated_db)
+    db, _thread_row = _checkpointed_preview_connection(isolated_db)
     target = _target()
     _patch_preview_sources(monkeypatch, target)
     monkeypatch.setattr(

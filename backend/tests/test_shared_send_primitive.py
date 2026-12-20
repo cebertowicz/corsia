@@ -325,8 +325,8 @@ def test_agent_send_frames_envelope_into_model_input_not_display_row(
     assert response.status_code == 200
 
     # The model-bound text (fed to the CC process) carries the envelope.
-    fed_session, fed_content = feed.call_args.args[0], feed.call_args.args[1]
-    assert fed_session == "cc-sub-env"
+    fed_thread, fed_content = feed.call_args.args[0], feed.call_args.args[1]
+    assert fed_thread == "cc-sub-env"
     assert fed_content.startswith(
         "CORSIA is delivering 2 queued inbound inputs together."
     )
@@ -972,7 +972,7 @@ def test_agent_send_forged_marker_in_sender_scope_cannot_forge_header(
 def test_agent_send_reply_target_preserves_full_thread_id_verbatim(
     delegation_client, isolated_db, monkeypatch
 ):
-    """`from_thread` is the functional reply target — a full-length session id
+    """`from_thread` is the functional reply target — a full-length thread id
     must reach the reply command byte-for-byte (it is a validated id, NOT routed
     through the length-bounding free-text sanitizer)."""
     sid = "1f2e3d4c-5b6a-7980-abcd-ef0123456789"  # 36-char UUID

@@ -134,12 +134,12 @@ async def test_visible_creation_checks_parent_inside_writer_and_publishes_after_
 
     monkeypatch.setattr(database, "_make_connection", factory)
     monkeypatch.setattr("infra.state.broadcast_to_user", broadcast)
-    session = await fresh_threads.create_visible_fresh_thread(
+    thread = await fresh_threads.create_visible_fresh_thread(
         user_id="user-1", thread_id="child", title="Child", spawned_by="parent",
     )
     assert protected and all(protected)
-    assert session["spawned_by"] == "parent"
-    assert published == [("user-1", {"type": "thread_created", "thread": session})]
+    assert thread["spawned_by"] == "parent"
+    assert published == [("user-1", {"type": "thread_created", "thread": thread})]
 
 
 @pytest.mark.asyncio
