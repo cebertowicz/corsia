@@ -38,10 +38,10 @@ subsystems:
 mode: functional_behavior
 
 pre_conditions:
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_history
-      session_id: sess_long_agent_loop
+      thread_id: sess_long_agent_loop
   - fixture: seed_synthetic_messages
     args:
       session_id: sess_long_agent_loop
