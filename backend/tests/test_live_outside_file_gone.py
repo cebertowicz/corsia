@@ -99,6 +99,28 @@ async def test_the_gone_notice_reaches_a_viewer_who_opens_later_and_clears_when_
 
 
 @pytest.mark.asyncio
+async def test_a_viewer_who_left_while_the_file_was_gone_has_the_notice_cleared_on_reopen(ownership_scope, tmp_path, monkeypatch):
+    from ws import document_control
+    manager, socket, entry, path = await _page(ownership_scope, tmp_path, monkeypatch)
+    try:
+        path.unlink()
+        await entry.lane.take_outside_change()
+        shown = await asyncio.wait_for(_gone_notice(socket), 2)
+        # The only viewer's connection drops while the file is gone, so the document is released.
+        await document_control.disconnect(socket)
+        assert entry.artifact_id not in manager.documents
+
+        path.write_text(BODY, encoding="utf-8")
+        socket, _user, reopened = await _open(ownership_scope, "gone.md")
+        assert reopened["store_id"] == shown["store_id"]
+        assert all(row["kind"] != "file_gone" for row in reopened["blocking"])
+        clears = [row for row in reopened["failure_clears"] if row["kind"] == "file_gone"]
+        assert clears and clears[0]["clears_through"] >= shown["failure_generation"]
+    finally:
+        await _close(manager, socket)
+
+
+@pytest.mark.asyncio
 async def test_a_file_back_with_other_text_clears_the_notice_and_takes_the_text_in(ownership_scope, tmp_path, monkeypatch):
     manager, socket, entry, path = await _page(ownership_scope, tmp_path, monkeypatch)
     try:
