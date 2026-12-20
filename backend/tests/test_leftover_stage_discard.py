@@ -170,6 +170,39 @@ async def test_update_log_refusal_discards_the_staged_update(
 
 
 @pytest.mark.asyncio
+async def test_the_spawn_failure_is_marked_and_keeps_its_stage(
+    isolated_db, staged_checkout, monkeypatch
+):
+    """The spawn's own failure carries launch_failed, so the wrapper keeps the stage.
+
+    The wrapper tells that failure apart by its code, not by any 500, so a
+    different 500 raised inside launch would still discard its stage.
+    """
+    from api import settings_restart
+    from automation import self_restart
+
+    script, stage, marker = staged_checkout
+    # Reach the spawn: the update log attaches, then the spawn itself fails.
+    monkeypatch.setattr(self_restart, "record_update_log", lambda *_args: True)
+
+    def fail_spawn(*_args, **_kwargs):
+        raise OSError("spawn failed")
+
+    monkeypatch.setattr(settings_restart, "spawn_restart_lifecycle", fail_spawn)
+    env: dict[str, str] = {}
+    with pytest.raises(HTTPException) as raised:
+        await settings_restart.prelaunch_settings_restart(
+            {"id": "owner"}, "update", script, env, ["restart"],
+            lambda name: Path(name), caller_token="test",
+        )
+    assert raised.value.status_code == 500
+    assert getattr(raised.value, "update_failure_code", None) == "launch_failed"
+    # The staged build is still there: its message tells the person it is ready.
+    assert stage.exists()
+    assert marker.exists()
+
+
+@pytest.mark.asyncio
 async def test_a_discard_failure_during_cancellation_still_cancels_and_reports(
     isolated_db, staged_checkout, monkeypatch, caplog
 ):

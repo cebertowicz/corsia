@@ -18,7 +18,9 @@ from api.restart_compensation import (
     compensate_preparation_failure as _compensate_preparation_failure,
     discard_prepared_release as _discard_prepared_release,
     discard_stage_after_failed_attempt as _discard_stage_after_failed_attempt,
+    drain_or_compensate as _drain_or_compensate,
     failure_detail as _failure_detail,
+    issue_token_or_compensate as _issue_token_or_compensate,
 )
 from api.restart_shell import spawn_restart_lifecycle
 from api.update_preflight import check_update_backup_room as _check_update_backup_room
@@ -282,7 +284,9 @@ async def _launch_settings_restart(
         )
         if release_failed:
             detail += f" {_RELEASE_FAILURE_NOTE}"
-        raise HTTPException(500, detail) from exc
+        raise _with_failure_code(
+            HTTPException(500, detail), "launch_failed"
+        ) from exc
     except asyncio.CancelledError as error:
         await _compensate_cancelled_acquire([operation_id], error)
         raise
@@ -336,45 +340,45 @@ async def prelaunch_settings_restart(
 
         # Set before prepare: an app bundle stages its update under this id.
         restart_env["CORSIA_RESTART_OPERATION_ID"] = operation_id
+
+        def discard_stage() -> None:
+            _discard_prepared_release(corsia_script, restart_env)
+
         if prepared:
             await _check_room_or_compensate(operation_id, acquired_ids)
-            await _prepare_owned_release(operation_id, acquired_ids, corsia_script, restart_env)
+            await _prepare_owned_release(
+                operation_id, acquired_ids, corsia_script, restart_env
+            )
             await _check_room_or_compensate(
                 operation_id, acquired_ids, prepared=(corsia_script, restart_env)
             )
             script_args = ["restart-prepared"]
             if caller_token is None:
-                try:
-                    caller_token = await _issue_lifecycle_caller_token(user, operation_id)
-                except asyncio.CancelledError as error:
-                    await _discard_stage_after_failed_attempt(lambda: _discard_prepared_release(corsia_script, restart_env))
-                    await _compensate_cancelled_acquire(acquired_ids, error)
-                    raise
-                except BaseException as error:
-                    await _discard_stage_after_failed_attempt(lambda: _discard_prepared_release(corsia_script, restart_env))
-                    await _compensate_preparation_failure(operation_id, error)
-                    raise
+                caller_token = await _issue_token_or_compensate(
+                    lambda: _issue_lifecycle_caller_token(user, operation_id),
+                    operation_id, acquired_ids, discard_stage,
+                )
 
-        try:
-            await _begin_settings_drain(operation_id, mode)
-        except BaseException as error:
-            # The staged build exists only for an update.
-            if prepared:
-                await _discard_stage_after_failed_attempt(lambda: _discard_prepared_release(corsia_script, restart_env))
-            if isinstance(error, asyncio.CancelledError):
-                await _compensate_cancelled_acquire(acquired_ids, error)
-            raise
+        await _drain_or_compensate(
+            lambda: _begin_settings_drain(operation_id, mode),
+            acquired_ids, discard_stage if prepared else None,
+        )
 
         try:
             process = await _launch_settings_restart(
-                operation_id, prepared, corsia_script, restart_env, script_args,
-                restart_log_path, caller_token=caller_token,
+                operation_id,
+                prepared,
+                corsia_script,
+                restart_env,
+                script_args,
+                restart_log_path,
+                caller_token=caller_token,
             )
         except BaseException as error:
             # The spawn's own failure keeps the stage its message calls ready;
             # anything before the spawn is attempted discards it.
-            if prepared and not (isinstance(error, HTTPException) and error.status_code == 500):
-                await _discard_stage_after_failed_attempt(lambda: _discard_prepared_release(corsia_script, restart_env))
+            if prepared and getattr(error, "update_failure_code", None) != "launch_failed":
+                await _discard_stage_after_failed_attempt(discard_stage)
             raise
         return operation_id, process
     finally:

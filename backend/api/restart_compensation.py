@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import subprocess
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -112,3 +112,39 @@ async def compensate_preparation_failure(
     else:
         if not released:
             failure.add_note("Restart preparation compensation lost exact ownership.")
+
+
+async def issue_token_or_compensate(
+    issue: Callable[[], Awaitable[str]],
+    operation_id: str,
+    acquired_ids: list[str],
+    discard_stage: Callable[[], None],
+) -> str:
+    """Issue the lifecycle caller token, discarding the stage on any failure."""
+    try:
+        return await issue()
+    except asyncio.CancelledError as error:
+        await discard_stage_after_failed_attempt(discard_stage)
+        await compensate_cancelled_acquire(acquired_ids, error)
+        raise
+    except BaseException as error:
+        await discard_stage_after_failed_attempt(discard_stage)
+        await compensate_preparation_failure(operation_id, error)
+        raise
+
+
+async def drain_or_compensate(
+    drain: Callable[[], Awaitable[None]],
+    acquired_ids: list[str],
+    discard_stage: Callable[[], None] | None,
+) -> None:
+    """Establish the drain, discarding the stage on any failure."""
+    try:
+        await drain()
+    except BaseException as error:
+        # The staged build exists only for an update.
+        if discard_stage is not None:
+            await discard_stage_after_failed_attempt(discard_stage)
+        if isinstance(error, asyncio.CancelledError):
+            await compensate_cancelled_acquire(acquired_ids, error)
+        raise
