@@ -39,7 +39,7 @@ async def await_preparation(task: asyncio.Task[None]) -> None:
     task.result()
 
 
-async def discard_stage_after_failed_attempt(discard: Callable[[], object]) -> None:
+async def discard_stage_after_failed_attempt(discard: Callable[[], None]) -> None:
     """Discard the staged update after an attempt failed before its restart.
 
     Runs the discard the way the post-staging room check does: as a task
