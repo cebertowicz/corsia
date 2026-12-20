@@ -199,31 +199,43 @@ def test_rows_an_older_build_writes_after_a_rollback_are_converted(store) -> Non
     ).fetchall() == [("thread_context_changed",)]
 
 
-def test_a_failure_inside_the_step_leaves_the_store_usable(store, monkeypatch, caplog) -> None:
+_DROPS = (
+    "DROP INDEX IF EXISTS idx_pe_cat_act_ts",
+    "DROP INDEX IF EXISTS idx_pe_proj_ts",
+)
+_FAIL = "SELECT no_such_column FROM product_events"
+
+
+@pytest.mark.parametrize(
+    ("failing_statements", "column_left"),
+    [
+        # The rename itself fails: the old column stays.
+        ((*_DROPS, _FAIL), "session_id"),
+        # The rename lands and the step fails before the indexes come back.
+        ((*_DROPS, "ALTER TABLE product_events RENAME COLUMN session_id TO thread_id", _FAIL),
+         "thread_id"),
+    ],
+    ids=["before-rename", "after-rename"],
+)
+def test_a_failure_inside_the_step_leaves_the_store_usable(
+    store, monkeypatch, caplog, failing_statements, column_left
+) -> None:
     """Case 5: a step that raises still publishes a connection, and the next open heals."""
     _seed_pre_rename_store(store)
-    # The rename succeeds and a later statement fails, so the transaction must roll back.
     with monkeypatch.context() as patch:
-        patch.setattr(
-            analytics_db,
-            "_RENAME_SQL",
-            (
-                "ALTER TABLE product_events RENAME COLUMN session_id TO thread_id",
-                "CREATE INDEX idx_broken ON product_events (no_such_column)",
-            ),
-        )
+        patch.setattr(analytics_db, "_RENAME_SQL", failing_statements)
         with caplog.at_level(logging.WARNING, logger="infra.analytics_db"):
             conn = analytics_db.get_db()
 
         assert conn is not None
-        # The rename rolled back, so the old layout and its positional insert still work.
-        assert _columns(conn)[4] == (5, "session_id")
+        assert _columns(conn)[4] == (5, column_left)
+        # Either layout still takes the positional insert both builds use.
         conn.execute(
             "INSERT INTO product_events VALUES (?, ?, ?, ?, ?, ?)",
             [datetime.now(timezone.utc), "session", "started", "{}", "thr-5", "corsia"],
         )
         assert conn.execute("SELECT count(*) FROM product_events").fetchone()[0] == 3
-        # The drops sit outside the transaction, so the rollback cannot restore them.
+        # The drops ran before the failure, so both indexes are gone until the next open.
         assert _indexes(conn) == []
         assert any("conversion failed" in record.message for record in caplog.records)
 
@@ -233,6 +245,9 @@ def test_a_failure_inside_the_step_leaves_the_store_usable(store, monkeypatch, c
 
     assert _columns(healed)[4] == (5, "thread_id")
     assert _indexes(healed) == _INDEXES
+    assert healed.execute(
+        "SELECT category FROM product_events WHERE thread_id = 'thr-5'"
+    ).fetchall() == [("thread",)]
 
 
 def test_thread_id_filter_hits_the_column(store) -> None:

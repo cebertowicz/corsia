@@ -113,26 +113,21 @@ DROP INDEX IF EXISTS idx_request_slow_ts;
 # depend on the table, so a plain ``RENAME COLUMN`` fails with "Dependency Error: Cannot
 # alter entry ... because there are entries that depend on it".
 #
-# The drops stay OUTSIDE the transaction, each autocommitted. Dropping an index and
+# Each statement autocommits; there is no explicit transaction. Dropping an index and
 # recreating it under the same name inside ONE transaction aborts the process on duckdb
 # 1.5.3 and 1.5.4 ("libc++abi: Pure virtual function called!") on any store that already
-# exists on disk, which is the only case this runs on. Do not fold the drops back into
-# _RENAME_SQL; a test converts the store in a child process so such an abort fails a test
+# exists on disk, which is the only case this runs on. Do not wrap these in a
+# transaction; a test converts the store in a child process so such an abort fails a test
 # instead of ending the run.
 #
-# A transaction that fails rolls the rename back, so the store keeps the old column and
-# still takes an older build's positional insert. The drops are not undone by that
-# rollback, which is why they are IF EXISTS: the next open drops nothing, renames and
-# brings both indexes back.
-_DROP_SQL = (
+# After the rename, the bootstrap DDL runs again to bring both indexes back. A failure at
+# any point leaves a store that still takes the positional insert of either build, and
+# the next open heals it: the bootstrap DDL recreates any missing index before this step,
+# and the guard retries a rename that did not happen.
+_RENAME_SQL = (
     "DROP INDEX IF EXISTS idx_pe_cat_act_ts",
     "DROP INDEX IF EXISTS idx_pe_proj_ts",
-)
-
-_RENAME_SQL = (
     "ALTER TABLE product_events RENAME COLUMN session_id TO thread_id",
-    "CREATE INDEX idx_pe_cat_act_ts ON product_events (category, action, ts)",
-    "CREATE INDEX idx_pe_proj_ts ON product_events (project_id, ts)",
 )
 
 # Values an older build writes after a rollback are converted at the next open, so these
@@ -159,25 +154,19 @@ def _convert_thread_names(conn: "duckdb.DuckDBPyConnection") -> None:
     """Convert a store written before the thread rename; never raise.
 
     Raising here would leave ``get_db()`` without a connection, so every later emit would
-    fail until restart. A failure is logged and the store is handed back as it is.
+    fail until restart. A failure is logged and the store is handed back as it is; the
+    next open finishes the conversion.
     """
     try:
         columns = _product_event_columns(conn)
         if "session_id" in columns and "thread_id" not in columns:
-            for statement in _DROP_SQL:
+            for statement in _RENAME_SQL:
                 conn.execute(statement)
-            conn.execute("BEGIN")
-            try:
-                for statement in _RENAME_SQL:
-                    conn.execute(statement)
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
+            conn.execute(_BOOTSTRAP_DDL)
         for statement in _VALUE_REWRITES:
             conn.execute(statement)
     except Exception as exc:  # noqa: BLE001  # analytics is non-load-bearing
-        log.warning("analytics thread-name conversion failed; store left as it was: %s", exc)
+        log.warning("analytics thread-name conversion failed; the next open retries: %s", exc)
 
 
 @serialized
