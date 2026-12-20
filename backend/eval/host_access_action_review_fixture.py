@@ -147,7 +147,7 @@ def action_payload(scenario: Scenario, *, remaining_seconds: int = 600) -> dict[
     return {
         "lease_id": LEASE_ID,
         "lease_revision": 1,
-        "session_id": CHILD_THREAD_ID,
+        "thread_id": CHILD_THREAD_ID,
         "lineage": list(LINEAGE),
         "remaining_seconds": remaining_seconds,
         "tool_name": prepared.tool_name,
