@@ -199,6 +199,35 @@ class TestCreateThread:
             )
         ]
 
+    def test_created_event_carries_visible_thread_parent(self, client, deleg_db, monkeypatch):
+        """A visible thread created with a parent announces that parent in its thread_created event."""
+        monkeypatch.setattr("infra.state.broadcast_to_thread", lambda *a, **k: None)
+        deleg_db.execute(
+            "INSERT INTO threads (id, user_id, title, created_at, updated_at) "
+            "VALUES ('par-peer', 'u-test', 'Parent', '2026-01-01', '2026-01-01')"
+        )
+        deleg_db.commit()
+
+        emitted: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            "infra.state.broadcast_to_user",
+            lambda user_id, payload: emitted.append((user_id, payload)),
+        )
+
+        r = client.post(
+            "/api/delegation/threads",
+            params={"token": _TOKEN},
+            json={"title": "Peer", "model": "anthropic/claude-3-5-opus",
+                  "thread_kind": "chat", "spawned_by": "par-peer"},
+        )
+
+        assert r.status_code == 200, r.text
+        created = [payload["thread"] for _, payload in emitted if payload["type"] == "thread_created"]
+        assert len(created) == 1
+        assert created[0]["id"] == r.json()["thread_id"]
+        assert created[0]["spawned_by"] is None
+        assert created[0]["parent_thread_id"] == "par-peer"
+
     @pytest.mark.parametrize("body", [{"thread_kind": "chat"}, {"title": "T", "model": "  "}, {"model": None}])
     def test_missing_or_blank_model_is_422_and_creates_nothing(self, client, deleg_db, monkeypatch, body):
         from infra.settings import set_setting
