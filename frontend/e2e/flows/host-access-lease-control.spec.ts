@@ -210,16 +210,16 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 		const otherTitle = `Other host thread ${suffix}`;
 		const ownerTitle = `Host access owner ${suffix}`;
 		await createThread(request, otherTitle);
-		const ownerSessionId = await createThread(request, ownerTitle);
+		const ownerThreadId = await createThread(request, ownerTitle);
 		const ownedRequest: Lease = {
 			...reviewedRequest,
-			root_thread_id: ownerSessionId,
+			root_thread_id: ownerThreadId,
 			root_thread_title: ownerTitle,
 			purpose: longHostAccessPurpose,
 		};
 		const ownerMessages = Array.from({ length: 24 }, (_, index) => ({
 			id: `host-access-message-${index}`,
-			thread_id: ownerSessionId,
+			thread_id: ownerThreadId,
 			role: index % 2 === 0 ? 'user' : 'assistant',
 			content: `Host access layout message ${index}`,
 			created_at: `2026-07-18T15:${String(index).padStart(2, '0')}:00.000000`,
@@ -322,7 +322,7 @@ test.describe('@flow:host-access @surface:shell reviewed host access', () => {
 				}),
 			});
 		});
-		await page.route(`**/api/threads/${ownerSessionId}/messages**`, async (route) => {
+		await page.route(`**/api/threads/${ownerThreadId}/messages**`, async (route) => {
 			await route.fulfill({
 				status: 200,
 				contentType: 'application/json',
