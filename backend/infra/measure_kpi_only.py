@@ -31,11 +31,10 @@ def _positions(spec: dict[str, Any]) -> list[Position]:
     coverage = spec.get("coverage")
     if isinstance(coverage, dict):
         positions += [(f"coverage.{key}", coverage.get(key), ("coverage", key)) for key in ("of", "labelled")]
-    for position in ("num", "den"):
-        operand = spec.get(position)
+    for position, operand, keys in list(positions):  # a match clause may sit under any of the four operands
         clauses = operand.get("match") if isinstance(operand, dict) else None
         if isinstance(clauses, list):
-            positions += [(f"{position}.match[{index}]", clause, (position, "match", index))
+            positions += [(f"{position}.match[{index}]", clause, (*keys, "match", index))
                           for index, clause in enumerate(clauses) if isinstance(clause, dict)]
     return [entry for entry in positions if isinstance(entry[1], dict)]  # an operand the KPI has no is not read
 

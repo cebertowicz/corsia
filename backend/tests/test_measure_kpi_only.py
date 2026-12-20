@@ -16,6 +16,8 @@ from infra.database import get_db
 from infra.measure_registry import sync
 from infra.measure_validation import Lines, load, validate
 from tests.test_agent_kpi_api import fact
+from tests.test_measure_registry import db as registry_db
+from tests.test_measure_registry import own
 from tests.test_measurement_api import _seed_thread
 
 # Two of the lane's five health KPIs: one share over every post, one count over one refusal.
@@ -82,7 +84,7 @@ def test_each_refusal_names_the_line_it_read() -> None:
     assert refusal(text).startswith(f"measures.yaml line {line}: ")
 
 
-@pytest.mark.parametrize("position", ["num", "den", "coverage.of", "num.match[0]"])
+@pytest.mark.parametrize("position", ["num", "den", "coverage.of", "num.match[0]", "coverage.of.match[0]"])
 def test_an_operand_over_an_event_nobody_records_is_refused(position: str) -> None:
     text = KPI_ONLY.replace(
         "num: {event: document.comment.posted, attr: result, values: [refused, server_error]}",
@@ -91,6 +93,7 @@ def test_an_operand_over_an_event_nobody_records_is_refused(position: str) -> No
             "den": "den: {event: documents.posted}",
             "coverage.of": "coverage: {of: {event: documents.posted}, by: comment_id}",
             "num.match[0]": "num: {event: document.comment.posted, match: [{event: documents.posted, on: comment_id, mode: exists}]}",
+            "coverage.of.match[0]": "coverage: {of: {event: document.comment.posted, match: [{event: documents.posted, on: comment_id, mode: exists}]}, by: comment_id}",
         }[position],
     )
     message = refusal(text)
@@ -137,6 +140,37 @@ def test_a_kpi_only_file_syncs_and_reads_over_recorded_events(isolated_db, monke
     saves = next(row for row in read_own("steve", "owner", resolve_grain("weeks", "UTC", now=NOW))["kpis"]
                  if row["name"] == "stale_saves")
     assert next(row for row in saves["periods"] if row["period"] == "2026-01-12")["count"] == 1
+
+
+# A file that declares a real event in the same namespace: it holds ``documents`` while its owner is live.
+EVENTS_FILE = """schema: corsia.measures/1
+namespace: documents
+events:
+  documents.posted:
+    attributes: {comment_id: id}
+    dedupe: [comment_id, run_id]
+"""
+
+
+def test_a_kpi_only_file_holds_no_namespace() -> None:
+    """Holding comes from live event rows, so a KPI-only file neither claims its namespace nor loses it."""
+    connection = registry_db()
+    connection.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, lifecycle_state TEXT, archived_reason TEXT)")
+    connection.executemany("INSERT INTO threads VALUES (?,'active',NULL)", [("owner",), ("other",), ("late",)])
+    first = sync(connection, owner_thread_id="owner", path=own("owner"), text=KPI_ONLY)
+    assert [item["status"] for item in first["items"]] == ["added", "added"]
+    # Another live agent may still claim the namespace, since the KPI-only file holds none of it.
+    sync(connection, owner_thread_id="other", path=own("other"), text=EVENTS_FILE)
+    # The owner can still change its own KPIs, and takes nothing over from the live holder.
+    changed = sync(connection, owner_thread_id="owner", path=own("owner"), text=KPI_ONLY.replace("min_n: 20", "min_n: 30"))
+    assert [item["status"] for item in changed["items"]] == ["changed v1→v2", "unchanged"]
+    assert "namespace_takeover" not in changed
+    # A new KPI-only file in a namespace another live agent holds is accepted too.
+    late = sync(connection, owner_thread_id="late", path=own("late"), text=KPI_ONLY)
+    assert [item["status"] for item in late["items"]] == ["added", "added"]
+    # The holder's event is untouched by either KPI-only sync.
+    again = sync(connection, owner_thread_id="other", path=own("other"), text=EVENTS_FILE)
+    assert [item["status"] for item in again["items"]] == ["unchanged"]
 
 
 def test_a_workflow_file_still_needs_its_events(tmp_path: Path) -> None:

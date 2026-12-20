@@ -297,8 +297,11 @@ def persist_declaration(db: sqlite3.Connection, owner: str, path: str, namespace
     latest = _latest(db.execute(_OWNER_ROWS, (owner,)))
     inserts, changes = _plan(latest, owner, path, items, sha, now)
     held = sorted({name.split(".", 1)[0] for (kind, name), row in latest.items() if kind == "event" and not row[2]} - {namespace})
+    # Holding a namespace comes from live event rows, so a file that declares no event (KPIs over the events
+    # CORSIA records) holds none: it neither claims its namespace nor takes it over from a departed holder.
+    declares_events = any(kind == "event" for kind, _name, _spec in items)
     with write_transaction(db, scope="measure_sync") as connection:
-        retire, taken = _claim_namespace(connection, namespace, owner, held, now)
+        retire, taken = _claim_namespace(connection, namespace, owner, held, now) if declares_events else ([], [])
         connection.executemany(_INSERT, inserts + retire)
         connection.execute("UPDATE measure_definitions SET version_attr=? "
                            "WHERE owner_thread_id=? AND file_path=? AND version_attr IS NOT ?",
