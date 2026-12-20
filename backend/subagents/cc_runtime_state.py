@@ -29,7 +29,7 @@ class PendingProcessExit:
 class _Live(LiveBase):
     """In-memory handle for one live Claude Code subprocess.
 
-    The shared `LiveBase` carries `session` / `parent_session_id` / `name` plus
+    The shared `LiveBase` carries `session` / `parent_thread_id` / `name` plus
     the turn-streaming buffers; CC adds its own fields below. (`session` is a
     `CCStreamSession` at runtime; typed loosely as `object | None` on the base.)
     """

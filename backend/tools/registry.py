@@ -352,7 +352,7 @@ class ToolRegistry(ToolStore):
             context, turn_is_active = await run_in_db(_load)
         except Exception:
             log.exception(
-                "tool execution identity lookup failed for session_id=%r",
+                "tool execution identity lookup failed for thread_id=%r",
                 thread_id,
             )
             context = None
