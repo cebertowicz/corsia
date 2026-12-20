@@ -2,7 +2,7 @@
 
 Apply must never mutate lifecycle except on an authoritative ENOENT/ENOTDIR
 result revalidated immediately before mutation, must produce a durable
-idempotent receipt per (artifact, identity version, session), and must call
+idempotent receipt per (artifact, identity version, thread), and must call
 ``notify_changed`` only after commit for applied identities.
 """
 

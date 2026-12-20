@@ -195,10 +195,10 @@ async def test_visible_creation_registers_descendant_before_broadcast(
     active = await _activate(monkeypatch, supervisor, "root")
     observed: list[str] = []
 
-    def broadcast(session):
+    def broadcast(thread):
         owner = supervisor._owners[active["id"]]
-        assert owner.lineages[session["id"]] == ("root", session["id"])
-        observed.append(session["id"])
+        assert owner.lineages[thread["id"]] == ("root", thread["id"])
+        observed.append(thread["id"])
 
     monkeypatch.setattr(fresh_threads, "emit_thread_created", broadcast)
     child = await fresh_threads.create_visible_fresh_thread(

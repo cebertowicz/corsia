@@ -190,9 +190,9 @@ class TestDelivery:
     def test_event_wake_records_the_model_identity_delivery_compares_against(
         self, isolated_db,
     ):
-        """The RESOLVED catalog id, not the raw string on the session row.
+        """The RESOLVED catalog id, not the raw string on the thread row.
 
-        These two spellings of one model are routinely different — a session
+        These two spellings of one model are routinely different — a thread
         can carry a transport string (``mock/test-model``) whose catalog row id
         is ``mock-test-model``. The delivery boundary compares the descriptor
         against the RESOLVED target, so storing the raw string made an event
@@ -220,7 +220,7 @@ class TestDelivery:
         )
         db.commit()
         db.close()
-        # The session holds the TRANSPORT spelling, which is legal and common.
+        # The thread holds the TRANSPORT spelling, which is legal and common.
         _mk_thread("divergent-wake", model="raw/divergent-transport")
 
         db = get_db()

@@ -17,8 +17,8 @@ def _insert_native_model(model_id: str = "native/test") -> None:
 
     A thread's selected model has to BE in the catalog for anything to be
     delivered to it — an event wake records the resolved catalog identity the
-    same way an ordinary send does, so a session pointing at a model the
-    catalog has never heard of cannot be woken. Tests that seed a session by
+    same way an ordinary send does, so a thread pointing at a model the
+    catalog has never heard of cannot be woken. Tests that seed a thread by
     hand have to seed its model too, or they are testing a thread that could
     not exist.
     """

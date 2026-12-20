@@ -406,7 +406,7 @@ def test_purge_drops_continuity_while_the_thread_row_survives():
         ) VALUES ('t1',0,? ,1,'incident-details','date','now')""", (entry,),
     )
 
-    # Purge keeps the session row, so the cascade never fires and this explicit
+    # Purge keeps the thread row, so the cascade never fires and this explicit
     # delete is the only thing stopping condensed content outliving its thread.
     delete_thread_continuity(conn, "t1")
 

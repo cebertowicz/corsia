@@ -34,7 +34,7 @@ def _mixed_sources():
         ContextSourceEntry(
             source_id="summary-old",
             origin_section="summary",
-            label="Older session summary",
+            label="Older thread summary",
             stable_reference="summary://s-1",
             freshness="fresh",
             inclusion="summarized",

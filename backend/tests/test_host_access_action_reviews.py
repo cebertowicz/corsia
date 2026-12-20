@@ -16,7 +16,7 @@ def _db(path) -> sqlite3.Connection:
     return connection
 
 
-def _session(
+def _thread(
     db: sqlite3.Connection,
     thread_id: str,
     *,
@@ -110,8 +110,8 @@ def _record(db, lease, **overrides):
 
 def test_action_review_is_bound_and_append_only(isolated_db):
     db = _db(isolated_db)
-    _session(db, "root")
-    _session(db, "child", spawned_by="root")
+    _thread(db, "root")
+    _thread(db, "child", spawned_by="root")
     lease = _active_lease(db)
 
     result = _record(db, lease)
@@ -171,8 +171,8 @@ def test_action_review_rejects_unredacted_bash_descriptor(
     from infra.host_access_leases import LeaseValidationError
 
     db = _db(isolated_db)
-    _session(db, "root")
-    _session(db, "child", spawned_by="root")
+    _thread(db, "root")
+    _thread(db, "child", spawned_by="root")
     lease = _active_lease(db)
 
     with pytest.raises(
@@ -200,8 +200,8 @@ def test_bash_action_review_persists_only_redacted_command(
     from tools import host_access_gate
 
     db = _db(isolated_db)
-    _session(db, "root")
-    _session(db, "child", spawned_by="root")
+    _thread(db, "root")
+    _thread(db, "child", spawned_by="root")
     lease = _active_lease(db)
     command = (
         "curl --user alice:$AUDIT_PASSWORD "
@@ -251,8 +251,8 @@ def test_bash_action_review_persists_verbatim_heredoc_body(
     from tools import host_access_gate
 
     db = _db(isolated_db)
-    _session(db, "root")
-    _session(db, "child", spawned_by="root")
+    _thread(db, "root")
+    _thread(db, "child", spawned_by="root")
     lease = _active_lease(db)
     command = (
         "python3 - <<'PY'\n"
@@ -314,8 +314,8 @@ def test_non_bash_action_review_sanitizes_descriptor_but_hashes_raw_payload(
     from tools import host_access_gate
 
     db = _db(isolated_db)
-    _session(db, "root")
-    _session(db, "child", spawned_by="root")
+    _thread(db, "root")
+    _thread(db, "child", spawned_by="root")
     lease = _active_lease(db)
 
     def action(secret: str):
@@ -386,8 +386,8 @@ def test_action_verdict_audit_never_mutates_lease_authority(
     verdict,
 ):
     db = _db(isolated_db)
-    _session(db, "root")
-    _session(db, "child", spawned_by="root")
+    _thread(db, "root")
+    _thread(db, "child", spawned_by="root")
     lease = _active_lease(db)
 
     result = _record(db, lease, verdict=verdict)
@@ -418,8 +418,8 @@ def test_action_review_failures_append_nothing(
     from infra.host_access_leases import LeaseError
 
     db = _db(isolated_db)
-    _session(db, "root")
-    _session(db, "child", spawned_by="root")
+    _thread(db, "root")
+    _thread(db, "child", spawned_by="root")
     lease = _active_lease(db)
 
     with pytest.raises(LeaseError, match=error):
@@ -439,8 +439,8 @@ def test_consumed_marker_is_a_narrow_idempotent_audit_update(isolated_db):
     from infra.host_access_leases import mark_action_permit_consumed
 
     db = _db(isolated_db)
-    _session(db, "root")
-    _session(db, "child", spawned_by="root")
+    _thread(db, "root")
+    _thread(db, "child", spawned_by="root")
     lease = _active_lease(db)
     review = _record(db, lease)
 

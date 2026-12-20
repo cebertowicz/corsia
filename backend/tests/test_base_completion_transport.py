@@ -116,11 +116,11 @@ async def test_extra_body_does_not_override_session_id():
         await base_completion(
             [{"role": "user", "content": "hi"}], tools=None,
             model="anything/model", 
-            thread_id="real-session",
+            thread_id="real-thread",
             extra_body={"session_id": "imposter", "top_p": 0.9},
         )
     eb = mock_ac.call_args.kwargs.get("extra_body") or {}
-    assert eb.get("session_id") == "real-session"
+    assert eb.get("session_id") == "real-thread"
     assert eb.get("top_p") == 0.9
 
 

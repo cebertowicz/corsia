@@ -383,7 +383,7 @@ async def test_j11_a_model_switch_leaves_the_thread_usable(journeys) -> None:
 
     switched = await journeys.switch_model(thread_id, "mock/pressure-model")
     assert switched, "the model switch returned nothing the client can render"
-    assert (await journeys.session_row(thread_id))["model"] == (
+    assert (await journeys.thread_row(thread_id))["model"] == (
         "mock/pressure-model"
     ), "the switch reported success and the thread kept its old model"
 
@@ -437,7 +437,7 @@ async def test_j11_past_a_switch_into_a_smaller_model_never_asks(
     )
 
     await journeys.switch_model(thread_id, "mock/test-model")
-    assert (await journeys.session_row(thread_id))["model"] == "mock/test-model"
+    assert (await journeys.thread_row(thread_id))["model"] == "mock/test-model"
     # The successful-pressure fixture must fit its own checkpoint request.
     # Add delivered history here so this separate downshift really exceeds
     # the smaller destination even without a new foreground input.
@@ -456,12 +456,12 @@ async def test_j11_past_a_switch_into_a_smaller_model_never_asks(
 
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
-        if (await journeys.session_row(thread_id))["model"] == (
+        if (await journeys.thread_row(thread_id))["model"] == (
             "mock/pressure-model"
         ):
             break
         await asyncio.sleep(1)
-    assert (await journeys.session_row(thread_id))["model"] == (
+    assert (await journeys.thread_row(thread_id))["model"] == (
         "mock/pressure-model"
     ), f"the unattended switch never landed (accepted as {accepted})"
     assert await journeys.call_count() == 1, "downshift must checkpoint exactly once"

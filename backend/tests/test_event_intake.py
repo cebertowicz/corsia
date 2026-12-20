@@ -260,7 +260,7 @@ def test_an_agents_own_emit_tool_event_does_not_come_back_to_it(intake_world, mo
     own = _admit(event_id="own-turn", origin="agent")
     explained = rule_authoring.explain(intake_world, project_id="project-a", event_id="own-turn")
 
-    # Only the emit tool knows its sender; a CLI emit as the session still reaches it (test above).
+    # Only the emit tool knows its sender; a CLI emit as the thread still reaches it (test above).
     assert own.accepted and own.rules_matched == 1
     assert _decisions(intake_world, "own-turn") == {("to-owner", OWNER, "held", "sent by this chat")}
     assert explained["decisions"][0]["reason"] == "sent by this chat"

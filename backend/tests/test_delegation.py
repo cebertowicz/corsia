@@ -144,7 +144,7 @@ class TestCreateThread:
         row = deleg_db.execute("SELECT model FROM threads WHERE id = ?", (sid,)).fetchone()
         assert row["model"] == "omlx@local/qwen"
 
-    def test_create_thread_emits_visible_session_payload(self, client, deleg_db, monkeypatch):
+    def test_create_thread_emits_visible_thread_payload(self, client, deleg_db, monkeypatch):
         monkeypatch.setattr("infra.state.broadcast_to_thread", lambda *a, **k: None)
         deleg_db.execute(
             "INSERT INTO threads (id, user_id, title, created_at, updated_at) "
@@ -223,7 +223,7 @@ class TestCreateThread:
         assert "register or discover the exact model" in detail.lower()
         # The doomed thread must not be persisted. (The fixture seeds a
         # 'sender-self' thread for attributed sends, so assert on the doomed
-        # title specifically rather than a global session count.)
+        # title specifically rather than a global thread count.)
         row = deleg_db.execute(
             "SELECT COUNT(*) AS c FROM threads WHERE title = 'Doomed'"
         ).fetchone()

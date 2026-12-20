@@ -324,7 +324,7 @@ async def test_provider_main_ws_wrapper_passes_socket_to_shared_send(
             duplicate=False,
         )
 
-    session = {
+    thread_row = {
         "id": f"wrapper-{provider}",
         "user_id": "user-1",
         "title": "Thread",
@@ -333,8 +333,8 @@ async def test_provider_main_ws_wrapper_passes_socket_to_shared_send(
     if provider == "cc":
         await message_dispatch.handle_cc_main_message(
             ws,
-            session,
-            session["id"],
+            thread_row,
+            thread_row["id"],
             "input",
             [],
             msg_id="",
@@ -347,8 +347,8 @@ async def test_provider_main_ws_wrapper_passes_socket_to_shared_send(
     else:
         await message_dispatch.handle_codex_main_message(
             ws,
-            session,
-            session["id"],
+            thread_row,
+            thread_row["id"],
             "input",
             msg_id="",
             now="",

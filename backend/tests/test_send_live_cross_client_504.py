@@ -135,7 +135,7 @@ async def test_inbound_send_reaches_second_device_not_sender(
     from ws import message_dispatch
 
     _install_fake_native_context_agent(monkeypatch)
-    session = _seed_thread(model)
+    thread = _seed_thread(model)
 
     # No real provider turn — we only assert the inbound message_added broadcast.
     async def _fake_dispatch(provider, ctx):
@@ -152,20 +152,20 @@ async def test_inbound_send_reaches_second_device_not_sender(
     real_send = send_service.send_thread_input
     if handler == "cc":
         await message_dispatch.handle_cc_main_message(
-            sender, session, "sA", "hello", [],
+            sender, thread, "sA", "hello", [],
             msg_id="m1", now="2026-07-01T00:00:00",
             is_retry=False, is_edited=False,
             send_thread_input_fn=real_send,
         )
     elif handler == "codex":
         await message_dispatch.handle_codex_main_message(
-            sender, session, "sA", "hello",
+            sender, thread, "sA", "hello",
             msg_id="m1", now="2026-07-01T00:00:00", is_retry=False,
             send_thread_input_fn=real_send,
         )
     else:
         await real_send(
-            "sA", session, "hello",
+            "sA", thread, "hello",
             user={"id": "u1"},
             persist_input=True, broadcast_input=True,
             native_mode="delegation", broadcast_exclude_ws=sender,
@@ -209,7 +209,7 @@ async def test_inbound_send_reaches_second_device_not_sender(
 # --- Case B guard: spawn visibility side effects reach open clients ---
 
 @pytest.mark.asyncio
-async def test_visible_spawn_emits_session_created_to_clients(
+async def test_visible_spawn_emits_thread_created_to_clients(
     isolated_db, ws_buckets,
 ):
     from infra import fresh_threads

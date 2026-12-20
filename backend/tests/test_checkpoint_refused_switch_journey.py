@@ -42,7 +42,7 @@ async def test_selected_destination_delivers_retried_refused_input(journeys):
     assert retry.get("retried") and revived_id and revived_id != refused_id
     assert "RETRIED_ON_SELECTED_MODEL" in assistant_texts(frames)
     assert await journeys.call_count() == 1
-    assert (await journeys.session_row(thread_id))["model"] == "mock/test-model"
+    assert (await journeys.thread_row(thread_id))["model"] == "mock/test-model"
     revived = _input_row(journeys, thread_id, revived_id)
     assert revived["content"] == failed["content"]
     assert revived["target_model"] == "mock/test-model"

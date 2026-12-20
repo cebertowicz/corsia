@@ -300,7 +300,7 @@ class TestRegisterAndResolve:
             json={"integration": "w", "type": "t", "external_id": "e",
                   "parent_thread_id": sid})
         assert r.status_code == 401
-        r = _register(integration_client, f"not-a-session-{uuid.uuid4().hex[:6]}")
+        r = _register(integration_client, f"not-a-thread-{uuid.uuid4().hex[:6]}")
         assert r.status_code == 404
 
     def test_out_of_roots_path_is_400(self, integration_client):
