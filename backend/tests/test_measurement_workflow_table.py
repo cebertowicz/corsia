@@ -166,6 +166,54 @@ def test_a_nested_run_of_another_workflow_never_reaches_the_run_around_it(db) ->
     assert nested["cost"] and nested["cost"] > 0 and nested["corrections"] == 1
 
 
+def test_a_helpers_run_for_another_workflows_step_counts_in_its_own_workflow(db, monkeypatch) -> None:
+    """A helper's plan, handed work by an accepted step of the clean close run, holds a review run. The review
+    workflow prices that run at its own call. The close run keeps the helper's call rolled up in its step, as
+    before, and no row adds one workflow's run costs to another's."""
+    from core import workflow_verdict_read
+    from infra.database import get_db
+
+    seed()
+    connection = get_db()
+    try:
+        with raw_plan_seed(connection):
+            connection.execute("INSERT INTO threads (id,user_id,title,project_id,agent_enabled,agent_status,spawned_by,"
+                               "created_at,updated_at) VALUES ('helper','steve','Helper','alpha',1,'active','root','t','t')")
+            connection.execute("INSERT INTO plans (id,owner_kind,owner_id,parent_plan_id,state,revision,created_at,"
+                               "updated_at) VALUES ('plan-helper','thread','helper','plan-root','active',1,'t','t')")
+            connection.execute("UPDATE plan_nodes SET spawned_thread_id='helper' WHERE id='a-gather'")
+            connection.execute("INSERT INTO plan_node_events (id,node_id,provenance,event,payload_json,created_at) "
+                               "VALUES ('attach-helper','a-gather','test','spawned_thread_attached',"
+                               "'{\"child_plan_id\":\"plan-helper\"}','2026-10-07T09:12:00Z')")
+        phase(connection, "review-h", "plan-helper", workflow=REVIEW, created="2026-10-07T09:13:00Z",
+              ended="2026-10-07T09:28:00Z")
+        step(connection, "h-check", "plan-helper", "review-h", "check", title="Check the statements",
+             workflow=REVIEW, created="2026-10-07T09:14:00Z", ended="2026-10-07T09:28:00Z")
+        usage(connection, "u-h-check", "h-check", "2026-10-07T09:22:00Z")
+        connection.execute("UPDATE llm_usage SET plan_id='plan-helper', thread_id='helper' WHERE id='u-h-check'")
+        end_run(connection, "h-check", "accepted")
+        connection.commit()
+    finally:
+        connection.close()
+
+    real = workflow_verdict_read.price_snapshot
+    one_call = rows_by_id(table(workflow=CLOSE))["close-v4-c"]["cost"]  # c-gather: the same one call
+    monkeypatch.setattr(workflow_verdict_read, "price_snapshot",
+                        lambda connection, snapshot, **among: real(connection, snapshot, **{**among, "nested_runs": False}))
+    old_rows = {row["ref"]: row for row in table()["workflows"]}
+    old_review = rows_by_id(table(workflow=REVIEW))["review-h"]
+    monkeypatch.setattr(workflow_verdict_read, "price_snapshot", real)
+    rows = {row["ref"]: row for row in table()["workflows"]}
+    review = rows_by_id(table(workflow=REVIEW))["review-h"]
+    close = rows_by_id(table(workflow=CLOSE))["close-v3-a"]
+
+    assert old_review["cost"] is None, "the old rule leaves the helper's run unknown, so the seed reaches the guard"
+    assert one_call and review["cost"] == pytest.approx(one_call)
+    assert close["cost"] == pytest.approx(2 * one_call)  # its own call and the helper's, rolled up in its step
+    assert rows[CLOSE] == old_rows[CLOSE]
+    assert rows[REVIEW]["measures"]["cost"] != old_rows[REVIEW]["measures"]["cost"]
+
+
 def test_an_opened_workflow_the_scope_never_ran_is_empty(db) -> None:
     seed()
     assert table(MeasurementScope("alpha", "billing"), workflow=CLOSE)["workflows"] == []
