@@ -300,3 +300,202 @@ async def test_the_next_real_prepare_after_a_failed_attempt_is_not_restart_pendi
         capture_output=True, text=True, timeout=120,
     )
     assert result.returncode != 46, result.stdout + result.stderr
+
+
+def _record_call_order(monkeypatch) -> list[str]:
+    """Wrap the real discard and abort so their call order is observable.
+
+    Both call through to the real functions, so the operation is genuinely
+    released and the staged build genuinely removed; the wrapper only records
+    the moment each runs. ``automation.restart.abort_restart_control`` is the
+    single boundary both ``_abort_after`` and the compensation helpers resolve
+    at call time, so one wrap observes every abort.
+    """
+    from api import settings_restart
+    from automation import restart as restart_module
+
+    order: list[str] = []
+
+    real_discard = settings_restart._discard_prepared_release
+
+    def record_discard(*args, **kwargs):
+        order.append("discard")
+        return real_discard(*args, **kwargs)
+
+    real_abort = restart_module.abort_restart_control
+
+    async def record_abort(operation_id, **kwargs):
+        order.append("abort")
+        return await real_abort(operation_id, **kwargs)
+
+    monkeypatch.setattr(
+        settings_restart, "_discard_prepared_release", record_discard
+    )
+    monkeypatch.setattr(restart_module, "abort_restart_control", record_abort)
+    return order
+
+
+@pytest.mark.asyncio
+async def test_drain_failure_discards_before_releasing_the_operation(
+    isolated_db, staged_checkout, monkeypatch
+):
+    """A drain failure discards the stage while the op is still held, then aborts."""
+    from api import settings_restart
+    from automation import self_restart
+    from infra import drain
+
+    order = _record_call_order(monkeypatch)
+
+    def explode(_reason):
+        raise RuntimeError("drain unavailable")
+
+    monkeypatch.setattr(drain, "start_drain_projection", explode)
+
+    script, stage, marker = staged_checkout
+    env: dict[str, str] = {}
+    with pytest.raises(HTTPException) as raised:
+        await settings_restart.prelaunch_settings_restart(
+            {"id": "owner"}, "update", script, env, ["restart"],
+            lambda name: Path(name), caller_token="test",
+        )
+    assert raised.value.status_code == 409
+    assert "Restart control could not be established" in str(raised.value.detail)
+    assert order.index("discard") < order.index("abort")
+    assert not stage.exists()
+    row = self_restart.operation_by_id(env["CORSIA_RESTART_OPERATION_ID"])
+    assert row["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_drain_cancellation_discards_before_releasing_the_operation(
+    isolated_db, staged_checkout, monkeypatch
+):
+    """A drain cancellation discards first; the later compensation is a no-op abort."""
+    from api import settings_restart
+    from automation import self_restart
+    from infra import drain
+
+    order = _record_call_order(monkeypatch)
+
+    def explode(_reason):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(drain, "start_drain_projection", explode)
+
+    script, stage, marker = staged_checkout
+    env: dict[str, str] = {}
+    with pytest.raises(asyncio.CancelledError):
+        await settings_restart.prelaunch_settings_restart(
+            {"id": "owner"}, "update", script, env, ["restart"],
+            lambda name: Path(name), caller_token="test",
+        )
+    # The discard and the drain's own abort lead; the second abort is the
+    # cancelled-acquire compensation, which matches no row the first abort won.
+    assert order[:2] == ["discard", "abort"]
+    assert order.count("discard") == 1
+    assert not stage.exists()
+    row = self_restart.operation_by_id(env["CORSIA_RESTART_OPERATION_ID"])
+    assert row["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_update_refusal_discards_before_releasing_the_operation(
+    isolated_db, staged_checkout, monkeypatch
+):
+    """A launch-path refusal discards the stage before the abort releases the op."""
+    from api import settings_restart
+    from automation import self_restart
+
+    order = _record_call_order(monkeypatch)
+
+    # The real drain succeeds; the launch path then refuses the update log.
+    monkeypatch.setattr(self_restart, "record_update_log", lambda *_args: False)
+    spawn = Mock(side_effect=AssertionError("spawn attempted"))
+    monkeypatch.setattr(settings_restart, "spawn_restart_lifecycle", spawn)
+
+    script, stage, marker = staged_checkout
+    env: dict[str, str] = {}
+    with pytest.raises(HTTPException) as raised:
+        await settings_restart.prelaunch_settings_restart(
+            {"id": "owner"}, "update", script, env, ["restart"],
+            lambda name: Path(name), caller_token="test",
+        )
+    assert raised.value.status_code == 409
+    assert getattr(raised.value, "update_failure_code", None) == "update_refused"
+    spawn.assert_not_called()
+    assert order.index("discard") < order.index("abort")
+    assert not stage.exists()
+    row = self_restart.operation_by_id(env["CORSIA_RESTART_OPERATION_ID"])
+    assert row["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_launch_discards_before_releasing_the_operation(
+    isolated_db, staged_checkout, monkeypatch
+):
+    """A cancel inside launch discards the stage before the abort releases the op."""
+    from api import settings_restart
+    from automation import self_restart
+
+    order = _record_call_order(monkeypatch)
+
+    def cancel_log(*_args):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(self_restart, "record_update_log", cancel_log)
+    spawn = Mock(side_effect=AssertionError("spawn attempted"))
+    monkeypatch.setattr(settings_restart, "spawn_restart_lifecycle", spawn)
+
+    script, stage, marker = staged_checkout
+    env: dict[str, str] = {}
+    with pytest.raises(asyncio.CancelledError):
+        await settings_restart.prelaunch_settings_restart(
+            {"id": "owner"}, "update", script, env, ["restart"],
+            lambda name: Path(name), caller_token="test",
+        )
+    assert order.index("discard") < order.index("abort")
+    assert not stage.exists()
+    row = self_restart.operation_by_id(env["CORSIA_RESTART_OPERATION_ID"])
+    assert row["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_raising_discard_hook_still_releases_with_the_drain_error(
+    isolated_db, staged_checkout, monkeypatch
+):
+    """A discard hook that raises never replaces the drain's own failure.
+
+    The abort runs in the hook's ``finally``, so the operation is still
+    released and the person sees the drain's error, not the hook's. The hook
+    failure is logged through loguru, so it is asserted by effect, not by caplog.
+    """
+    from api import settings_restart
+    from automation import self_restart
+    from infra import drain
+
+    async def explode_hook(_discard):
+        raise RuntimeError("hook exploded")
+
+    monkeypatch.setattr(
+        settings_restart, "_discard_stage_after_failed_attempt", explode_hook
+    )
+
+    def explode(_reason):
+        raise RuntimeError("drain unavailable")
+
+    monkeypatch.setattr(drain, "start_drain_projection", explode)
+
+    script, stage, marker = staged_checkout
+    env: dict[str, str] = {}
+    with pytest.raises(HTTPException) as raised:
+        await settings_restart.prelaunch_settings_restart(
+            {"id": "owner"}, "update", script, env, ["restart"],
+            lambda name: Path(name), caller_token="test",
+        )
+    assert raised.value.status_code == 409
+    # The drain's error survives; the hook's does not replace it.
+    assert "drain unavailable" in str(raised.value.detail)
+    assert "hook exploded" not in str(raised.value.detail)
+    # The abort ran despite the hook raising, so the operation is released.
+    row = self_restart.operation_by_id(env["CORSIA_RESTART_OPERATION_ID"])
+    assert row["status"] == "failed"

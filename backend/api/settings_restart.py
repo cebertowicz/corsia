@@ -7,7 +7,7 @@ import json
 import logging
 import subprocess
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -144,7 +144,10 @@ async def _acquire_settings_restart(
     return operation_id
 
 
-async def _begin_settings_drain(operation_id: str, mode: str) -> None:
+async def _begin_settings_drain(
+    operation_id: str, mode: str,
+    *, before_abort: Callable[[], Awaitable[None]] | None = None,
+) -> None:
     """Establish the exact durable drain before handing lifecycle to the shell."""
     from automation.restart import begin_restart_drain
 
@@ -154,6 +157,7 @@ async def _begin_settings_drain(operation_id: str, mode: str) -> None:
             reason,
             operation_id=operation_id,
             allow_hard_cap=True,
+            before_abort=before_abort,
         )
     except Exception as exc:
         raise HTTPException(
@@ -237,6 +241,7 @@ async def _launch_settings_restart(
     restart_log_path: Callable[[str], Path],
     *,
     caller_token: str | None = None,
+    discard_stage: Callable[[], None] | None = None,
 ) -> object:
     """Launch the detached lifecycle process or compensate its failed handoff."""
     log_path: Path | None = None
@@ -288,9 +293,14 @@ async def _launch_settings_restart(
             HTTPException(500, detail), "launch_failed"
         ) from exc
     except asyncio.CancelledError as error:
+        # Discard while the op is still held; the compensation below releases it.
+        if discard_stage is not None:
+            await _discard_stage_after_failed_attempt(discard_stage)
         await _compensate_cancelled_acquire([operation_id], error)
         raise
     except BaseException as error:
+        if discard_stage is not None:
+            await _discard_stage_after_failed_attempt(discard_stage)
         await _compensate_preparation_failure(
             operation_id, error, failure_code=getattr(error, "update_failure_code", None)
         )
@@ -360,26 +370,23 @@ async def prelaunch_settings_restart(
                 )
 
         await _drain_or_compensate(
-            lambda: _begin_settings_drain(operation_id, mode),
-            acquired_ids, discard_stage if prepared else None,
+            lambda before_abort: _begin_settings_drain(
+                operation_id, mode, before_abort=before_abort
+            ),
+            acquired_ids,
+            (lambda: _discard_stage_after_failed_attempt(discard_stage)) if prepared else None,
         )
 
-        try:
-            process = await _launch_settings_restart(
-                operation_id,
-                prepared,
-                corsia_script,
-                restart_env,
-                script_args,
-                restart_log_path,
-                caller_token=caller_token,
-            )
-        except BaseException as error:
-            # The spawn's own failure keeps the stage its message calls ready;
-            # anything before the spawn is attempted discards it.
-            if prepared and getattr(error, "update_failure_code", None) != "launch_failed":
-                await _discard_stage_after_failed_attempt(discard_stage)
-            raise
+        process = await _launch_settings_restart(
+            operation_id,
+            prepared,
+            corsia_script,
+            restart_env,
+            script_args,
+            restart_log_path,
+            caller_token=caller_token,
+            discard_stage=discard_stage if prepared else None,
+        )
         return operation_id, process
     finally:
         if prepared:

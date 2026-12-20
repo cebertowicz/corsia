@@ -51,7 +51,8 @@ async def discard_stage_after_failed_attempt(discard: Callable[[], None]) -> Non
         cleanup = asyncio.create_task(asyncio.to_thread(discard))
         await await_preparation(cleanup)
     except asyncio.CancelledError:
-        logger.exception(
+        # A client disconnect is not an ERROR; the swallow behaviour is unchanged.
+        logger.warning(
             "Could not finish discarding the prepared update after the failed attempt"
         )
     except Exception:
@@ -134,17 +135,18 @@ async def issue_token_or_compensate(
 
 
 async def drain_or_compensate(
-    drain: Callable[[], Awaitable[None]],
+    drain: Callable[[Callable[[], Awaitable[None]] | None], Awaitable[None]],
     acquired_ids: list[str],
-    discard_stage: Callable[[], None] | None,
+    before_abort: Callable[[], Awaitable[None]] | None,
 ) -> None:
-    """Establish the drain, discarding the stage on any failure."""
+    """Establish the drain, handing it the hook that discards the stage.
+
+    The hook runs inside the drain while the operation is still held, so the
+    discard lands before the abort releases it. Only cancellation is
+    compensated here; the discard is the hook's job.
+    """
     try:
-        await drain()
-    except BaseException as error:
-        # The staged build exists only for an update.
-        if discard_stage is not None:
-            await discard_stage_after_failed_attempt(discard_stage)
-        if isinstance(error, asyncio.CancelledError):
-            await compensate_cancelled_acquire(acquired_ids, error)
+        await drain(before_abort)
+    except asyncio.CancelledError as error:
+        await compensate_cancelled_acquire(acquired_ids, error)
         raise
