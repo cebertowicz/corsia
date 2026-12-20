@@ -9,6 +9,7 @@ from typing import Any
 import yaml
 
 from core.agent_kpi_formula import unfit
+from infra.measure_kpi_only import EVENTS_REFUSAL, check_kpi_only
 from infra.measure_level_rules import check_level_fields, check_order, is_id_or_enum
 from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS
 
@@ -119,8 +120,12 @@ def validate(data: dict[str, Any], lines: Lines) -> tuple[str, list[Item]]:
 
 def _event_items(data: dict[str, Any], namespace: str, lines: Lines) -> list[Item]:
     events = data.get("events", {})
+    if isinstance(events, dict) and not events:
+        # A lane's health file may be KPIs over the events CORSIA records for every agent, and nothing else.
+        check_kpi_only(data, namespace, _event_names, _platform_event, partial(fail, lines))
+        return []
     if not isinstance(events, dict) or not events:
-        raise fail(lines, ("events",), "events must declare at least one event.")
+        raise fail(lines, ("events",), EVENTS_REFUSAL)
     if len(events) > 64:
         raise fail(lines, ("events",), "events allows at most 64 events.")
     items: list[Item] = []
@@ -180,6 +185,11 @@ def _attributes(event: Any, events: dict[str, dict[str, Any]]) -> dict[str, Any]
     if event in ATTRIBUTE_ALLOWLISTS:
         return ATTRIBUTE_ALLOWLISTS[event]
     return None
+
+
+def _platform_event(event: Any) -> bool:
+    """Whether CORSIA records ``event`` itself: the resolver's own allowlist, read as ``since`` reads it."""
+    return _attributes(event, {}) is not None
 
 
 def _check_since(name: str, spec: dict[str, Any], events: dict[str, dict[str, Any]], lines: Lines) -> None:
