@@ -66,9 +66,11 @@ def _walk(attempts: str, chain: str, attempt_roots: str, chain_roots: str, stops
 # chain, not on the up-chain. Each reached node is then kept when a ``workflow_ref`` sits on its own
 # in-plan ancestor chain (``up`` walks parents only), which is exactly the old whole-table rule -- a node
 # is in a run when it sits under a run's phase in its own plan. The bind holds one ``[node_id, workflow_ref,
-# plan_id]`` entry per such node and ancestor run, so ``nested_runs`` can tell whether two runs are of the same
-# workflow, and read the node's plan, without a walk or a join of its own. So the cost and the bind scale with the
-# tasks the read asks about and their chains, not with every run in the table. Both walks end by
+# plan_id]`` entry per such node and ancestor run, so ``nested_runs`` can read the node's plan without a walk or a
+# join of its own; the second column, ``:run_keys``, holds the same pairs as ``node_id || char(31) || workflow_ref``
+# strings, so it can tell whether two runs are of the same workflow by one lookup in a list SQLite builds once. So
+# the cost and the binds scale with the tasks the read asks about and their chains, not with every run in the
+# table. Both walks end by
 # construction: their rows carry no counter, so ``UNION``'s own deduplication stops any cycle in
 # ``parent_id`` or ``parent_plan_id``. The statement is a walk of its own because SQLite 3.54 refuses a
 # recursive walk read inside the seeds CTE; the main statement keeps the non-recursive
@@ -92,7 +94,8 @@ RUN_NODES_SQL = f"""WITH RECURSIVE reach(node_id) AS (
       SELECT u.root_id, n.parent_id FROM up u JOIN plan_nodes n ON n.id=u.node_id
       WHERE n.parent_id IS NOT NULL
     )
-    SELECT json_group_array(json_array(root_id, workflow_ref, plan_id)) FROM (
+    SELECT json_group_array(json_array(root_id, workflow_ref, plan_id)),
+      json_group_array(root_id || char(31) || workflow_ref) FROM (
       SELECT DISTINCT u.root_id, n.workflow_ref, n.plan_id FROM up u JOIN plan_nodes n ON n.id=u.node_id
       WHERE n.workflow_ref IS NOT NULL)"""
 
@@ -101,15 +104,15 @@ def _own_run_guard() -> tuple[str, str]:
     """The ``nested_runs`` joins and condition of the seeds exclusion: the reaching accepted task ``t`` is in the
     candidate ``a``'s plan, or in a run of the same workflow as one ``a`` sits in.
 
-    ``x`` is a run ``t`` sits in (an ancestor in t's own plan, so its plan is t's); ``y`` is a run of the same
-    workflow that ``a`` sits in. They are joins reading the bind, never subqueries in WHERE, and as few tables as
-    will do: SQLite 3.54 refuses the statement as nested too deep with one more subquery level, or one more
-    table, in ``seeds``.
+    ``x`` is a run ``t`` sits in (an ancestor in t's own plan, so its plan is t's). Whether ``a`` sits in a run of
+    ``x``'s workflow is one lookup of ``a``'s ``node || char(31) || workflow`` key in ``:run_keys``: an uncorrelated
+    ``IN`` list SQLite builds once and probes, so the guard reads the bind once, not once per row. A second
+    ``json_each(:run_nodes)`` join here can use no index, and scans the whole bind for every row that reaches it.
+    Keep it to this one table: SQLite 3.54 refuses the statement as nested too deep with one more table, or a
+    correlated subquery, in ``seeds``.
     """
-    joins = """JOIN plan_nodes pa ON pa.id=a.task_id
-            LEFT JOIN json_each(:run_nodes) y ON json_extract(y.value, '$[0]')=a.task_id
-              AND json_extract(y.value, '$[1]')=json_extract(x.value, '$[1]')"""
-    return joins, "AND (json_extract(x.value, '$[2]')=pa.plan_id OR y.key IS NOT NULL)"
+    same_workflow = "a.task_id || char(31) || json_extract(x.value, '$[1]') IN (SELECT value FROM json_each(:run_keys))"
+    return "JOIN plan_nodes pa ON pa.id=a.task_id", f"AND (json_extract(x.value, '$[2]')=pa.plan_id OR {same_workflow})"
 
 
 def chain_ctes(*, only_tasks: bool = False, seeded: bool = False, nested_runs: bool = False) -> str:
@@ -142,7 +145,8 @@ def chain_ctes(*, only_tasks: bool = False, seeded: bool = False, nested_runs: b
     accepted task's chain; and a nested run of the delegating run's own workflow stays unknown, as it does
     inside one plan, so that workflow's sums never hold its calls twice.
 
-    ``seeded`` also needs ``:run_nodes``, the JSON array :data:`RUN_NODES_SQL` returns for the same ``:task_ids``,
+    ``seeded`` also needs ``:run_nodes`` and ``:run_keys``, the two JSON arrays :data:`RUN_NODES_SQL` returns for
+    the same ``:task_ids``,
     read beforehand in its own statement: SQLite 3.54 refuses this statement when any recursive walk is read
     inside ``seeds`` ("no such table" or "VIEWs and/or subqueries nested too deep"), while 3.53 and earlier
     accept it.

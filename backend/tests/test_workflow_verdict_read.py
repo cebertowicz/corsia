@@ -477,6 +477,29 @@ def test_a_helpers_run_of_the_delegating_runs_own_workflow_stays_unknown(db) -> 
     assert costs["outer"] == before["outer"] == pytest.approx(figures["o1"]) == pytest.approx(7 * figures["unit"])
 
 
+def test_the_own_run_guard_joins_the_run_nodes_bind_once(db) -> None:
+    """The guard's same-workflow test is a lookup in a list built once, never a second join of the bind: a JSON
+    table can use no index, so a second join scans the whole bind for every row that reaches it."""
+    from api.measurement_chain import RUN_NODES_SQL
+    from api.measurement_model_cost import _chain_source
+    from core.workflow_verdict_read import history_grain
+
+    node(db, "outer", kind="phase")
+    step(db, "o1", "outer", 1)
+    node(db, "run", kind="phase")
+    step(db, "build", "run", 2)
+    step(db, "broke", "run", 4, state="failed")
+    helper(db, "o1", ("run", "build", "broke"))
+    params = {"user_id": "steve", "scope_project": "all", "scope_agent": None,
+              "grain": history_grain(datetime(2026, 10, 1).date(), NOW)}
+    prefix, source, bound = _chain_source(params, ["o1", "build", "broke"], None, True, True)
+    run_nodes, run_keys = db.execute(RUN_NODES_SQL, {"task_ids": bound["task_ids"]}).fetchone()
+    plan = [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {prefix} SELECT * FROM {source}",
+                                         {**bound, "run_nodes": run_nodes, "run_keys": run_keys}).fetchall()]
+    joined = [line for line in plan if "VIRTUAL TABLE" in line and not line.startswith(("SCAN json_each", "SCAN x "))]
+    assert joined == [], plan
+
+
 def test_a_helpers_step_of_a_run_is_not_a_run_of_its_own(db) -> None:
     """A run sits under a plain phase, as the agent tool path makes it, so nothing above the step names the run
     but the step it was delegated from."""
