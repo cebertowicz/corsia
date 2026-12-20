@@ -9,7 +9,7 @@ import logging
 import sqlite3
 from typing import TYPE_CHECKING, Literal
 
-from doceditor import live_events
+from doceditor import health_records, live_events
 from doceditor.live_author import agent_author
 from doceditor.live_candidate import build_candidate
 from doceditor.live_comments import candidate_ranges, judge_outside_write, settle_places
@@ -226,12 +226,18 @@ class DocumentLane:
             update = fork.get_update(previous)
             state = fork.get_update()
             async with live.committer_lock:
-                judgement = await judge_outside_write(live, fork, self.artifact_id)
+                judgement, fell_back = await judge_outside_write(live, fork, self.artifact_id)
                 await asyncio.to_thread(live.store.commit_import, update, state, current_hash)
                 await live.apply_committed(update, state, current_hash)
                 # No await since the merge was announced: a browser asking where the comments are sees these.
-                settle_places(live, judgement)
+                fell_back = fell_back or settle_places(live, judgement)
+            # on_disk is set before the record below awaits: a database write can wait seconds on the
+            # write lock, and another coroutine must never read a stale hash in that window.
             live.on_disk = (current_hash, text)
+            if fell_back and self.artifact_id:
+                # Recorded off the lane and never under the committer lock: the comments have already
+                # followed the diff, and this never fails the import.
+                await asyncio.to_thread(health_records.outside_write_reanchored, self.artifact_id)
         return current_hash
 
     async def take_outside_change(self) -> None:
