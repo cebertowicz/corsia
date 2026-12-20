@@ -139,7 +139,7 @@ async def test_cc_dispatch_forwards_same_projection(
         adapter,
     )
     ctx = DispatchContext(
-        thread_id="cc-session",
+        thread_id="cc-thread",
         thread_row={
             "model": "claude-code/vision-test",
             "project_id": None,

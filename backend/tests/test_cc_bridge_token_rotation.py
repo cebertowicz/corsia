@@ -363,7 +363,7 @@ def test_rotation_records_are_bounded():
     assert is_grace_tool_token(_THREAD, "t1", now=now + 29.9) is True
     assert is_grace_tool_token(_THREAD, "t1", now=now + 30.0) is False
 
-    # A later write sweeps expired records from other sessions.
+    # A later write sweeps expired records from other threads.
     record_tool_token_rotation("thread-other", "t2", now=now + 31.0)
     assert thread_recently_rotated(_THREAD, now=now + 31.0) is False
     assert thread_recently_rotated("thread-other", now=now + 31.0) is True
@@ -377,7 +377,7 @@ def test_rotation_records_are_bounded():
 
 
 def test_rotate_once_then_idle_record_is_swept_by_a_read():
-    """A session that rotates once and dies leaves nothing after expiry."""
+    """A thread that rotates once and dies leaves nothing after expiry."""
     from subagents.cc_runtime_state import (
         _TOOL_TOKEN_GRACE,
         is_grace_tool_token,
@@ -388,7 +388,7 @@ def test_rotate_once_then_idle_record_is_swept_by_a_read():
     record_tool_token_rotation(_THREAD, "only-rotation", now=now - 31.0)
     assert _THREAD in _TOOL_TOKEN_GRACE
 
-    # Any auth read — even for an unrelated session — sweeps the expired
+    # Any auth read — even for an unrelated thread — sweeps the expired
     # record; no later rotation anywhere is required.
     assert is_grace_tool_token("thread-unrelated", "whatever", now=now) is False
     assert _TOOL_TOKEN_GRACE == {}
@@ -396,7 +396,7 @@ def test_rotate_once_then_idle_record_is_swept_by_a_read():
 
 @pytest.mark.asyncio
 async def test_terminal_close_purges_the_rotation_record():
-    """A handle popped for good takes its session's grace record with it."""
+    """A handle popped for good takes its thread's grace record with it."""
     from subagents import cc_runtime_lifecycle as lifecycle
     from subagents.cc_runtime_state import _LIVE, _Live, thread_recently_rotated
 

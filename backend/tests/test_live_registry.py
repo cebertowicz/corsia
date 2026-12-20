@@ -40,8 +40,8 @@ def test_lock_is_stable_per_thread_and_distinct_across_threads():
     a1 = reg.lock("a")
     a2 = reg.lock("a")
     b1 = reg.lock("b")
-    assert a1 is a2  # same lock object for the same session
-    assert a1 is not b1  # distinct per session
+    assert a1 is a2  # same lock object for the same thread
+    assert a1 is not b1  # distinct per thread
 
 
 def test_existing_lock_lookup_does_not_create_a_lock():

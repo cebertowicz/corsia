@@ -258,7 +258,7 @@ async def test_cc_admitted_bash_cancellation_converges_on_process_owner_cleanup(
         try:
             await owner.spawn(
                 [sys.executable, "-c", "import time;time.sleep(30)"],
-                thread_id="cc-session",
+                thread_id="cc-thread",
                 turn_id=identity.turn_id,
                 cwd=Path.cwd(),
                 env=os.environ,
@@ -276,7 +276,7 @@ async def test_cc_admitted_bash_cancellation_converges_on_process_owner_cleanup(
         await asyncio.sleep(0.01)
 
     assert await quiesce_live_tools(
-        "cc-session",
+        "cc-thread",
         live,
         identity,
         timeout_s=2.0,
