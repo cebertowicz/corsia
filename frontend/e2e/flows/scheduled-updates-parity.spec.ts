@@ -1,7 +1,7 @@
 import { test } from '../support/test';
 import { expect, type Page, type TestInfo } from '@playwright/test';
 
-import { chatComposer, createSession, openAppPastLanding, openSettings, saveEvidenceScreenshot, sidebarThread } from '../support/corsia';
+import { chatComposer, createThread, openAppPastLanding, openSettings, saveEvidenceScreenshot, sidebarThread } from '../support/corsia';
 
 test.use({ video: 'on' });
 
@@ -102,7 +102,7 @@ test.describe('@surface:settings scheduled updates parity', () => {
 			await page.setViewportSize({ width: viewport.width, height: viewport.width === 393 ? 852 : 1000 });
 			// A saved chat gives Back something to return to: "New chat" opens an unsaved draft that Back does not return to.
 			const title = `e2e scheduled updates back ${Date.now()}`;
-			await createSession(request, title);
+			await createThread(request, title);
 			await openAppPastLanding(page);
 			if (viewport.width === 393) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 			await sidebarThread(page, title).click();

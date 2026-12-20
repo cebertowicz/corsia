@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from '../support/test';
 import { expect, type Locator, type Page } from '@playwright/test';
-import { createSession, TEST_TOKEN } from '../support/corsia';
+import { createThread, TEST_TOKEN } from '../support/corsia';
 import { demoteAgent } from '../support/sharedLiveDocument';
 import { openComments } from '../support/commentDrawer';
 import { installWorkspace, isolatedDb, openThread, seedTextDocument, setDebugVersionOverlay, setMockCorsiaAgentModel } from '../support/heldComments';
@@ -43,9 +43,9 @@ test('@flow:document-comments tagging an agent in a reply delivers only to parti
 	await setMockCorsiaAgentModel(request);
 	const stamp = Date.now();
 	const title = `Tag reply ${stamp}`;
-	const owner = await createSession(request, title);
-	const tagged = await createSession(request, `Tag recipient ${stamp}`);
-	const other = await createSession(request, `Uninvolved ${stamp}`);
+	const owner = await createThread(request, title);
+	const tagged = await createThread(request, `Tag recipient ${stamp}`);
+	const other = await createThread(request, `Uninvolved ${stamp}`);
 	try {
 		for (const id of [tagged, other]) {
 			const promoted = await request.patch(`/api/agents/${id}`, { headers: auth(), data: { active: true, responsibility: 'Reviews the document.' } });

@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test';
 import { test } from '../support/test';
-import { chatComposer, createSession, loginByUrl, sendButton, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { chatComposer, createThread, loginByUrl, sendButton, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage, seedMockResponses } from '../support/mock';
 import { DOC, clickDocImage, seedImageDocument, overlay, imageSurface } from '../support/docImageComments';
 import { isolatedDb } from '../support/heldComments';
@@ -26,7 +26,7 @@ for (const width of [393, 1440]) {
 			const renamed = await request.patch(`/api/threads/${seeded.sessionId}`, { params: { token: TEST_TOKEN }, data: { title: threadTitle } });
 			expect(renamed.ok(), await renamed.text()).toBeTruthy();
 			const writerTitle = `Maya Chen ${RUN}-${(titleSeq += 1)}`;
-			const writerId = await createSession(request, writerTitle);
+			const writerId = await createThread(request, writerTitle);
 			const image = '![Mock screen](shots/screen.png)';
 			const from = DOC.indexOf(image);
 			const roots: string[] = [];

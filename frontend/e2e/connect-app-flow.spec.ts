@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, type Page, type Route, type TestInfo } from '@playwright/test';
 import { test } from './support/test';
-import { createSession, lastUserMessage, loginByUrl, openSettings, openSettingsSection, saveEvidenceScreenshot, TEST_SESSION_TOKEN, userMessages } from './support/corsia';
+import { createThread, lastUserMessage, loginByUrl, openSettings, openSettingsSection, saveEvidenceScreenshot, TEST_SESSION_TOKEN, userMessages } from './support/corsia';
 import { readMockCallCount, seedMockResponses } from './support/mock';
 
 const viewports = [
@@ -32,7 +32,7 @@ for (const viewport of viewports) {
 			let googleAccountReady = false;
 			let signInStarts = 0;
 			const messages: Record<string, unknown>[] = [];
-			const corsiaThreadId = await createSession(page.request, `CORSIA Google connect ${viewport.name} ${theme}`);
+			const corsiaThreadId = await createThread(page.request, `CORSIA Google connect ${viewport.name} ${theme}`);
 			// Designation is a person decision. The disposable harness provisions a
 			// browser session precisely for that protected route; its API token is
 			// deliberately insufficient.

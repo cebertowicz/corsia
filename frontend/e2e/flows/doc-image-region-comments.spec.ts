@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 import { syntheticPng } from '../support/syntheticImages';
 import { drag, settled, shoot } from '../support/imageRegionComments';
 import { openComments } from '../support/commentDrawer';
@@ -46,7 +46,7 @@ interface Seeded { threadTitle: string; sessionId: string; artifactId: string; i
 async function seedDocument(page: Page, request: APIRequestContext, label: string, splitWidth: number | null, doc = DOC): Promise<Seeded> {
 	const stamp = Date.now();
 	const threadTitle = `${label}-${stamp}`;
-	const sessionId = await createSession(request, threadTitle);
+	const sessionId = await createThread(request, threadTitle);
 	const tree = await (await request.get(`/api/files/tree${query}`)).json();
 	const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 	const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;

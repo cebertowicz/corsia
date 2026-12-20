@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from './corsia';
 import { drag } from './imageRegionComments';
 import { syntheticPng } from './syntheticImages';
 import { turnOffDocumentComments } from './heldComments';
@@ -26,7 +26,7 @@ export async function seedImageDocument(
 ): Promise<SeededImageDocument> {
 	const stamp = Date.now();
 	const threadTitle = `${label}-${stamp}`;
-	const sessionId = await createSession(request, threadTitle);
+	const sessionId = await createThread(request, threadTitle);
 	const tree = await (await request.get(`/api/files/tree${query}`)).json();
 	const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 	const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;

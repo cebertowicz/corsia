@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	openAppByUrl,
 	saveEvidenceScreenshot,
@@ -29,7 +29,7 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 		await page.setViewportSize({ width, height: width > 768 ? 1000 : 852 });
 		const stamp = Date.now();
 		const threadTitle = `artifact-image-${kind.ext}-${width}-${stamp}`;
-		const sessionId = await createSession(request, threadTitle);
+		const sessionId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -118,11 +118,11 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 		await page.setViewportSize({ width: 393, height: 852 });
 		const stamp = Date.now();
 		const threadTitle = `artifact-upload-${stamp}`;
-		const sessionId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		const name = `uploaded-${stamp}.png`;
 		const tok = encodeURIComponent(TEST_TOKEN);
 
-		const upload = await request.post(`/api/upload?token=${tok}&thread_id=${sessionId}`, {
+		const upload = await request.post(`/api/upload?token=${tok}&thread_id=${threadId}`, {
 			multipart: {
 				file: { name, mimeType: 'image/png', buffer: syntheticPng(640, 400) },
 			},
@@ -150,19 +150,19 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 			await page.setViewportSize({ width, height: width > 768 ? 1000 : 852 });
 			const stamp = Date.now();
 			const threadTitle = `artifact-upload-card-${width}-${stamp}`;
-			const sessionId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			const tree = await (await request.get(`/api/files/tree?token=${encodeURIComponent(TEST_TOKEN)}`)).json();
 			const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 			const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;
 			expect(workspaceRoot).toEqual(expect.any(String));
 			const name = `chat-upload-${stamp}.png`;
-			const upload = await request.post(`/api/upload?token=${encodeURIComponent(TEST_TOKEN)}&thread_id=${sessionId}`, {
+			const upload = await request.post(`/api/upload?token=${encodeURIComponent(TEST_TOKEN)}&thread_id=${threadId}`, {
 				multipart: { file: { name, mimeType: 'application/octet-stream', buffer: syntheticPng(640, 400) } },
 			});
 			expect(upload.ok(), `upload failed: ${upload.status()} ${await upload.text()}`).toBeTruthy();
 			const uploaded = await upload.json();
-			const uploadPath = path.join(workspaceRoot, '.threads', sessionId, 'uploads', uploaded.file_id, name);
-			await injectMessage(request, sessionId, {
+			const uploadPath = path.join(workspaceRoot, '.threads', threadId, 'uploads', uploaded.file_id, name);
+			await injectMessage(request, threadId, {
 				role: 'assistant', content: `Open [${name}](${uploadPath}).`, metadata: { for_user: true },
 			}, TEST_TOKEN);
 
@@ -185,9 +185,9 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 		await page.setViewportSize({ width: 393, height: 852 });
 		const stamp = Date.now();
 		const threadTitle = `artifact-upload-download-${stamp}`;
-		const sessionId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		const name = `archive-${stamp}.zip`;
-		const upload = await request.post(`/api/upload?token=${encodeURIComponent(TEST_TOKEN)}&thread_id=${sessionId}`, {
+		const upload = await request.post(`/api/upload?token=${encodeURIComponent(TEST_TOKEN)}&thread_id=${threadId}`, {
 			multipart: { file: { name, mimeType: 'image/png', buffer: Buffer.from('not an image') } },
 		});
 		expect(upload.ok(), `upload failed: ${upload.status()} ${await upload.text()}`).toBeTruthy();

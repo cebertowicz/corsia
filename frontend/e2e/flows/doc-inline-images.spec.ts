@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	TEST_TOKEN,
@@ -36,7 +36,7 @@ test.describe('@flow:doc-inline-images @surface:documents markdown images render
 			await page.setViewportSize({ width, height: width > 768 ? 900 : 852 });
 			const stamp = Date.now();
 			const threadTitle = `inline-images-${width}-${stamp}`;
-			const sessionId = await createSession(request, threadTitle);
+			const sessionId = await createThread(request, threadTitle);
 			const tok = encodeURIComponent(TEST_TOKEN);
 
 			const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();

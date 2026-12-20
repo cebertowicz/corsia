@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, type APIRequestContext, type Locator, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from './corsia';
 import { syntheticPng } from './syntheticImages';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -36,7 +36,7 @@ export function asAgent(seeded: Seeded, commentId: string) {
 export async function seedImage(page: Page, request: APIRequestContext, label: string, artifactWidth: number | null = null, png?: Buffer): Promise<Seeded> {
 	const stamp = Date.now();
 	const threadTitle = `${label}-${stamp}`;
-	const sessionId = await createSession(request, threadTitle);
+	const sessionId = await createThread(request, threadTitle);
 	const tree = await (await request.get(`/api/files/tree?token=${tok()}`)).json();
 	const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 	const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;

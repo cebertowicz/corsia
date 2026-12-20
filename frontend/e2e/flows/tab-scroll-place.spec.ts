@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	TEST_TOKEN,
@@ -184,7 +184,7 @@ for (const width of [1440, 393]) {
 				const page = await context.newPage();
 				await page.emulateMedia({ colorScheme: scheme });
 				const threadTitle = `tab-scroll-place-${width}-${scheme}-${Date.now()}`;
-				const sessionId = await createSession(request, threadTitle);
+				const sessionId = await createThread(request, threadTitle);
 
 				const tree = await (await request.get(`/api/files/tree?${query()}`)).json();
 				const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
@@ -446,7 +446,7 @@ for (const width of [1440, 393]) {
 			const context = await browser.newContext({ baseURL: testInfo.project.use.baseURL, viewport: { width, height }, hasTouch: touch });
 			const page = await context.newPage();
 			const threadTitle = `tab-image-place-${width}-${Date.now()}`;
-			const sessionId = await createSession(request, threadTitle);
+			const sessionId = await createThread(request, threadTitle);
 			const tree = await (await request.get(`/api/files/tree?${query()}`)).json();
 			const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 			const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;

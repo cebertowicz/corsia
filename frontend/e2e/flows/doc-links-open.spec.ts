@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	TEST_TOKEN,
@@ -54,7 +54,7 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 			};
 			const stamp = Date.now();
 			const threadTitle = `doc-links-${width}-${scheme}-${stamp}`;
-			const sessionId = await createSession(request, threadTitle);
+			const sessionId = await createThread(request, threadTitle);
 
 			const tree = await (await request.get(`/api/files/tree?${query()}`)).json();
 			const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
@@ -209,7 +209,7 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 			});
 			const page = await context.newPage();
 			const title = `comment-link-${width}-${scheme}-${Date.now()}`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const tree = await (await request.get(`/api/files/tree?${query()}`)).json();
 			const workspace = tree.roots.find((root: { kind: string }) => root.kind === 'workspace').path;
 			const dir = path.join(workspace, title);

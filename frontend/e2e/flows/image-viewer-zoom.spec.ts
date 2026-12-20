@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	TEST_TOKEN,
@@ -22,7 +22,7 @@ interface Seeded { sessionId: string; threadTitle: string; dir: string; docPath:
 async function seedDocument(page: Page, request: APIRequestContext, label: string): Promise<Seeded> {
 	const stamp = Date.now();
 	const threadTitle = `${label}-${stamp}`;
-	const sessionId = await createSession(request, threadTitle);
+	const sessionId = await createThread(request, threadTitle);
 	const tok = encodeURIComponent(TEST_TOKEN);
 	const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
 	const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
@@ -116,7 +116,7 @@ test.describe('@flow:image-viewer-zoom @surface:documents the canvas image viewe
 	test('opens a document image at Fit, zooms and pans it, and returns to the document where it was (1440)', async ({ page, request, context }, testInfo) => {
 		test.skip(testInfo.project.name !== 'chromium-desktop', 'Sizes are set by the spec itself');
 		await page.setViewportSize({ width: 1440, height: 900 });
-		const other = await createSession(request, `viewer-other-${Date.now()}`);
+		const other = await createThread(request, `viewer-other-${Date.now()}`);
 		const seeded = await seedDocument(page, request, 'viewer-zoom-1440');
 		try {
 			await openThread(page, seeded.threadTitle, 1440);
@@ -276,7 +276,7 @@ test.describe('@flow:image-viewer-zoom @surface:documents the canvas image viewe
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const stamp = Date.now();
 		const threadTitle = `viewer-artifact-${stamp}`;
-		const sessionId = await createSession(request, threadTitle);
+		const sessionId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
 		const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];

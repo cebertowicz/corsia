@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from './test';
 import { expect, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from './corsia';
 import { syntheticPng } from './syntheticImages';
 
 /** Seeded documents, images and comments for the review bar and the comments drawer, shared by their specs. */
@@ -12,7 +12,7 @@ const seededThreadIds: string[] = [];
 
 export async function seed(request: APIRequestContext, baseTitle: string, options: { sharedAsOf?: string } = {}) {
 	const title = uniqueTitle(baseTitle);
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	seededThreadIds.push(threadId);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;
@@ -36,7 +36,7 @@ export type Doc = Awaited<ReturnType<typeof seed>>;
 /** A registered image the owning thread asks about; the same fixture shape as a document, with no text. */
 export async function seedImage(request: APIRequestContext, baseTitle: string, exact?: { title: string; file: string }): Promise<Doc> {
 	const title = exact?.title ?? uniqueTitle(baseTitle);
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	seededThreadIds.push(threadId);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;

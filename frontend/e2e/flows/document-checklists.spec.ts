@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { expectQuietSave, observeSaveCue, proveSaveCue, routeDocumentSaves } from '../support/docSaveCue';
 import { enterDocumentEdit } from '../support/documentReading';
 
@@ -12,7 +12,7 @@ async function openChecklist(
 ) {
 	const stamp = Date.now();
 	const title = `checklist-${stamp}`;
-	const sessionId = await createSession(request, title);
+	const sessionId = await createThread(request, title);
 	const token = encodeURIComponent(TEST_TOKEN);
 	const treeResponse = await request.get(`/api/files/tree?token=${token}`);
 	expect(treeResponse.ok()).toBeTruthy();

@@ -1,13 +1,13 @@
 import path from 'node:path';
 import { expect } from '@playwright/test';
 import { test } from '../support/test';
-import { createSession, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 
 test('@flow:review-failure-status compact failures on phone', async ({ page, request }, info) => {
 	test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires disposable synthetic state');
 	await page.setViewportSize({ width: 393, height: 852 });
 	const title = `review-status-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	expect(roots.ok()).toBeTruthy();
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { expect } from '@playwright/test';
 import { test } from '../support/test';
-import { createSession, TEST_TOKEN } from '../support/corsia';
+import { createThread, TEST_TOKEN } from '../support/corsia';
 import { installWorkspace, openThread } from '../support/heldComments';
 import { openDetails } from '../support/documentBar';
 
@@ -13,7 +13,7 @@ for (const width of [393, 320, 1440]) test(`document comment task is dismissed f
 	if (!workspace || !state || !python || process.env.CORSIA_E2E_MOCK !== '1') throw new Error('Requires disposable mock environment');
 	await page.setViewportSize({ width, height: 900 });
 	const title = `document-comment-task-${width}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const docPath = path.join(workspace, `comment-task-${width}.md`);
 	const text = 'Launch plan details for review.';
 	const saved = await request.put('/api/files/content', { params: { token: TEST_TOKEN }, data: { path: docPath, text, thread_id: threadId, create: true } });

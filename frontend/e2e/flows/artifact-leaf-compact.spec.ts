@@ -2,7 +2,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	sidebarThread,
 	saveEvidenceScreenshot,
@@ -18,7 +18,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 
 		const stamp = Date.now();
 		const threadTitle = `artifact-compact-${stamp}`;
-		const sessionId = await createSession(request, threadTitle);
+		const sessionId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -126,7 +126,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 
 		const stamp = Date.now();
 		const threadTitle = `artifact-backstack-${stamp}`;
-		const sessionId = await createSession(request, threadTitle);
+		const sessionId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();

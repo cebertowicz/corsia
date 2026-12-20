@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test, expect } from '../support/test';
 import type { Locator, Page } from '@playwright/test';
 import { LONG_PRESS_MS } from '../../src/lib/components/ui/rowMenu.svelte';
-import { createSession, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
 
 // LOOK ONLY, MOCKED LIST. This spec exists to draw the Files list for design review
 // with several different leave dates on screen at once, which a machine cannot produce
@@ -228,8 +228,8 @@ for (const scheme of ['light', 'dark'] as const) {
 				// Each test names its own chat: several tests in this file draw the same list, so a
 				// shared title would let a click land on another one's pane.
 				const threadTitle = `Look prep ${w} ${scheme}`;
-				const sessionId = await createSession(request, threadTitle);
-				await page.route(`**/api/threads/${sessionId}/artifacts**`, (route) => route.fulfill({ json: answer }));
+				const threadId = await createThread(request, threadTitle);
+				await page.route(`**/api/threads/${threadId}/artifacts**`, (route) => route.fulfill({ json: answer }));
 
 				await page.setViewportSize({ width: w, height: h });
 				await openThreadList(page, threadTitle, w);

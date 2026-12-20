@@ -1,6 +1,6 @@
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { expect, test } from '../support/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage, releaseMockGate, seedMockResponses } from '../support/mock';
 import { commentEditor, commentOnMessage, openCommentThread, postedComments } from '../support/chatComments';
 import { selectPhrase } from '../support/chatCommentFrames';
@@ -55,7 +55,7 @@ async function openChat(page: Page, title: string) {
 async function chatWithHeldAnswer(page: Page, request: APIRequestContext, width: number, opts: { note?: string; second?: boolean } = {}) {
 	await page.setViewportSize({ width, height: width <= 768 ? 852 : 900 });
 	const title = `Read every path ${width} ${crypto.randomUUID()}`;
-	const thread = await createSession(request, title);
+	const thread = await createThread(request, title);
 	await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.\n\n'.repeat(24), metadata: { for_user: true } }, TEST_TOKEN);
 	const id = await injectMessage(request, thread, { role: 'assistant', content: 'A selected phrase for a comment.', metadata: { for_user: true } }, TEST_TOKEN);
 	const gate = `read-every-path-${crypto.randomUUID()}`;
@@ -136,7 +136,7 @@ test('chat 1440: a thread nobody engaged with reads nothing when it leaves the s
 	test.skip(!mocked() || !onProject(info.project.name, 1440));
 	test.setTimeout(180_000);
 	const otherTitle = `Read every path other ${crypto.randomUUID()}`;
-	await createSession(request, otherTitle);
+	await createThread(request, otherTitle);
 	const { thread, gate } = await chatWithHeldAnswer(page, request, 1440);
 	await raiseChatMargin(page);
 	await arrive(request, thread, gate);
@@ -374,8 +374,8 @@ test('reading view 1440: a reply that arrives while a pressed card is open is re
 	const params = { token: TEST_TOKEN };
 	const stamp = crypto.randomUUID().slice(0, 8);
 	const ownerTitle = `read-every-path-owner-${stamp}`;
-	const ownerId = await createSession(request, ownerTitle);
-	const reviewerId = await createSession(request, `read-every-path-reviewer-${stamp}`);
+	const ownerId = await createThread(request, ownerTitle);
+	const reviewerId = await createThread(request, `read-every-path-reviewer-${stamp}`);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
 	// A file under the workspace's context folder is one the files API reports as not writable: it opens in reading view.
 	const docPath = path.join(roots.find((root) => root.kind === 'workspace')!.path, 'context', `read-every-path-${stamp}.md`);
@@ -638,7 +638,7 @@ test('chat 1440: loading, scrolling past, switching chats and back, and reloadin
 	test.skip(!mocked() || !onProject(info.project.name, 1440));
 	test.setTimeout(180_000);
 	const otherTitle = `Read every path other ${crypto.randomUUID()}`;
-	await createSession(request, otherTitle);
+	await createThread(request, otherTitle);
 	const stamps = watchStamps(page);
 	const { thread, gate, title } = await chatWithHeldAnswer(page, request, 1440);
 	await raiseChatMargin(page);
@@ -705,7 +705,7 @@ for (const width of [1440, 393] as const) {
 		if (!workspace || !state || !python) throw new Error('Requires disposable mock environment');
 		const narrow = width <= 768;
 		const title = `Read every path counts ${crypto.randomUUID().slice(0, 8)}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const folder = path.join(workspace, `read-every-path-counts-${width}`);
 		fs.mkdirSync(folder, { recursive: true });
 		const saved = await request.put('/api/files/content', { params: { token: TEST_TOKEN }, data: { path: path.join(folder, 'Launch plan.md'), text: TASK_TEXT, thread_id: threadId, create: true } });
