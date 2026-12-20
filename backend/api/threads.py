@@ -148,7 +148,7 @@ async def create_thread(token: str, body: dict):
         raise HTTPException(400, str(exc)) from exc
     thread_id = thread_row["id"]
     emit_product_event(
-        "session", "started",
+        "thread", "started",
         thread_id=thread_id, user_id=user["id"],
         properties={"project_id": project_id},
     )

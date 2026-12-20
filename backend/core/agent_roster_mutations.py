@@ -185,7 +185,7 @@ def change_agent(
     _publish_roster_row(row)
     if row["title"] != thread["title"]:
         emit_product_event(
-            "session", "renamed", thread_id=thread_id, user_id=row["user_id"],
+            "thread", "renamed", thread_id=thread_id, user_id=row["user_id"],
             properties={"title_len": len(row["title"])},
         )
     return {"ok": True, "changed": True, "thread_id": thread_id}

@@ -56,7 +56,7 @@ class TestThreadContextBoundary:
         )
 
         assert resp.status_code == 200
-        assert calls == [(sid, "steve", "session_context_changed")]
+        assert calls == [(sid, "steve", "thread_context_changed")]
 
     def test_project_scope_patch_rejects_unknown_project_id(
         self, integration_client, monkeypatch

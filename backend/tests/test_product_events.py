@@ -52,14 +52,14 @@ def test_emit_writes_row_with_full_context(tmp_analytics_db, monkeypatch):
 
     conn = analytics_db.get_db()
     rows = conn.execute(
-        "SELECT category, action, properties, session_id, project_id "
+        "SELECT category, action, properties, thread_id, project_id "
         "FROM product_events"
     ).fetchall()
     assert len(rows) == 1
-    category, action, props_json, session_id, project_id = rows[0]
+    category, action, props_json, thread_id, project_id = rows[0]
     assert category == "turn"
     assert action == "started"
-    assert session_id == "abc"
+    assert thread_id == "abc"
     assert project_id == "corsia"
     props = json.loads(props_json)
     assert props["project"] == "corsia"
@@ -69,20 +69,20 @@ def test_emit_writes_row_with_full_context(tmp_analytics_db, monkeypatch):
     assert props["token_count"] == 142
 
 
-def test_emit_anonymous_session(tmp_analytics_db, monkeypatch):
+def test_emit_anonymous_thread(tmp_analytics_db, monkeypatch):
     monkeypatch.delenv("CORSIA_ANALYTICS_DISABLE", raising=False)
 
-    emit_product_event("session", "anonymous-action")
+    emit_product_event("thread", "anonymous-action")
 
     conn = analytics_db.get_db()
     rows = conn.execute(
-        "SELECT category, action, session_id, project_id FROM product_events"
+        "SELECT category, action, thread_id, project_id FROM product_events"
     ).fetchall()
     assert len(rows) == 1
-    category, action, session_id, project_id = rows[0]
-    assert category == "session"
+    category, action, thread_id, project_id = rows[0]
+    assert category == "thread"
     assert action == "anonymous-action"
-    assert session_id is None
+    assert thread_id is None
     assert project_id == "corsia"
 
 
@@ -137,7 +137,7 @@ def test_emit_fail_silent_on_duckdb_lock_error(tmp_analytics_db, monkeypatch, ca
 
     with caplog.at_level(logging.DEBUG, logger="infra.product_events"):
         # Must not raise — analytics is non-load-bearing
-        emit_product_event("session", "started", thread_id="s1", user_id="u1")
+        emit_product_event("thread", "started", thread_id="s1", user_id="u1")
 
     warning_records = [r for r in caplog.records if r.levelname == "WARNING"]
     assert any("analytics db open failed" in rec.message for rec in warning_records), (
@@ -224,6 +224,6 @@ def test_schema_persists_across_reopen(tmp_analytics_db, monkeypatch):
     product_events._reset_for_tests()
     conn = analytics_db.get_db()
     rows = conn.execute(
-        "SELECT category, action, session_id FROM product_events ORDER BY ts"
+        "SELECT category, action, thread_id FROM product_events ORDER BY ts"
     ).fetchall()
     assert rows == [("test", "first", "sess-1"), ("test", "second", "sess-2")]
