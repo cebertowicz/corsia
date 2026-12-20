@@ -316,14 +316,14 @@ def request_lease(
         timestamp_value = _now(now)
         timestamp = timestamp_value.isoformat()
         _expire_due(connection, timestamp_value)
-        session = connection.execute(
+        thread_row = connection.execute(
             "SELECT id,user_id,project_id FROM threads WHERE id=?",
             (thread_id,),
         ).fetchone()
-        if session is None or not session["user_id"]:
+        if thread_row is None or not thread_row["user_id"]:
             raise LeaseLineageError("requesting thread identity is unavailable")
-        user_id = session["user_id"]
-        requesting_project_id = session["project_id"]
+        user_id = thread_row["user_id"]
+        requesting_project_id = thread_row["project_id"]
         (
             repo_policy_snapshot,
             repo_policy_snapshot_json,
@@ -561,7 +561,7 @@ def record_action_review(
     db: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Append one exact action-review audit row without granting authority."""
-    session = text(
+    thread_id = text(
         thread_id,
         "thread_id",
         required=True,
@@ -643,7 +643,7 @@ def record_action_review(
                 review_id,
                 lease_id,
                 lease_revision,
-                session,
+                thread_id,
                 tool,
                 action_hash,
                 encoded_descriptor,

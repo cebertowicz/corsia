@@ -127,7 +127,7 @@ def owns_thread(thread_id: str, user_id: str, db=None) -> bool:
 
 
 def is_owner_sentinel(parent_thread_id: str | None) -> bool:
-    """True iff the artifact's owner is a NON-thread sentinel, not a session.
+    """True iff the artifact's owner is a NON-thread sentinel, not a thread.
 
     Workspace docs registered with no thread in scope take the ``ui``
     sentinel; project bootload designations take ``project:<id>``. These rows
