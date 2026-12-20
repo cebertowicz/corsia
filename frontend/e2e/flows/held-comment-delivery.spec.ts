@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from '../support/test';
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loadPastFirstRunLanding } from '../support/corsia';
+import { createThread, loadPastFirstRunLanding } from '../support/corsia';
 import {
 	chatSend, chatSendGroup, deliveredBatches, headerSend, heldIn, imageBarSend, installWorkspace,
 	openThread, seedHeldComments, seedTextDocument, expectSenders, senderLines, sentToast, headerSent, headerSentStatus, watchSendRequests, watchSenders, holdPersonBatches, turnOffDocumentComments, readDeliveryPreference, setDebugVersionOverlay, setMockCorsiaAgentModel, makeHeldBatchDue,
@@ -88,7 +88,7 @@ for (const width of [320, 375, 393]) test(`drawer Send fits at ${width}px`, asyn
 	mockOnly(info);
 	await page.setViewportSize({ width, height: 852 });
 	const title = `drawer-send-fit-${width}-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const doc = await seedTextDocument(request, threadId, title, 'send-fit');
 	await seedHeldComments(request, doc.artifactId, 1);
 	await installWorkspace(page, threadId, [doc]);
@@ -117,7 +117,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		mockOnly(testInfo);
 		await page.setViewportSize({ width, height: width === 1440 ? 900 : 852 });
 		const title = `held-journey-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const longDocument = ['A commentable document.', ...Array.from({ length: 28 }, (_, index) => `Paragraph ${index + 1} with enough text to fill the canvas behind the transient delivery notice.`)].join('\n\n');
 		const doc = await seedTextDocument(request, threadId, title, 'journey', longDocument);
 		await installWorkspace(page, threadId, [doc]);
@@ -181,7 +181,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		mockOnly(testInfo);
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const title = `held-sole-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const doc = await seedTextDocument(request, threadId, title, 'a');
 		await seedHeldComments(request, doc.artifactId, 2);
 		await installWorkspace(page, threadId, [doc]);
@@ -198,7 +198,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		mockOnly(testInfo);
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const title = `held-hidden-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const held = await seedTextDocument(request, threadId, title, 'held');
 		const other = await seedTextDocument(request, threadId, title, 'other');
 		await seedHeldComments(request, held.artifactId, 3);
@@ -236,7 +236,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		mockOnly(testInfo);
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const title = `held-several-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const first = await seedTextDocument(request, threadId, title, 'first');
 		const second = await seedTextDocument(request, threadId, title, 'second');
 		await seedHeldComments(request, first.artifactId, 2, 'First');
@@ -348,7 +348,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		mockOnly(testInfo);
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const title = `held-nested-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const first = await seedTextDocument(request, threadId, title, 'first');
 		const second = await seedTextDocument(request, threadId, title, 'second');
 		await seedHeldComments(request, first.artifactId, 2, 'First');
@@ -541,7 +541,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		mockOnly(testInfo);
 		await page.setViewportSize({ width, height: width === 1440 ? 900 : 852 });
 		const title = `held-stack-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const doc = await seedTextDocument(request, threadId, title, 'stack');
 		await seedHeldComments(request, doc.artifactId, 3);
 		await installWorkspace(page, threadId, [doc], 0);
@@ -563,7 +563,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		for (const count of [1, 3, 99]) {
 			await page.setViewportSize({ width: 1440, height: 900 });
 			const title = `held-${count}-${Date.now()}-a-document-title-long-enough-to-prove-the-header-keeps-its-tools-together`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const doc = await seedTextDocument(request, threadId, title, `count-${count}`);
 			await seedHeldComments(request, doc.artifactId, count);
 			await installWorkspace(page, threadId, [doc], 0);
@@ -584,7 +584,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		test('document activity extends a held lane through the touch route', async ({ page, request }, testInfo) => {
 			mockOnly(testInfo);
 			const title = `held-touch-${Date.now()}`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const doc = await seedTextDocument(request, threadId, title, 'activity');
 			await seedHeldComments(request, doc.artifactId, 1);
 			await installWorkspace(page, threadId, [doc], 0);
@@ -610,7 +610,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 			test.setTimeout(90_000);
 			await page.setViewportSize({ width: 393, height: 852 });
 			const title = `held-idle-${Date.now()}`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const doc = await seedTextDocument(request, threadId, title, 'idle');
 			await seedHeldComments(request, doc.artifactId, 1);
 			await installWorkspace(page, threadId, [doc], 0);
@@ -644,7 +644,7 @@ test.describe('@flow:held-comment-delivery @surface:documents held comments have
 		test.setTimeout(180_000);
 		await page.setViewportSize({ width: 393, height: 852 });
 		const title = `held-many-${Date.now()}-a-document-title-long-enough-to-prove-the-header-keeps-its-tools-together`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const doc = await seedTextDocument(request, threadId, title, 'many');
 		await seedHeldComments(request, doc.artifactId, 101);
 		await installWorkspace(page, threadId, [doc], 0);

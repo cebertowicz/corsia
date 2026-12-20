@@ -2,12 +2,12 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '../support/test';
-import { createSession, openAppPastLanding } from '../support/corsia';
+import { createThread, openAppPastLanding } from '../support/corsia';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
 test('a listed decision option succeeds after typing Something else', async ({ page, request }) => {
-	const threadId = await createSession(request, 'Decision answer regression');
+	const threadId = await createThread(request, 'Decision answer regression');
 	const python = process.env.CORSIA_E2E_BACKEND_PYTHON;
 	const workspace = process.env.CORSIA_E2E_WORKSPACE;
 	const state = process.env.CORSIA_E2E_STATE_DIR;

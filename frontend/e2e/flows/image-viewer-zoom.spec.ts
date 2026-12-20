@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	TEST_TOKEN,
@@ -16,13 +16,13 @@ const DOC = [
 	'# Design walkthrough', '', filler(1, 14), '![Mock screen](shots/screen.png)', '', filler(14, 30), '![Gone](shots/gone.png)', '', filler(30, 40),
 ].join('\n');
 
-interface Seeded { sessionId: string; threadTitle: string; dir: string; docPath: string; artifactId: string }
+interface Seeded { threadId: string; threadTitle: string; dir: string; docPath: string; artifactId: string }
 
 /** A document with a large image in the middle, a missing one after it, and filler to scroll through. */
 async function seedDocument(page: Page, request: APIRequestContext, label: string): Promise<Seeded> {
 	const stamp = Date.now();
 	const threadTitle = `${label}-${stamp}`;
-	const sessionId = await createSession(request, threadTitle);
+	const threadId = await createThread(request, threadTitle);
 	const tok = encodeURIComponent(TEST_TOKEN);
 	const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
 	const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
@@ -33,7 +33,7 @@ async function seedDocument(page: Page, request: APIRequestContext, label: strin
 	fs.mkdirSync(path.join(dir, 'shots'), { recursive: true });
 	fs.writeFileSync(path.join(dir, 'shots', 'screen.png'), syntheticPng(NATURAL.width, NATURAL.height));
 	fs.writeFileSync(docPath, DOC);
-	const registered = await request.post(`/api/files/register?token=${tok}`, { data: { path: docPath, thread_id: sessionId } });
+	const registered = await request.post(`/api/files/register?token=${tok}`, { data: { path: docPath, thread_id: threadId } });
 	expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 	const artifact = (await registered.json()).artifact;
 	await page.addInitScript(
@@ -48,9 +48,9 @@ async function seedDocument(page: Page, request: APIRequestContext, label: strin
 				splitWidth: null,
 			}));
 		},
-		{ threadId: sessionId, artifactId: artifact.id, tabPath: docPath },
+		{ threadId, artifactId: artifact.id, tabPath: docPath },
 	);
-	return { sessionId, threadTitle, dir, docPath, artifactId: artifact.id };
+	return { threadId, threadTitle, dir, docPath, artifactId: artifact.id };
 }
 
 async function openThread(page: Page, title: string, width: number) {
@@ -116,7 +116,7 @@ test.describe('@flow:image-viewer-zoom @surface:documents the canvas image viewe
 	test('opens a document image at Fit, zooms and pans it, and returns to the document where it was (1440)', async ({ page, request, context }, testInfo) => {
 		test.skip(testInfo.project.name !== 'chromium-desktop', 'Sizes are set by the spec itself');
 		await page.setViewportSize({ width: 1440, height: 900 });
-		const other = await createSession(request, `viewer-other-${Date.now()}`);
+		const other = await createThread(request, `viewer-other-${Date.now()}`);
 		const seeded = await seedDocument(page, request, 'viewer-zoom-1440');
 		try {
 			await openThread(page, seeded.threadTitle, 1440);
@@ -276,7 +276,7 @@ test.describe('@flow:image-viewer-zoom @surface:documents the canvas image viewe
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const stamp = Date.now();
 		const threadTitle = `viewer-artifact-${stamp}`;
-		const sessionId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
 		const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
@@ -288,7 +288,7 @@ test.describe('@flow:image-viewer-zoom @surface:documents the canvas image viewe
 		try {
 			const tabs: Array<Record<string, unknown>> = [];
 			for (const [index, file] of [good, broken].entries()) {
-				const registered = await request.post(`/api/files/register?token=${tok}`, { data: { path: file, thread_id: sessionId } });
+				const registered = await request.post(`/api/files/register?token=${tok}`, { data: { path: file, thread_id: threadId } });
 				expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 				const artifact = (await registered.json()).artifact;
 				tabs.push({ instanceId: `tab-${index}`, artifactId: artifact.id, path: file, title: path.basename(file), loadedRevision: null, latestRevision: null, status: 'loading' });
@@ -300,7 +300,7 @@ test.describe('@flow:image-viewer-zoom @surface:documents the canvas image viewe
 						splitWidth: null,
 					}));
 				},
-				{ threadId: sessionId, tabList: tabs },
+				{ threadId, tabList: tabs },
 			);
 			await openThread(page, threadTitle, 1440);
 			const frameImg = page.locator('.image-viewer .frame img');

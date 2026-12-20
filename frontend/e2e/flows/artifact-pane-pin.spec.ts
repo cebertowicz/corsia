@@ -3,7 +3,7 @@ import { test } from '../support/test';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { LONG_PRESS_MS } from '../../src/lib/components/ui/rowMenu.svelte';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	TEST_TOKEN,
@@ -19,7 +19,7 @@ test.describe('@flow:artifact-pin @surface:chat artifact pane pinning', () => {
 		test.slow();
 		const stamp = Date.now();
 		const threadTitle = `artifact-pin-${stamp}`;
-		const sessionId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -36,7 +36,7 @@ test.describe('@flow:artifact-pin @surface:chat artifact pane pinning', () => {
 					path: path.join(workspaceRoot, name),
 					text: `# ${name}\n\nBody.`,
 					project_id: null,
-					thread_id: sessionId,
+					thread_id: threadId,
 					create: true,
 				},
 			});

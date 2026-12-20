@@ -13,7 +13,7 @@ for (const width of [393, 320, 1440]) test(`image comment task is dismissed from
 	const python = process.env.CORSIA_E2E_BACKEND_PYTHON;
 	if (!state || !workspace || !python || process.env.CORSIA_E2E_MOCK !== '1') throw new Error('Requires disposable mock environment');
 	const image = await seedImage(page, request, `image-comment-task-${width}`);
-	execFileSync(python, ['frontend/e2e/support/person-comment-task-fixture.py', 'feedback', image.artifactId, image.sessionId], {
+	execFileSync(python, ['frontend/e2e/support/person-comment-task-fixture.py', 'feedback', image.artifactId, image.threadId], {
 		cwd: path.resolve(process.cwd(), '..'), encoding: 'utf8',
 		env: { ...process.env, PYTHONPATH: 'backend:backend/tests', CORSIA_TEST_MODE: '1', CORSIA_ANALYTICS_DISABLE: '1', CORSIA_WORKSPACE: workspace, CORSIA_STATE_DIR: state },
 	});

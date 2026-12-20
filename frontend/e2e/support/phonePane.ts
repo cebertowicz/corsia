@@ -1,7 +1,7 @@
 // The phone viewer's shared-browser pane, as the phone sign-in specs drive it: a scripted keyboard, the host's field
 // reports, and opening, tapping and dragging the probe page.
 import { expect, type Locator, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sidebarThread } from './corsia';
+import { createThread, loginByUrl, sidebarThread } from './corsia';
 import { colorAt } from './browserCanvas';
 
 export const GREEN = [0, 200, 0];
@@ -53,10 +53,10 @@ export function watchFields(page: Page) {
 }
 
 /** Opens the probe page with `query` in the pane, and waits until the canvas shows `ready`'s color at its point. */
-export async function openPane(page: Page, request: Parameters<typeof createSession>[0], origin: string, query = 'signin-low',
+export async function openPane(page: Page, request: Parameters<typeof createThread>[0], origin: string, query = 'signin-low',
  ready: [number, number, number[]] = [0.5, 0.7, [240, 240, 240]]) {
  const title = `phone-signin-${Date.now()}-${Math.random()}`;
- await createSession(request, title);
+ await createThread(request, title);
  await loginByUrl(page);
  await page.getByRole('button', { name: 'Toggle sidebar' }).click();
  await sidebarThread(page, title).click();

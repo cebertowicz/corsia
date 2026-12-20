@@ -6,7 +6,7 @@ import {
 	captureConsoleErrors,
 	captureFailedRequests,
 	chatComposer,
-	createSession,
+	createThread,
 	lastAssistantMessage,
 	lastUserMessage,
 	saveEvidenceScreenshot,
@@ -48,8 +48,8 @@ async function openPressuredThread(
 	titlePrefix: string,
 ): Promise<{ contextWindow: number; userMessageCount: number }> {
 	const threadTitle = `${titlePrefix} ${Date.now()}`;
-	const sessionId = await createSession(request, threadTitle);
-	const pressureFixture = await seedPressuredHistory(request, sessionId, TEST_TOKEN);
+	const threadId = await createThread(request, threadTitle);
+	const pressureFixture = await seedPressuredHistory(request, threadId, TEST_TOKEN);
 
 	await page.goto('/?token=' + TEST_TOKEN);
 	await focusSetting(page, false);
@@ -73,7 +73,7 @@ test.describe('@flow:chat @surface:chat chat send/receive', () => {
 		);
 
 		const threadTitle = `e2e chat-send-receive ${Date.now()}`;
-		await createSession(request, threadTitle);
+		await createThread(request, threadTitle);
 
 		// A signed-in person holds a session; lease reads refuse an API credential (backend/infra/auth.py require_human_user).
 		await page.goto(`/?token=${encodeURIComponent(TEST_SESSION_TOKEN)}`);
@@ -120,7 +120,7 @@ test.describe('@flow:chat @surface:chat chat send/receive', () => {
 	test('input-bar Stop ends a held Native turn and leaves the task reusable', async ({ page, request }) => {
 		const threadTitle = `e2e input-bar stop ${Date.now()}`;
 		const completionGate = `input-bar-stop-${Date.now()}`;
-		const sessionId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 
 		await page.goto(`/?token=${encodeURIComponent(TEST_TOKEN)}`);
 		await expect(page.getByRole('button', { name: 'Toggle sidebar' })).toBeVisible({ timeout: 20_000 });
@@ -154,7 +154,7 @@ test.describe('@flow:chat @surface:chat chat send/receive', () => {
 		// only unfenced input is cancelled and a fenced write with no outcome is ambiguous
 		// (same file, test_ownerless_stop_settles_input_from_its_write_evidence). Accepted input has no delivery caption.
 		await expect(lastUserMessage(page).locator('.delivery-status')).toHaveCount(0);
-		const stoppedMessages = await request.get(`/api/threads/${sessionId}/messages?token=${encodeURIComponent(TEST_TOKEN)}`);
+		const stoppedMessages = await request.get(`/api/threads/${threadId}/messages?token=${encodeURIComponent(TEST_TOKEN)}`);
 		expect(stoppedMessages.ok()).toBeTruthy();
 		const stoppedInput = (await stoppedMessages.json()).messages.find((row: { role: string }) => row.role === 'user');
 		expect(stoppedInput).toMatchObject({

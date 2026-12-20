@@ -1,5 +1,5 @@
 import { expect, test } from '../support/test';
-import { createSession, TEST_TOKEN } from '../support/corsia';
+import { createThread, TEST_TOKEN } from '../support/corsia';
 import { comment, open, seed } from '../support/reviewFixtures';
 import { settleMotion, settleRect } from '../support/sheetSettle';
 
@@ -85,7 +85,7 @@ for (const width of [393, 320]) {
 		test(`${TAG} the list never moves sideways, with the Accept row pinned, at ${width} with ${scrollbars} scrollbars`, async ({ page, request }) => {
 			const doc = await seed(request, `Sideways ${width}`);
 			for (let i = 0; i < 3; i += 1) await comment(request, doc, `Note ${i + 1}: check this step.`, (i % 12) + 1);
-			const writer = await createSession(request, `Other writer ${Math.random().toString(36).slice(2, 8)}`);
+			const writer = await createThread(request, `Other writer ${Math.random().toString(36).slice(2, 8)}`);
 			for (const step of [8, 9]) {
 				const made = await request.post('/api/delegation/docs/comments', { params: { token: TEST_TOKEN }, data: { artifact_id: doc.artifactId, quote: `Step ${step}: the rollout`, replacement: `Phase ${step}: the rollout`, body: 'Use phase.', as_session_id: writer } });
 				expect(made.ok(), await made.text()).toBeTruthy();
@@ -145,7 +145,7 @@ test(`${TAG} ticking an author in the Accept suggestions choice leaves the row p
 	const doc = await seed(request, 'Checkbox focus');
 	for (let i = 0; i < 12; i += 1) await comment(request, doc, `Note ${i + 1}: check this step.`, (i % 12) + 1);
 	for (const step of [8, 9]) {
-		const writer = await createSession(request, `Other writer ${step} ${Math.random().toString(36).slice(2, 8)}`);
+		const writer = await createThread(request, `Other writer ${step} ${Math.random().toString(36).slice(2, 8)}`);
 		const made = await request.post('/api/delegation/docs/comments', { params: { token: TEST_TOKEN }, data: { artifact_id: doc.artifactId, quote: `Step ${step}: the rollout`, replacement: `Phase ${step}: the rollout`, body: 'Use phase.', as_session_id: writer } });
 		expect(made.ok(), await made.text()).toBeTruthy();
 	}

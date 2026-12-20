@@ -182,7 +182,7 @@ test.describe('@flow:image-region-comments @surface:documents comments on parts 
 			isolatedDb([
 				'changed = connection.execute("UPDATE doc_comments SET author=?, author_kind=\'agent\', author_thread_id=? WHERE id=?", ("Reviewer", sys.argv[3], sys.argv[2])).rowcount',
 				'assert changed == 1, changed',
-			], agentId, seeded.sessionId);
+			], agentId, seeded.threadId);
 			await page.reload();
 			await showImage(page, seeded.threadTitle);
 			await expect(tag(page, 4)).toBeVisible();
