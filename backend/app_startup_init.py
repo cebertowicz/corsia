@@ -39,6 +39,7 @@ def initialize_startup(logger) -> None:
     convert_legacy_project_paths(WORKSPACE_SELECTION)
     _convert_short_form_pins(logger)
     _convert_stored_errors(logger)
+    _open_analytics_store(logger)
     elapsed = time.monotonic() - phase_started
     logger.info("startup phase: database initialization complete in {:.1f}s", elapsed)
     recover_write_intents()
@@ -121,6 +122,27 @@ def _convert_stored_errors(logger) -> None:
         convert_stored_errors()
     except Exception:
         logger.exception("stored error conversion failed; it runs again at the next start")
+
+
+def _open_analytics_store(logger) -> None:
+    """Open the analytics store here, off the loop, so its thread-name conversion never runs on a request.
+
+    The first open of a store written before the rename converts it, which takes seconds on a large
+    store while holding the analytics lock. On error, log it; the first analytics write opens it.
+    """
+    from infra.product_events import analytics_disabled
+
+    if analytics_disabled():
+        return
+    from infra import analytics_db
+
+    try:
+        with analytics_db.connection():
+            pass
+    except ImportError:
+        return
+    except Exception:
+        logger.exception("analytics store open failed; the first analytics write opens it")
 
 
 async def initialize_startup_off_loop(logger) -> None:

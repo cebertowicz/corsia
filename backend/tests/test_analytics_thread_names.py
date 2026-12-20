@@ -32,6 +32,26 @@ analytics_db.ANALYTICS_DB_PATH = Path(sys.argv[1])
 analytics_db.get_db()
 """
 
+# Startup's own open, in a child for the same reason. A logged failure fails the case.
+_OPEN_AT_STARTUP_IN_A_CHILD = """
+import sys
+from pathlib import Path
+
+from infra import analytics_db
+
+analytics_db.ANALYTICS_DB_PATH = Path(sys.argv[1])
+
+import app_startup_init
+
+
+class FailingLogger:
+    def exception(self, message):
+        raise SystemExit(message)
+
+
+app_startup_init._open_analytics_store(FailingLogger())
+"""
+
 # The layout a store had before the rename. Both indexes depend on the table, so a
 # plain RENAME COLUMN fails on it (reproduced on duckdb 1.5.3).
 _PRE_RENAME_DDL = """
@@ -96,11 +116,14 @@ def _indexes(conn) -> list[str]:
     )
 
 
-def _convert_in_a_fresh_process(db_path: Path) -> subprocess.CompletedProcess[str]:
+def _convert_in_a_fresh_process(
+    db_path: Path, script: str = _CONVERT_IN_A_CHILD,
+) -> subprocess.CompletedProcess[str]:
     """Open the store from a new process, the way an upgrade does."""
     root = db_path.parent
     env = {
         **os.environ,
+        "CORSIA_ANALYTICS_DISABLE": "0",
         "PYTHONPATH": _BACKEND_DIR,
         "CORSIA_WORKSPACE": str(root / "workspace"),
         "CORSIA_STATE_DIR": str(root / "state"),
@@ -108,7 +131,7 @@ def _convert_in_a_fresh_process(db_path: Path) -> subprocess.CompletedProcess[st
     Path(env["CORSIA_WORKSPACE"]).mkdir(parents=True, exist_ok=True)
     Path(env["CORSIA_STATE_DIR"]).mkdir(parents=True, exist_ok=True)
     return subprocess.run(
-        [sys.executable, "-c", _CONVERT_IN_A_CHILD, str(db_path)],
+        [sys.executable, "-c", script, str(db_path)],
         env=env, capture_output=True, text=True,
     )
 
@@ -147,6 +170,37 @@ def test_open_converts_the_column_the_category_and_the_reason(store) -> None:
     # Every other key survives the merge.
     assert properties["native_cancelled"] is True
     assert _indexes(conn) == _INDEXES
+
+
+def test_startup_converts_the_store_before_any_request(store) -> None:
+    """Startup opens the store off the loop, so no request waits on the conversion."""
+    _seed_pre_rename_store(store)
+    converted = _convert_in_a_fresh_process(store, _OPEN_AT_STARTUP_IN_A_CHILD)
+    assert converted.returncode == 0, converted.stderr
+
+    # Read the store raw: get_db() would convert it itself and hide a startup that did not.
+    import duckdb
+
+    conn = duckdb.connect(str(store))
+    try:
+        assert _columns(conn)[4] == (5, "thread_id")
+        assert conn.execute(
+            "SELECT category FROM product_events WHERE action = 'started'"
+        ).fetchall() == [("thread",)]
+        assert _indexes(conn) == _INDEXES
+    finally:
+        conn.close()
+
+
+def test_startup_leaves_a_disabled_store_unopened(store, monkeypatch) -> None:
+    """With analytics disabled, startup creates no store and opens no connection."""
+    import app_startup_init
+
+    monkeypatch.setenv("CORSIA_ANALYTICS_DISABLE", "1")
+    app_startup_init._open_analytics_store(logging.getLogger(__name__))
+
+    assert not store.exists()
+    assert analytics_db._conn is None
 
 
 def test_a_second_open_changes_nothing(store) -> None:
