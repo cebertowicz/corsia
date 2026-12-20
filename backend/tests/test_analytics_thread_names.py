@@ -304,6 +304,35 @@ def test_a_failure_inside_the_step_leaves_the_store_usable(
     ).fetchall() == [("thread",)]
 
 
+def test_the_conversion_beats_after_every_statement_and_batch(store, monkeypatch) -> None:
+    """Startup's launchers fail a start with no progress for a minute; DuckDB never beats.
+
+    One-row batches over the two seeded rows: three rename statements, two index builds,
+    and at least two batches for each of the two value rewrites. Updating an indexed column
+    moves the row to a new rowid, so the second rewrite can run one batch more. A second
+    open has nothing to convert, so it runs no batch and beats nothing.
+    """
+    _seed_pre_rename_store(store)
+    beats: list[int] = []
+    monkeypatch.setattr(analytics_db.startup_progress, "beat", lambda **_kw: beats.append(1))
+    monkeypatch.setattr(analytics_db, "_REWRITE_BATCH_ROWS", 1)
+
+    conn = analytics_db.get_db()
+
+    assert len(beats) >= 3 + 2 + 2 + 2
+    assert conn.execute(
+        "SELECT category FROM product_events WHERE action = 'started'"
+    ).fetchall() == [("thread",)]
+    assert json.loads(conn.execute(
+        "SELECT properties FROM product_events WHERE action = 'boundary_changed'"
+    ).fetchone()[0])["reason"] == "thread_context_changed"
+
+    beats.clear()
+    analytics_db._reset_for_tests()
+    analytics_db.get_db()
+    assert beats == []
+
+
 def test_thread_id_filter_hits_the_column(store) -> None:
     """Case 6: an unrecognised filter key would silently query the properties JSON."""
     _seed_pre_rename_store(store)
