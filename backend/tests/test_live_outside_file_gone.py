@@ -111,11 +111,27 @@ async def test_a_viewer_who_left_while_the_file_was_gone_has_the_notice_cleared_
         assert entry.artifact_id not in manager.documents
 
         path.write_text(BODY, encoding="utf-8")
+        # The server's clock stepped back an hour in between; ordering must not depend on it.
+        import time
+        real_ns = time.time_ns
+        monkeypatch.setattr(time, "time_ns", lambda: real_ns() - 3_600_000_000_000)
         socket, _user, reopened = await _open(ownership_scope, "gone.md")
         assert reopened["store_id"] == shown["store_id"]
         assert all(row["kind"] != "file_gone" for row in reopened["blocking"])
         clears = [row for row in reopened["failure_clears"] if row["kind"] == "file_gone"]
         assert clears and clears[0]["clears_through"] >= shown["failure_generation"]
+
+        # The new lane's first look at the file drops the record the earlier lane left.
+        entry = manager.documents[reopened["artifact_id"]]
+        assert entry.live.store.failure("file_gone") is not None
+        await entry.lane.take_outside_change()
+        assert entry.live.store.failure("file_gone") is None
+
+        # A later notice orders after every clear the viewer was sent, from the store, not a clock.
+        path.unlink()
+        await entry.lane.take_outside_change()
+        again = await asyncio.wait_for(_gone_notice(socket), 2)
+        assert again["failure_generation"] > clears[0]["clears_through"]
     finally:
         await _close(manager, socket)
 

@@ -23,7 +23,7 @@ async def failure_state(entry, *, reconcile: bool = False) -> dict:
         elif reconcile:
             clears.append({"kind": "setup_failed", "setup_incarnation": owner.setup_incarnation,
                            "clears_through": revision})
-    gone, gone_clears = entry.lane.file_gone.state(reconcile=reconcile)
+    gone, gone_clears = entry.lane.file_gone.state(threshold, reconcile=reconcile)
     blocking += gone
     clears += gone_clears
     return {"blocking": blocking, **({"failure_clears": clears} if reconcile else {})}

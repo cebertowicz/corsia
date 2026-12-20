@@ -255,10 +255,10 @@ class DocumentLane:
         try:
             await self._import()
         except FileNotFoundError as error:
-            if error.filename == str(self.live.path) and self.file_gone.gone() and self.artifact_id:
+            if error.filename == str(self.live.path) and await self.file_gone.gone() and self.artifact_id:
                 await asyncio.to_thread(health_records.file_gone_while_open, self.artifact_id)
             return
-        self.file_gone.back()
+        await self.file_gone.back()
 
     # Candidate construction stays in live_candidate; durable recording in live_lane_record.
 

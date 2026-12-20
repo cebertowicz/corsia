@@ -1,7 +1,7 @@
 """An open document whose file another program removed or renamed: told on its blocking bar until the file is back."""
 from __future__ import annotations
 
-import time
+import asyncio
 from typing import TYPE_CHECKING
 
 from doceditor.document_save_errors import OUTSIDE_GONE_MESSAGE
@@ -13,35 +13,39 @@ KIND = "file_gone"
 
 
 class FileGoneNotice:
-    """The file-gone notice of one open document, versioned as the browser's failure ledger needs.
+    """The file-gone notice of one open document.
 
-    A version is wall-clock microseconds. A new lane starts its clear point at the time it opens, so a viewer
-    who kept an earlier lane's notice (same store, connection dropped while the file was gone) has it cleared
-    on reopen, and a later notice from this lane is always newer than that point.
+    Its version and clear watermark are the store's failure record, the one ordering every blocking kind of
+    this document uses, so it holds across lanes and restarts with no clock. Whether the file is gone is this
+    lane's own observation: a lane opened later re-checks the file when a viewer focuses the document, and its
+    first look at a file that is there drops a record an earlier lane left (released while the file was gone).
     CORSIA's own moves close the document first (the move hold), so they never reach this.
     """
 
     def __init__(self, live: LiveDocument) -> None:
         self.live = live
         self.generation = 0  # the notice's version while the file is missing, else 0
-        self.last = time.time_ns() // 1000  # the latest version shown or this lane's open time; a clear names it
+        self.swept = False  # this lane has dropped any record an earlier lane left
 
-    def gone(self) -> bool:
-        """Show the notice; True only when it was not already showing."""
+    async def gone(self) -> bool:
+        """Show the notice; True only when it was not already showing. A refused store write raises."""
         if self.generation:
             return False
-        self.generation = self.last = max(self.last + 1, time.time_ns() // 1000)
+        record = await asyncio.to_thread(self.live.store.record_failure, KIND, OUTSIDE_GONE_MESSAGE)
+        self.generation, self.swept = record.generation, True
         self.live.failure_changed(KIND, OUTSIDE_GONE_MESSAGE, {"failure_generation": self.generation})
         return True
 
-    def back(self) -> None:
-        if not self.generation:
+    async def back(self) -> None:
+        if not self.generation and self.swept:
             return
-        self.generation = 0
-        self.live.failure_changed(KIND, "", {"clears_through": self.last})
+        showing, self.generation, self.swept = self.generation, 0, True
+        threshold = await asyncio.to_thread(self.live.store.clear_failure, KIND)
+        if showing:
+            self.live.failure_changed(KIND, "", {"clears_through": threshold})
 
-    def state(self, *, reconcile: bool) -> tuple[list[dict], list[dict]]:
-        """The blocking row and clear a viewer opening now is sent."""
+    def state(self, threshold: int, *, reconcile: bool) -> tuple[list[dict], list[dict]]:
+        """The blocking row and clear a viewer opening now is sent; ``threshold`` is the store's watermark."""
         if self.generation:
             return [{"kind": KIND, "message": OUTSIDE_GONE_MESSAGE, "failure_generation": self.generation}], []
-        return [], [{"kind": KIND, "clears_through": self.last}] if reconcile else []
+        return [], [{"kind": KIND, "clears_through": threshold}] if reconcile else []
