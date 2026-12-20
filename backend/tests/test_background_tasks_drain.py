@@ -10,8 +10,10 @@ from infra.background_tasks import background_tasks, drain, remaining, track_bac
 
 # A hang guard, not a latency budget: each guarded wait is one cross-thread cancel
 # round trip or a loop stop and join, measured at 18 ms worst of 200 unloaded (stop
-# and join under 1 ms). 20 s matches test_app_lifecycle_shutdown's hang guard and
-# leaves a busy CI host three orders of magnitude of room.
+# and join under 1 ms), or a task the code under test just scheduled on this loop
+# reaching its first await, a few loop iterations with no I/O. 20 s matches
+# test_app_lifecycle_shutdown's hang guard and leaves a busy CI host three orders of
+# magnitude of room.
 _HANG_GUARD_SECONDS = 20
 
 
@@ -165,7 +167,7 @@ async def test_drain_cancels_the_three_document_editor_tasks(drained, monkeypatc
     route.start("call-1", thread_id="thread-1", turn_id=None, tool="write_file", workspace=tmp_path)
     route.update("call-1", '{"path": "notes.md"}')
     assert route.calls["call-1"].resolving, "the fragment feed did not start a resolve"
-    await asyncio.wait_for(blocked.wait(), timeout=2.0)
+    await asyncio.wait_for(blocked.wait(), timeout=_HANG_GUARD_SECONDS)
     await asyncio.sleep(0)
     preview = new_tasks()
 
@@ -185,6 +187,34 @@ async def test_drain_cancels_the_three_document_editor_tasks(drained, monkeypatc
     assert not missing, f"document-editor tasks the keeper does not track: {missing}"
     for name, tasks in observed.items():
         assert all(task.cancelled() for task in tasks), f"{name} survived the drain"
+    assert remaining() == 0
+
+
+@pytest.mark.asyncio
+async def test_drain_cancels_the_presence_socket_release(drained, monkeypatch) -> None:
+    """The socket-close release hands its detached task to the keeper, so drain cancels it.
+
+    Exercised as production exercises it: ``release_socket`` on a closing socket,
+    with the release itself blocked on an ``asyncio.Event``.
+    """
+    from ws import presence_control
+
+    blocked = asyncio.Event()
+
+    async def blocking(_session: str) -> None:
+        blocked.set()
+        await asyncio.Event().wait()
+
+    already = {task for task in background_tasks if not task.done()}
+
+    monkeypatch.setattr(presence_control, "_release_socket", blocking)
+    presence_control.release_socket(object())
+    await asyncio.wait_for(blocked.wait(), timeout=_HANG_GUARD_SECONDS)
+    released = {task for task in background_tasks if not task.done()} - already
+    assert released, "the socket release is not in the keeper"
+    assert remaining() >= len(released)
+    await drain()
+    assert all(task.cancelled() for task in released), "the socket release survived the drain"
     assert remaining() == 0
 
 
@@ -281,7 +311,7 @@ async def test_drain_cancels_the_two_thread_title_tasks(drained, monkeypatch) ->
     # post_turn: a completed turn starts the placeholder-title replacement.
     monkeypatch.setattr(post_turn, "ensure_thread_title", blocking)
     await post_turn.run_post_turn_tasks("thread-title-1", "content", _ws_send)
-    await asyncio.wait_for(blocked.wait(), timeout=2.0)
+    await asyncio.wait_for(blocked.wait(), timeout=_HANG_GUARD_SECONDS)
     await asyncio.sleep(0)
     title = {task for task in new_tasks()
              if task.get_name() == "post_turn:ensure_thread_title"}
@@ -290,7 +320,7 @@ async def test_drain_cancels_the_two_thread_title_tasks(drained, monkeypatch) ->
     blocked.clear()
     monkeypatch.setattr(thread_naming, "_record_title_usage", blocking)
     thread_naming._record_title_usage_detached([object()], "thread-title-1")
-    await asyncio.wait_for(blocked.wait(), timeout=2.0)
+    await asyncio.wait_for(blocked.wait(), timeout=_HANG_GUARD_SECONDS)
     await asyncio.sleep(0)
     usage = {task for task in new_tasks()
              if task.get_name() == "thread_naming:title_usage"}
