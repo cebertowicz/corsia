@@ -9,7 +9,7 @@ function render(props: Record<string, unknown> = {}) {
 	const onCancel = vi.fn();
 	component = mount(ConfirmDialog, {
 		target: document.body,
-		props: { open: true, title: 'Delete session', description: 'This cannot be undone.', onConfirm, onCancel, ...props },
+		props: { open: true, title: 'Delete thread', description: 'This cannot be undone.', onConfirm, onCancel, ...props },
 	});
 	flushSync();
 	return { onConfirm, onCancel };
@@ -37,7 +37,7 @@ describe('ConfirmDialog', () => {
 		render();
 		const dialog = document.querySelector('[role=alertdialog]')!;
 		expect(dialog).not.toBeNull();
-		expect(dialog.textContent).toContain('Delete session');
+		expect(dialog.textContent).toContain('Delete thread');
 		expect(dialog.textContent).toContain('This cannot be undone.');
 		expect(dialog.querySelector('.icon')).toBeNull();
 	});
