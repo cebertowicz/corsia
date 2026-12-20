@@ -29,10 +29,10 @@ subsystems:
 mode: functional_behavior
 
 pre_conditions:
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_omlx
-      session_id: sess_s5_omlx
+      thread_id: sess_s5_omlx
   - fixture: mock_llm_replies
     args:
       replies:
@@ -44,11 +44,11 @@ pre_conditions:
 steps:
   - action: user_send
     args:
-      session_id: sess_s5_omlx
+      thread_id: sess_s5_omlx
       content: "Confirm the oMLX server at 127.0.0.1:8000 is online and list its loaded models."
   - action: wait_for_event
     args:
-      session_id: sess_s5_omlx
+      thread_id: sess_s5_omlx
       event: turn_completed
       timeout_ms: 10000
 

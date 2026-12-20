@@ -7,7 +7,7 @@ from typing import AsyncIterator
 
 
 @contextlib.asynccontextmanager
-async def blank_session(
+async def blank_thread(
     *,
     user_id: str,
     thread_id: str,
@@ -17,7 +17,7 @@ async def blank_session(
     from infra.database import get_db
     from infra.db_async import run_in_db
 
-    title = title or "eval blank session"
+    title = title or "eval blank thread"
     now = utc_now_iso()
 
     def _setup():
@@ -38,7 +38,7 @@ async def blank_session(
 
     try:
         yield {
-            "session_id": thread_id,
+            "thread_id": thread_id,
             "user_id": user_id,
             "spawned_by": spawned_by,
         }
