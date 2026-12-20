@@ -268,7 +268,7 @@ test('image file 1440: pressing a comment’s number disc in the list reads its 
 	await page.setViewportSize({ width: 1440, height: 900 });
 	const seeded = await seedImage(page, request, 'read-every-path-file-disc', null);
 	const root = await apiComment(request, seeded.artifactId, 'What is this box?', { x: 0.2, y: 0.25, w: 0.25, h: 0.25 });
-	await agentDocReply(request, root, seeded.sessionId, 'It is the header.');
+	await agentDocReply(request, root, seeded.threadId, 'It is the header.');
 	expect(await threadUnread(request, seeded.artifactId, root), 'setup: the agent reply is unread').toBe(true);
 	await openImageThread(page, seeded.threadTitle, 1440);
 	await page.locator('.image-viewer [data-image-comments-pill]').click();
@@ -515,7 +515,7 @@ for (const way of ['card', 'tag'] as const) {
 		// The open thread holds the person's writer turn once the server has taken it (it answers with the thread's line),
 		// so an agent's reply waits in the line instead of arriving while the thread is open, as on the document margin.
 		await expect.poll(() => held().includes(id), { message: 'the server holds the thread for the person' }).toBe(true);
-		expect(await agentDocReply(request, id, seeded.sessionId, 'A later answer.'), 'the reply waits while the image thread is open').toBeNull();
+		expect(await agentDocReply(request, id, seeded.threadId, 'A later answer.'), 'the reply waits while the image thread is open').toBeNull();
 		// The person answers in the thread. Sending lets the turn go and the server wakes the waiting agent, whose next call
 		// posts its reply while the image is still open (a saved write is never posted for it). The reply counts as unread:
 		// an agent's reply is the person's to read once they have replied in its thread.
@@ -524,7 +524,7 @@ for (const way of ['card', 'tag'] as const) {
 		await open.getByPlaceholder('Reply…').fill('Which part?');
 		await open.getByRole('button', { name: 'Send reply', exact: true }).click();
 		await expect(open).toContainText('Which part?');
-		await expect.poll(() => agentDocReply(request, id, seeded.sessionId, 'A later answer.'), { message: 'the woken agent posts once sending lets the turn go' }).not.toBeNull();
+		await expect.poll(() => agentDocReply(request, id, seeded.threadId, 'A later answer.'), { message: 'the woken agent posts once sending lets the turn go' }).not.toBeNull();
 		await expect(open).toContainText('A later answer.', { timeout: 15_000 });
 		await expect.poll(() => threadUnread(request, seeded.artifactId, id), { message: 'the reply arrives unread while the image is open' }).toBe(true);
 		await page.waitForTimeout(SEEN_FOR_MS);

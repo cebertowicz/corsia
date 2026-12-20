@@ -12,7 +12,7 @@ async function openChecklist(
 ) {
 	const stamp = Date.now();
 	const title = `checklist-${stamp}`;
-	const sessionId = await createThread(request, title);
+	const threadId = await createThread(request, title);
 	const token = encodeURIComponent(TEST_TOKEN);
 	const treeResponse = await request.get(`/api/files/tree?token=${token}`);
 	expect(treeResponse.ok()).toBeTruthy();
@@ -24,7 +24,7 @@ async function openChecklist(
 	const docPath = path.join(workspaceRoot, fileName);
 
 	const seed = await request.put(`/api/files/content?token=${token}`, {
-		data: { path: docPath, text, project_id: null, thread_id: sessionId, create: true },
+		data: { path: docPath, text, project_id: null, thread_id: threadId, create: true },
 	});
 	expect(seed.ok(), `seed failed: ${seed.status()} ${await seed.text()}`).toBeTruthy();
 
@@ -50,7 +50,7 @@ async function openChecklist(
 				splitWidth: 420,
 			}));
 		},
-		{ threadId: sessionId, artifactPath: docPath, artifactTitle: fileName },
+		{ threadId, artifactPath: docPath, artifactTitle: fileName },
 	);
 
 	await loginByUrl(page);
@@ -60,7 +60,7 @@ async function openChecklist(
 	await page.getByText(title).first().click();
 	const editor = page.locator('.cm-content');
 	await expect(editor).toBeVisible();
-	return { docPath, editor, sessionId, title, token };
+	return { docPath, editor, threadId, title, token };
 }
 
 async function replaceEditor(page: Page, editor: ReturnType<Page['locator']>, text: string) {
@@ -122,7 +122,7 @@ test.describe('@flow:document-checklists @surface:documents GFM document checkli
 		await page.keyboard.press('ControlOrMeta+S');
 		await expect.poll(async () => {
 			const savedResponse = await request.get(
-				`/api/files/content?token=${fixture.token}&path=${encodeURIComponent(fixture.docPath)}&thread_id=${fixture.sessionId}`,
+				`/api/files/content?token=${fixture.token}&path=${encodeURIComponent(fixture.docPath)}&thread_id=${fixture.threadId}`,
 			);
 			expect(savedResponse.ok()).toBeTruthy();
 			return (await savedResponse.json()).text;

@@ -16,7 +16,7 @@ export const DOC = ['# Design walkthrough', '', filler(1, 4), '![Mock screen](sh
 export const DOC_TWO = ['# Design walkthrough', '', filler(1, 2), '![Mock screen](shots/screen.png)', '', filler(2, 4), '![Settings screen](shots/settings.png)', '', filler(4, 12)].join('\n');
 const query = `?token=${encodeURIComponent(TEST_TOKEN)}`;
 
-export interface SeededImageDocument { sessionId: string; threadTitle: string; artifactId: string; imagePath: string }
+export interface SeededImageDocument { threadId: string; threadTitle: string; artifactId: string; imagePath: string }
 
 /** A document with one image near its top, open in its thread's canvas. */
 export async function seedImageDocument(
@@ -26,7 +26,7 @@ export async function seedImageDocument(
 ): Promise<SeededImageDocument> {
 	const stamp = Date.now();
 	const threadTitle = `${label}-${stamp}`;
-	const sessionId = await createThread(request, threadTitle);
+	const threadId = await createThread(request, threadTitle);
 	const tree = await (await request.get(`/api/files/tree${query}`)).json();
 	const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 	const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;
@@ -36,7 +36,7 @@ export async function seedImageDocument(
 	fs.mkdirSync(path.join(dir, 'shots'), { recursive: true });
 	for (const name of ['screen.png', 'settings.png']) fs.writeFileSync(path.join(dir, 'shots', name), syntheticPng(DOC_IMAGE_NATURAL.width, DOC_IMAGE_NATURAL.height));
 	fs.writeFileSync(docPath, doc);
-	const registered = await request.post(`/api/files/register${query}`, { data: { path: docPath, thread_id: sessionId } });
+	const registered = await request.post(`/api/files/register${query}`, { data: { path: docPath, thread_id: threadId } });
 	expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 	const artifactId = (await registered.json()).artifact.id as string;
 	await page.addInitScript(
@@ -53,9 +53,9 @@ export async function seedImageDocument(
 				splitWidth: width,
 			}));
 		},
-		{ threadId: sessionId, id: artifactId, tabPath: docPath, width: splitWidth, once: seedOnce },
+		{ threadId, id: artifactId, tabPath: docPath, width: splitWidth, once: seedOnce },
 	);
-	return { sessionId, threadTitle, artifactId, imagePath: path.join(dir, 'shots', 'screen.png') };
+	return { threadId, threadTitle, artifactId, imagePath: path.join(dir, 'shots', 'screen.png') };
 }
 
 export const overlay = (page: Page) => page.locator('.image-overlay');

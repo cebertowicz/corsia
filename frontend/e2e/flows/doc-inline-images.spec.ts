@@ -36,7 +36,7 @@ test.describe('@flow:doc-inline-images @surface:documents markdown images render
 			await page.setViewportSize({ width, height: width > 768 ? 900 : 852 });
 			const stamp = Date.now();
 			const threadTitle = `inline-images-${width}-${stamp}`;
-			const sessionId = await createThread(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			const tok = encodeURIComponent(TEST_TOKEN);
 
 			const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -60,7 +60,7 @@ test.describe('@flow:doc-inline-images @surface:documents markdown images render
 
 			try {
 				const registered = await request.post(`/api/files/register?token=${tok}`, {
-					data: { path: docPath, thread_id: sessionId },
+					data: { path: docPath, thread_id: threadId },
 				});
 				expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 				const artifact = (await registered.json()).artifact;
@@ -85,7 +85,7 @@ test.describe('@flow:doc-inline-images @surface:documents markdown images render
 							}),
 						);
 					},
-					{ threadId: sessionId, artifactId: artifact.id, tabPath: docPath },
+					{ threadId, artifactId: artifact.id, tabPath: docPath },
 				);
 
 				await loginByUrl(page);

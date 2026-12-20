@@ -854,8 +854,8 @@ for (const theme of ['light', 'dark'] as const) {
 			seconds = 0;
 			await freezeClock(page);
 			const seeded = await seedImageDocument(page, request, 'launch-walkthrough', width === 393 ? null : 420);
-			await replacePreviousFixtureThread(request, seeded.sessionId);
-			sqlite([['UPDATE threads SET title=? WHERE id=?', [imageThreadTitle, seeded.sessionId]]]);
+			await replacePreviousFixtureThread(request, seeded.threadId);
+			sqlite([['UPDATE threads SET title=? WHERE id=?', [imageThreadTitle, seeded.threadId]]]);
 			const image = '![Mock screen](shots/screen.png)';
 			const from = DOC.indexOf(image);
 			const ids: string[] = [];
@@ -868,9 +868,9 @@ for (const theme of ['light', 'dark'] as const) {
 				ids.push((await root.json()).comment.id as string);
 			}
 			tidy(seeded.artifactId);
-			addAgentReply(seeded.artifactId, ids[0], seeded.sessionId, 'Yes, the header is final. I attached the export.');
-			addAgentReply(seeded.artifactId, ids[1], seeded.sessionId, 'It stays where it is; only its label changed.');
-			for (const message of IMAGE_CHAT) await injectMessage(request, seeded.sessionId, message, TEST_TOKEN);
+			addAgentReply(seeded.artifactId, ids[0], seeded.threadId, 'Yes, the header is final. I attached the export.');
+			addAgentReply(seeded.artifactId, ids[1], seeded.threadId, 'It stays where it is; only its label changed.');
+			for (const message of IMAGE_CHAT) await injectMessage(request, seeded.threadId, message, TEST_TOKEN);
 			await loginByUrl(page);
 			if (width <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 			await sidebarThread(page, imageThreadTitle).click();

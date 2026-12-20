@@ -10,7 +10,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 export const NATURAL = { width: 1600, height: 1000 };
 const tok = () => encodeURIComponent(TEST_TOKEN);
 
-export interface Seeded { sessionId: string; threadTitle: string; imagePath: string; artifactId: string }
+export interface Seeded { threadId: string; threadTitle: string; imagePath: string; artifactId: string }
 export type Region = { x: number; y: number; w: number; h: number };
 type Box = { x: number; y: number; width: number; height: number };
 
@@ -29,30 +29,30 @@ export function asAgent(seeded: Seeded, commentId: string) {
 	isolatedDb([
 		'changed = connection.execute("UPDATE doc_comments SET author=?, author_kind=\'agent\', author_thread_id=? WHERE id=?", ("Reviewer", sys.argv[2], sys.argv[3])).rowcount',
 		'assert changed == 1, changed',
-	], seeded.sessionId, commentId);
+	], seeded.threadId, commentId);
 }
 
 /** An image artifact open in the canvas of its own thread; `png` replaces the synthetic gradient. */
 export async function seedImage(page: Page, request: APIRequestContext, label: string, artifactWidth: number | null = null, png?: Buffer): Promise<Seeded> {
 	const stamp = Date.now();
 	const threadTitle = `${label}-${stamp}`;
-	const sessionId = await createThread(request, threadTitle);
+	const threadId = await createThread(request, threadTitle);
 	const tree = await (await request.get(`/api/files/tree?token=${tok()}`)).json();
 	const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 	const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;
 	expect(workspaceRoot).toEqual(expect.any(String));
 	const imagePath = path.join(workspaceRoot, `${label}-${stamp}.png`);
 	fs.writeFileSync(imagePath, png ?? syntheticPng(NATURAL.width, NATURAL.height));
-	const registered = await request.post(`/api/files/register?token=${tok()}`, { data: { path: imagePath, thread_id: sessionId } });
+	const registered = await request.post(`/api/files/register?token=${tok()}`, { data: { path: imagePath, thread_id: threadId } });
 	expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 	const artifactId = (await registered.json()).artifact.id as string;
-	const seeded = { sessionId, threadTitle, imagePath, artifactId };
+	const seeded = { threadId, threadTitle, imagePath, artifactId };
 	await restoreImageTab(page, seeded, artifactWidth);
 	return seeded;
 }
 
 /** The seeded image's tab, open in its thread's canvas on this page's next load (`seedImage` does it for the first page). */
-export async function restoreImageTab(page: Page, { sessionId, imagePath, artifactId }: Seeded, artifactWidth: number | null = null): Promise<void> {
+export async function restoreImageTab(page: Page, { threadId, imagePath, artifactId }: Seeded, artifactWidth: number | null = null): Promise<void> {
 	await page.addInitScript(
 		({ threadId, id, tabPath, title, width }) => {
 			localStorage.setItem('corsia:artifactWorkspace:v1', JSON.stringify({
@@ -63,7 +63,7 @@ export async function restoreImageTab(page: Page, { sessionId, imagePath, artifa
 				splitWidth: width,
 			}));
 		},
-		{ threadId: sessionId, id: artifactId, tabPath: imagePath, title: path.basename(imagePath), width: artifactWidth },
+		{ threadId, id: artifactId, tabPath: imagePath, title: path.basename(imagePath), width: artifactWidth },
 	);
 }
 

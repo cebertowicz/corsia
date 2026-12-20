@@ -23,7 +23,7 @@ for (const width of [393, 1440]) {
 			await page.emulateMedia({ colorScheme: theme });
 			const seeded = await seedImageDocument(page, request, 'image-reply', width === 393 ? null : 420);
 			const threadTitle = `Walkthrough review ${RUN}-${(titleSeq += 1)}`;
-			const renamed = await request.patch(`/api/threads/${seeded.sessionId}`, { params: { token: TEST_TOKEN }, data: { title: threadTitle } });
+			const renamed = await request.patch(`/api/threads/${seeded.threadId}`, { params: { token: TEST_TOKEN }, data: { title: threadTitle } });
 			expect(renamed.ok(), await renamed.text()).toBeTruthy();
 			const writerTitle = `Maya Chen ${RUN}-${(titleSeq += 1)}`;
 			const writerId = await createThread(request, writerTitle);
@@ -40,8 +40,8 @@ for (const width of [393, 1440]) {
 				roots.push((await response.json()).comment.id as string);
 			}
 			isolatedDb(['connection.execute("UPDATE doc_comments SET author=? WHERE artifact_id=? AND author_kind=?", (sys.argv[2], sys.argv[3], "user"))', 'connection.execute("UPDATE models SET display_name=? WHERE id=?", ("Claude Sonnet 5.5", "mock-test-model"))'], 'Jordan Lee', seeded.artifactId);
-			await injectMessage(request, seeded.sessionId, { role: 'user', content: 'Can you check the header and save button on the walkthrough screen?' }, TEST_TOKEN);
-			await injectMessage(request, seeded.sessionId, { role: 'assistant', content: 'I reviewed both and left comments on the image.', metadata: { for_user: true } }, TEST_TOKEN);
+			await injectMessage(request, seeded.threadId, { role: 'user', content: 'Can you check the header and save button on the walkthrough screen?' }, TEST_TOKEN);
+			await injectMessage(request, seeded.threadId, { role: 'assistant', content: 'I reviewed both and left comments on the image.', metadata: { for_user: true } }, TEST_TOKEN);
 			const writer = await page.context().newPage();
 			await writer.setViewportSize({ width: 1440, height: 900 });
 			await loginByUrl(writer);

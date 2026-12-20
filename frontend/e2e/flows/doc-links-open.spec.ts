@@ -54,7 +54,7 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 			};
 			const stamp = Date.now();
 			const threadTitle = `doc-links-${width}-${scheme}-${stamp}`;
-			const sessionId = await createThread(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 
 			const tree = await (await request.get(`/api/files/tree?${query()}`)).json();
 			const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
@@ -69,7 +69,7 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 
 			try {
 				const registered = await request.post(`/api/files/register?${query()}`, {
-					data: { path: indexPath, thread_id: sessionId },
+					data: { path: indexPath, thread_id: threadId },
 				});
 				expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 				const artifact = (await registered.json()).artifact;
@@ -92,7 +92,7 @@ function runFlow(width: number, height: number, touch: boolean, scheme: Scheme) 
 							splitWidth: null,
 						}));
 					},
-					{ threadId: sessionId, artifactId: artifact.id, tabPath: indexPath },
+					{ threadId, artifactId: artifact.id, tabPath: indexPath },
 				);
 
 				await loginByUrl(page);

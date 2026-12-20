@@ -29,7 +29,7 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 		await page.setViewportSize({ width, height: width > 768 ? 1000 : 852 });
 		const stamp = Date.now();
 		const threadTitle = `artifact-image-${kind.ext}-${width}-${stamp}`;
-		const sessionId = await createThread(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -42,7 +42,7 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 		fs.writeFileSync(filePath, kind.make());
 		try {
 			const registered = await request.post(`/api/files/register?token=${tok}`, {
-				data: { path: filePath, thread_id: sessionId },
+				data: { path: filePath, thread_id: threadId },
 			});
 			expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 			const artifact = (await registered.json()).artifact;
@@ -68,7 +68,7 @@ test.describe('@flow:artifact-image @surface:documents image artifacts open as i
 						}),
 					);
 				},
-				{ threadId: sessionId, artifactId: artifact.id, tabPath: filePath, title: name },
+				{ threadId, artifactId: artifact.id, tabPath: filePath, title: name },
 			);
 
 			await loginByUrl(page);
