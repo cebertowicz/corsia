@@ -188,7 +188,7 @@ class TestCreateThread:
                         "title": "Fresh Spawn Visibility",
                         "model": "codex/gpt-5-codex",
                         "project_id": "corsia-project",
-                        "parent_session_id": None,
+                        "parent_thread_id": None,
                         "spawned_by": "par-emit",
                         "local_only": 0,
                         "reasoning_effort": None,

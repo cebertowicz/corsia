@@ -27,7 +27,7 @@ def test_session_started_emits_on_create(mock_posthog, monkeypatch):
         "title": "Test",
         "model": None,
         "project_id": None,
-        "parent_session_id": None,
+        "parent_thread_id": None,
         "spawned_by": None,
         "created_at": "2026-06-17T00:00:00",
         "updated_at": "2026-06-17T00:00:00",

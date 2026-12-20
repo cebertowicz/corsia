@@ -39,7 +39,7 @@ class TestSpawnVisibility:
         chat thread must NOT carry it — otherwise it would be silently hidden
         from the sidebar. A visible peer may legitimately have a parent: that
         lineage is preserved in
-        ``parent_session_id`` (ownership-only, does NOT hide) while
+        ``parent_thread_id`` (ownership-only, does NOT hide) while
         ``spawned_by`` stays NULL so the thread remains visible. (To create a
         hidden child, use ``thread_kind=subagent``.)"""
         self._seed_spawner(deleg_db, "parent-2")
@@ -62,7 +62,7 @@ class TestSpawnVisibility:
         assert row["parent_thread_id"] == "parent-2"  # provenance preserved
 
     def test_visible_thread_unowned_parent_rejected(self, client, deleg_db):
-        """Re-homing a visible thread's spawned_by → parent_session_id must STILL
+        """Re-homing a visible thread's spawned_by → parent_thread_id must STILL
         validate ownership (it bypasses create_visible_fresh_thread's guard): a
         peer may not point its lineage at a foreign-user thread."""
         deleg_db.execute(
