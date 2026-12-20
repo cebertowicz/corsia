@@ -61,23 +61,20 @@ def format_usage(started: Usage | None) -> str:
     """Process CPU (user + system, all threads), major faults (page-ins), block I/O and the
     device reads taken since ``started``.
 
-    ``inblock``/``oublock`` come from ``getrusage``, which on this Mac stayed at zero through a
-    real 256 MiB read off the device, so ``inblock=0`` is not evidence of no disk wait;
-    ``proc_disk_read_kb`` is the figure that moves, under ``proc_rusage``'s own field names. Both
-    are rendered: where the platform keeps no device counter the snapshot is ``None`` and no
-    ``proc_`` field prints, rather than a zero one.
+    ``inblock``/``oublock`` come from ``getrusage``. On macOS the kernel (XNU) never fills
+    ``ru_inblock``/``ru_oublock``, so there ``inblock=0`` is not evidence of no disk wait; on
+    Linux they do move. ``proc_disk_read_kb`` is the device figure on macOS, rendered by
+    ``proc_rusage.format_window`` so its names and units have one owner. Where the platform
+    keeps no device counter no ``proc_`` field prints, rather than a zero one.
     """
     if started is None:
         return ""
-    now, now_proc = usage()
     then, then_proc = started
+    now = resource.getrusage(resource.RUSAGE_SELF)
     cpu = (now.ru_utime + now.ru_stime) - (then.ru_utime + then.ru_stime)
-    text = (f" proc_cpu={cpu:.3f}s majflt={now.ru_majflt - then.ru_majflt}"
-            f" inblock={now.ru_inblock - then.ru_inblock} oublock={now.ru_oublock - then.ru_oublock}")
-    if now_proc is None or then_proc is None:
-        return text
-    pageins, disk_read = now_proc[0] - then_proc[0], now_proc[1] - then_proc[1]
-    return f"{text} proc_pageins={max(0, pageins)} proc_disk_read_kb={max(0, disk_read) // 1024}"
+    return (f" proc_cpu={cpu:.3f}s majflt={now.ru_majflt - then.ru_majflt}"
+            f" inblock={now.ru_inblock - then.ru_inblock} oublock={now.ru_oublock - then.ru_oublock}"
+            f"{proc_rusage.format_window(then_proc)}")
 
 
 def format_spans(spans: dict[str, tuple[int, float]]) -> str:
