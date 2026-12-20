@@ -86,7 +86,7 @@ describe('#528 ensureThread concurrent access', () => {
 		const ensureThread = makeEnsureThread(
 			() => threadId,
 			() => new Promise<void>(resolve => {
-				resolveCreate = () => { threadId = 'new-session'; resolve(); };
+				resolveCreate = () => { threadId = 'new-thread'; resolve(); };
 			}),
 		);
 
@@ -101,11 +101,11 @@ describe('#528 ensureThread concurrent access', () => {
 			if (threadId) didSend = true; // proceeds after creation completes
 		})();
 
-		// Phase 3: session creation resolves (newThread() sets activeThreadId)
+		// Phase 3: thread creation resolves (newThread() sets activeThreadId)
 		resolveCreate();
 		await Promise.all([proactivePromise, handleSendResult]);
 
-		expect(threadId).toBe('new-session');
+		expect(threadId).toBe('new-thread');
 		expect(didSend).toBe(true); // message is not dropped
 	});
 
@@ -116,7 +116,7 @@ describe('#528 ensureThread concurrent access', () => {
 		const ensureThread = makeBuggyEnsureThread(
 			() => threadId,
 			() => new Promise<void>(resolve => {
-				resolveCreate = () => { threadId = 'new-session'; resolve(); };
+				resolveCreate = () => { threadId = 'new-thread'; resolve(); };
 			}),
 		);
 
@@ -130,7 +130,7 @@ describe('#528 ensureThread concurrent access', () => {
 			if (threadId) didSend = true; // threadId still null at this point
 		})();
 
-		// Wait for the IIFE to finish BEFORE resolving session creation.
+		// Wait for the IIFE to finish BEFORE resolving thread creation.
 		// The IIFE's await-continuation fires as a microtask here, checking threadId
 		// while it is still null (resolveCreate hasn't been called yet).
 		await handleSendResult;
@@ -140,7 +140,7 @@ describe('#528 ensureThread concurrent access', () => {
 		await proactivePromise;
 
 		// The bug: creation DID complete but the message was silently dropped
-		expect(threadId).toBe('new-session');
+		expect(threadId).toBe('new-thread');
 		expect(didSend).toBe(false);
 	});
 
@@ -154,7 +154,7 @@ describe('#528 ensureThread concurrent access', () => {
 			() => {
 				callCount++;
 				return new Promise<void>(resolve => {
-					resolveCreate = () => { threadId = 'new-session'; resolve(); };
+					resolveCreate = () => { threadId = 'new-thread'; resolve(); };
 				});
 			},
 		);
@@ -168,10 +168,10 @@ describe('#528 ensureThread concurrent access', () => {
 		await Promise.all([p1, p2, p3]);
 
 		expect(callCount).toBe(1);
-		expect(threadId).toBe('new-session');
+		expect(threadId).toBe('new-thread');
 	});
 
-	it('fixed: returns immediately without calling onAutoCreateThread when session exists', async () => {
+	it('fixed: returns immediately without calling onAutoCreateThread when thread exists', async () => {
 		let threadId: string | null = 'already-exists';
 		let callCount = 0;
 
@@ -198,7 +198,7 @@ describe('#528 ensureThread concurrent access', () => {
 				if (attempts === 1) {
 					return new Promise<void>((_, reject) => { rejectFirst = reject; });
 				}
-				threadId = 'retry-session';
+				threadId = 'retry-thread';
 				return Promise.resolve();
 			},
 		);
@@ -212,12 +212,12 @@ describe('#528 ensureThread concurrent access', () => {
 		await ensureThread();
 
 		expect(attempts).toBe(2);
-		expect(threadId).toBe('retry-session');
+		expect(threadId).toBe('retry-thread');
 	});
 });
 
 // ---------------------------------------------------------------------------
-// #611 regression: typing alone must NOT trigger session creation
+// #611 regression: typing alone must NOT trigger thread creation
 // ---------------------------------------------------------------------------
 
 /**
@@ -245,7 +245,7 @@ function makeBuggyHandleInput(
 ): () => void {
 	return function handleInput() {
 		if (!getThreadId()) {
-			void onAutoCreateThread(); // BUG: creates a session on first keystroke
+			void onAutoCreateThread(); // BUG: creates a thread on first keystroke
 		}
 	};
 }
@@ -277,11 +277,11 @@ describe('#611 handleInput must not create threads on typing', () => {
 			() => null,
 		);
 
-		handleInput(); // BUG: fires session creation
+		handleInput(); // BUG: fires thread creation
 		resolveCreate();
 		// Give the promise a tick to settle
 		await Promise.resolve();
 
-		expect(callCount).toBe(1); // confirms the old code DID create a session on input
+		expect(callCount).toBe(1); // confirms the old code DID create a thread on input
 	});
 });

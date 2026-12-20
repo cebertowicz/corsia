@@ -12,7 +12,7 @@ import MessageList from './MessageList.svelte';
  * believes the user has scrolled away from the live edge.
  */
 
-const THREAD_ID = 'scroll-intent-session';
+const THREAD_ID = 'scroll-intent-thread';
 const VIEWPORT = 500;
 const CONTENT = 5000;
 

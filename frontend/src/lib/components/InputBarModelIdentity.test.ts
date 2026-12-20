@@ -271,7 +271,7 @@ describe('composer model identity', () => {
 		expect(emitProductEvent).toHaveBeenCalledOnce();
 	});
 
-	it('applies a committed switch when the active thread is hidden from the session list', async () => {
+	it('applies a committed switch when the active thread is hidden from the thread list', async () => {
 		activeModelId.set('previous-model');
 		threads.set([]);
 		globalThis.fetch = vi.fn(async () => modelResponse()) as unknown as typeof fetch;
