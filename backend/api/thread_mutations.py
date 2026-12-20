@@ -1,4 +1,4 @@
-"""Session metadata, model-selection, and destructive-deletion routes."""
+"""Thread metadata, model-selection, and destructive-deletion routes."""
 
 from __future__ import annotations
 
@@ -324,7 +324,7 @@ async def delete_thread(thread_id: str, token: str):
     if status == "thread_not_found":
         raise HTTPException(404)
     if status == "turn_raced":
-        raise HTTPException(409, "A successor turn raced session deletion")
+        raise HTTPException(409, "A successor turn raced thread deletion")
     emit_product_event(
         "session", "deleted", thread_id=thread_id, user_id=user["id"]
     )

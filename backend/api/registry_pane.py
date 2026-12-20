@@ -12,7 +12,7 @@ budget, following the same precedent as ``api/registry_ownership.py``.
   preview (read-only dry-run) and apply (idempotent repair).
 - ``POST /api/artifacts/{id}/relocate`` — identity-preserving local file move.
 
-Ownership is checked the same way as the rest of the session routes.
+Ownership is checked the same way as the rest of the thread routes.
 """
 
 from __future__ import annotations

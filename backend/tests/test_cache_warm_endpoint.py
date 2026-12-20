@@ -242,7 +242,7 @@ def test_warm_endpoint_suppresses_active_turn_before_context_or_provider_work(
         "ok": False,
         "skipped": True,
         "reason": "active_turn",
-        "message": "Warm suppressed while the session has active delivery work",
+        "message": "Warm suppressed while the thread has active delivery work",
     }
     get_agent.assert_not_awaited()
 
@@ -293,7 +293,7 @@ def test_warm_endpoint_rechecks_turn_ownership_after_prefix_build(
         "ok": False,
         "skipped": True,
         "reason": "active_turn",
-        "message": "Warm suppressed while the session has active delivery work",
+        "message": "Warm suppressed while the thread has active delivery work",
     }
     assert "main-1" not in state._active_warm_tasks
     provider.warm_cache.assert_not_awaited()
@@ -328,7 +328,7 @@ def test_warm_endpoint_suppresses_queued_input_before_context_or_provider_work(
         "ok": False,
         "skipped": True,
         "reason": "queued_input",
-        "message": "Warm suppressed while the session has active delivery work",
+        "message": "Warm suppressed while the thread has active delivery work",
     }
     get_agent.assert_not_awaited()
 
@@ -1068,7 +1068,7 @@ def test_changed_prefix_rechecks_turn_admission_after_join(monkeypatch, main_db)
         "ok": False,
         "skipped": True,
         "reason": "active_turn",
-        "message": "Warm suppressed while the session has active delivery work",
+        "message": "Warm suppressed while the thread has active delivery work",
     }
     assert not replacement_started.is_set()
     assert warm_calls == 1

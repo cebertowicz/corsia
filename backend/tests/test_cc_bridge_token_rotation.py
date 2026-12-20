@@ -163,7 +163,7 @@ async def test_predecessor_token_expires_after_the_grace_window(monkeypatch):
     from subagents.cc_runtime_state import (
         _LIVE,
         record_tool_token_rotation,
-        session_recently_rotated,
+        thread_recently_rotated,
     )
 
     record_tool_token_rotation(
@@ -182,7 +182,7 @@ async def test_predecessor_token_expires_after_the_grace_window(monkeypatch):
     # token, and the auth read swept its record.
     assert called.status_code == 401
     assert called.json() == {"detail": "Invalid Claude Code tool token"}
-    assert session_recently_rotated(_THREAD) is False
+    assert thread_recently_rotated(_THREAD) is False
     execute.assert_not_awaited()
 
 
@@ -355,7 +355,7 @@ def test_rotation_records_are_bounded():
     from subagents.cc_runtime_state import (
         is_grace_tool_token,
         record_tool_token_rotation,
-        session_recently_rotated,
+        thread_recently_rotated,
     )
 
     now = time.monotonic()
@@ -365,15 +365,15 @@ def test_rotation_records_are_bounded():
 
     # A later write sweeps expired records from other sessions.
     record_tool_token_rotation("thread-other", "t2", now=now + 31.0)
-    assert session_recently_rotated(_THREAD, now=now + 31.0) is False
-    assert session_recently_rotated("thread-other", now=now + 31.0) is True
+    assert thread_recently_rotated(_THREAD, now=now + 31.0) is False
+    assert thread_recently_rotated("thread-other", now=now + 31.0) is True
     record_tool_token_rotation("thread-other", "", now=now + 31.0)
     assert is_grace_tool_token("thread-other", "t2", now=now + 31.0) is True
 
     from subagents.cc_runtime_state import reset_tool_token_grace
 
     reset_tool_token_grace()
-    assert session_recently_rotated("thread-other") is False
+    assert thread_recently_rotated("thread-other") is False
 
 
 def test_rotate_once_then_idle_record_is_swept_by_a_read():
@@ -398,7 +398,7 @@ def test_rotate_once_then_idle_record_is_swept_by_a_read():
 async def test_terminal_close_purges_the_rotation_record():
     """A handle popped for good takes its session's grace record with it."""
     from subagents import cc_runtime_lifecycle as lifecycle
-    from subagents.cc_runtime_state import _LIVE, _Live, session_recently_rotated
+    from subagents.cc_runtime_state import _LIVE, _Live, thread_recently_rotated
 
     class DrainedSession:
         mcp_config = None
@@ -420,14 +420,14 @@ async def test_terminal_close_purges_the_rotation_record():
 
     assert _LIVE.get(_THREAD) is None
     assert live.tool_token == ""
-    assert session_recently_rotated(_THREAD) is False
+    assert thread_recently_rotated(_THREAD) is False
 
 
 @pytest.mark.asyncio
 async def test_replacement_close_keeps_the_rotation_record():
     """A direct replacement-style close must leave grace for the successor."""
     from subagents import cc_runtime_lifecycle as lifecycle
-    from subagents.cc_runtime_state import _LIVE, _Live, session_recently_rotated
+    from subagents.cc_runtime_state import _LIVE, _Live, thread_recently_rotated
 
     class DrainedSession:
         mcp_config = None
@@ -450,7 +450,7 @@ async def test_replacement_close_keeps_the_rotation_record():
     ) is True
 
     assert _LIVE.get(_THREAD) is None
-    assert session_recently_rotated(_THREAD) is True
+    assert thread_recently_rotated(_THREAD) is True
 
 
 def test_rotated_detail_wire_contract_matches_client_literal():

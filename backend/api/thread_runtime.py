@@ -1,4 +1,4 @@
-"""Session runtime endpoints for active-turn and context snapshots."""
+"""Thread runtime endpoints for active-turn and context snapshots."""
 
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ def _load_next_turn_context_snapshot_provider(
 
 @router.get("/threads/{thread_id}/active-turn-state")
 async def active_turn_state(thread_id: str, token: str = ""):
-    """Return a snapshot of the in-flight turn buffer for this session.
+    """Return a snapshot of the in-flight turn buffer for this thread.
 
     WS ``subscribe_thread`` is the primary rehydration path; this is fallback.
     """
