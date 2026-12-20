@@ -177,7 +177,7 @@ async def test_native_dispatch_modes_forward_same_projection(
     )
 
     ctx = DispatchContext(
-        thread_id="native-session",
+        thread_id="native-thread",
         thread_row={"model": "vision-test", "project_id": None, "user_id": "owner"},
         content="inspect",
         is_subagent=False,
@@ -211,7 +211,7 @@ async def test_codex_dispatch_forwards_same_projection(monkeypatch) -> None:
     monkeypatch.setattr(send_dispatch, "dispatch_codex", adapter)
 
     ctx = DispatchContext(
-        thread_id="codex-session",
+        thread_id="codex-thread",
         thread_row={"model": "codex/vision-test", "project_id": None, "user_id": "owner"},
         content="inspect",
         is_subagent=False,

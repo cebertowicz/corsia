@@ -609,14 +609,14 @@ class TestCCWedgeRegression:
             "thread.model_runtime.emit_product_event", lambda *a, **kw: None)
 
         await post_model_switch_effects(
-            "codex-session",
+            "codex-thread",
             new_model="anthropic/claude-3-5-sonnet",
             user_id="u1",
             source_harness="codex",
             source_runtime_owner=source_owner,
         )
 
-        assert retire_calls == ["codex-session"], \
+        assert retire_calls == ["codex-thread"], \
             "model switch must retire Codex continuation state too"
 
     @pytest.mark.asyncio

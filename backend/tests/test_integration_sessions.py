@@ -20,8 +20,8 @@ class TestThreadCreateEffort:
         assert resp.status_code == 200
         sid = resp.json()["thread_id"]
 
-        sessions = integration_client.get(f"/api/threads?token={_TOKEN}").json()["threads"]
-        row = next((s for s in sessions if s["id"] == sid), None)
+        threads = integration_client.get(f"/api/threads?token={_TOKEN}").json()["threads"]
+        row = next((s for s in threads if s["id"] == sid), None)
         assert row is not None
         assert row["reasoning_effort"] == "high"
 
@@ -33,8 +33,8 @@ class TestThreadCreateEffort:
         assert resp.status_code == 200
         sid = resp.json()["thread_id"]
 
-        sessions = integration_client.get(f"/api/threads?token={_TOKEN}").json()["threads"]
-        row = next((s for s in sessions if s["id"] == sid), None)
+        threads = integration_client.get(f"/api/threads?token={_TOKEN}").json()["threads"]
+        row = next((s for s in threads if s["id"] == sid), None)
         assert row is not None
         assert row.get("reasoning_effort") is None
 
@@ -112,8 +112,8 @@ class TestThreadList:
         sid = create_resp.json()["thread_id"]
 
         list_resp = integration_client.get(f"/api/threads?token={_TOKEN}")
-        sessions = list_resp.json()["threads"]
-        ids = [s["id"] for s in sessions]
+        threads = list_resp.json()["threads"]
+        ids = [s["id"] for s in threads]
         assert sid in ids
 
     def test_list_threads_reads_every_row_in_one_packed_step(self, integration_client, monkeypatch):

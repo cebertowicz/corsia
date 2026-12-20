@@ -520,10 +520,10 @@ class TestContextUsage:
         )
         cc_runtime._LIVE.reset()
         try:
-            cc_runtime._LIVE.put("occupancy-session", live)
+            cc_runtime._LIVE.put("occupancy-thread", live)
 
             fingerprint = cc_runtime.trusted_handle_fingerprint(
-                "occupancy-session",
+                "occupancy-thread",
             )
 
             assert fingerprint is not None
@@ -535,7 +535,7 @@ class TestContextUsage:
 
             live.provider_context_untrusted = True
             assert (
-                cc_runtime.trusted_handle_fingerprint("occupancy-session")
+                cc_runtime.trusted_handle_fingerprint("occupancy-thread")
                 is None
             )
         finally:
@@ -560,9 +560,9 @@ class TestContextUsage:
         )
         cc_runtime._LIVE.reset()
         try:
-            cc_runtime._LIVE.put("occupancy-session", live)
+            cc_runtime._LIVE.put("occupancy-thread", live)
             fingerprint = cc_runtime.trusted_handle_fingerprint(
-                "occupancy-session"
+                "occupancy-thread"
             )
             assert fingerprint is not None
             assert fingerprint.provider_session_id == "provider-session"
@@ -594,18 +594,18 @@ class TestContextUsage:
         cc_runtime._LIVE.reset()
         try:
             cc_runtime._LIVE.put(
-                "occupancy-session",
+                "occupancy-thread",
                 live("11111111-1111-4111-8111-111111111111"),
             )
             original = cc_runtime.trusted_handle_fingerprint(
-                "occupancy-session",
+                "occupancy-thread",
             )
             cc_runtime._LIVE.put(
-                "occupancy-session",
+                "occupancy-thread",
                 live("22222222-2222-4222-8222-222222222222"),
             )
             replacement = cc_runtime.trusted_handle_fingerprint(
-                "occupancy-session",
+                "occupancy-thread",
             )
 
             assert original is not None
@@ -619,8 +619,8 @@ class TestContextUsage:
                 "33333333-3333-4333-8333-333333333333",
                 "ctx-b",
             )
-            cc_runtime._LIVE.put("occupancy-session", changed_context)
-            other = cc_runtime.trusted_handle_fingerprint("occupancy-session")
+            cc_runtime._LIVE.put("occupancy-thread", changed_context)
+            other = cc_runtime.trusted_handle_fingerprint("occupancy-thread")
             assert other is not None
             assert producer_handle_fingerprint(other) != (
                 producer_handle_fingerprint(replacement)
@@ -628,8 +628,8 @@ class TestContextUsage:
 
             changed = live("33333333-3333-4333-8333-333333333333")
             changed.session.session_id = "different-provider-session"
-            cc_runtime._LIVE.put("occupancy-session", changed)
-            other = cc_runtime.trusted_handle_fingerprint("occupancy-session")
+            cc_runtime._LIVE.put("occupancy-thread", changed)
+            other = cc_runtime.trusted_handle_fingerprint("occupancy-thread")
             assert other is not None
             assert producer_handle_fingerprint(other) != (
                 producer_handle_fingerprint(replacement)

@@ -49,7 +49,7 @@ def _reset_runtime():
     codex_runtime._APP_SESSIONS.clear()
 
 
-def _seed_runtime_sessions(*thread_ids: str) -> None:
+def _seed_runtime_threads(*thread_ids: str) -> None:
     """Give transport-focused tests real thread owners without shared state."""
     from infra.database import get_db
 
