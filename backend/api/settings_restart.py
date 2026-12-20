@@ -13,9 +13,11 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from api.restart_compensation import (
+    await_preparation as _await_preparation,
     compensate_cancelled_acquire as _compensate_cancelled_acquire,
     compensate_preparation_failure as _compensate_preparation_failure,
     discard_prepared_release as _discard_prepared_release,
+    discard_stage_after_failed_attempt as _discard_stage_after_failed_attempt,
     failure_detail as _failure_detail,
 )
 from api.restart_shell import spawn_restart_lifecycle
@@ -157,24 +159,6 @@ async def _begin_settings_drain(operation_id: str, mode: str) -> None:
         ) from exc
 
 
-
-async def _await_preparation(task: asyncio.Task[None]) -> None:
-    """Await one owned preparation worker before propagating caller cancellation."""
-    pending_cancel: asyncio.CancelledError | None = None
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError as error:
-            pending_cancel = pending_cancel or error
-        except BaseException:
-            break
-    if pending_cancel is not None:
-        if not task.cancelled():
-            task.exception()
-        raise pending_cancel
-    task.result()
-
-
 async def _prepare_owned_release(
     operation_id: str,
     acquired_ids: list[str],
@@ -310,6 +294,13 @@ async def _launch_settings_restart(
     return process
 
 
+async def _issue_lifecycle_caller_token(user: dict, operation_id: str) -> str:
+    from infra.db_async import run_in_db
+    from infra.token_admin import issue_lifecycle_service_token
+
+    return await run_in_db(issue_lifecycle_service_token, user["id"], operation_id)
+
+
 async def prelaunch_settings_restart(
     user: dict | None,
     mode: str,
@@ -347,41 +338,44 @@ async def prelaunch_settings_restart(
         restart_env["CORSIA_RESTART_OPERATION_ID"] = operation_id
         if prepared:
             await _check_room_or_compensate(operation_id, acquired_ids)
-            await _prepare_owned_release(
-                operation_id, acquired_ids, corsia_script, restart_env
-            )
+            await _prepare_owned_release(operation_id, acquired_ids, corsia_script, restart_env)
             await _check_room_or_compensate(
                 operation_id, acquired_ids, prepared=(corsia_script, restart_env)
             )
             script_args = ["restart-prepared"]
             if caller_token is None:
                 try:
-                    from infra.token_admin import issue_lifecycle_service_token
-                    from infra.db_async import run_in_db
-
-                    caller_token = await run_in_db(issue_lifecycle_service_token, user["id"], operation_id)
+                    caller_token = await _issue_lifecycle_caller_token(user, operation_id)
                 except asyncio.CancelledError as error:
+                    await _discard_stage_after_failed_attempt(lambda: _discard_prepared_release(corsia_script, restart_env))
                     await _compensate_cancelled_acquire(acquired_ids, error)
                     raise
                 except BaseException as error:
+                    await _discard_stage_after_failed_attempt(lambda: _discard_prepared_release(corsia_script, restart_env))
                     await _compensate_preparation_failure(operation_id, error)
                     raise
 
         try:
             await _begin_settings_drain(operation_id, mode)
-        except asyncio.CancelledError as error:
-            await _compensate_cancelled_acquire(acquired_ids, error)
+        except BaseException as error:
+            # The staged build exists only for an update.
+            if prepared:
+                await _discard_stage_after_failed_attempt(lambda: _discard_prepared_release(corsia_script, restart_env))
+            if isinstance(error, asyncio.CancelledError):
+                await _compensate_cancelled_acquire(acquired_ids, error)
             raise
 
-        process = await _launch_settings_restart(
-            operation_id,
-            prepared,
-            corsia_script,
-            restart_env,
-            script_args,
-            restart_log_path,
-            caller_token=caller_token,
-        )
+        try:
+            process = await _launch_settings_restart(
+                operation_id, prepared, corsia_script, restart_env, script_args,
+                restart_log_path, caller_token=caller_token,
+            )
+        except BaseException as error:
+            # The spawn's own failure keeps the stage its message calls ready;
+            # anything before the spawn is attempted discards it.
+            if prepared and not (isinstance(error, HTTPException) and error.status_code == 500):
+                await _discard_stage_after_failed_attempt(lambda: _discard_prepared_release(corsia_script, restart_env))
+            raise
         return operation_id, process
     finally:
         if prepared:

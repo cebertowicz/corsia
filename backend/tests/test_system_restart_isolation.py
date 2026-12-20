@@ -708,7 +708,10 @@ async def test_restart_cancellation_during_drain_aborts_exact_operation(
             "error": "settings restart cancelled before launch",
         }
     ]
-    discard.assert_not_called()
+    # The drain cancellation is a failed attempt: its staged update is
+    # discarded, so the next Update prepares afresh instead of reporting a
+    # restart that will never come.
+    discard.assert_called_once()
     popen.assert_not_called()
 
 

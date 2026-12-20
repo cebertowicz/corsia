@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 def discard_prepared_release(corsia_script: Path, restart_env: dict[str, str]) -> None:
@@ -16,6 +20,44 @@ def discard_prepared_release(corsia_script: Path, restart_env: dict[str, str]) -
     )
     if result.returncode != 0:
         raise RuntimeError("prepared frontend cleanup failed")
+
+
+async def await_preparation(task: asyncio.Task[None]) -> None:
+    """Await one owned preparation worker before propagating caller cancellation."""
+    pending_cancel: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as error:
+            pending_cancel = pending_cancel or error
+        except BaseException:
+            break
+    if pending_cancel is not None:
+        if not task.cancelled():
+            task.exception()
+        raise pending_cancel
+    task.result()
+
+
+async def discard_stage_after_failed_attempt(discard: Callable[[], object]) -> None:
+    """Discard the staged update after an attempt failed before its restart.
+
+    Runs the discard the way the post-staging room check does: as a task
+    awaited through the shield, so it finishes even while the caller is
+    cancelled. A discard that fails or is cancelled is logged and never
+    replaces the failure the caller must raise.
+    """
+    try:
+        cleanup = asyncio.create_task(asyncio.to_thread(discard))
+        await await_preparation(cleanup)
+    except asyncio.CancelledError:
+        logger.exception(
+            "Could not finish discarding the prepared update after the failed attempt"
+        )
+    except Exception:
+        logger.exception(
+            "Could not discard the prepared update after the failed attempt"
+        )
 
 
 def failure_detail(failure: BaseException) -> str | None:
