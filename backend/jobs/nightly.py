@@ -267,7 +267,7 @@ async def _run_kpi_thresholds_safely(run_date: str) -> None:
     try:
         from jobs.kpi_thresholds import run_daily
 
-        since, until = _kpi_window(run_date)
+        since, until = await asyncio.to_thread(_kpi_window, run_date)
         await asyncio.to_thread(run_daily, now=until, since=since)
     except Exception:
         logger.exception("nightly_job: kpi threshold wakes failed")

@@ -206,7 +206,6 @@
 	.rb-dock { position: absolute; z-index: 5; left: calc(-1 * var(--canvas-pad-inline, 0px)); right: calc(-1 * var(--canvas-pad-inline, 0px)); bottom: calc(-1 * var(--canvas-pad-bottom, 0px)); box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-4); row-gap: var(--space-1); padding: var(--space-3) calc(var(--space-3) + var(--canvas-pad-inline, 0px)) calc(var(--space-2) + var(--safe-bottom, 0px)); border: 1px solid var(--border-subtle); border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--bg-secondary); box-shadow: var(--glass-elevation-1); font-size: var(--text-footnote); color: var(--text-secondary); }
 	/* Hidden under a comment sheet, and while the Details panel would reach down over it (Details then carries the ask). */
 	.rb-dock.suppressed, :global(.ask-covered) .rb-dock, :global(.ask-covered) .review-bar.ask { visibility: hidden; pointer-events: none; }
-	.rb-dock :global(.btn:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; transition: none; }
 	.rb-dock-ask { position: relative; flex: 1 0 100%; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-primary); font: inherit; font-size: var(--text-subhead); line-height: var(--lh-normal); text-align: left; cursor: pointer; }
 	/* At rest the question is one line; its tap area reaches up through the card's top padding and border and 8px down, so it is 44px without making the card taller. The answers sit above it, so they keep their own 44px. */
 	.rb-dock-ask::after { content: ''; position: absolute; inset: calc(-1 * var(--space-3) - 1px) 0 calc(-1 * var(--space-2)) 0; min-height: var(--touch-target); }
@@ -278,8 +277,6 @@
 	.rb-line { display: flex; align-items: center; gap: var(--space-2); min-height: var(--space-7); min-width: 0; padding: 0; border: 0; background: none; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; border-radius: var(--radius-sm); }
 	.review-bar.static .rb-line { cursor: default; }
 	.rb-line:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-	/* The answer buttons draw the same ring as every other control around the sheets, at any width and on any engine, instead of the browser's own focus ring (which is orange in a mobile engine and blue-and-white in a desktop one), final the moment focus lands (`Button` transitions every property, which would grow the ring from the browser's to this one). */
-	.review-bar :global(.btn:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; transition: none; }
 	/* The avatar and name; it lays nothing out itself except in the narrow header below. */
 	.rb-lead { display: contents; }
 	/* The requester takes its natural width up to the header cap, leaving the ask the remaining one-line space. */

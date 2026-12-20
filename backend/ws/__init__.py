@@ -285,7 +285,7 @@ async def _handle_message(
 
 async def _handle_cc_main_message(
     ws: WebSocket,
-    session,
+    thread_row,
     thread_id: str,
     content: str,
     attachments: list,
@@ -301,7 +301,7 @@ async def _handle_cc_main_message(
 ) -> None:
     await _dispatch_cc_main_message(
         ws,
-        session,
+        thread_row,
         thread_id,
         content,
         attachments,
@@ -319,7 +319,7 @@ async def _handle_cc_main_message(
 
 async def _handle_codex_main_message(
     ws: WebSocket,
-    session,
+    thread_row,
     thread_id: str,
     content: str,
     *,
@@ -333,7 +333,7 @@ async def _handle_codex_main_message(
 ) -> None:
     await _dispatch_codex_main_message(
         ws,
-        session,
+        thread_row,
         thread_id,
         content,
         msg_id=msg_id,
@@ -366,17 +366,17 @@ async def _handle_subscribe(ws: WebSocket, user: dict, thread_id: str) -> None:
 
 
 def _handle_unsubscribe(ws: WebSocket, thread_id: str) -> None:
-    """Remove this ws from the session's subscriber list. Idempotent."""
+    """Remove this ws from the thread's subscriber list. Idempotent."""
     _handle_unsubscribe_impl(ws, thread_id)
 
 
 async def _owned_thread(user: dict, thread_id: str):
-    """Return the owned session row, or None when missing/unauthorized."""
+    """Return the owned thread row, or None when missing/unauthorized."""
     return await _owned_thread_impl(user, thread_id)
 
 
 async def _owns_thread(user: dict, thread_id: str) -> bool:
-    """True if the user owns the session (incl. delegated child sessions)."""
+    """True if the user owns the thread (incl. delegated child threads)."""
     return await _owned_thread(user, thread_id) is not None
 
 

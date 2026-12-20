@@ -1,20 +1,120 @@
 """The background-task keeper's shutdown drain: cancel, join, repeat, no reraise."""
 
 import asyncio
+import threading
 
 import pytest
+from loguru import logger
 
 from infra.background_tasks import background_tasks, drain, remaining, track_background_task
+
+# A hang guard, not a latency budget: each guarded wait is one cross-thread cancel
+# round trip or a loop stop and join, measured at 18 ms worst of 200 unloaded (stop
+# and join under 1 ms). 20 s matches test_app_lifecycle_shutdown's hang guard and
+# leaves a busy CI host three orders of magnitude of room.
+_HANG_GUARD_SECONDS = 20
 
 
 @pytest.fixture
 async def drained():
     """Drain whatever this test tracked, so the process keeper is left as found."""
     yield
-    for task in tuple(background_tasks):
-        if not task.done():
-            task.cancel()
     await drain()
+
+
+@pytest.fixture
+def warnings_logged():
+    """The keeper's warning lines, captured from loguru."""
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="WARNING")
+    yield lines
+    logger.remove(sink)
+
+
+def _strand_on_a_closed_loop() -> asyncio.Task:
+    """A tracked task suspended on a future of a loop that then closed."""
+    earlier = asyncio.new_event_loop()
+    task = earlier.create_task(asyncio.Event().wait(), name="stranded-on-closed-loop")
+    track_background_task(task)
+    earlier.run_until_complete(asyncio.sleep(0))
+    earlier.close()
+    return task
+
+
+@pytest.mark.asyncio
+async def test_a_task_stranded_on_a_closed_loop_is_dropped_not_joined(drained, warnings_logged) -> None:
+    """A pending task whose loop closed (an earlier test's) can never finish or be joined.
+
+    Cancelling it would touch the closed loop, so the drain drops it, says so, and
+    does not count it as residue.
+    """
+    stranded = await asyncio.to_thread(_strand_on_a_closed_loop)
+    try:
+        assert not stranded.done()
+        assert remaining() == 0
+        await drain()
+        assert stranded not in background_tasks
+        assert any("stranded-on-closed-loop" in line for line in warnings_logged)
+    finally:
+        background_tasks.discard(stranded)
+
+
+@pytest.mark.asyncio
+async def test_a_task_on_another_open_loop_is_cancelled_there_not_joined(drained, warnings_logged) -> None:
+    """A loop can join only its own tasks: one on another live loop is cancelled on that loop."""
+    other = asyncio.new_event_loop()
+    runner = threading.Thread(target=other.run_forever, daemon=True)
+    runner.start()
+
+    async def start_there() -> asyncio.Task:
+        task = asyncio.get_running_loop().create_task(asyncio.Event().wait(), name="on-another-loop")
+        track_background_task(task)
+        return task
+
+    try:
+        task = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(start_there(), other))
+        await drain()
+        ended = asyncio.run_coroutine_threadsafe(asyncio.wait({task}), other)
+        await asyncio.wait_for(asyncio.wrap_future(ended), timeout=_HANG_GUARD_SECONDS)
+        assert task.cancelled()
+        assert any("on-another-loop" in line for line in warnings_logged)
+    finally:
+        other.call_soon_threadsafe(other.stop)
+        runner.join(timeout=_HANG_GUARD_SECONDS)
+        other.close()
+
+
+def _suspend_on_an_idle_loop() -> tuple[asyncio.AbstractEventLoop, asyncio.Task]:
+    """A tracked task suspended on a future of an open loop that is not running."""
+    idle = asyncio.new_event_loop()
+    task = idle.create_task(asyncio.Event().wait(), name="loop-closed-mid-drain")
+    track_background_task(task)
+    idle.run_until_complete(asyncio.sleep(0))
+    return idle, task
+
+
+@pytest.mark.asyncio
+async def test_a_loop_closing_mid_drain_still_lets_this_loop_join_its_own(
+    drained, warnings_logged, monkeypatch
+) -> None:
+    """Another loop closing between the stranded check and its cancel must not skip this loop's join."""
+    idle, foreign = await asyncio.to_thread(_suspend_on_an_idle_loop)
+
+    def closed_since(*_args) -> None:
+        raise RuntimeError("Event loop is closed")
+
+    monkeypatch.setattr(idle, "call_soon_threadsafe", closed_since)
+    own = asyncio.get_running_loop().create_task(asyncio.Event().wait(), name="own-loop")
+    track_background_task(own)
+    try:
+        await drain()
+        assert own.cancelled()
+        assert foreign not in background_tasks
+        assert any("loop-closed-mid-drain" in line and "stranded" in line for line in warnings_logged)
+        assert not any("loop-closed-mid-drain" in line and "asked to cancel" in line for line in warnings_logged)
+    finally:
+        background_tasks.discard(foreign)
+        idle.close()
 
 
 @pytest.mark.asyncio
@@ -33,6 +133,175 @@ async def test_drain_cancels_and_joins_a_running_tracked_task(drained) -> None:
     await drain()
     assert task.cancelled()
     assert stopped.is_set()
+    assert remaining() == 0
+
+
+@pytest.mark.asyncio
+async def test_drain_cancels_the_three_document_editor_tasks(drained, monkeypatch, tmp_path) -> None:
+    """Each document-editor start hands its detached task to the keeper, so drain cancels it.
+
+    The three starts, exercised as production exercises them: the preview fragment feed,
+    ``comment_turn._spawn`` and ``section_turn._spawn``.
+    """
+    from doceditor import agent_comment_writes
+    from doceditor.live_preview import PreviewRoute
+    from ws import comment_turn, section_turn
+
+    blocked = asyncio.Event()
+
+    async def blocking(*_args) -> None:
+        blocked.set()
+        await asyncio.Event().wait()
+
+    already = {task for task in background_tasks if not task.done()}
+
+    def new_tasks() -> set[asyncio.Task]:
+        return {task for task in background_tasks if not task.done()} - already
+
+    # live_preview: a complete fragment starts the call's resolve task.
+    route = PreviewRoute()
+    route.loop = asyncio.get_running_loop()
+    monkeypatch.setattr(route, "_resolve", blocking)
+    route.start("call-1", thread_id="thread-1", turn_id=None, tool="write_file", workspace=tmp_path)
+    route.update("call-1", '{"path": "notes.md"}')
+    assert route.calls["call-1"].resolving, "the fragment feed did not start a resolve"
+    await asyncio.wait_for(blocked.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+    preview = new_tasks()
+
+    # comment_turn and section_turn: serving a freed hold is the spawned work.
+    blocked.clear()
+    monkeypatch.setattr(agent_comment_writes, "serve_freed", blocking)
+    comment_turn._spawn(comment_turn._serve(["root-1"]))
+    await asyncio.sleep(0)
+    comment = new_tasks() - preview
+    section_turn._spawn(["artifact-1:Section"])
+    await asyncio.sleep(0)
+    section = new_tasks() - preview - comment
+
+    observed = {"live_preview": preview, "comment_turn": comment, "section_turn": section}
+    await drain()
+    missing = [name for name, tasks in observed.items() if not tasks]
+    assert not missing, f"document-editor tasks the keeper does not track: {missing}"
+    for name, tasks in observed.items():
+        assert all(task.cancelled() for task in tasks), f"{name} survived the drain"
+    assert remaining() == 0
+
+
+@pytest.mark.asyncio
+async def test_drain_cancels_the_mcp_sign_in_tasks(drained, monkeypatch) -> None:
+    """Each MCP sign-in start hands its detached task to the keeper, so drain cancels it.
+
+    The two starts, exercised as production exercises them: the report a rejected refresh
+    spawns (``mcp_oauth_auth._spawn``) and the connect a completed sign-in starts
+    (``mcp_oauth_flow._connect_in_background``).
+    """
+    import tools.connected_apps_runtime as runtime
+    import tools.mcp_oauth_auth as mcp_oauth_auth
+    import tools.mcp_oauth_flow as mcp_oauth_flow
+
+    blocked = asyncio.Event()
+
+    async def blocking(*_args) -> None:
+        blocked.set()
+        await asyncio.Event().wait()
+
+    already = {task for task in background_tasks if not task.done()}
+
+    def new_tasks() -> set[asyncio.Task]:
+        return {task for task in background_tasks if not task.done()} - already
+
+    # mcp_oauth_auth: a lost sign-in spawns the report that withdraws the app's tools.
+    monkeypatch.setattr(mcp_oauth_auth, "_report_lost", blocking)
+    mcp_oauth_auth._spawn(mcp_oauth_auth._report_lost("app-1"))
+    await asyncio.sleep(0)
+    report = new_tasks()
+
+    # mcp_oauth_flow: a completed sign-in connects the app in the background.
+    monkeypatch.setattr(runtime, "apply_connected_app_runtime", blocking)
+    mcp_oauth_flow._connect_in_background("app-2")
+    await asyncio.sleep(0)
+    connect = new_tasks() - report
+
+    observed = {"mcp_oauth_auth": report, "mcp_oauth_flow": connect}
+    await drain()
+    missing = [name for name, tasks in observed.items() if not tasks]
+    assert not missing, f"MCP sign-in tasks the keeper does not track: {missing}"
+    for name, tasks in observed.items():
+        assert all(task.cancelled() for task in tasks), f"{name} survived the drain"
+    assert remaining() == 0
+
+
+@pytest.mark.asyncio
+async def test_sign_in_shutdown_ends_a_connect_before_the_drain(drained, monkeypatch) -> None:
+    """The connected-app sign-in shutdown owner still ends a sign-in's connect itself.
+
+    It runs before the MCP sessions shut down; the keeper's drain runs after them, so a
+    connect left for the drain could open a session the MCP shutdown already passed.
+    """
+    import tools.connected_apps_runtime as runtime
+    import tools.mcp_oauth_flow as mcp_oauth_flow
+
+    async def blocking(*_args) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime, "apply_connected_app_runtime", blocking)
+    mcp_oauth_flow._connect_in_background("app-3")
+    await asyncio.sleep(0)
+    connects = [task for task in background_tasks if task.get_name() == "mcp_oauth_flow:connect"]
+    assert connects
+    await mcp_oauth_flow.stop_all()
+    assert all(task.cancelled() for task in connects)
+
+
+@pytest.mark.asyncio
+async def test_drain_cancels_the_two_thread_title_tasks(drained, monkeypatch) -> None:
+    """Each thread-title start hands its detached task to the keeper, so drain cancels it.
+
+    The two starts, exercised as production exercises them: ``run_post_turn_tasks``'s
+    placeholder-title replacement and ``_record_title_usage_detached``'s ledger write.
+    """
+    from core import thread_naming
+    from ws import post_turn
+
+    blocked = asyncio.Event()
+
+    async def blocking(*_args) -> None:
+        blocked.set()
+        await asyncio.Event().wait()
+
+    async def _ws_send(_msg: dict) -> None:
+        return None
+
+    already = {task for task in background_tasks if not task.done()}
+
+    def new_tasks() -> set[asyncio.Task]:
+        return {task for task in background_tasks if not task.done()} - already
+
+    # post_turn: a completed turn starts the placeholder-title replacement.
+    monkeypatch.setattr(post_turn, "ensure_thread_title", blocking)
+    await post_turn.run_post_turn_tasks("thread-title-1", "content", _ws_send)
+    await asyncio.wait_for(blocked.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+    title = {task for task in new_tasks()
+             if task.get_name() == "post_turn:ensure_thread_title"}
+
+    # thread_naming: the title call's usage write starts in a task of its own.
+    blocked.clear()
+    monkeypatch.setattr(thread_naming, "_record_title_usage", blocking)
+    thread_naming._record_title_usage_detached([object()], "thread-title-1")
+    await asyncio.wait_for(blocked.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+    usage = {task for task in new_tasks()
+             if task.get_name() == "thread_naming:title_usage"}
+
+    observed = {"post_turn": title, "thread_naming": usage}
+    missing = [name for name, tasks in observed.items() if not tasks]
+    assert not missing, f"thread-title tasks the keeper does not track: {missing}"
+    assert remaining() >= 2
+    await drain()
+    for name, tasks in observed.items():
+        assert all(task.cancelled() for task in tasks), f"{name} survived the drain"
     assert remaining() == 0
 
 

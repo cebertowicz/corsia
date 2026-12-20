@@ -38,7 +38,7 @@ from infra.host_access_leases import (
     approve_lease,
     block_lease,
     get_lease,
-    get_open_lease_for_session,
+    get_open_lease_for_thread,
     lease_has_policy_exception,
     list_leases,
     list_persisted_nonterminal_leases,
@@ -1210,7 +1210,7 @@ async def release_requested_lease(thread_id: str) -> dict[str, Any] | None:
     supported way for a holder whose scope has changed to end the current
     lease and apply for a new, differently scoped one.
     """
-    lease = await run_in_db(lambda: get_open_lease_for_session(thread_id))
+    lease = await run_in_db(lambda: get_open_lease_for_thread(thread_id))
     if lease is None:
         return None
     owner = _owners.get(lease["id"])

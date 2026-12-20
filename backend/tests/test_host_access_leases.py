@@ -789,9 +789,9 @@ def test_request_snapshots_only_authoritative_project_repo_rows_in_order(
                 "repo_policy_hash": expected_policy_hash,
                 "repo_policy_snapshot": expected_snapshot,
                 "requesting_project_id": "project-a",
-                "requesting_session_id": "root",
+                "requesting_thread_id": "root",
                 "user_id": "steve",
-                    "version": 3,
+                    "version": 4,
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -1104,7 +1104,7 @@ def test_automatic_review_cannot_be_retroactively_attributed_to_a_user(isolated_
 def test_release_ends_the_lease_and_frees_the_thread_for_a_new_scope(isolated_db):
     from infra.host_access_leases import (
         LeaseConflictError,
-        get_open_lease_for_session,
+        get_open_lease_for_thread,
         record_application_review,
         release_lease,
         request_lease,
@@ -1123,7 +1123,7 @@ def test_release_ends_the_lease_and_frees_the_thread_for_a_new_scope(isolated_db
         db=db,
     )
     assert reviewed["state"] == "awaiting_user"
-    assert get_open_lease_for_session("root", db=db)["id"] == reviewed["id"]
+    assert get_open_lease_for_thread("root", db=db)["id"] == reviewed["id"]
 
     wider = _application(purpose="Diagnose the local runtime and restart it")
     with pytest.raises(LeaseConflictError, match="release_host_access"):
@@ -1139,7 +1139,7 @@ def test_release_ends_the_lease_and_frees_the_thread_for_a_new_scope(isolated_db
     assert released["state"] == "revoked"
     assert released["terminal_reason"] == "agent_released"
     assert released["user_decision"] is None
-    assert get_open_lease_for_session("root", db=db) is None
+    assert get_open_lease_for_thread("root", db=db) is None
 
     replacement = request_lease("root", db=db, **wider)
     assert replacement["state"] == "reviewing"
@@ -1158,7 +1158,7 @@ def test_release_is_bound_to_the_owning_thread_and_live_states(isolated_db):
     from infra.host_access_leases import (
         LeaseConflictError,
         LeaseNotFoundError,
-        get_open_lease_for_session,
+        get_open_lease_for_thread,
         release_lease,
         request_lease,
     )
@@ -1176,8 +1176,8 @@ def test_release_is_bound_to_the_owning_thread_and_live_states(isolated_db):
             application_hash=requested["application_hash"],
             db=db,
         )
-    assert get_open_lease_for_session("other", db=db) is None
-    assert get_open_lease_for_session("root", db=db)["state"] == "reviewing"
+    assert get_open_lease_for_thread("other", db=db) is None
+    assert get_open_lease_for_thread("root", db=db)["state"] == "reviewing"
 
     released = release_lease(
         requested["id"],

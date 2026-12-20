@@ -227,7 +227,7 @@ def test_tail_roll_failure_retains_only_the_durably_indexed_path(
     assert not (tmp_path / "handle.tail.log.roll").exists()
 
 
-async def test_long_running_tail_stays_within_configured_capacity(owner) -> None:
+async def test_long_running_tail_stays_within_twice_configured_capacity(owner) -> None:
     from host_access.managed_runtime import tail_log_path
 
     owner.long_running_tail_bytes = 128
@@ -238,7 +238,9 @@ async def test_long_running_tail_stays_within_configured_capacity(owner) -> None
     )
     await _wait_until(_ended(owner, started.handle))
 
-    assert tail_log_path(owner.record(started.handle).log_path).stat().st_size <= 128
+    # The tail is rewritten only past twice its cap, so the on-disk bound is
+    # 2x the cap; readers still get exactly the last cap bytes from the end.
+    assert tail_log_path(owner.record(started.handle).log_path).stat().st_size <= 2 * 128
 
 
 async def test_long_running_ignores_default_timeout_but_obeys_lifetime_cap(owner) -> None:

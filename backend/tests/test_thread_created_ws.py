@@ -9,7 +9,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 
-def test_session_created_broadcasts_rich_session_frame(monkeypatch):
+def test_thread_created_broadcasts_rich_thread_frame(monkeypatch):
     from infra import state
     from infra import fresh_threads
 
@@ -20,7 +20,7 @@ def test_session_created_broadcasts_rich_session_frame(monkeypatch):
         lambda user_id, message: seen.append((user_id, message)),
     )
 
-    session = {
+    thread = {
         "id": "thread-1",
         "user_id": "u-test",
         "profile": "personal",
@@ -33,14 +33,14 @@ def test_session_created_broadcasts_rich_session_frame(monkeypatch):
         "updated_at": "2026-06-17T00:00:00",
     }
 
-    fresh_threads.emit_thread_created(session)
+    fresh_threads.emit_thread_created(thread)
 
     assert seen == [
         (
             "u-test",
             {
                 "type": "thread_created",
-                "thread": fresh_threads.thread_payload(session),
+                "thread": fresh_threads.thread_payload(thread),
             },
         )
     ]
