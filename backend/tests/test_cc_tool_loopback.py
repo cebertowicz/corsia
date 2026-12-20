@@ -122,7 +122,7 @@ def test_backend_launcher_exports_the_port_it_binds():
     )
 
 
-def test_same_session_configs_are_isolated_and_cleaned_independently(monkeypatch):
+def test_same_thread_configs_are_isolated_and_cleaned_independently(monkeypatch):
     from subagents.cc_runtime_quiescence import revoke_tool_access
     from subagents.harness_tool_bridge import write_cc_mcp_config
 

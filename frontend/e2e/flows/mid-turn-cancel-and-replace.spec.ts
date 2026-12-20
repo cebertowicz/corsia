@@ -50,9 +50,9 @@ test.describe('@flow:chat @surface:chat same-boundary mid-turn Send', () => {
 
 	test('batches B and C after A while waiting input stays below the live reply', async ({ page, request }, testInfo) => {
 		const consoleErrors = captureConsoleErrors(page);
-		const sessionTitle = `e2e same-boundary batch ${Date.now()}`;
+		const threadTitle = `e2e same-boundary batch ${Date.now()}`;
 		const completionGate = `wave-h-turn-a-${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const sessionId = await createSession(request, threadTitle);
 		await setFocusMode(request, false);
 		const messagesAddedReceipts = watchMessagesAdded(page);
 
@@ -61,7 +61,7 @@ test.describe('@flow:chat @surface:chat same-boundary mid-turn Send', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await page.locator('.thread-item').filter({ hasText: sessionTitle }).click({ timeout: 10_000 });
+		await page.locator('.thread-item').filter({ hasText: threadTitle }).click({ timeout: 10_000 });
 		await expect(page.getByRole('textbox', { name: 'Message CORSIA' })).toBeVisible({ timeout: 20_000 });
 		await waitForWsConnected(page);
 
@@ -205,7 +205,7 @@ test.describe('@flow:chat @surface:chat same-boundary mid-turn Send', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await page.locator('.thread-item').filter({ hasText: sessionTitle }).click({ timeout: 10_000 });
+		await page.locator('.thread-item').filter({ hasText: threadTitle }).click({ timeout: 10_000 });
 		await expect(page.getByRole('textbox', { name: 'Message CORSIA' })).toBeVisible({ timeout: 20_000 });
 		await waitForWsConnected(page);
 		// The compact context-event chip renders as its own system row; the

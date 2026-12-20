@@ -88,11 +88,11 @@ def test_the_user_saves_an_owned_document_and_the_owner_hears(ownership_scope, d
 @pytest.fixture
 def helpers(ownership_scope):
     """Temporary subagents of the conductor and of a non-owner agent."""
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     scope = ownership_scope
     for key, parent in (("conductor_helper", "conductor"), ("other_helper", "other")):
-        scope[key] = make_session(scope["db"], project_id="project-alpha", title=key, prefix=key[:6])
+        scope[key] = make_thread(scope["db"], project_id="project-alpha", title=key, prefix=key[:6])
         scope["db"].execute("UPDATE threads SET spawned_by=? WHERE id=?", (scope[parent], scope[key]))
     scope["db"].commit()
     return scope
@@ -228,14 +228,14 @@ def test_one_plain_write_decides_ownership_inside_a_fixed_statement_budget(owner
 
 def test_the_decision_cost_grows_by_one_read_per_spawn_hop(ownership_scope):
     """The one lineage walk reads one thread row per hop; nothing else repeats per hop."""
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     scope = ownership_scope
     path, _ = _scope_root_doc(scope)
     shallow = len(_decision_statements(scope, path, "worker"))
     parent = scope["worker"]
     for depth in range(4):
-        child = make_session(scope["db"], project_id="project-alpha", title=f"Depth {depth}", prefix="deep")
+        child = make_thread(scope["db"], project_id="project-alpha", title=f"Depth {depth}", prefix="deep")
         scope["db"].execute("UPDATE threads SET spawned_by=? WHERE id=?", (parent, child))
         parent = child
     scope["db"].commit()

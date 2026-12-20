@@ -123,7 +123,7 @@ async def handle_subscribe(
         try:
             await state.send_to_client(ws, {
                 "type": "error", "thread_id": thread_id,
-                "message": "not_authorized_for_session",
+                "message": "not_authorized_for_thread",
             })
         except (RuntimeError, ConnectionError, AttributeError):
             pass
@@ -154,7 +154,7 @@ async def handle_subscribe(
     started_at = active_turns[0].get("started_at") if active_turns else None
     try:
         await state.send_to_client(ws, {
-            "type": "session_snapshot",
+            "type": "thread_snapshot",
             "thread_id": thread_id,
             "turn_id": turn_id,
             "turn_order": turn_order,
@@ -183,7 +183,7 @@ def handle_unsubscribe(ws: WebSocket, thread_id: str) -> None:
 
 
 async def owned_thread(user: dict, thread_id: str):
-    """Fetch a session row (``SELECT *``) scoped to ``user``, or None if missing/unowned."""
+    """Fetch a thread row (``SELECT *``) scoped to ``user``, or None if missing/unowned."""
     if not thread_id:
         return None
 

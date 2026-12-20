@@ -6,7 +6,7 @@ import {
 	createSession,
 	openAppByUrl,
 	TEST_TOKEN,
-	watchSessionSubscriptions,
+	watchThreadSubscriptions,
 } from '../support/corsia';
 
 const CARD_TIME = '2026-09-29T12:00:00Z';
@@ -118,7 +118,7 @@ test.describe('@surface:chat update-card landing', () => {
 		await injectMessage(request, threadId, { role: 'assistant', content: longTranscript('update') }, TEST_TOKEN);
 		await useUpdateFixture(page, threadId, { divider: true, delayed: true });
 		await showUpdateDot(page, threadId);
-		const subscriptions = watchSessionSubscriptions(page);
+		const subscriptions = watchThreadSubscriptions(page);
 
 		await openAppByUrl(page);
 		await openSidebarIfNarrow(page);

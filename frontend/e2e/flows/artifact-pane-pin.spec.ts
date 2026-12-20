@@ -18,8 +18,8 @@ test.describe('@flow:artifact-pin @surface:chat artifact pane pinning', () => {
 	test('pins a row to the top, shows it as pinned, and survives reload', async ({ page, request }, testInfo) => {
 		test.slow();
 		const stamp = Date.now();
-		const sessionTitle = `artifact-pin-${stamp}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `artifact-pin-${stamp}`;
+		const sessionId = await createSession(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -47,7 +47,7 @@ test.describe('@flow:artifact-pin @surface:chat artifact pane pinning', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await page.getByText(sessionTitle).first().click();
+		await page.getByText(threadTitle).first().click();
 
 		const names = page.locator('.row-outer .name');
 		await ensurePaneOpen(page);
@@ -75,7 +75,7 @@ test.describe('@flow:artifact-pin @surface:chat artifact pane pinning', () => {
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await page.getByText(sessionTitle).first().click();
+		await page.getByText(threadTitle).first().click();
 		await ensurePaneOpen(page);
 		await expect(names).toHaveText([keeper, churn]);
 

@@ -9,7 +9,7 @@ NONTERMINAL_STATES = frozenset(
     {"reviewing", "awaiting_user", "activating", "active"}
 )
 TERMINAL_STATES = frozenset({"expired", "revoked", "blocked", "rejected"})
-_APPLICATION_VERSION = 3
+_APPLICATION_VERSION = 4
 MAX_LEASE_DURATION_SECONDS: Final[int] = 30 * 60
 MAX_PURPOSE_CHARS = 2000
 MAX_PLAN_STEPS = 20

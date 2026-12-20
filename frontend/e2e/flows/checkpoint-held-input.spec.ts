@@ -3,7 +3,7 @@ import { expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chatComposer, createSession, lastAssistantMessage, saveEvidenceScreenshot, TEST_TOKEN, watchSessionSubscriptions } from '../support/corsia';
+import { chatComposer, createSession, lastAssistantMessage, saveEvidenceScreenshot, TEST_TOKEN, watchThreadSubscriptions } from '../support/corsia';
 import { focusSetting, openOutcomeThread } from '../support/focusOutcomeProof';
 import { setFocusMode } from '../support/focusMode';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
@@ -61,7 +61,7 @@ for (const intent of ['apply_now', 'queue_after_turn'] as const) {
 		try {
 			await seedMockResponses(request, [{ content: 'HELD_INPUT_DELIVERED_ONCE', finish_reason: 'stop' }]);
 			seedHeldInput(threadId, intent);
-			const subscriptions = watchSessionSubscriptions(page);
+			const subscriptions = watchThreadSubscriptions(page);
 			await page.goto(`/?token=${encodeURIComponent(TEST_TOKEN)}`);
 			await expect(page.getByRole('button', { name: 'Toggle sidebar' })).toBeVisible();
 			await focusSetting(page, false);

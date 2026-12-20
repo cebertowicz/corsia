@@ -14,7 +14,7 @@ The thread pane, reconcile and relocate routes live in
 ``api/registry_pane.py``; explicit ownership transfer lives in
 ``api/registry_ownership.py``.
 
-Ownership is checked the same way as the rest of the session routes.
+Ownership is checked the same way as the rest of the thread routes.
 """
 
 from __future__ import annotations

@@ -167,7 +167,7 @@ async def test_upload_download_keeps_user_boundary_and_legacy_files_safe(
     assert legacy_response.path == str(legacy)
 
     legacy_before = set(legacy_uploads.rglob("*"))
-    with pytest.raises(HTTPException, match="thread_id is required") as missing_session:
+    with pytest.raises(HTTPException, match="thread_id is required") as missing_thread:
         await uploads.upload_file(
             None,
             UploadFile(
@@ -176,7 +176,7 @@ async def test_upload_download_keeps_user_boundary_and_legacy_files_safe(
                 headers={"content-type": "text/plain"},
             ),
         )
-    assert missing_session.value.status_code == 400
+    assert missing_thread.value.status_code == 400
     assert set(legacy_uploads.rglob("*")) == legacy_before
 
     models.register_artifact(

@@ -1,5 +1,5 @@
-id: workflow-full-session
-name: "Full session from scratch — 3-turn dialog against real local oMLX"
+id: workflow-full-thread
+name: "Full thread from scratch — 3-turn dialog against real local oMLX"
 description: >
   Drives a 3-turn dialog against the configured local oMLX model. The user
   asks a small open-ended question, follows up for clarification, then
@@ -16,7 +16,7 @@ tags:
   - workflow
   - mode-b
   - omlx
-  - full-session
+  - full-thread
 subsystems:
   - chat-turns
   - omlx-provider-lifecycle
@@ -40,7 +40,7 @@ pass_if:
 
 notes: |
   The workflow_quality scorer is attached at the Task level (see
-  backend/eval/workflow_tasks/task_full_session.py) — not declared here —
+  backend/eval/workflow_tasks/task_full_thread.py) — not declared here —
   so the Inspect AI eval log carries the canonical Score. The Task is
   Mode B; turn_attrs land in state.store but the rubric for this task
   scores content correctness, not cache discipline.

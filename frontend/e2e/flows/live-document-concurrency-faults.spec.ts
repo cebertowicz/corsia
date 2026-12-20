@@ -5,7 +5,7 @@ import { inResolved, resolvedList, openComments } from '../support/commentDrawer
 import { createComment, openLiveDocument, renderedCount, seedLiveDocument, serverText, typeAtDocumentEnd, type LiveDocument } from '../support/liveDocument';
 import { liveFaultEvidence, liveFaultsEnabled, refuseLiveFaultOnce } from '../support/liveFault';
 import {
-	agentComment, countReceived, deviceCopies, injectForeignPositions, layouts, loseCommentCreate, markTexts, openLivePair, reviewerSession,
+	agentComment, countReceived, deviceCopies, injectForeignPositions, layouts, loseCommentCreate, markTexts, openLivePair, reviewerThread,
 	storedCommentIds, suggest, watchPlacementReports, type CreateLoss,
 } from '../support/liveConcurrency';
 
@@ -35,7 +35,7 @@ for (const [width, height, project] of layouts) {
 			const other = `other quote ${stamp}`;
 			const document = await seedLiveDocument(request, `create-${stamp}`, `# Create ${stamp}\n\n${existing}\n\nselect target ${stamp}\n\n${other}\n`);
 			await createComment(request, document, existing, `Existing ${stamp}`);
-			const agent = await reviewerSession(request, stamp);
+			const agent = await reviewerThread(request, stamp);
 			const pair = await openLivePair(browser, document, width, height);
 			try {
 				const { reader, writer } = pair;
@@ -114,7 +114,7 @@ for (const [width, height, project] of layouts) {
 		const fresh = `new quote ${stamp}`;
 		const document = await seedLiveDocument(request, `foreign-${stamp}`, `# Foreign ${stamp}\n\n${placed}\n\n${fresh}\n`);
 		await createComment(request, document, placed, `Placed ${stamp}`);
-		const agent = await reviewerSession(request, stamp);
+		const agent = await reviewerThread(request, stamp);
 		let fault!: Awaited<ReturnType<typeof injectForeignPositions>>;
 		const pair = await openLivePair(browser, document, width, height, async context => {
 			fault = await injectForeignPositions(context);
@@ -156,7 +156,7 @@ for (const [width, height, project] of layouts) {
 		test.setTimeout(120_000);
 		const stamp = `${width}-${Date.now()}`;
 		const document = await seedLiveDocument(request, `flush-refused-${stamp}`, `# Flush ${stamp}\n\nThe loose line ${stamp}.\n`);
-		const reviewer = await reviewerSession(request, stamp);
+		const reviewer = await reviewerThread(request, stamp);
 		const loose = await suggest(request, document, reviewer.id, 'loose line', 'tight line', `Tighten ${stamp}`);
 		const context = await browser.newContext({ viewport: { width, height } });
 		try {

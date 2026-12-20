@@ -938,7 +938,7 @@ class TestDeadChildResume:
         await rt.retire(thread_id)
 
     @pytest.mark.asyncio
-    async def test_feed_none_for_non_cc_session(self, child_db):
+    async def test_feed_none_for_non_cc_thread(self, child_db):
         import subagents.cc_runtime as rt
         child_db.execute(
             "INSERT INTO threads (id, user_id, model, created_at, updated_at) "

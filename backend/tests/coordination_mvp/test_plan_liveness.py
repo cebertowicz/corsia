@@ -10,7 +10,7 @@ import pytest
 from automation import plan_liveness as pl
 from infra.database import get_db
 from plans import admission, mutations, projections, service
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_review_helpers import submit_review_evidence
 
 _PAST = "2000-01-01T00:00:00+00:00"
@@ -67,7 +67,7 @@ def _watch(thread_id: str, db) -> None:
 
 class TestTurnComplete:
     def test_actionable_plan_arms_and_repeated_hook_is_idempotent(self, isolated_db):
-        thread_id = mk_session("structured-open")
+        thread_id = mk_thread("structured-open")
         db, _plan_row, _nodes = _plan(thread_id, tasks=2)
 
         first = pl.on_turn_complete(thread_id, db=db)
@@ -81,10 +81,10 @@ class TestTurnComplete:
         ).fetchone()[0] == 1
 
     def test_no_plan_or_no_actionable_work_cancels(self, isolated_db):
-        no_plan = mk_session("structured-none")
+        no_plan = mk_thread("structured-none")
         assert pl.on_turn_complete(no_plan) is None
 
-        done_thread = mk_session("structured-done")
+        done_thread = mk_thread("structured-done")
         db, _plan_row, nodes = _plan(done_thread)
         wake = pl.on_turn_complete(done_thread, db=db)
         submit_review_evidence(nodes[0].id, db=db)
@@ -101,7 +101,7 @@ class TestTurnComplete:
         assert wake is not None
 
     def test_a_watch_not_on_the_actionable_task_does_not_quiet_it(self, isolated_db):
-        thread_id = mk_session("structured-watch")
+        thread_id = mk_thread("structured-watch")
         db, _plan_row, _nodes = _plan(thread_id)
         assert pl.on_turn_complete(thread_id, db=db) is not None
         _watch(thread_id, db)
@@ -110,7 +110,7 @@ class TestTurnComplete:
         assert _armed(thread_id, db)["status"] == "armed"
 
     def test_equal_count_hash_change_does_not_reset_cycle(self, isolated_db, monkeypatch):
-        thread_id = mk_session("structured-progress")
+        thread_id = mk_thread("structured-progress")
         db, _plan_row, nodes = _plan(thread_id, tasks=2)
         first_now = datetime(2026, 1, 1, tzinfo=timezone.utc)
         monkeypatch.setattr(pl, "_now", lambda: first_now)
@@ -136,7 +136,7 @@ class TestTurnComplete:
 class TestSweep:
     @pytest.mark.asyncio
     async def test_due_wake_redrives_and_rearms(self, isolated_db):
-        thread_id = mk_session("structured-drive")
+        thread_id = mk_thread("structured-drive")
         db, _plan_row, _nodes, _wake = _arm(thread_id)
         calls = []
 
@@ -157,7 +157,7 @@ class TestSweep:
 
     @pytest.mark.asyncio
     async def test_sweep_requeries_signal_and_cancels_completed_plan(self, isolated_db):
-        thread_id = mk_session("structured-complete")
+        thread_id = mk_thread("structured-complete")
         db, _plan_row, nodes, _wake = _arm(thread_id)
         submit_review_evidence(nodes[0].id, db=db)
         service.transition_node(
@@ -181,7 +181,7 @@ class TestSweep:
 
     @pytest.mark.asyncio
     async def test_an_unrelated_watch_does_not_cancel_a_due_wake(self, isolated_db):
-        thread_id = mk_session("structured-sweep-watch")
+        thread_id = mk_thread("structured-sweep-watch")
         db, _plan_row, _nodes, _wake = _arm(thread_id)
         _watch(thread_id, db)
         calls = []
@@ -199,7 +199,7 @@ class TestSweep:
     async def test_no_progress_never_stops_the_wake_and_each_gap_doubles(
         self, isolated_db, monkeypatch,
     ):
-        thread_id = mk_session("structured-no-progress")
+        thread_id = mk_thread("structured-no-progress")
         db, _plan_row, _nodes, _wake = _arm(thread_id)
         clock = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
         monkeypatch.setattr(pl, "_now", lambda: clock[0])
@@ -230,7 +230,7 @@ class TestSweep:
     async def test_delivery_failure_stalls_same_wake(
         self, isolated_db, failure
     ):
-        thread_id = mk_session(f"structured-delivery-{failure}")
+        thread_id = mk_thread(f"structured-delivery-{failure}")
         db, _plan_row, _nodes, wake = _arm(thread_id)
 
         async def deliver(*_args):
@@ -250,7 +250,7 @@ class TestSweep:
 
     @pytest.mark.asyncio
     async def test_concurrent_sweeps_deliver_once(self, isolated_db):
-        thread_id = mk_session("structured-exact-once")
+        thread_id = mk_thread("structured-exact-once")
         db, _plan_row, _nodes, _wake = _arm(thread_id)
         entered = asyncio.Event()
         release = asyncio.Event()
@@ -286,7 +286,7 @@ class TestSweep:
 
 
 def test_signal_resolver_is_structured_projection(isolated_db):
-    thread_id = mk_session("structured-projection")
+    thread_id = mk_thread("structured-projection")
     db, plan, _nodes = _plan(thread_id)
 
     signal = projections.liveness_signal(thread_id, db=db)

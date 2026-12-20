@@ -17,8 +17,8 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		test.skip((page.viewportSize()?.width ?? 0) >= COMBINED_MIN, 'Compact mode needs a canvas below the split minima');
 
 		const stamp = Date.now();
-		const sessionTitle = `artifact-compact-${stamp}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `artifact-compact-${stamp}`;
+		const sessionId = await createSession(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -76,7 +76,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click();
+		await sidebarThread(page, threadTitle).click();
 
 		// AC5 — the artifact owns the canvas and the header takes over.
 		const back = page.getByRole('button', { name: 'Chat' });
@@ -125,8 +125,8 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		test.skip((page.viewportSize()?.width ?? 0) >= COMBINED_MIN, 'Compact mode needs a canvas below the split minima');
 
 		const stamp = Date.now();
-		const sessionTitle = `artifact-backstack-${stamp}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `artifact-backstack-${stamp}`;
+		const sessionId = await createSession(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -171,7 +171,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click();
+		await sidebarThread(page, threadTitle).click();
 		await expect(page.getByText('Back stack')).toBeVisible();
 
 		await openFilesButton(page, 1).click();

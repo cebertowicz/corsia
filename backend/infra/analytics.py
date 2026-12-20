@@ -58,7 +58,7 @@ def funnel(
     since: timedelta | None = timedelta(days=30),
     filters: dict[str, Any] | None = None,
 ) -> dict[str, int]:
-    """Count distinct sessions reaching ordered ``category.action`` steps."""
+    """Count distinct threads reaching ordered ``category.action`` steps."""
     if not steps:
         return {}
     where_extra, extra_binds = _filters_to_sql(filters)

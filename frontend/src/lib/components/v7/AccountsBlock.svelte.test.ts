@@ -625,7 +625,7 @@ describe('lifecycle', () => {
 			expect(document.querySelector('#vendor-account-work .signin-state[role="status"]')).toBeNull();
 			expect(document.querySelector('#vendor-account-work .account-meta')).toBeNull();
 			expect(get(vendorAccounts).find((a) => a.id === 'work')).toMatchObject({ state: 'signed_in', revision: 0, details_stale: true });
-			await more(); expect(button('Sign out').disabled).toBe(true); expect(button('Rename').disabled).toBe(true); expect(button('Remove').disabled).toBe(true);
+			await more(); for (const verb of ['Sign out', 'Rename', 'Remove']) expect(button(verb).getAttribute('aria-disabled')).toBe('true');
 			button('Reload').click(); await settle();
 			expect(get(vendorAccounts).find((a) => a.id === 'work')).toMatchObject({ state: 'signed_in', revision: 1 });
 			unmount(component);

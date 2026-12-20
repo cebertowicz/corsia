@@ -123,7 +123,7 @@ async def test_snapshot_envelope_marks_active_turn(monkeypatch):
 
     assert len(ws.sent) == 1
     msg = ws.sent[0]
-    assert msg["type"] == "session_snapshot"
+    assert msg["type"] == "thread_snapshot"
     assert msg["thread_id"] == "sess-A"
     assert msg["turn_id"] == "turn-A"
     assert msg["turn_order"] == 1
@@ -141,7 +141,7 @@ async def test_snapshot_envelope_marks_inactive_when_buffer_cleared(monkeypatch)
     await _subscribe(ws, "sess-B")
 
     msg = ws.sent[0]
-    assert msg["type"] == "session_snapshot"
+    assert msg["type"] == "thread_snapshot"
     assert msg["state"] is None
     assert msg["turn_id"] is None
 
@@ -217,8 +217,8 @@ async def test_auth_restoration_exposes_only_owner_active_generations(
 ):
     from ws import thread_control
 
-    _persist_active_generation("session-A", "user-A", "turn-A")
-    _persist_active_generation("session-B", "user-B", "turn-B")
+    _persist_active_generation("thread-A", "user-A", "turn-A")
+    _persist_active_generation("thread-B", "user-B", "turn-B")
     monkeypatch.setattr(
         thread_control,
         "authenticate",
@@ -235,8 +235,8 @@ async def test_auth_restoration_exposes_only_owner_active_generations(
 
     auth_ok = next(message for message in ws.sent if message["type"] == "auth_ok")
     assert auth_ok["active_turns"] == [
-        {"thread_id": "session-A", "turn_id": "turn-A", "turn_order": 1,
-         "visible_root_thread_id": "session-A", "started_at": "t"},
+        {"thread_id": "thread-A", "turn_id": "turn-A", "turn_order": 1,
+         "visible_root_thread_id": "thread-A", "started_at": "t"},
     ]
     assert "active_sessions" not in auth_ok
     state._ws_user_clients.pop("user-A", None)
@@ -248,10 +248,10 @@ async def test_snapshot_never_pairs_active_turn_with_another_generation_buffer(
 ):
     from ws import thread_control
 
-    _persist_active_generation("session-A", "user-A", "turn-A")
+    _persist_active_generation("thread-A", "user-A", "turn-A")
     identity = TurnIdentity("turn-B", 2)
-    stb.init("session-A", identity)
-    stb.append_content("session-A", identity, "B output")
+    stb.init("thread-A", identity)
+    stb.append_content("thread-A", identity, "B output")
     ws = _FakeWS()
 
     async def _owned(_user, _thread_id):
@@ -265,12 +265,12 @@ async def test_snapshot_never_pairs_active_turn_with_another_generation_buffer(
     await thread_control.handle_subscribe(
         ws,
         {"id": "user-A"},
-        "session-A",
+        "thread-A",
         owned_thread_fn=_owned,
     )
 
     snapshot = next(
-        message for message in ws.sent if message["type"] == "session_snapshot"
+        message for message in ws.sent if message["type"] == "thread_snapshot"
     )
     assert snapshot["turn_id"] == "turn-A"
     assert snapshot["turn_order"] == 1
@@ -284,17 +284,17 @@ async def test_public_active_turn_fallback_strips_private_identity(
 ):
     from api import thread_runtime
 
-    _persist_active_generation("session-http", "user-A", "turn-http")
+    _persist_active_generation("thread-http", "user-A", "turn-http")
     identity = TurnIdentity("turn-http", 1)
-    stb.init("session-http", identity)
-    stb.append_content("session-http", identity, "partial")
+    stb.init("thread-http", identity)
+    stb.append_content("thread-http", identity, "partial")
     monkeypatch.setattr(
         thread_runtime,
         "authenticate",
         lambda _token: {"id": "user-A"},
     )
 
-    result = await thread_runtime.active_turn_state("session-http", token="t")
+    result = await thread_runtime.active_turn_state("thread-http", token="t")
 
     assert result["active"] is True
     assert result["state"]["content"] == "partial"
@@ -427,7 +427,7 @@ async def test_subscribe_keeps_removed_model_subagent_connected():
 
     assert ws in state._ws_thread_clients["stale-child"]
     assert [message["type"] for message in ws.sent] == [
-        "session_snapshot", "subagent_meta",
+        "thread_snapshot", "subagent_meta",
     ]
     meta = ws.sent[-1]
     assert meta["provider"] == "unavailable"
@@ -436,7 +436,7 @@ async def test_subscribe_keeps_removed_model_subagent_connected():
 
 @pytest.mark.asyncio
 async def test_subscribe_subagent_meta_includes_model_for_cc():
-    """subagent_meta must include the session model so the frontend can set it
+    """subagent_meta must include the thread model so the frontend can set it
     without waiting for a separate subagent_init event."""
     from ws import _handle_subscribe
     from unittest.mock import patch
@@ -475,7 +475,7 @@ async def test_subscribe_no_subagent_meta_for_attached_main():
         await _handle_subscribe(ws, {"id": "user-1"}, "att-1")
 
     assert not any(m["type"] == "subagent_meta" for m in ws.sent)
-    assert any(m["type"] == "session_snapshot" for m in ws.sent)
+    assert any(m["type"] == "thread_snapshot" for m in ws.sent)
 
 
 @pytest.mark.asyncio
@@ -505,7 +505,7 @@ async def test_subscribe_emits_subagent_meta_for_native_child():
 
 
 @pytest.mark.asyncio
-async def test_subscribe_uses_spawned_by_for_parent_id_when_parent_session_id_null():
+async def test_subscribe_uses_spawned_by_for_parent_id_when_parent_thread_id_null():
     """spawned_by is the canonical parent field; parent_thread_id may be null."""
     from ws import _handle_subscribe
     from unittest.mock import patch

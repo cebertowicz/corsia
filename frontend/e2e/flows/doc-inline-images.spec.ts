@@ -35,8 +35,8 @@ test.describe('@flow:doc-inline-images @surface:documents markdown images render
 			test.skip(testInfo.project.name !== 'chromium-desktop', 'Sizes are set by the spec itself');
 			await page.setViewportSize({ width, height: width > 768 ? 900 : 852 });
 			const stamp = Date.now();
-			const sessionTitle = `inline-images-${width}-${stamp}`;
-			const sessionId = await createSession(request, sessionTitle);
+			const threadTitle = `inline-images-${width}-${stamp}`;
+			const sessionId = await createSession(request, threadTitle);
 			const tok = encodeURIComponent(TEST_TOKEN);
 
 			const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -92,7 +92,7 @@ test.describe('@flow:doc-inline-images @surface:documents markdown images render
 				if (width <= 768) {
 					await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 				}
-				await page.getByText(sessionTitle).first().click();
+				await page.getByText(threadTitle).first().click();
 
 				const images = page.locator('.cm-md-image img');
 				await expect(images).toHaveCount(2);

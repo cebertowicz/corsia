@@ -66,7 +66,7 @@ def persist_turn_start(
                 f"Turn {turn_id} has no atomically admitted input batch"
             )
         if str(row["id"]) != turn_id:
-            raise TurnAlreadyActiveError(f"turn already active on session {thread_id}")
+            raise TurnAlreadyActiveError(f"turn already active on thread {thread_id}")
         if str(row["model"]) != model:
             raise TurnNotPreadmittedError(
                 f"Turn {turn_id} was admitted for {row['model']}, not {model}"

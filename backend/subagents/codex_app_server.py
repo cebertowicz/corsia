@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from automation.restart_messages import TURN_STOPPED_REFUSAL
 from core.fork_codex_context import CodexForkContext
-from infra import provider_usage, turn_volume
+from infra import background_tasks, provider_usage, turn_volume
 from subagents import codex_app_server_events as ev
 from subagents import codex_app_server_notifications as notifications
 from subagents.codex_app_server_errors import CodexAppServerError
@@ -245,7 +245,7 @@ class CodexAppServerSession:
             await self.terminate()
             raise RuntimeError("Codex app-server terminated during process spawn")
         self._reader = asyncio.create_task(self._read_loop())
-        asyncio.create_task(self._drain_stderr())
+        background_tasks.track_background_task(asyncio.create_task(self._drain_stderr()))
         await self._initialize()
         if self.control_only:
             return True

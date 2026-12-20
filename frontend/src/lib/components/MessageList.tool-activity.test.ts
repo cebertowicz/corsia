@@ -12,7 +12,7 @@ vi.mock('$lib/stores/threadUpdateCards', async (importOriginal) => ({
 	loadUpdateCards: vi.fn(async () => {}),
 }));
 
-const THREAD_ID = 'tool-activity-session';
+const THREAD_ID = 'tool-activity-thread';
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;

@@ -37,8 +37,8 @@ test.describe('@flow:long-message-collapse @surface:chat long message readabilit
         async ({ page, request }, testInfo) => {
             const consoleErrors = captureConsoleErrors(page);
 
-            const sessionTitle = `e2e long-message-collapse ${Date.now()}`;
-            const sessionId = await createSession(request, sessionTitle);
+            const threadTitle = `e2e long-message-collapse ${Date.now()}`;
+            const sessionId = await createSession(request, threadTitle);
             await setFocusMode(request, false);
 
             await injectMessage(
@@ -84,7 +84,7 @@ test.describe('@flow:long-message-collapse @surface:chat long message readabilit
                 await page.getByRole('button', { name: 'Toggle sidebar' }).click();
             }
 
-            await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+            await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
             await waitForWsConnected(page);
 
             const assistantRow = page.locator('.message.assistant').first();

@@ -47,7 +47,7 @@ def test_daily_verdict_batch_records_and_wakes_in_one_transaction(monkeypatch) -
 
     monkeypatch.setattr(workflow_verdicts, "get_db", lambda: db)
     monkeypatch.setattr(workflow_verdicts, "read_open_snapshot", lambda *_args, **_kwargs: _snapshot())
-    monkeypatch.setattr(workflow_verdicts, "price_snapshot", lambda _db, snapshot: snapshot)
+    monkeypatch.setattr(workflow_verdicts, "price_snapshot", lambda _db, snapshot, **_kwargs: snapshot)
     monkeypatch.setattr(workflow_verdicts, "compute", lambda _snapshot: [evaluation])
     monkeypatch.setattr(workflow_verdicts, "evaluate_trials", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(workflow_verdicts, "write_transaction", transaction)

@@ -65,7 +65,7 @@ def start_terminal_driver(session, settlement) -> asyncio.Task:
     from core.turn_core import drive_turn_settlement
 
     if session is None:
-        from ws.ingress import track_background_task
+        from infra.background_tasks import track_background_task
 
         task = asyncio.create_task(drive_turn_settlement(settlement))
         track_background_task(task)

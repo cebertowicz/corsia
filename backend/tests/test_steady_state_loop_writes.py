@@ -19,7 +19,7 @@ import pytest
 from cc_runtime_fixtures import (  # noqa: F401
     StubCCInvocation, cc_target, child_db, prepared_cc_input,
 )
-from codex_runtime_fixtures import _admit_active_turn, _seed_runtime_sessions, locked_spawn
+from codex_runtime_fixtures import _admit_active_turn, _seed_runtime_threads, locked_spawn
 from infra import database
 from infra.db_loop_guard import LOOP_WRITE_STRICT_ENV
 from subagents import cc_runtime_resume
@@ -104,7 +104,7 @@ async def test_codex_cold_spawn_persists_its_install_off_the_event_loop(
 
     thread_id = "main-1"
     turn_id = "cold-turn"
-    _seed_runtime_sessions(thread_id)
+    _seed_runtime_threads(thread_id)
     signed_in_default("codex", db=child_db)  # the input is admitted on the signed-in Default
     _admit_active_turn(thread_id, turn_id=turn_id, content="literal boundary")
     with closing(sqlite3.connect(str(database.DB_PATH), timeout=0.05)) as reader:
@@ -231,12 +231,12 @@ async def test_host_access_review_usage_is_written_off_the_event_loop(
     isolated_db, monkeypatch,
 ):
     from host_access import reviewer
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
     from tests.test_host_access_reviewer import (
         _application, _application_output, _target, _telemetry,
     )
 
-    mk_session("root-1")
+    mk_thread("root-1")
     target = _target("claude-code")
     application = _application()
 

@@ -6,7 +6,7 @@ import { warmToast, dismissWarmToast, showWarmToast } from '../stores/warmToast'
 import { handleMessage } from './handlers';
 import { _resetTurnStateForTests } from './turnState';
 
-const THREAD_ID = 'warm-toast-session';
+const THREAD_ID = 'warm-toast-thread';
 const TURN = { turn_id: 'turn-1', turn_order: 1 };
 
 beforeEach(() => {

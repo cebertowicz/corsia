@@ -93,10 +93,12 @@ def _cost_sql(chain_rows: str) -> str:
     )
 
 
-def materialize_chain(db, params: dict[str, Any], task_ids: Collection[str] | None = None, *, seeded: bool = False) -> str:
+def materialize_chain(db, params: dict[str, Any], task_ids: Collection[str] | None = None, *, seeded: bool = False,
+                      nested_runs: bool = False) -> str:
     """Walk the chains of the prepared periods' accepted tasks (or only ``task_ids``) once into a temporary table
     the readers below can share. With ``seeded`` (needs ``task_ids``) the terminal ``task_ids`` that no accepted
-    chain reaches and no revision replaced are walked too, each read to its own terminal time (``chain_ctes``).
+    chain reaches and no revision replaced are walked too, each read to its own terminal time (``chain_ctes``);
+    ``nested_runs`` also walks a nested run's tasks that only another plan's accepted step reaches.
 
     Returns the table to pass as ``chain_rows``; it belongs to the request connection and the next call replaces its
     rows, so the caller empties it when done.
@@ -104,9 +106,10 @@ def materialize_chain(db, params: dict[str, Any], task_ids: Collection[str] | No
     The table is created once per connection, before any write (see ``create_tables``), and refilled, never dropped:
     creating or dropping a table changes the connection's schema, which expires every statement it has prepared, so
     each would be planned again on its next run, whichever job sends it."""
-    prefix, source, bound = _chain_source(params, task_ids, None, seeded)
+    prefix, source, bound = _chain_source(params, task_ids, None, seeded, nested_runs)
     if seeded:
-        bound = {**bound, "run_nodes": db.execute(RUN_NODES_SQL, {"task_ids": bound["task_ids"]}).fetchone()[0]}
+        run_nodes, run_keys = db.execute(RUN_NODES_SQL, {"task_ids": bound["task_ids"]}).fetchone()
+        bound = {**bound, "run_nodes": run_nodes, "run_keys": run_keys}
     db.execute(CHAIN_DDL)
     db.execute(f"DELETE FROM {CHAIN_TABLE}")
     db.execute(f"INSERT INTO {CHAIN_TABLE} {prefix} SELECT task_id,period,settled_at,node_id FROM {source}", bound)
@@ -119,12 +122,12 @@ def clear_chain(db) -> None:
 
 
 def _chain_source(params: dict[str, Any], task_ids: Collection[str] | None, chain_rows: str | None,
-                  seeded: bool = False) -> tuple[str, str, dict[str, Any]]:
+                  seeded: bool = False, nested_runs: bool = False) -> tuple[str, str, dict[str, Any]]:
     """The CTE prefix, the chain rows to select from and the binds: the walk itself, unless a table already holds it."""
     if chain_rows is not None:
         return "", chain_rows, {}
     prefix = (scope_cte() + outcome_ctes(query_params(params)["grain"], limited_to_range=False)
-              + chain_ctes(only_tasks=task_ids is not None, seeded=seeded))
+              + chain_ctes(only_tasks=task_ids is not None, seeded=seeded, nested_runs=nested_runs))
     return prefix, _SEEDED_CHAIN_ROWS if seeded else _CHAIN_ROWS, _bound(params, task_ids)
 
 

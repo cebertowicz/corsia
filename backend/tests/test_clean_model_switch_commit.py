@@ -147,11 +147,11 @@ def test_prepared_commit_uses_execution_epoch_without_legacy_retarget(
 
     verified = connection()
     try:
-        session = verified.execute(
+        thread_row = verified.execute(
             "SELECT model,execution_epoch,pending_model,switch_status "
             "FROM threads WHERE id='thread-1'",
         ).fetchone()
-        assert tuple(session) == ("native/target", 1, None, None)
+        assert tuple(thread_row) == ("native/target", 1, None, None)
         queued = verified.execute(
             "SELECT target_execution_epoch,target_model,active_turn_id "
             "FROM messages WHERE id='target-input'",

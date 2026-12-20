@@ -10,7 +10,7 @@ from doceditor.comment_create_db import CommentInput, create_in_db
 from doceditor.comment_creation import CreateReceipt
 from infra.database import get_db
 from registry.instruction_owners import recorded_owner
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.test_instruction_owners import _project, workspace  # noqa: F401 - setup helper and fixture
 
 
@@ -43,7 +43,7 @@ def _owner_and_recipients(path, row):
 
 def test_the_first_comment_on_an_unregistered_project_file_leaves_its_lead_the_owner(workspace):
     _project(workspace, "led", conductor="led-conductor")
-    mk_session("commenter", project_id="led")
+    mk_thread("commenter", project_id="led")
     path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
 
@@ -56,7 +56,7 @@ def test_the_first_comment_on_an_unregistered_project_file_leaves_its_lead_the_o
 
 def test_the_first_comment_on_an_ordinary_project_document_still_registers_the_commenter(workspace):
     _project(workspace, "led", conductor="led-conductor")
-    mk_session("commenter", project_id="led")
+    mk_thread("commenter", project_id="led")
     path = workspace / "projects" / "led" / "shared" / "NOTES.md"
     path.parent.mkdir(parents=True)
     path.write_text("# notes\n")
@@ -69,7 +69,7 @@ def test_the_first_comment_on_an_ordinary_project_document_still_registers_the_c
 
 
 def test_a_first_comment_on_a_workspace_file_with_no_lead_leaves_the_commenter_the_owner(workspace):
-    mk_session("commenter")
+    mk_thread("commenter")
     path = workspace / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
 
@@ -81,7 +81,7 @@ def test_a_first_comment_on_a_workspace_file_with_no_lead_leaves_the_commenter_t
 
 def test_a_first_comment_on_a_file_in_a_missing_agents_folder_leaves_the_commenter_the_owner(workspace):
     # The folder's agent has no thread row, so no default may be given: the file loads for nobody.
-    mk_session("commenter")
+    mk_thread("commenter")
     path = workspace / ".threads" / "gone-thread" / "context" / "NOTE.md"
     path.parent.mkdir(parents=True)
     path.write_text("# note\n")
@@ -99,7 +99,7 @@ def test_a_persons_comment_on_the_file_leaves_its_default_owner(workspace):
     # A person's comment never registers a file: that route needs an artifact the person can access.
     # So the first comment here registers it, and the person's comment posts on that artifact.
     _project(workspace, "led", conductor="led-conductor")
-    mk_session("commenter", project_id="led")
+    mk_thread("commenter", project_id="led")
     path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
     first = _post(path, thread_id="commenter")

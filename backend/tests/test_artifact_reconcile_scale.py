@@ -3,12 +3,12 @@ from __future__ import annotations
 
 from infra.database import get_db
 from registry import models, reconcile
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 def test_apply_reads_receipts_once_for_many_healthy_candidates(tmp_path):
     db = get_db()
-    thread_id = make_session(db, prefix="reconcile-scale")
+    thread_id = make_thread(db, prefix="reconcile-scale")
     historical = models.register_artifact(
         integration="workspace",
         type="document",

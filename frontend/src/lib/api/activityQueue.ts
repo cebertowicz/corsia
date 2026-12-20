@@ -148,7 +148,8 @@ function isList(value: unknown): value is { count?: number; items: ActivityQueue
 	return isObject(value) && Array.isArray(value.items) && value.items.every(isRow);
 }
 
-type QueueBody = {
+/** The queue as the server sends it, before the client reads it into ActivityQueue. */
+export type QueueBody = {
 	count?: number; today_count?: number; later_count?: number; items: ActivityQueueItem[]; ranker?: ActivityRanker | null;
 	notifications?: { count?: number; items: ActivityQueueItem[] };
 	next_change_at?: string | null; server_now?: string | null; time_zone?: string | null;

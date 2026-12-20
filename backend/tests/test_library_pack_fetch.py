@@ -31,9 +31,9 @@ def test_registration_completeness_uses_real_owner_and_surfacing(isolated_db, tm
     from infra.database import get_db
     from library.pack_fetch import _registered
     from registry import models
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    owner = mk_session("pack-registration-owner")
+    owner = mk_thread("pack-registration-owner")
     db = get_db()
     try:
         folder = tmp_path / "demo"

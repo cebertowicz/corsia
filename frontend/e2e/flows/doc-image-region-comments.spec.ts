@@ -40,13 +40,13 @@ async function holdOneDocumentComment(page: Page) {
 	}
 }
 
-interface Seeded { sessionTitle: string; sessionId: string; artifactId: string; imagePath: string }
+interface Seeded { threadTitle: string; sessionId: string; artifactId: string; imagePath: string }
 
 /** A document with one image near its top, open in its thread's canvas. */
 async function seedDocument(page: Page, request: APIRequestContext, label: string, splitWidth: number | null, doc = DOC): Promise<Seeded> {
 	const stamp = Date.now();
-	const sessionTitle = `${label}-${stamp}`;
-	const sessionId = await createSession(request, sessionTitle);
+	const threadTitle = `${label}-${stamp}`;
+	const sessionId = await createSession(request, threadTitle);
 	const tree = await (await request.get(`/api/files/tree${query}`)).json();
 	const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 	const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;
@@ -71,7 +71,7 @@ async function seedDocument(page: Page, request: APIRequestContext, label: strin
 		},
 		{ threadId: sessionId, id: artifactId, tabPath: docPath, width: splitWidth },
 	);
-	return { sessionTitle, sessionId, artifactId, imagePath: path.join(dir, 'shots', 'screen.png') };
+	return { threadTitle, sessionId, artifactId, imagePath: path.join(dir, 'shots', 'screen.png') };
 }
 
 const overlay = (page: Page) => page.locator('.image-overlay');
@@ -145,7 +145,7 @@ const surface = (page: Page) => overlay(page).locator('[data-image-regions]');
 async function openDocument(page: Page, seeded: Seeded, width: number) {
 	await loginByUrl(page);
 	if (width <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-	await page.getByText(seeded.sessionTitle).first().click();
+	await page.getByText(seeded.threadTitle).first().click();
 	await expect(docImage(page)).toBeVisible();
 	await expect.poll(() => docImage(page).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(NATURAL.width);
 	await turnOffDocumentComments(page);

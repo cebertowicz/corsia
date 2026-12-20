@@ -194,7 +194,7 @@ _REVIEW_ATTRS = {
 }
 
 ATTRIBUTE_ALLOWLISTS: dict[str, dict[str, AttributeSpec]] = {
-    **document_health_attributes(id_attr, enum_attr, lambda: AttributeSpec("num")),
+    **document_health_attributes(id_attr, enum_attr, lambda: AttributeSpec("num"), count_attr),
     **ask_place_attributes(id_attr, enum_attr, pattern_attr),
     MACHINERY_RECORD_EVENT: {
         **{f"{prefix}_{bucket}": count_attr() for prefix in ("c", "b") for bucket in MACHINERY_BUCKETS},

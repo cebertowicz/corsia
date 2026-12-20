@@ -153,8 +153,15 @@ def adopt_legacy(db: sqlite3.Connection, artifact_id: str, text: str, *, eligibl
                        [(snapshot_id, identifier) for identifier in valid])
 
 
-def pair_published_positions(db: sqlite3.Connection, artifact_id: str, text: str, *, preserve=(), eligible=None) -> None:
-    """Pair surviving roots with publication bytes; keep unplaced sources intact."""
+def pair_published_positions(db: sqlite3.Connection, artifact_id: str, text: str, *, preserve=(),
+                             eligible=None) -> list[tuple]:
+    """Pair surviving roots with publication bytes; keep unplaced sources intact.
+
+    Returns the rows whose words no longer identify the published text, as
+    ``(comment_id, version, "text_gone", cause)``, for the caller to record in its own transaction.
+    A root re-paired against bytes its quote still matches is an unchanged re-pair, and is not
+    returned; so is one left alone.
+    """
     if not db.in_transaction:
         raise ValueError('snapshot changes require an owning transaction')
     rows = db.execute(
@@ -164,6 +171,7 @@ def pair_published_positions(db: sqlite3.Connection, artifact_id: str, text: str
     ).fetchall()
     new_id = None
     previous = []
+    lost = []
     for identifier, old_id, start, end, quote in rows:
         if identifier in preserve or (eligible is not None and identifier not in eligible):
             continue
@@ -174,9 +182,11 @@ def pair_published_positions(db: sqlite3.Connection, artifact_id: str, text: str
             target = new_id
         else:
             target = None
+            lost.append((identifier, old_id, "text_gone", reason))
         db.execute('UPDATE doc_comments SET snapshot_id=? WHERE id=?', (target, identifier))
         previous.append(old_id)
     collect_candidates(db, previous)
+    return lost
 
 
 def collect_candidates(db: sqlite3.Connection, snapshot_ids) -> int:
