@@ -11,7 +11,7 @@ from typing import Callable, Iterator
 
 import infra.startup_progress as startup_progress
 import infra.write_admission as write_admission  # mypy resolves a new submodule only this way
-from infra import db_hold_spans, write_effects, write_lock_window
+from infra import db_hold_spans, proc_rusage, write_effects, write_lock_window
 from infra.db_loop_guard import guard_write_off_event_loop
 from infra.db_hold_callers import hold_callers
 from infra.db_wal_checkpoint import WalCheckpoint, checkpoint_after_write
@@ -37,19 +37,22 @@ CONNECTION_BUSY_TIMEOUT_SECONDS = CONNECTION_BUSY_TIMEOUT_MS / 1000
 # CORSIA_ADMISSION_* (errorcode=None) apart. _log_database_lock, write_admission.sqlite_errorname_tag
 # and write_admission._log_slow_wait, plus write_lock_window, are that fix's acceptance evidence: delete them in the change
 # that settles it (24 h of production with zero in-process lock refusals), and no later than
-# 2026-12-14.
+# 2027-01-15.
 # (2) Slow write holds stall every other writer on the file. The slow-hold warning names the
 # holding callers (hold_callers), inclusive timings and process CPU, page-ins and block I/O (db_hold_spans).
 # Spans: digest, status, commit, turn-end effects, harvest, live_project, worker_end, rollup, deleg_facts, account_fs, dispatch, mut_wake, touched; status can nest in digest.
 # Delete them together once production logs show no hold over
-# WRITE_TRANSACTION_SLOW_SECONDS for 7 consecutive days, and no later than 2026-12-14.
+# WRITE_TRANSACTION_SLOW_SECONDS for 7 consecutive days, and no later than 2027-01-15.
 # Keeping either diagnostic past its date needs a reviewed change that says why and sets a new one.
+# Both dates moved from 2026-12-14 to 2027-01-15 because write holds of 1 to 4.4 s with no CPU
+# were still logged on Dec 20, 2026, and their cause is not yet named.
 WRITE_TRANSACTION_SLOW_SECONDS = 1.0
 
 
 def _finish_write_hold(scope: str, started_at: float | None, admission: write_admission.Admission | None,
                        spans: dict[str, tuple[int, float]], started_thread: int | None,
-                       started_cpu: float | None, started_usage: db_hold_spans.Usage | None = None) -> None:
+                       started_cpu: float | None, started_usage: db_hold_spans.Usage | None = None,
+                       started_proc: tuple[int, int] | None = None) -> None:
     if started_at is None:  # BEGIN never succeeded, so nothing was held
         return
     held_for = time.monotonic() - started_at
@@ -58,8 +61,13 @@ def _finish_write_hold(scope: str, started_at: float | None, admission: write_ad
     if held_for >= WRITE_TRANSACTION_SLOW_SECONDS:
         cpu = (f"held_cpu={thread_time() - started_cpu:.3f}s"
                if started_thread == threading.get_ident() and started_cpu is not None else "same_thread=0")
-        log.warning("SQLite write transaction held: scope=%s held=%.3fs spans=%s callers=%s %s%s", scope, held_for,
-                    db_hold_spans.format_spans(spans), hold_callers(), cpu, db_hold_spans.format_usage(started_usage))
+        # inblock/oublock come from getrusage, which on this Mac stayed at zero through
+        # a real 256 MiB read off the device, so inblock=0 is not evidence of no disk
+        # wait. proc_disk_read_kb is the figure that moves. Both stay: Linux reports the
+        # first only and has no second.
+        log.warning("SQLite write transaction held: scope=%s held=%.3fs spans=%s callers=%s %s%s%s", scope, held_for,
+                    db_hold_spans.format_spans(spans), hold_callers(), cpu, db_hold_spans.format_usage(started_usage),
+                    proc_rusage.format_window(started_proc))
 
 
 def is_lock_refusal(error: BaseException) -> bool:
@@ -230,6 +238,7 @@ def write_transaction(
             return
         started_at: float | None = None
         started_thread, started_cpu, started_usage = None, None, None
+        started_proc: tuple[int, int] | None = None
         admission: write_admission.Admission | None = None
         committed: list[write_effects.Effect] = []
         spans: dict[str, tuple[int, float]] | None = None
@@ -240,6 +249,7 @@ def write_transaction(
             spans = db_hold_spans.begin()
             write_effects.begin(connection)
             started_thread, started_cpu, started_usage = threading.get_ident(), thread_time(), db_hold_spans.usage()
+            started_proc = proc_rusage.snapshot()  # rendered only if this hold is logged as slow
             started_at = time.monotonic()
             with startup_progress.database_writes(connection):
                 yield connection
@@ -254,7 +264,8 @@ def write_transaction(
         finally:
             if spans is not None:
                 db_hold_spans.end()
-            _finish_write_hold(scope, started_at, admission, spans or {}, started_thread, started_cpu, started_usage)
+            _finish_write_hold(scope, started_at, admission, spans or {}, started_thread, started_cpu, started_usage,
+                               started_proc)
             write_admission.release(admission)  # before effects, which may write
             if owns_connection:
                 connection.close()
