@@ -1168,7 +1168,7 @@ async def approve_and_activate(
                     # the background.
                     logger.error(
                         "host-access activation wake for lease {} (root "
-                        "session {}) was not delivered (delivery failure "
+                        "thread {}) was not delivered (delivery failure "
                         "reason on the preceding event-routing error line); "
                         "the lease stays active and armed; retrying the wake "
                         "once in {}s",
@@ -1338,7 +1338,7 @@ async def review_host_action(
             action = {
                 "lease_id": lease_id,
                 "lease_revision": owner.active_revision,
-                "session_id": thread_id,
+                "thread_id": thread_id,
                 "lineage": list(lineage),
                 "remaining_seconds": remaining,
                 "tool_name": tool_name,

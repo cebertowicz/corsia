@@ -1960,7 +1960,7 @@ async def test_action_verdict_is_durable_and_has_exact_effect(
     )
 
     async def review_action(_target, _application, action):
-        assert action["session_id"] == "child"
+        assert action["thread_id"] == "child"
         return _action_review(verdict)
 
     monkeypatch.setattr(supervisor, "_invoke_action_review", review_action)
