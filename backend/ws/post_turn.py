@@ -11,6 +11,7 @@ from typing import Callable, Awaitable
 
 from loguru import logger
 
+from infra.background_tasks import track_background_task
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.thread_title_constants import DEFAULT_THREAD_TITLE
@@ -112,4 +113,5 @@ async def run_post_turn_tasks(
     ws_send: Callable[[dict], Awaitable[None]],
 ) -> None:
     """Replace a placeholder title after a turn completes successfully."""
-    asyncio.create_task(ensure_thread_title(thread_id, ws_send))
+    track_background_task(asyncio.create_task(
+        ensure_thread_title(thread_id, ws_send), name="post_turn:ensure_thread_title"))
