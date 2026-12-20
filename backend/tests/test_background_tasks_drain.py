@@ -1,20 +1,120 @@
 """The background-task keeper's shutdown drain: cancel, join, repeat, no reraise."""
 
 import asyncio
+import threading
 
 import pytest
+from loguru import logger
 
 from infra.background_tasks import background_tasks, drain, remaining, track_background_task
+
+# A hang guard, not a latency budget: each guarded wait is one cross-thread cancel
+# round trip or a loop stop and join, measured at 18 ms worst of 200 unloaded (stop
+# and join under 1 ms). 20 s matches test_app_lifecycle_shutdown's hang guard and
+# leaves a busy CI host three orders of magnitude of room.
+_HANG_GUARD_SECONDS = 20
 
 
 @pytest.fixture
 async def drained():
     """Drain whatever this test tracked, so the process keeper is left as found."""
     yield
-    for task in tuple(background_tasks):
-        if not task.done():
-            task.cancel()
     await drain()
+
+
+@pytest.fixture
+def warnings_logged():
+    """The keeper's warning lines, captured from loguru."""
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="WARNING")
+    yield lines
+    logger.remove(sink)
+
+
+def _strand_on_a_closed_loop() -> asyncio.Task:
+    """A tracked task suspended on a future of a loop that then closed."""
+    earlier = asyncio.new_event_loop()
+    task = earlier.create_task(asyncio.Event().wait(), name="stranded-on-closed-loop")
+    track_background_task(task)
+    earlier.run_until_complete(asyncio.sleep(0))
+    earlier.close()
+    return task
+
+
+@pytest.mark.asyncio
+async def test_a_task_stranded_on_a_closed_loop_is_dropped_not_joined(drained, warnings_logged) -> None:
+    """A pending task whose loop closed (an earlier test's) can never finish or be joined.
+
+    Cancelling it would touch the closed loop, so the drain drops it, says so, and
+    does not count it as residue.
+    """
+    stranded = await asyncio.to_thread(_strand_on_a_closed_loop)
+    try:
+        assert not stranded.done()
+        assert remaining() == 0
+        await drain()
+        assert stranded not in background_tasks
+        assert any("stranded-on-closed-loop" in line for line in warnings_logged)
+    finally:
+        background_tasks.discard(stranded)
+
+
+@pytest.mark.asyncio
+async def test_a_task_on_another_open_loop_is_cancelled_there_not_joined(drained, warnings_logged) -> None:
+    """A loop can join only its own tasks: one on another live loop is cancelled on that loop."""
+    other = asyncio.new_event_loop()
+    runner = threading.Thread(target=other.run_forever, daemon=True)
+    runner.start()
+
+    async def start_there() -> asyncio.Task:
+        task = asyncio.get_running_loop().create_task(asyncio.Event().wait(), name="on-another-loop")
+        track_background_task(task)
+        return task
+
+    try:
+        task = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(start_there(), other))
+        await drain()
+        ended = asyncio.run_coroutine_threadsafe(asyncio.wait({task}), other)
+        await asyncio.wait_for(asyncio.wrap_future(ended), timeout=_HANG_GUARD_SECONDS)
+        assert task.cancelled()
+        assert any("on-another-loop" in line for line in warnings_logged)
+    finally:
+        other.call_soon_threadsafe(other.stop)
+        runner.join(timeout=_HANG_GUARD_SECONDS)
+        other.close()
+
+
+def _suspend_on_an_idle_loop() -> tuple[asyncio.AbstractEventLoop, asyncio.Task]:
+    """A tracked task suspended on a future of an open loop that is not running."""
+    idle = asyncio.new_event_loop()
+    task = idle.create_task(asyncio.Event().wait(), name="loop-closed-mid-drain")
+    track_background_task(task)
+    idle.run_until_complete(asyncio.sleep(0))
+    return idle, task
+
+
+@pytest.mark.asyncio
+async def test_a_loop_closing_mid_drain_still_lets_this_loop_join_its_own(
+    drained, warnings_logged, monkeypatch
+) -> None:
+    """Another loop closing between the stranded check and its cancel must not skip this loop's join."""
+    idle, foreign = await asyncio.to_thread(_suspend_on_an_idle_loop)
+
+    def closed_since(*_args) -> None:
+        raise RuntimeError("Event loop is closed")
+
+    monkeypatch.setattr(idle, "call_soon_threadsafe", closed_since)
+    own = asyncio.get_running_loop().create_task(asyncio.Event().wait(), name="own-loop")
+    track_background_task(own)
+    try:
+        await drain()
+        assert own.cancelled()
+        assert foreign not in background_tasks
+        assert any("loop-closed-mid-drain" in line and "stranded" in line for line in warnings_logged)
+        assert not any("loop-closed-mid-drain" in line and "asked to cancel" in line for line in warnings_logged)
+    finally:
+        background_tasks.discard(foreign)
+        idle.close()
 
 
 @pytest.mark.asyncio
@@ -180,6 +280,57 @@ async def test_sign_in_shutdown_ends_a_connect_before_the_drain(drained, monkeyp
     assert connects
     await mcp_oauth_flow.stop_all()
     assert all(task.cancelled() for task in connects)
+
+
+@pytest.mark.asyncio
+async def test_drain_cancels_the_two_thread_title_tasks(drained, monkeypatch) -> None:
+    """Each thread-title start hands its detached task to the keeper, so drain cancels it.
+
+    The two starts, exercised as production exercises them: ``run_post_turn_tasks``'s
+    placeholder-title replacement and ``_record_title_usage_detached``'s ledger write.
+    """
+    from core import thread_naming
+    from ws import post_turn
+
+    blocked = asyncio.Event()
+
+    async def blocking(*_args) -> None:
+        blocked.set()
+        await asyncio.Event().wait()
+
+    async def _ws_send(_msg: dict) -> None:
+        return None
+
+    already = {task for task in background_tasks if not task.done()}
+
+    def new_tasks() -> set[asyncio.Task]:
+        return {task for task in background_tasks if not task.done()} - already
+
+    # post_turn: a completed turn starts the placeholder-title replacement.
+    monkeypatch.setattr(post_turn, "ensure_thread_title", blocking)
+    await post_turn.run_post_turn_tasks("thread-title-1", "content", _ws_send)
+    await asyncio.wait_for(blocked.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+    title = {task for task in new_tasks()
+             if task.get_name() == "post_turn:ensure_thread_title"}
+
+    # thread_naming: the title call's usage write starts in a task of its own.
+    blocked.clear()
+    monkeypatch.setattr(thread_naming, "_record_title_usage", blocking)
+    thread_naming._record_title_usage_detached([object()], "thread-title-1")
+    await asyncio.wait_for(blocked.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+    usage = {task for task in new_tasks()
+             if task.get_name() == "thread_naming:title_usage"}
+
+    observed = {"post_turn": title, "thread_naming": usage}
+    missing = [name for name, tasks in observed.items() if not tasks]
+    assert not missing, f"thread-title tasks the keeper does not track: {missing}"
+    assert remaining() >= 2
+    await drain()
+    for name, tasks in observed.items():
+        assert all(task.cancelled() for task in tasks), f"{name} survived the drain"
+    assert remaining() == 0
 
 
 @pytest.mark.asyncio

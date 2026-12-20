@@ -471,10 +471,16 @@ async def test_cc_no_early_title_on_send_failure(isolated_db, monkeypatch):
 # title call usage ledger
 # ---------------------------------------------------------------------------
 
-async def _drain_usage_writes():
-    from core.thread_naming import _usage_writes
+def _title_usage_writes() -> list[asyncio.Task]:
+    from infra.background_tasks import background_tasks
 
-    await asyncio.gather(*list(_usage_writes))
+    loop = asyncio.get_running_loop()
+    return [task for task in background_tasks
+            if task.get_name() == "thread_naming:title_usage" and task.get_loop() is loop]
+
+
+async def _drain_usage_writes():
+    await asyncio.gather(*_title_usage_writes())
 
 
 def _title_call_patches(monkeypatch, *, usage_write=None):
@@ -540,7 +546,7 @@ async def test_title_usage_write_failure_still_returns_title(isolated_db, monkey
 async def test_slow_usage_write_does_not_hold_the_title(isolated_db, monkeypatch):
     import threading
 
-    from core.thread_naming import _call_title_llm, _usage_writes
+    from core.thread_naming import _call_title_llm
 
     release = threading.Event()
     written = []
@@ -554,19 +560,19 @@ async def test_slow_usage_write_does_not_hold_the_title(isolated_db, monkeypatch
 
     title = await asyncio.wait_for(_call_title_llm("prompt", "oMLX/qwen", thread_id="s-usage-3"), timeout=5)
     assert title == "Login Flow Debug"
-    assert written == [] and len(_usage_writes) == 1
+    assert written == [] and len(_title_usage_writes()) == 1
 
     release.set()
     await _drain_usage_writes()
-    assert written == ["s-usage-3"] and not _usage_writes
+    assert written == ["s-usage-3"] and not _title_usage_writes()
 
 
 @pytest.mark.asyncio
 async def test_title_call_without_thread_writes_no_usage(isolated_db, monkeypatch):
-    from core.thread_naming import _call_title_llm, _usage_writes
+    from core.thread_naming import _call_title_llm
 
     calls = []
     _title_call_patches(monkeypatch, usage_write=lambda *a, **k: calls.append(a))
 
     assert await _call_title_llm("prompt", "oMLX/qwen", thread_id=None) == "Login Flow Debug"
-    assert not _usage_writes and calls == []
+    assert not _title_usage_writes() and calls == []
