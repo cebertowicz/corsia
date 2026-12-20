@@ -30,7 +30,7 @@
 		onRead?: () => void;
 		connectionStatusId?: string;
 	} = $props();
-	type Snapshot = { connection: string; deviceUnsaved: boolean; deviceError: string; failureLines: string[];
+	type Snapshot = { connection: string; deviceUnsaved: boolean; deviceError: string; failureLines: string[]; retryable: boolean;
 		pending: boolean; held: HeldDocument | null; recovery: DeviceRecovery[]; text: string; writable: boolean; refusal: DocOpenRefusal | null };
 	/** The connection line's wording, as a value a held copy can be compared with rather than an object rebuilt on every read. */
 	type ConnectionLine = 'disconnected-saved' | 'disconnected-unsaved' | 'reconnecting' | null;
@@ -57,10 +57,15 @@
 		if (!current) { view = null; return; }
 		return current.subscribe(value => {
 			view = { connection: value.connection, deviceUnsaved: value.deviceWatch.unsaved, deviceError: value.deviceError,
-				failureLines: value.failureLines, pending: value.pending, held: value.held,
+				failureLines: value.failureLines, retryable: retryable(value), pending: value.pending, held: value.held,
 				recovery: value.recovery, text: value.text.toString(), writable: value.writable, refusal: value.refusal };
 		});
 	});
+	/** A retried save can't bring back a file removed outside CORSIA, so Retry shows only beside another line. */
+	function retryable(value: LiveDocumentSession): boolean {
+		const gone = value.blockingFailures.filter(row => row.kind === 'file_gone').map(row => row.message);
+		return value.failureLines.some(line => !gone.includes(line));
+	}
 	// A line appears as soon as the connection says so, and so does the unsaved wording: the person is told at once that
 	// their changes aren't saved. Once a line shows it stays the minimum from when it appeared before a calmer wording
 	// replaces it or it clears, so a short outage, or the Reconnecting step just before connected, reads as a line and not a flash.
@@ -151,7 +156,7 @@
 		<div class="live-block" role="status">
 			{#each view.failureLines.slice(0, 2) as line}<span>{line}</span>{/each}
 			{#if view.failureLines.length > 2}<span>+{view.failureLines.length - 2} more</span>{/if}
-			<Button size="sm" variant="ghost" disabled={!view.writable || view.pending || Boolean(view.held)} loading={busy} onclick={() => session && run(session, () => session!.retry())}>Retry</Button>
+			{#if view.retryable}<Button size="sm" variant="ghost" disabled={!view.writable || view.pending || Boolean(view.held)} loading={busy} onclick={() => session && run(session, () => session!.retry())}>Retry</Button>{/if}
 			<Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button>
 		</div>
 	{/if}

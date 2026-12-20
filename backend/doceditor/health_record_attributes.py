@@ -39,6 +39,8 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
         "document.save.refused": {
             "artifact_id": id_attr(), "reason": enum_attr("stale_base", "file_gone"),
         },
+        # An open document's file was removed or renamed by another program while someone had it in view.
+        "document.file.gone_while_open": {"artifact_id": id_attr()},
         "document.comment.posted": {
             "comment_id": id_attr(), "result": enum_attr("ok", "refused", "server_error"),
         },
