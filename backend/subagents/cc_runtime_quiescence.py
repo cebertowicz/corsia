@@ -31,8 +31,8 @@ def _unlink_ephemeral(path: str | None) -> None:
 def revoke_tool_access(live: _Live, *, thread_id: str | None = None) -> None:
     """Immediately revoke one CC process's loopback tool authority.
 
-    When ``session_id`` is known, the revoked token is remembered as the
-    session's immediately-previous token so the tool bridge can dual-accept
+    When ``thread_id`` is known, the revoked token is remembered as the
+    thread's immediately-previous token so the tool bridge can dual-accept
     in-flight calls for a bounded grace window and name later rejections as
     a rotation instead of a bare auth failure (issue #825).
     """
