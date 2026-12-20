@@ -47,14 +47,14 @@ once and exercised by tests.
 
 Event names are `<category>.<action>`. Lowercase, dot-separated, no spaces.
 
-### Session lifecycle
+### Thread lifecycle
 
 | Event | When it fires | Surface |
 |---|---|---|
-| `session.started` | New conversation created (or first message into a fresh shell) | backend |
-| `session.ended` | Conversation closed / archived | backend |
-| `session.renamed` | Title updated (user or auto) | backend |
-| `session.deleted` | Conversation hard-deleted | backend |
+| `thread.started` | New conversation created (or first message into a fresh shell) | backend |
+| `thread.ended` | Conversation closed / archived | backend |
+| `thread.renamed` | Title updated (user or auto) | backend |
+| `thread.deleted` | Conversation hard-deleted | backend |
 | `delegate_stop.stopped` | An agent stopped a worker with `delegate_stop`. `workers` is how many workers the call covered (the worker and those beneath it), `mid_turn` how many had a running turn, `not_stopped` how many of those turns didn't end as `stopped`, `standing_skipped` how many standing agents beneath it were left running, and `by_spawner` whether the caller spawned the worker itself | backend |
 
 ### Turn lifecycle

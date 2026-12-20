@@ -16,7 +16,7 @@ if _BACKEND_DIR not in sys.path:
 
 
 
-def test_session_started_emits_on_create(mock_posthog, monkeypatch):
+def test_thread_started_emits_on_create(mock_posthog, monkeypatch):
     from api import threads as threads_mod
 
     fake_user = {"id": "steve"}
@@ -48,8 +48,8 @@ def test_session_started_emits_on_create(mock_posthog, monkeypatch):
     ))
     sid = result["thread_id"]
 
-    assert ("session.started", sid) in mock_posthog
-    props = mock_posthog.by_event("session.started")[0]
+    assert ("thread.started", sid) in mock_posthog
+    props = mock_posthog.by_event("thread.started")[0]
     assert props["project_id"] is None
 
 
