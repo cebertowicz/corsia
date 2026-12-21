@@ -339,11 +339,11 @@ status() {
     echo "CORSIA Status"
     echo ""
 
-    if is_backend_running; then
-        ok "CORSIA backend :$BACKEND_PORT"
-    else
-        fail "CORSIA backend not running"
-    fi
+    case "$(backend_listener_state)" in
+        healthy) ok "CORSIA backend :$BACKEND_PORT" ;;
+        unhealthy) warn "CORSIA backend :$BACKEND_PORT is running but not answering health" ;;
+        down) fail "CORSIA backend not running" ;;
+    esac
 
     echo ""
     print_endpoints

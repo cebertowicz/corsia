@@ -1,0 +1,89 @@
+"""CLI lifecycle decisions distinguish a stalled listener from a refused connection."""
+from pathlib import Path
+import os
+import subprocess
+
+import pytest
+
+from service_script_fixtures import fake_checkout, run_bash
+
+
+PREAMBLE = r'''
+BACKEND_PORT=9999
+source scripts/corsia.d/runtime.sh
+source scripts/corsia.d/service.sh
+source scripts/corsia.d/app_mode.sh
+curl() { return "$CURL_RC"; }
+warn() { printf 'WARN %s\n' "$*"; }
+ok() { printf 'OK %s\n' "$*"; }
+fail() { printf 'FAIL %s\n' "$*"; }
+backend_pids() { :; }
+'''
+
+
+@pytest.mark.parametrize(('code', 'state'), [(0, 'healthy'), (7, 'down'), (22, 'unhealthy'), (28, 'unhealthy'), (52, 'unhealthy'), (56, 'unhealthy')])
+def test_probe_classifies_curl_exit_codes(code, state):
+    result = run_bash(PREAMBLE + 'backend_listener_state\n', env={'CURL_RC': str(code)})
+    assert result.returncode == 0
+    assert result.stdout.strip() == state
+
+
+@pytest.mark.parametrize('code', [7, 28])
+def test_start_does_not_replace_a_stalled_backend(tmp_path: Path, code: int):
+    result = run_bash(PREAMBLE + r'''
+require_port_served_by_this_checkout() { :; }
+resolve_bind_host() { printf 127.0.0.1; }
+kill() { printf 'KILL\n'; }
+env() { printf 'START\n'; }
+BACKEND_DIR="$TEST_DIR"
+BACKEND_LOG="$TEST_DIR/backend.log"
+start_backend
+wait
+''', env={'CURL_RC': str(code), 'TEST_DIR': str(tmp_path)})
+    assert result.returncode == 0, result.stderr
+    if code == 28:
+        assert 'running but not answering health' in result.stdout
+        assert not (tmp_path / 'backend.log').exists()
+        assert 'KILL' not in result.stdout
+    else:
+        assert (tmp_path / 'backend.log').read_text() == 'START\n'
+
+
+@pytest.mark.parametrize('code', [7, 28])
+def test_unmanaged_ownership_guard_treats_stalled_backend_as_alive(code: int):
+    result = run_bash(PREAMBLE + 'require_no_unmanaged_backend\n', env={'CURL_RC': str(code)})
+    assert result.returncode == (0 if code == 7 else 1)
+    assert ('refusing to race it' in result.stdout) == (code == 28)
+
+
+@pytest.mark.parametrize('code', [7, 28])
+def test_rollback_leaves_stalled_backend_in_place(code: int):
+    result = run_bash(PREAMBLE + r'''
+_corsia_app_bundle=/unused
+app_mode_generation() { printf 1; }
+app_mode_report_update() { return 1; }
+service_is_loaded() { return 1; }
+app_mode_data_outgrew() { return 1; }
+app_mode_update_binary() { printf 'ROLLBACK\n'; return 1; }
+app_mode_rollback_swapped_update /unused old
+''', env={'CURL_RC': str(code)})
+    assert result.returncode == 1
+    assert ('left in place' in result.stdout) == (code == 28)
+    assert ('ROLLBACK' in result.stdout) == (code == 7)
+
+
+@pytest.mark.parametrize(('code', 'message'), [(0, 'CORSIA backend :'), (7, 'CORSIA backend not running'), (28, 'running but not answering health')])
+def test_status_reports_listener_state(tmp_path: Path, code: int, message: str):
+    checkout = fake_checkout(tmp_path / 'checkout')
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    curl = bin_dir / 'curl'
+    curl.write_text(f'#!/bin/sh\nexit {code}\n')
+    curl.chmod(0o755)
+    env = {**os.environ, 'PATH': f'{bin_dir}:/usr/bin:/bin', 'HOME': str(tmp_path),
+           'CORSIA_WORKSPACE': str(tmp_path / 'workspace'), 'CORSIA_STATE_DIR': str(tmp_path / 'state'),
+           'CORSIA_TEST_MODE': '1', 'CORSIA_ANALYTICS_DISABLE': '1', 'BACKEND_PORT': '9999'}
+    result = subprocess.run(['bash', str(checkout / 'scripts/corsia'), 'status'], env=env,
+                            text=True, capture_output=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stderr
+    assert message in result.stdout

@@ -580,7 +580,7 @@ service_uninstall() {
 
 require_no_unmanaged_backend() {
     local port="${1:-$BACKEND_PORT}"
-    if is_backend_running || [ -n "$(backend_pids)" ]; then
+    if [ "$(backend_listener_state)" != down ] || [ -n "$(backend_pids)" ]; then
         fail "Installed service is not loaded, but a backend still owns port $port; refusing to race it"
         return 1
     fi
@@ -685,7 +685,7 @@ service_restart() {
         service_start
         return $?
     fi
-    if is_backend_running || [ -n "$(backend_pids)" ]; then
+    if [ "$(backend_listener_state)" != down ] || [ -n "$(backend_pids)" ]; then
         require_loaded_service_owns_port || return 1
     fi
     domain="$(service_domain)"

@@ -77,6 +77,17 @@ else:
 DRAIN_HEALTH_WINDOW_SECONDS=30
 is_backend_running() { curl -sf --max-time "${1:-3}" "http://127.0.0.1:$BACKEND_PORT/api/health" > /dev/null 2>&1; }
 
+backend_listener_state() {
+    local rc
+    if curl -sf --max-time "${1:-3}" "http://127.0.0.1:$BACKEND_PORT/api/health" > /dev/null 2>&1; then
+        printf 'healthy\n'
+    else
+        rc=$?
+        # Curl 7 means it could not connect; other failures do not establish that.
+        if [ "$rc" -eq 7 ]; then printf 'down\n'; else printf 'unhealthy\n'; fi
+    fi
+}
+
 # A healthy backend must publish readiness within one minute of its last visible
 # progress. Before the port binds, progress is the service's own startup-progress
 # file (backend/infra/startup_progress.py), which a schema migration keeps
@@ -745,8 +756,13 @@ require_port_served_by_this_checkout() {
 start_backend() {
     local bind
     require_port_served_by_this_checkout || return 1
-    if is_backend_running; then
+    local listener_state
+    listener_state="$(backend_listener_state)"
+    if [ "$listener_state" = healthy ]; then
         ok "Backend already running on :$BACKEND_PORT"
+        return 0
+    elif [ "$listener_state" = unhealthy ]; then
+        warn "Backend on :$BACKEND_PORT is running but not answering health"
         return 0
     fi
     bind="$(resolve_bind_host)" || return 1
@@ -921,6 +937,7 @@ stop_backend() {
 # service to its sole owner. Shared by `restart` and the sanctioned `redeploy`.
 bounce_server() {
     local after_teardown="${1:-}" before_start_iso="" drain_attempted=false
+    # Restart must remain available when a stalled backend cannot report identity.
     if is_backend_running; then
         if ! before_start_iso="$(read_backend_start_iso "$BACKEND_PORT")"; then
             fail "Backend is healthy, but its pre-restart identity could not be read"
@@ -1230,7 +1247,9 @@ ensure_current_frontend_release_locked() {
         fail "Frontend startup refused: could not read checkout status"
         return 1
     fi
-    if is_backend_running; then
+    local listener_state
+    listener_state="$(backend_listener_state)"
+    if [ "$listener_state" != down ]; then
         if [ ! -e "$prepared" ] &&
             [ ! -e "$backup" ] &&
             [ ! -e "$absent" ] &&
@@ -1238,7 +1257,11 @@ ensure_current_frontend_release_locked() {
         then
             return 0
         fi
-        fail "Frontend startup refused: another backend is still healthy; active assets and prepared state were preserved"
+        if [ "$listener_state" = healthy ]; then
+            fail "Frontend startup refused: another backend is still healthy; active assets and prepared state were preserved"
+        else
+            fail "Frontend startup refused: another backend is running but not answering health; active assets and prepared state were preserved"
+        fi
         return 1
     fi
 
@@ -1357,7 +1380,7 @@ restart_prepared() {
             require_owned_service_definition || return 1
         fi
         if service_is_loaded; then
-            if is_backend_running || [ -n "$(backend_pids)" ]; then
+            if [ "$(backend_listener_state)" != down ] || [ -n "$(backend_pids)" ]; then
                 require_loaded_service_owns_port || return 1
             fi
         else

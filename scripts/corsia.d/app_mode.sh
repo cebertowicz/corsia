@@ -188,7 +188,7 @@ app_mode_require_owned_service() {
         fail "$(service_label) is running from another copy of CORSIA, not $_corsia_app_bundle; refusing to act on it"
         return 1
     fi
-    is_backend_running || return 0
+    [ "$(backend_listener_state)" != down ] || return 0
     expected="$(app_mode_generation "$_corsia_app_bundle")" || return 1
     if ! actual="$(app_mode_backend_generation)"; then
         fail "The running CORSIA service did not report its version; refusing to act on it"
@@ -358,7 +358,7 @@ app_mode_swap_staged_update() {
     local operation_id="${CORSIA_RESTART_OPERATION_ID:-update}"
     require_owned_service_definition || return 1
     if service_is_loaded; then
-        if is_backend_running || [ -n "$(backend_pids)" ]; then
+        if [ "$(backend_listener_state)" != down ] || [ -n "$(backend_pids)" ]; then
             require_loaded_service_owns_port || return 1
         fi
     else
@@ -525,7 +525,7 @@ app_mode_rollback_swapped_update() {
     warn "$reason Trying to restore version $previous_generation."
     if [ "${_corsia_app_update_reported:-false}" != true ] \
         && ! app_mode_report_update false "$reason"; then
-        if is_backend_running; then
+        if [ "$(backend_listener_state)" != down ]; then
             fail "The Update failure could not be recorded; the running service was left in place"
             return 1
         fi
