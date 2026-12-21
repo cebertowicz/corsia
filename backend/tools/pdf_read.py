@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 
 HEADER = b"%PDF-"
 PAGE_LONG_EDGE = 1568
@@ -225,7 +226,7 @@ async def read_pdf(
             return render_lines(await asyncio.to_thread(read_text, data, can_view), offset, limit)[0]
         text, png = await asyncio.to_thread(draw_page, data, page)
     except PdfRefused as refused:
-        return str(refused)
+        return ToolResultText(str(refused), failed=True)
     try:
         marked = await run_in_db(_save_png, thread_id, png, f"{path.stem[:60]}-page-{page}")
     except (OSError, ValueError) as exc:
