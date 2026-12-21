@@ -6,6 +6,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from infra.tool_result_errors import reports_own_failure
+
 
 def _container_type(schema: Any) -> str | None:
     """The object or array type a property declares, directly or by every oneOf branch.
@@ -74,6 +76,18 @@ class Tool(ABC):
     always_advertised: bool = False
 
     _TYPE_MAP: dict[str, Any] = _JSON_TYPES
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Every tool reports its own verdict: mark the ``execute`` a class defines itself.
+
+        A result the tool typed keeps its verdict; plain text keeps the one the
+        prefix rule gives it (``reports_own_failure``). An inherited ``execute``
+        is left alone: the class that defined it already marked it.
+        """
+        super().__init_subclass__(**kwargs)
+        execute = cls.__dict__.get("execute")
+        if execute is not None:
+            cls.execute = reports_own_failure(execute)  # type: ignore[method-assign]
 
     @property
     def workspace(self) -> Path | None:
