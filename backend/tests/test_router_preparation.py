@@ -10,9 +10,10 @@ import weakref
 import pytest
 
 from events import router
+from events.connectors import github_pr_notice
 from events.connectors import github_route_preparation as prep
 from infra.settings import get_setting
-from tests.event_routing_helpers import mk_session, pr_payload, register_pr
+from tests.event_routing_helpers import mk_thread, pr_payload, register_pr
 
 
 async def _wait(event):
@@ -26,7 +27,7 @@ async def _accept(*args, **kwargs):
 @pytest.fixture
 def owned(isolated_db, monkeypatch):
     monkeypatch.setenv("CORSIA_ANALYTICS_DISABLE", "1")
-    owner = mk_session("preparation-owner")
+    owner = mk_thread("preparation-owner")
     register_pr("o/r", 1, owner)
     register_pr("o/r", 2, owner)
     monkeypatch.setattr(router.delivery, "deliver_and_resolve_to_thread", _accept)
@@ -128,7 +129,7 @@ async def test_cancel_started_unit_joins_releases_notice_and_schedules_reap(
 ):
     entered, release = threading.Event(), threading.Event()
     release_entered, release_permit = threading.Event(), threading.Event()
-    original, original_release = prep._prepare_route, router.github_pr_notice.release_notice
+    original, original_release = prep._prepare_route, github_pr_notice.release_notice
     reaps, releases, deliveries = [], [], []
     loop = asyncio.get_running_loop()
 
@@ -154,7 +155,7 @@ async def test_cancel_started_unit_joins_releases_notice_and_schedules_reap(
         return True
 
     monkeypatch.setattr(prep, "_prepare_route", blocked)
-    monkeypatch.setattr(router.github_pr_notice, "release_notice", release_notice)
+    monkeypatch.setattr(github_pr_notice, "release_notice", release_notice)
     monkeypatch.setattr(router, "schedule_merged_pr_reap", schedule)
     monkeypatch.setattr(router.delivery, "deliver_and_resolve_to_thread", deliver)
     payload = pr_payload("o/r", 1, action="closed" if merged else "opened")

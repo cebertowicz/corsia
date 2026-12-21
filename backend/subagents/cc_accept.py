@@ -94,6 +94,7 @@ def _bind_turn(live: _Live, frame, identity: TurnIdentity) -> None:
     live.last_assistant_message_id = None
     live.last_call_usage = None
     live.turn_usage = None
+    live.provider_refused_reset_at = None
     live.unreceipted_calls = 0
     live.reasoning_provenance = None
     live.reasoning_provider_message_id = None

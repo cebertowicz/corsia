@@ -16,7 +16,7 @@ other runtime records.
 
 Two axes stay separate:
 
-1. **Execution provider:** `native`, `cc`, or `codex` owns the agent loop.
+1. **Execution provider:** `native`, `cc`, or `codex` carries each turn to the model.
 2. **Inference provider:** a native turn resolves a local or cloud model under
    `backend/llm/`; it does not create a second execution lifecycle.
 
@@ -714,16 +714,27 @@ paths or switch branches from a running process.
 `backend/infra/audit_reads.py` owns the fixed state-database audit metrics and
 their scope. `checkpoint_health`, `lease_reviews` and `stored_message_pressure`
 are scoped to the caller's user and project. `seat_usage`, `plan_activity`,
-`agent_hours` and `agent_day_levels` are scoped to the caller's user alone and
-count archived threads: subscription accounts are shared across projects, and
-`agent_day_levels` reports each row's place as the caller's project, another
-project or no project (`agent_hours` rows are grouped by account and provider
-only). The readers for `agent_hours` and `agent_day_levels` live in
-`backend/api/audit_agent_hours.py`, because they read Measurement's hourly usage
-rollup (`api/usage_rollup.py`); the HTTP route and the agent tool pass them in.
-Their token sums cover every call, where `seat_usage` sums only calls
-Measurement can price, and they name an unattributed call's model prefix
-`provider` where `seat_usage` names it `harness`. The authenticated HTTP route and agent tool
+`agent_hours`, `agent_day_levels` and `usage_by_kind` are scoped to the caller's
+user alone and count archived threads: subscription accounts are shared across
+projects, and `agent_day_levels` reports each row's place as the caller's
+project, another project or no project (`agent_hours` rows are grouped by
+account and provider only). The readers for `agent_hours` and `agent_day_levels`
+live in `backend/api/audit_agent_hours.py`, and the reader for `usage_by_kind`
+in `backend/api/audit_usage_by_kind.py`, because they read Measurement's hourly
+usage rollup (`api/usage_rollup.py`); the HTTP route and the agent tool pass
+them in. Their token sums cover every call, where `seat_usage` sums only calls
+Measurement can price, and `agent_hours` and `agent_day_levels` name an
+unattributed call's model prefix `provider` where `seat_usage` names it
+`harness`. `usage_by_kind` splits calls by kind of work: one kind per usage
+source (checkpoint, document review, chat naming, the two host-access reviews),
+and a turn's own calls by the thread kind `agent_day_levels` uses
+(`THREAD_KIND_SQL`), so its thread kinds cover less than `agent_day_levels`'s.
+Its dollars are API-equivalent, for the model each call's turn ran
+(`core/cost_identity.py`), from Measurement's pricing classifier
+(`core/measurement_pricing.py`); a local-model call carries no dollars and is
+not counted in `unpriced_calls`, and every other unpriced call is, including one to
+an External endpoint with no list rate, whose charge is unknown (plan cost reads
+count that call as neither priced nor unknown). The authenticated HTTP route and agent tool
 call that same service; the agent tool gets its current thread from the tool
 registry, never from model arguments. The service opens a dedicated SQLite
 `mode=ro`, `query_only` connection, binds actor and rows to one read snapshot,

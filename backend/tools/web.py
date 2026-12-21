@@ -4,13 +4,14 @@ import asyncio
 import html
 import json
 import re
-import threading
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
+from infra.tool_result_errors import ToolResultText, reports_own_failure
 from tools.base import Tool
+from tools.html_parse_lock import HTML_PARSE_LOCK as _HTML_PARSE_LOCK
 from tools.web_keyless_search import keyless_search
 from tools.web_search_outcome import WORKS, outcome_line, run_search
 
@@ -18,9 +19,7 @@ from tools.web_search_outcome import WORKS, outcome_line, run_search
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_2) AppleWebKit/537.36"
 MAX_REDIRECTS = 5
 
-# Readability and markdownify both parse through lxml; keep native parsing in
-# one critical section even when tools are invoked from different threads.
-_HTML_PARSE_LOCK = threading.RLock()
+# Serialize in-process lxml use and teardown for web fetch; ddgs runs only in a child process.
 
 
 def _strip_tags(text: str) -> str:
@@ -59,6 +58,9 @@ class WebSearchTool(Tool):
     """
 
     name = "web_search"
+    # Its failure lines are what agents' instructions key their next step on;
+    # the registry's generic "try a different approach" hint would contradict them.
+    self_describing_errors = True
     description = "Search the web. Returns titles, URLs, and snippets."
     parameters = {
         "type": "object",
@@ -72,6 +74,7 @@ class WebSearchTool(Tool):
     def __init__(self, max_results: int = 5):
         self.max_results = max_results
 
+    @reports_own_failure
     async def execute(self, query: str, count: int | None = None, **kwargs: Any) -> str:
         from infra.db_async import run_in_db
         from infra.key_store import WEB_SEARCH, KeyStoreError, resolve_builtin
@@ -86,22 +89,24 @@ class WebSearchTool(Tool):
         else:
             outcome = await keyless_search(query, n)
         if outcome.kind != WORKS:
-            return outcome_line(outcome)
+            return ToolResultText(outcome_line(outcome), failed=True)
         if not outcome.results:
-            return f"No results for: {query}"
+            return ToolResultText(f"No results for: {query}", failed=False)
 
         lines = [f"Results for: {query}\n"]
         for i, item in enumerate(outcome.results[:n], 1):
             lines.append(f"{i}. {item.get('title', '')}\n   {item.get('url', '')}")
             if desc := item.get("description"):
                 lines.append(f"   {desc}")
-        return "\n".join(lines)
+        return ToolResultText("\n".join(lines), failed=False)
 
 
 class WebFetchTool(Tool):
     """Fetch and extract content from a URL using Readability."""
 
     name = "web_fetch"
+    # Its error JSON names the failed address and cause; no generic hint after it.
+    self_describing_errors = True
     description = "Fetch URL and extract readable content (HTML -> markdown/text)."
     parameters = {
         "type": "object",
@@ -116,12 +121,15 @@ class WebFetchTool(Tool):
     def __init__(self, max_chars: int = 15000):
         self.max_chars = max_chars
 
+    @reports_own_failure
     async def execute(self, url: str, extractMode: str = "markdown", maxChars: int | None = None, **kwargs: Any) -> str:
         max_chars = maxChars or self.max_chars
 
         is_valid, error_msg = _validate_url(url)
         if not is_valid:
-            return json.dumps({"error": f"URL validation failed: {error_msg}", "url": url}, ensure_ascii=False)
+            return ToolResultText(json.dumps(
+                {"error": f"URL validation failed: {error_msg}", "url": url}, ensure_ascii=False,
+            ), failed=True)
 
         try:
             async with httpx.AsyncClient(
@@ -146,20 +154,32 @@ class WebFetchTool(Tool):
             if truncated:
                 text = text[:max_chars]
 
-            return json.dumps({"url": url, "finalUrl": str(r.url), "status": r.status_code,
-                              "extractor": extractor, "truncated": truncated, "length": len(text), "text": text}, ensure_ascii=False)
+            return ToolResultText(json.dumps({
+                "url": url, "finalUrl": str(r.url), "status": r.status_code,
+                "extractor": extractor, "truncated": truncated, "length": len(text), "text": text,
+            }, ensure_ascii=False), failed=False)
         except Exception as e:
-            return json.dumps({"error": str(e), "url": url}, ensure_ascii=False)
+            return ToolResultText(json.dumps({"error": str(e), "url": url}, ensure_ascii=False), failed=True)
 
     def _extract_html(self, html_content: str, extract_mode: str) -> str:
-        """Extract and convert HTML while holding the shared lxml lock."""
+        """Extract and release native parser objects under the shared lock."""
         with _HTML_PARSE_LOCK:
+            text, error = self._extract_html_locked(html_content, extract_mode)
+        if error is not None:
+            raise RuntimeError(error)
+        return text
+
+    def _extract_html_locked(self, html_content: str, extract_mode: str) -> tuple[str, str | None]:
+        # Catch here so an exception traceback cannot carry a tree outside the lock.
+        try:
             from readability import Document
 
             doc = Document(html_content)
             content = self._to_markdown(doc.summary()) if extract_mode == "markdown" else _strip_tags(doc.summary())
             title = doc.title()
-            return f"# {title}\n\n{content}" if title else content
+            return (f"# {title}\n\n{content}" if title else content), None
+        except Exception as exc:
+            return "", str(exc)
 
     def _to_markdown(self, html_content: str) -> str:
         """Convert HTML to markdown using markdownify."""

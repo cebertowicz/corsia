@@ -48,7 +48,7 @@ def summary(verdict: Mapping[str, Any] | None, excluded: Mapping[str, Any], owne
                 lines.append("CORSIA will try to tell the workflow owner when a result is reached.")
         elif word == "not_enough_data":
             inputs = verdict.get("inputs") or {}
-            if reason == "no_baseline" and inputs.get("skipped"):
+            if reason == "no_baseline" and (inputs.get("skipped") or inputs.get("skipped_more")):
                 lines.append("No earlier version has enough settled runs to compare yet.")
             elif reason == "kpi_unconfirmed" and type(inputs.get("k")) is int and inputs.get("kpi"):
                 count = inputs["k"]

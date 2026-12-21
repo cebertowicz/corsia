@@ -48,7 +48,7 @@ GH_TIMEOUT_SECONDS = 60.0
 
 # Ignored directories rebuilt from lockfiles or caches, gate scratch directories,
 # generated build metadata, and symlinked dependency entries. Any other ignored
-# path (``.env``, seeded databases, local notes) requires salvage before removal.
+# path (``.env``, seeded databases, local notes) counts as work.
 DISPOSABLE_DIRS = frozenset({
     "node_modules", ".venv", "__pycache__", ".pytest_cache", "dist", "build",
     ".svelte-kit", ".mypy_cache", ".ruff_cache", "test-results", "playwright-report",
@@ -68,7 +68,7 @@ DISPOSABLE_NON_DIRECTORY_NAMES = frozenset({"node_modules", ".venv"})
 # context and schemas `tauri build` generates. They apply only in that repository
 # (``generated_trees``) and only on the whole path: another repository may keep
 # data at the same path, a `bundle` or `gen` directory elsewhere is somebody's
-# work, and the top-level `.qa/` that salvage must still copy is not frontend/.qa.
+# work, and the top-level `.qa/` is not frontend/.qa.
 # The names in DISPOSABLE_DIRS (`build`, `target` ...) are disposable anywhere.
 CORSIA_GENERATED_TREES = frozenset({
     "frontend/.qa",
@@ -285,15 +285,6 @@ def _inside_generated_tree(directories: list[str], generated: frozenset[str]) ->
         "/".join(directories[:depth]) in generated
         for depth in range(1, len(directories) + 1)
     )
-
-
-def is_tool_output_dir(path: Path) -> bool:
-    """Return whether a directory marks itself as a virtualenv or a cache.
-
-    The marker, not the name, decides: a directory merely named ``build`` or
-    ``results_cache`` may hold someone's work.
-    """
-    return (path / "pyvenv.cfg").is_file() or (path / "CACHEDIR.TAG").is_file()
 
 
 def status_skip_reason(

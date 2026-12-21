@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import logging
 from pathlib import Path
@@ -26,6 +26,7 @@ from doceditor.live_publication_record import WriteActor
 from doceditor.live_shared_policy import SharedLivePolicy
 from doceditor.live_setup import setup_shared
 from doceditor.live_store import LiveStore, StoreRefused
+from doceditor.live_watch import OutsideWriteWatch
 from infra.guidance_targets import guidance_target
 
 
@@ -53,6 +54,9 @@ class LiveEntry:
     policy: SharedLivePolicy | None = None
     lifetime: DocumentLifetime | None = None
     email_draft_id: str | None = None
+    damage: DamageSave | None = None
+    watch: OutsideWriteWatch | None = None
+    lookers: set = field(default_factory=set)  # the viewers (sockets) that have this document on screen
 
 
 class LiveDocuments:
@@ -255,7 +259,8 @@ class LiveDocuments:
             self.documents[artifact_id] = entry
             self._release_opening(state_path)
             # Every store object this document's work reads reports damage to one save owner.
-            live.store.observe_refusal = publisher.store.observe_refusal = DamageSave(entry).observe
+            entry.damage = DamageSave(entry)
+            live.store.observe_refusal = publisher.store.observe_refusal = entry.damage.observe
             publisher.notify()
             live_events.emit("live_opened", artifact_id=artifact_id, store_id=live.store.store_id)
             return entry
@@ -324,9 +329,17 @@ class LiveDocuments:
         """Close one entry's lane, squash its journal and drop it; the caller holds its path's lock."""
         try:
             await entry.lane.close()
+            # The lane is closed first, so no focus frame can start a watch after this one stops.
+            watch, entry.watch = entry.watch, None
+            if watch is not None:
+                await watch.stop()
             await self._compact(entry.live, force=True)
         finally:
-            # Compaction can itself classify damage and stop this owner.
+            # Compaction can itself classify damage and stop this owner. Its finding is
+            # queued from the store's thread, and an executor result can resume this
+            # coroutine before the loop runs that callback, so settle it here first.
+            if entry.damage is not None:
+                entry.damage.settle()
             if entry.publisher.closed:
                 await entry.publisher.close()
             self.documents.pop(artifact_id, None)

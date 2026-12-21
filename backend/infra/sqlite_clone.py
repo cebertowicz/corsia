@@ -27,6 +27,9 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from infra import startup_progress
+from infra.fs_durability import fsync_file
+
 #: Linux ``FICLONE`` ioctl request number (``_IOW(0x94, 9, int)``).
 _FICLONE = 0x40049409
 
@@ -81,15 +84,6 @@ def _clone_file(source: Path, target: Path) -> None:
     os.close(descriptor)
 
 
-def _flush(path: Path) -> None:
-    """Push the file's written pages down before cloning, whichever process wrote them."""
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
 def clone_database(source: Path, target: Path, *, expected_user_version: int) -> None:
     """Snapshot ``source`` (and its WAL) into the new self-contained file ``target``.
 
@@ -99,9 +93,10 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
     """
     wal = source.with_name(f"{source.name}-wal")
     has_wal = wal.exists() and wal.stat().st_size > 0
-    _flush(source)
+    # Push the written pages down before cloning, whichever process wrote them.
+    fsync_file(source)
     if has_wal:
-        _flush(wal)
+        fsync_file(wal)
     _clone_file(source, target)
     target_wal = target.with_name(f"{target.name}-wal")
     try:
@@ -115,7 +110,10 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
                     f"cloned database reads user_version {version}, expected {expected_user_version}"
                 )
             if has_wal:
-                busy, _frames, _moved = snapshot.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                # The fold makes no VM callbacks and writes only the clone's files, which no other
+                # observer watches; on a large database it can run for minutes inside the write hold.
+                with startup_progress.database_writes(snapshot):
+                    busy, _frames, _moved = snapshot.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 if busy:
                     raise sqlite3.OperationalError("could not fold the cloned WAL into the backup")
         finally:

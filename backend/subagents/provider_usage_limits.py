@@ -32,6 +32,13 @@ _MONTHS = {
 #: A zone stated right after the reset time: an IANA name or an abbreviation.
 _STATED_ZONE = re.compile(r"\s*\(?([A-Z][A-Za-z_]+(?:/[A-Za-z0-9_+\-]+)+|[A-Z]{2,5})\b")
 _MODEL_SCOPE = re.compile(r"\bseven_day_([a-z0-9][a-z0-9_-]*)\b", re.IGNORECASE)
+#: Claude Code's per-model weekly refusal: "You've hit your Fable limit · resets ...".
+#: The word before "limit" scopes the verdict to a tier only when it names the model
+#: that refused (``model_scope_from_limit``); any other word limits the account. The
+#: words below (singular or plural) name a spend cap, a throttle or the context window,
+#: which are not plan exhaustion, so their "hit your <word> limit" is not a usage limit.
+_NAMED_LIMIT = re.compile(r"\bhit your ([a-z][a-z0-9.-]*) limit\b", re.IGNORECASE)
+_NOT_A_USAGE_LIMIT = frozenset({"spending", "spend", "credit", "rate", "request", "token", "context"})
 
 
 def is_provider_usage_or_quota_limit(value: object) -> bool:
@@ -51,6 +58,8 @@ def is_provider_usage_or_quota_limit(value: object) -> bool:
         # By 2026-11 the session wording reads "You've hit your 5-hour limit".
         or "session limit" in low
         or "5-hour limit" in low
+        # Claude Code's per-model weekly limit: "You've hit your Fable limit" (#3916).
+        or _named_model(low) is not None
         # Codex: "workspace is out of credits".
         or "out of credits" in low
         or "credit balance" in low
@@ -79,10 +88,28 @@ def is_provider_usage_or_quota_limit(value: object) -> bool:
     )
 
 
-def model_scope_from_limit(value: object) -> str | None:
-    """Return a vendor-named model tier from a limit signal, never infer one."""
+def _named_model(value: str) -> str | None:
+    """The word a "hit your <word> limit" usage refusal names, or None."""
+    match = _NAMED_LIMIT.search(value)
+    if match is None:
+        return None
+    word = match.group(1).lower()
+    return None if word.removesuffix("s") in _NOT_A_USAGE_LIMIT else word
+
+
+def model_scope_from_limit(value: object, model: str | None = None) -> str | None:
+    """Return a vendor-named model tier from a limit signal, never infer one.
+
+    A word from refusal prose is a tier only when it names ``model``, the model
+    that refused (the containment ``usage_verdicts.scope_matches`` applies). A word
+    naming no model would scope a verdict that limits nothing, so it falls back to
+    the account scope (None), where rollover still moves the work.
+    """
     match = _MODEL_SCOPE.search(str(value))
-    return match.group(1).lower() if match is not None else None
+    if match is not None:
+        return match.group(1).lower()
+    named = _named_model(str(value))
+    return named if named is not None and model is not None and named in model.lower() else None
 
 
 def _future_aware_timestamp(value: object, *, now: datetime) -> datetime | None:

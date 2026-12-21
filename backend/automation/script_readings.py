@@ -70,6 +70,11 @@ class RunReport:
     github_locked: str | None = None
     # Why the run got none of the saved items its approval names; a rule run's explain shows it.
     withheld: str | None = None
+    verdict: dict[str, str] | None = None
+    step_cause: str | None = None
+    # Why the step's one verdict line said nothing (``findings_empty``); the run's cause when
+    # it is set, so the step's author hears the real reason instead of ``no_verdict``.
+    verdict_problem: str = ""
 
 
 #: A rule run whose rule the approval doesn't name, or whose rule changed since, runs without saved items.
@@ -86,17 +91,41 @@ def classify(series: store.Series, value: float) -> str:
     return "ok"
 
 
-def _stderr_tail(run: ScriptRun) -> str:
-    text = run.stderr.decode("utf-8", errors="replace").strip()
-    return sanitize_credential_text(text[-300:]) if text else "no error output"
+#: How much of a failed script's stderr its error keeps. A display length, unchanged by #4212: with
+#: the ``exited with code N: `` prefix the error fits the stored error (``MAX_ERROR_CHARS``) and,
+#: beside ``ITEMS_WITHHELD``, a rule run's recorded reason, so that note cannot push out stderr's end.
+ERROR_TAIL_CHARS = 300
 
 
-def _failure(schedule: Schedule, kind: str, message: str) -> RunReport:
+def _stderr_tail(text: str) -> str:
+    """The end of a failed script's sanitized stderr.
+
+    ``text`` is sanitized whole before this cut, so a credential that spans lines (a private
+    key) is redacted however the cut falls.
+    """
+    text = text.strip()
+    return text[-ERROR_TAIL_CHARS:] if text else "no error output"
+
+
+def _crash_cause(text: str) -> str:
+    """``crashed``, followed by the script's own last error line when it printed one.
+
+    A step's author reads this in its no-result notice, so a script that refuses on purpose
+    (exit 1 with its reason on stderr) is told apart from one that broke. The caller sanitizes
+    the whole stream before a line or a tail is taken from it, so a credential that spans lines
+    (a private key, one cut short by the stream's cap) is redacted as a whole. The line needs no
+    cut of its own: the sandbox already keeps at most ``STDERR_CAP_BYTES`` of stderr.
+    """
+    last = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
+    return f"crashed: {last}" if last else "crashed"
+
+
+def _failure(schedule: Schedule, kind: str, message: str, *, step_cause: str | None = None) -> RunReport:
     name = _script_name(schedule)
     return RunReport(
         kind, [],
         [Signal(kind, None, f'Script "{name}": {message}', {"message": message})],
-        error=message,
+        error=message, step_cause=step_cause,
     )
 
 
@@ -104,7 +133,7 @@ def _script_name(schedule: Schedule) -> str:
     return (schedule.script_path or "script").rsplit("/", 1)[-1]
 
 
-def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str) -> RunReport:
+def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str, step_run: bool = False) -> RunReport:
     """Turn one finished run into a status, its readings and its signals. Pure."""
     if run.timed_out:
         return _failure(
@@ -117,15 +146,19 @@ def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str) -> RunRepor
             f"printed more than {STDOUT_CAP_BYTES // 1024} KB; print only readings",
         )
     if run.returncode != 0:
+        # Sanitized whole, once: the owner gets its tail; the step's author, its last line.
+        text = sanitize_credential_text(run.stderr.decode("utf-8", errors="replace"))
         return _failure(
             schedule, "error",
-            f"exited with code {run.returncode}: {_stderr_tail(run)}",
+            f"exited with code {run.returncode}: {_stderr_tail(text)}", step_cause=_crash_cause(text),
         )
     registered = {s.key: s for s in store.series_of(schedule)}
-    parsed = parse_output(run.stdout, registered)
+    parsed = parse_output(run.stdout, registered, step_run=step_run)
     readings, problems = parsed.readings, parsed.problems
     signals = _signals(schedule, registered, readings)
     status = store.worst_status([s.kind for s in signals] or ["ok"])
+    error: str | None = None
+    step_cause: str | None = None
     if problems:
         message = "; ".join(problems[:MAX_PROBLEMS])
         signals.append(Signal(
@@ -134,12 +167,12 @@ def build_report(schedule: Schedule, run: ScriptRun, *, run_id: str) -> RunRepor
             f"not read: {message}",
             {"message": message},
         ))
-        status, error = "error", message
-    else:
-        error = None
+        status, error, step_cause = "error", message, f"unreadable output: {message}"
     return RunReport(
         status, readings, signals, error=error, events=parsed.events, measures=parsed.measures,
         measure_refusals=parsed.refused, measures_over_cap=parsed.over_cap, run_id=run_id,
+        verdict=parsed.verdict,
+        verdict_problem=parsed.verdict_problem, step_cause=step_cause,
     )
 
 
@@ -309,7 +342,7 @@ def items_unavailable_report(schedule: Schedule) -> RunReport:
 
 def emit_report(
     db: sqlite3.Connection, schedule: Schedule, report: RunReport, *, now: str,
-    rule_run: bool = False,
+    rule_run: bool = False, suppress_wakes: bool = False,
 ) -> bool:
     """Write a run's events, notes and wakes and settle it; True if the owner was woken.
 
@@ -325,7 +358,8 @@ def emit_report(
         status = "no_data"
     woken = False
     for signal in signals:
-        woken = _wake(db, schedule, signal, now) or woken
+        if not suppress_wakes:
+            woken = _wake(db, schedule, signal, now) or woken
     noted = _note_readings(db, schedule, report, registered, now)
     store.finish_run(
         schedule.id, ran_at=now, status=status, error=report.error,

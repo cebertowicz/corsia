@@ -95,6 +95,10 @@ class ProviderForkRejected(RuntimeError):
     """The provider invocation ended without producing fork content."""
 
 
+# The frozen warm prefix no longer matches at launch; raised before the fork starts, so nothing was written.
+WARM_PREFIX_CHANGED = "warm_prefix_changed"
+
+
 class WarmForkUnusable(ProviderForkRejected):
     """The warm fork cannot hold its own input before generation."""
 

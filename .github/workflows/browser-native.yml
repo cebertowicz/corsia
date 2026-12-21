@@ -90,12 +90,18 @@ jobs:
           # top page's focus is on that frame, and a refused saved password marks the login out of date. The
           # person-submit page check's cost goes to the step summary.
           grep -q " 8 passed" "$RUNNER_TEMP/login-clipped.log"
+          CORSIA_TEST_CHROME="$CORSIA_NATIVE_CHROME_BINARY" .venv/bin/python -m pytest -c backend/pytest.ini \
+            backend/tests/test_browser_file_chooser_real.py \
+            -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/file-chooser.log"
+          # A page's file dialog reaches the pane and the person's files reach the field (#2852); a skip must not pass.
+          grep -q " 5 passed" "$RUNNER_TEMP/file-chooser.log"
           mkdir -p "$RUNNER_TEMP/browser-bin"
           ln -sf "$CORSIA_NATIVE_BROWSER_BINARY" "$RUNNER_TEMP/browser-bin/agent-browser"
           PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 env -u CI .venv/bin/python -m pytest -c backend/pytest.ini \
             backend/tests/test_browser_login_capture_e2e.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/login-capture.log"
-          grep -q " 6 passed" "$RUNNER_TEMP/login-capture.log"
+          # A sign-in that asks for a texted code next keeps its offer, whichever agent command sees that page first.
+          grep -q " 8 passed" "$RUNNER_TEMP/login-capture.log"
       - name: Verify the cross-site saved-login journey
         run: |
           set -o pipefail
@@ -153,14 +159,20 @@ jobs:
             "backend/tests/test_browser_shared_e2e.py::test_a_link_in_an_embed_nested_in_a_cross_site_frame_is_never_written_in_a_look_alike" \
             "backend/tests/test_browser_shared_e2e.py::test_a_shared_click_by_ref_passes_a_layer_that_lets_clicks_through" \
             "backend/tests/test_browser_shared_e2e.py::test_a_fill_on_a_dropdown_with_no_pane_chooses_its_option" \
+            "backend/tests/test_browser_shared_e2e.py::test_the_agents_own_open_leaves_a_sign_in_page_the_person_typed_on" \
+            "backend/tests/test_browser_shared_e2e.py::test_after_a_decline_an_open_that_never_leaves_keeps_the_page_refused" \
             backend/tests/test_browser_login_fill_e2e.py \
             backend/tests/test_browser_item_fill_real.py \
+            backend/tests/test_browser_script_form_real.py \
+            backend/tests/test_browser_upload_e2e.py \
+            backend/tests/test_browser_shared_dropdown_e2e.py \
+            backend/tests/test_browser_shared_reformat_e2e.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/setup-steps.log"
-          # A skip would pass silently; all twenty-two, the saved-login fill's nine and the saved-item fill's nine must
-          # actually run (the frame click and the off-screen twins run for a same-origin and a cross-site frame, the
-          # nested embed for a frame on its wrapper's site and on the page's, the select by ref with the pane closed and
-          # open).
-          grep -q " 40 passed" "$RUNNER_TEMP/setup-steps.log"
+          # A skip would pass silently; all twenty-four, the saved-login fill's eleven, the saved-item fill's nine, the
+          # script-sent sign-in's twenty-nine, the agent upload's six, the custom dropdown's one and the reformatted field's two must actually run (the
+          # frame click and the off-screen twins run for a same-origin and a cross-site frame, the nested embed for a
+          # frame on its wrapper's site and on the page's, the select by ref with the pane closed and open).
+          grep -q " 82 passed" "$RUNNER_TEMP/setup-steps.log"
       - name: Verify saved logins stay out of agent output and logs on real Chrome
         env:
           CORSIA_BROWSER_E2E: '1'
@@ -181,9 +193,11 @@ jobs:
         run: |
           set -o pipefail
           PATH="$RUNNER_TEMP/browser-bin:$PATH" env -u CI .venv/bin/python -m pytest -c backend/pytest.ini \
-            backend/tests/test_browser_site_clear_e2e.py \
+            backend/tests/test_browser_site_clear_e2e.py backend/tests/test_browser_site_clear_rounds_e2e.py \
+            backend/tests/test_browser_grant_end_clear_e2e.py \
             -m integration -vv --tb=short -o faulthandler_timeout=60 | tee "$RUNNER_TEMP/site-clear.log"
-          grep -q " 1 passed" "$RUNNER_TEMP/site-clear.log"
+          # A grant's end clears its site from every running agent browser, throwaway profiles included.
+          grep -q " 3 passed" "$RUNNER_TEMP/site-clear.log"
       - name: Measure pane speed on real Chrome
         env:
           CORSIA_BROWSER_E2E: '1'

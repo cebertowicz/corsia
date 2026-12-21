@@ -10,8 +10,9 @@ Two provider facts silently corrupt totals unless they are handled once, here:
 * Anthropic (Claude Code) reports ``input_tokens`` as the tokens that were
   neither read from nor written to the cache. ``cache_read_input_tokens`` and
   ``cache_creation_input_tokens`` are *disjoint* from it.
-* The Codex app-server reports ``inputTokens`` with ``cachedInputTokens`` as a
-  *subset*, so the uncached remainder is the difference between them.
+* The Codex app-server reports ``inputTokens`` with ``cachedInputTokens`` and
+  ``cacheWriteInputTokens`` as *subsets*, so the uncached remainder is what
+  is left after both.
 * OpenAI-compatible endpoints report ``prompt_tokens`` with
   ``prompt_tokens_details.cached_tokens`` as a subset, like Codex.
 
@@ -75,11 +76,11 @@ class TokenUsage:
     cache_write: int = 0
     output: int = 0
     #: Bucket names the provider never reported. ``0`` means measured zero;
-    #: membership here means unknown, and the ledger stores NULL. Codex has no
-    #: cache-creation concept and may omit ``outputTokens`` entirely, so
-    #: storing those as zero would assert a measurement nobody made -- the
-    #: unknown-as-zero conflation this contract exists to remove. Arithmetic
-    #: still treats them as zero, since an absent count contributes nothing.
+    #: membership here means unknown, and the ledger stores NULL. A payload
+    #: may omit a count (Codex ``outputTokens``, for one), and storing it as
+    #: zero would assert a measurement nobody made -- the unknown-as-zero
+    #: conflation this contract exists to remove. Arithmetic still treats
+    #: them as zero, since an absent count contributes nothing.
     unreported: frozenset[str] = frozenset()
 
     @property
@@ -174,22 +175,25 @@ def from_anthropic(usage: Mapping[str, Any] | None) -> TokenUsage | None:
 def from_codex(usage: Mapping[str, Any] | None) -> TokenUsage | None:
     """Normalize one Codex app-server token-usage block (``last`` or ``total``).
 
-    ``cachedInputTokens`` is a subset of ``inputTokens``, so the uncached
-    remainder is their difference. Codex reports no cache-creation count.
+    ``cachedInputTokens`` and ``cacheWriteInputTokens`` sit inside
+    ``inputTokens`` (the protocol's ``totalTokens`` is input plus output), so
+    the uncached remainder is what is left after both. Codex reads the write
+    count from the Responses API's ``input_tokens_details.cache_write_tokens``.
+    The pinned release's protocol schema (0.179.0) gives
+    ``cacheWriteInputTokens`` a default of 0, so an omitted write count is
+    Codex's own zero. ``cachedInputTokens`` and ``outputTokens`` have no such
+    default -- a payload that omits one has not measured it.
     """
     if not isinstance(usage, Mapping):
         return None
     input_tokens = _count(usage.get("inputTokens"))
     if input_tokens is None:
         return None
-    # ``cache_write`` stays a measured zero: the Codex app-server has no
-    # cache-creation concept at all, so zero is the true count rather than an
-    # absent measurement. ``cachedInputTokens`` and ``outputTokens`` are
-    # different -- a payload that omits one has not measured it.
     return _subset_convention(
         input_tokens,
         _count(usage.get("cachedInputTokens")),
         _count(usage.get("outputTokens")),
+        cache_write=_count(usage.get("cacheWriteInputTokens", 0)),
     )
 
 
@@ -216,18 +220,24 @@ def _absent(counts: Mapping[str, int | None]) -> frozenset[str]:
 
 def _subset_convention(
     prompt_tokens: int, cache_read: int | None, output: int | None,
+    *, cache_write: int | None = 0,
 ) -> TokenUsage:
-    """Build usage where ``cache_read`` is already inside ``prompt_tokens``.
+    """Build usage where the cache counts are already inside ``prompt_tokens``.
 
-    An unreported cache count leaves the whole prompt uncached: the context
-    the prompt occupies is still known, only its cached share is not.
+    An unreported cache count leaves its share counted as uncached: the
+    context the prompt occupies is still known, only how it was cached is
+    not. ``cache_write`` defaults to a measured zero for the OpenAI-compatible
+    shapes, which carry no write count. Cache counts larger than the prompt
+    are clamped, read first, so no usage is invented.
     """
-    read = cache_read or 0
+    read = min(cache_read or 0, prompt_tokens)
+    write = min(cache_write or 0, prompt_tokens - read)
     return TokenUsage(
-        input_uncached=max(0, prompt_tokens - read),
-        cache_read=min(read, prompt_tokens),
+        input_uncached=prompt_tokens - read - write,
+        cache_read=read,
+        cache_write=write,
         output=output or 0,
-        unreported=_absent({"cache_read": cache_read, "output": output}),
+        unreported=_absent({"cache_read": cache_read, "cache_write": cache_write, "output": output}),
     )
 
 

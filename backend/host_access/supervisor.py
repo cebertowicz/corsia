@@ -21,6 +21,10 @@ from host_access.failure_reasons import (
 )
 from host_access.redaction import validate_action_descriptor
 from host_access.refusal_messages import exception_chain_summary, single_line
+from host_access.review_invocation import (
+    invoke_action_review as _invoke_action_review,
+    invoke_application_review as _invoke_application_review,
+)
 from host_access.review_records import application_review_record
 from host_access import reviewer_target
 from host_access.reviewer_target import ReviewerBinding
@@ -34,7 +38,7 @@ from infra.host_access_leases import (
     approve_lease,
     block_lease,
     get_lease,
-    get_open_lease_for_session,
+    get_open_lease_for_thread,
     lease_has_policy_exception,
     list_leases,
     list_persisted_nonterminal_leases,
@@ -474,42 +478,6 @@ def _missing_policy_exception_error(
                 f"'{repo.repo_name}'."
             )
     return None
-
-
-def _reviewer_binary(target) -> str | None:
-    if target.harness == "native":
-        return None
-    from connections.models import get_connection
-
-    connection = get_connection(target.harness) or {}
-    configured = (connection.get("config") or {}).get("binary")
-    if configured and str(configured).strip():
-        return str(configured).strip()
-    return "claude" if target.harness == "claude-code" else "codex"
-
-
-async def _invoke_application_review(target, payload, *, auto_approve: bool):
-    from host_access.reviewer import review_application
-
-    return await review_application(
-        target,
-        payload,
-        auto_approve=auto_approve,
-        binary=_reviewer_binary(target),
-        usage_thread_id=payload.get("root_thread_id"),
-    )
-
-
-async def _invoke_action_review(target, application, action):
-    from host_access.reviewer import review_action
-
-    return await review_action(
-        target,
-        application,
-        action,
-        binary=_reviewer_binary(target),
-        usage_thread_id=application.get("root_thread_id"),
-    )
 
 
 async def _reviewer_target_or_unavailable(
@@ -1150,7 +1118,7 @@ async def approve_and_activate(
                 return approved
             try:
                 binding = reviewer_target.reviewer_binding(approved)
-                target = await reviewer_target.resolve_bound_reviewer_target(
+                await reviewer_target.resolve_bound_reviewer_target(
                     approved["reviewer_model"],
                     binding,
                     approved["root_thread_id"],
@@ -1200,7 +1168,7 @@ async def approve_and_activate(
                     # the background.
                     logger.error(
                         "host-access activation wake for lease {} (root "
-                        "session {}) was not delivered (delivery failure "
+                        "thread {}) was not delivered (delivery failure "
                         "reason on the preceding event-routing error line); "
                         "the lease stays active and armed; retrying the wake "
                         "once in {}s",
@@ -1242,7 +1210,7 @@ async def release_requested_lease(thread_id: str) -> dict[str, Any] | None:
     supported way for a holder whose scope has changed to end the current
     lease and apply for a new, differently scoped one.
     """
-    lease = await run_in_db(lambda: get_open_lease_for_session(thread_id))
+    lease = await run_in_db(lambda: get_open_lease_for_thread(thread_id))
     if lease is None:
         return None
     owner = _owners.get(lease["id"])
@@ -1370,7 +1338,7 @@ async def review_host_action(
             action = {
                 "lease_id": lease_id,
                 "lease_revision": owner.active_revision,
-                "session_id": thread_id,
+                "thread_id": thread_id,
                 "lineage": list(lineage),
                 "remaining_seconds": remaining,
                 "tool_name": tool_name,

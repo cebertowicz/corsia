@@ -13,7 +13,7 @@ const baseServers = [
 	{ id: 'notes', name: 'Notes', state: 'working', revision: 1, tool_count: 2, reach: all },
 	{ id: 'github', name: 'GitHub', state: 'awaiting_approval', revision: 1, reach: all },
 ];
-// The same app asking for a place first: its one primary action is Choose where it works….
+// The same app asking for a place first: its one primary action is Choose access….
 const needsPlace = baseServers.map((server) => server.id === 'github' ? { ...server, reach: place } : server);
 
 async function shot(page: Page, name: string) {
@@ -58,7 +58,7 @@ test.describe('App row account capture', () => {
 			await shot(page, `${mobile ? '01-collapsed' : '05-collapsed'}-${width}-${theme}`);
 			if (!mobile) return;
 			await title.click();
-			await expect(page.getByRole('button', { name: 'Where it works…' })).toBeVisible();
+			await expect(page.getByRole('button', { name: 'Access…' })).toBeVisible();
 			await expect(page.getByText('Signed in as')).toHaveCount(0);
 			await page.mouse.move(0, 0);
 			await shot(page, `02-open-${width}-${theme}`);
@@ -78,7 +78,7 @@ test.describe('App row account capture', () => {
 			await shot(page, `03-chat-link-focus-approve-${width}-${theme}`);
 			await page.evaluate(() => { history.replaceState(null, '', window.location.pathname); });
 			servers = needsPlace;
-			await linkTo('github', 'Choose where it works…');
+			await linkTo('github', 'Choose access…');
 			await shot(page, `04-chat-link-focus-place-${width}-${theme}`);
 			await page.evaluate(() => { history.replaceState(null, '', window.location.pathname); });
 			servers = [{ id: 'linear', name: 'Linear', state: 'working', revision: 1, tool_count: 5, reach: all, sign_in: { status: 'idle', signed_in: true } }];

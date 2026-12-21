@@ -14,6 +14,7 @@ from plans.workflow_fields import PERSON_GATE_READY, PERSON_GATE_ROUTE
 from prompts.plan_tools import PERSON_GATE_NAMED
 from tests.child_parent_notice_helpers import db
 from tests.plan_review_helpers import submit_review_evidence
+from tests.review_settle_helpers import handed_task
 from tests.test_workflow_gate_handoff import _answer
 from tests.test_workflow_runs import Run, SHIP_BODY
 
@@ -29,12 +30,6 @@ def test_by_validation():
     assert ".by must be one of" in errors({"by": "owner"})[0]
     assert "can't be set on a step that runs a workflow" in errors({"by": "person", "workflow": "other"})[0]
     assert errors({"by": "agent", "workflow": "other"}) == []
-
-
-def test_settle_is_not_a_definition_key_until_a_runner_runs_it():
-    """settle: enters definitions with the script runner that reads it; until then a definition can't set it."""
-    errors = validate_workflow({"workflow": {"steps": [{"id": "one", "by": "reviewer", "settle": "check-totals"}]}})
-    assert any(".settle is an unknown key" in error for error in errors)
 
 
 @pytest.mark.asyncio
@@ -168,10 +163,10 @@ def test_harvested_worker_return_can_be_accepted(db):
     step = entry["id"]
     service.transition_node(step, "active", db=db)
     child = service.ensure_plan("thread", "worker", db=db)
-    work = service.add_node(child.id, kind="task", title="Work", acceptance_criteria="Done", db=db)
     mutations.attach_spawned_thread(step, "worker", db=db)
-    service.transition_node(work.id, "active", actor_id="worker", db=db)
-    submit_review_evidence(work.id, db=db, actor_id="worker")
+    work = handed_task(db, child.id)  # the reviewer's own step, seeded by the hand-over
+    service.transition_node(work, "active", actor_id="worker", db=db)
+    submit_review_evidence(work, db=db, actor_id="worker")
     assert delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[]) == [step]
     result = boundary.mutate(parent.id, "accept", {"node_id": step, "expected_revision": service._node_row(db, step)["revision"], "verification_result": "passed", "evidence": "Reviewed worker return"}, actor=PlanActor("parent", "user-1", "project-1"), provenance="test", mutation_id=uuid.uuid4().hex, db=db).result
     assert result["node"]["state"] == "accepted"
@@ -187,11 +182,11 @@ def test_a_reviewer_handed_a_step_already_up_for_review_returns_through_it(db):
     service.transition_node(step, "active", db=db)
     submit_review_evidence(step, db=db, actor_id="parent")
     child = service.ensure_plan("thread", "worker", db=db)
-    work = service.add_node(child.id, kind="task", title="Work", acceptance_criteria="Done", db=db)
     mutations.attach_spawned_thread(step, "worker", db=db)
     assert service._node_row(db, step)["state"] == "active"
-    service.transition_node(work.id, "active", actor_id="worker", db=db)
-    submit_review_evidence(work.id, db=db, actor_id="worker")
+    work = handed_task(db, child.id)  # the reviewer's own step, seeded by the hand-over
+    service.transition_node(work, "active", actor_id="worker", db=db)
+    submit_review_evidence(work, db=db, actor_id="worker")
     assert delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[]) == [step]
     result = boundary.mutate(parent.id, "accept", {"node_id": step, "expected_revision": service._node_row(db, step)["revision"], "verification_result": "passed", "evidence": "Reviewed worker return"}, actor=PlanActor("parent", "user-1", "project-1"), provenance="test", mutation_id=uuid.uuid4().hex, db=db).result
     assert result["node"]["state"] == "accepted"

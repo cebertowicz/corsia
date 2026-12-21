@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -11,9 +12,9 @@ from llm.model_metadata import extract_context_length
 from llm.providers.omlx_public_auth import OmlxPublicAuthError, public_headers
 from llm.providers.omlx_endpoints import (
     _TIMEOUT,
-    OmlxAdminError,
+    NO_ENDPOINT,
     _api_base,
-    admin_request,
+    post_model_route,
     _health_url,
     _resolve_endpoint,
 )
@@ -21,6 +22,18 @@ from llm.providers.omlx_endpoints import (
 log = logging.getLogger("llm.providers.omlx")
 
 _LOAD_TIMEOUT = 600.0
+# A 202 unload: oMLX 0.8.5 aborts the model's requests, then unloads once its
+# current MLX step ends (engine_pool.request_unload / _wait_for_pending_unload).
+# Measured on a 0.5B model: 1.36-1.50 s (PR #3962); larger models are unmeasured.
+# 10 s is about seven times that, room for a larger model's longer step. It is
+# not a cancel: past it nothing is stopped, the result says "Unloading" (not a
+# failure) and the next sweep shows the model gone. Worst case for the unload
+# route: the POST (up to _TIMEOUT), this wait, and one status read started just
+# before the deadline (up to _TIMEOUT), about 30 s; the measured case is ~1.5 s.
+_UNLOAD_DRAIN_SECONDS = 10.0
+# oMLX itself re-checks every 0.1 s; 0.25 s adds at most a quarter second after
+# it finishes and keeps status reads to 40 per unload at the bound.
+_UNLOAD_POLL_SECONDS = 0.25
 # A clean install can process tens of thousands of uncached prefix tokens.
 # Keep connection failure quick while allowing that one bounded warm to finish.
 _WARM_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
@@ -197,11 +210,12 @@ async def list_disk_models(cfg: dict) -> list[dict]:
 
 
 async def load_model(cfg: dict, model_key: str, **_opts) -> dict[str, Any]:
-    """Load a model via the admin endpoint."""
+    """Load a model through the public route (see ``omlx_endpoints.post_model_route``)."""
+    api_base = _api_base(cfg)
+    if not api_base:
+        return {"ok": False, "message": NO_ENDPOINT}
     try:
-        resp = await admin_request(
-            cfg, "POST", f"/models/{model_key}/load", json={}, timeout=_LOAD_TIMEOUT,
-        )
+        resp = await post_model_route(cfg, api_base, model_key, "load", timeout=_LOAD_TIMEOUT)
         if resp.status_code == 200:
             data = resp.json() if resp.content else {}
             return {"ok": True, "message": f"Loaded {model_key}", **data}
@@ -215,39 +229,49 @@ async def load_model(cfg: dict, model_key: str, **_opts) -> dict[str, Any]:
 
 
 def _extract_omlx_error(resp: httpx.Response) -> str:
-    """Pull the human-readable detail out of an oMLX error response."""
+    """The reason in an oMLX error: admin ``{"detail"}`` or public ``{"error": {"message"}}``."""
     try:
         body = resp.json()
         if isinstance(body, dict) and "detail" in body:
             return str(body["detail"])
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, dict) and error.get("message"):
+            return str(error["message"])
     except ValueError:
         pass
     return f"HTTP {resp.status_code}: {resp.text[:200]}"
 
 
+async def _wait_until_unloaded(cfg: dict, model_key: str) -> bool:
+    """Wait, at most ``_UNLOAD_DRAIN_SECONDS``, for an accepted unload to finish."""
+    deadline = asyncio.get_running_loop().time() + _UNLOAD_DRAIN_SECONDS
+    while True:
+        rows, complete = await _loaded_snapshot(cfg)
+        if complete and model_key not in {row["identifier"] for row in rows}:
+            return True
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(_UNLOAD_POLL_SECONDS)
+
+
 async def unload_model(cfg: dict, model_key: str) -> dict[str, Any]:
-    """Unload a model, falling back to the admin endpoint when needed."""
+    """Unload a model through the public route (see ``omlx_endpoints.post_model_route``).
+
+    oMLX answers 202 when the model is serving requests: it has accepted the
+    unload, is stopping those requests, and unloads once they end. Waiting for
+    that lets the caller's next read show the model unloaded.
+    """
     api_base = _api_base(cfg)
     if not api_base:
-        return {"ok": False, "message": "Server has no reachable endpoint"}
+        return {"ok": False, "message": NO_ENDPOINT}
     try:
-        headers = await public_headers(cfg, url=f"{api_base}/models/{model_key}/unload")
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            resp = await client.post(
-                f"{api_base}/models/{model_key}/unload", headers=headers,
-            )
-            if resp.status_code == 200:
-                return {"ok": True, "message": f"Unloaded {model_key}"}
-            if resp.status_code in (401, 403, 404):
-                try:
-                    ar = await admin_request(cfg, "POST", f"/models/{model_key}/unload", json={})
-                except OmlxAdminError:
-                    ar = None  # no key or no sign-in: report the public route's answer below
-                if ar is not None:
-                    if ar.status_code == 200:
-                        return {"ok": True, "message": f"Unloaded {model_key}"}
-                    return {"ok": False, "message": f"HTTP {ar.status_code}: {ar.text[:200]}"}
-            return {"ok": False, "message": f"HTTP {resp.status_code}: {resp.text[:200]}"}
+        resp = await post_model_route(cfg, api_base, model_key, "unload", timeout=_TIMEOUT)
+        if resp.status_code == 202:
+            done = await _wait_until_unloaded(cfg, model_key)
+            return {"ok": True, "message": f"{'Unloaded' if done else 'Unloading'} {model_key}"}
+        if resp.status_code == 200:
+            return {"ok": True, "message": f"Unloaded {model_key}"}
+        return {"ok": False, "message": f"HTTP {resp.status_code}: {resp.text[:200]}"}
     except Exception as e:
         return {"ok": False, "message": str(e)}
 
@@ -316,66 +340,6 @@ async def warm_cache(
         except Exception as e:
             log.warning("warm_cache failed: %s", e)
             return {"ok": False, "message": str(e)}
-
-
-async def probe_cache(
-    cfg: dict,
-    model_id: str,
-    messages: list[dict],
-    tools: list[dict] | None = None,
-    chat_template_kwargs: dict[str, Any] | None = None,
-    thinking_budget: int | None = None,
-    reasoning_effort: str | None = None,
-) -> dict[str, Any]:
-    """Probe oMLX block-level cache state for a prefix without running prefill."""
-    if not model_id:
-        return {"ok": False, "message": "probe_cache requires explicit model_id"}
-
-    body: dict[str, Any] = {"model_id": model_id, "messages": messages}
-    if tools:
-        body["tools"] = tools
-    if chat_template_kwargs:
-        body["chat_template_kwargs"] = chat_template_kwargs
-    if thinking_budget is not None:
-        body["thinking_budget"] = thinking_budget
-    # Same reason as warm_cache: a probe that omits the effort measures a
-    # different prefix than the one the turn will actually send.
-    if reasoning_effort is not None:
-        body["reasoning_effort"] = reasoning_effort
-
-    try:
-        resp = await admin_request(cfg, "POST", "/cache/probe", json=body)
-        if resp.status_code != 200:
-            return {"ok": False, "message": f"HTTP {resp.status_code}: {resp.text[:200]}"}
-        data = resp.json() or {}
-        return {
-            "ok": True,
-            "model_id": data.get("model_id"),
-            "model_loaded": data.get("model_loaded", False),
-            "total_tokens": data.get("total_tokens", 0),
-            "block_size": data.get("block_size", 0),
-            "total_blocks": data.get("total_blocks", 0),
-            "blocks_ssd_hot": data.get("blocks_ssd_hot", 0),
-            "blocks_ssd_disk": data.get("blocks_ssd_disk", 0),
-            "blocks_cold": data.get("blocks_cold", 0),
-            "ssd_hit_tokens": data.get("ssd_hit_tokens", 0),
-            "cold_tokens": data.get("cold_tokens", 0),
-        }
-    except (httpx.HTTPError, ValueError, OmlxAdminError) as e:
-        log.warning("probe_cache failed: %s", e)
-        return {"ok": False, "message": str(e)}
-
-
-async def get_cache_stats(cfg: dict) -> dict[str, Any]:
-    """Fetch SSD + hot-cache stats via admin ``/stats``. Requires api_key."""
-    try:
-        resp = await admin_request(cfg, "GET", "/stats")
-        if resp.status_code == 200:
-            return {"ok": True, **(resp.json() or {})}
-        return {"ok": False, "message": f"HTTP {resp.status_code}"}
-    except Exception as e:
-        log.warning("get_cache_stats failed: %s", e)
-        return {"ok": False, "message": str(e)}
 
 
 async def start_server(cfg: dict) -> dict[str, Any]:

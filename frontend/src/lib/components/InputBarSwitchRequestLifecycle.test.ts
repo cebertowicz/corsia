@@ -106,7 +106,7 @@ it('hands HTTP 202 progress to canonical WebSocket state without an idle interva
 	expect(pending.every(Boolean)).toBe(true);
 	expect(host.querySelector('[aria-label="Switching model"]')).not.toBeNull();
 	expect(get(activeModelId)).toBe(previous);
-	handleMessage({ type: 'session_updated', thread_id: 'chat', model: target,
+	handleMessage({ type: 'thread_updated', thread_id: 'chat', model: target,
 		updated_at: '2026-11-06T19:00:02Z', pending_model: null, switch_status: null,
 		switch_operation_id: null, switch_error: null }, () => {});
 	flushSync();
@@ -118,7 +118,7 @@ it('hands HTTP 202 progress to canonical WebSocket state without an idle interva
 it('keeps feedback until the matching HTTP request settles after an early WebSocket commit', async () => {
 	mountSheet();
 	clickNext();
-	handleMessage({ type: 'session_updated', thread_id: 'chat', model: target,
+	handleMessage({ type: 'thread_updated', thread_id: 'chat', model: target,
 		updated_at: '2026-11-06T19:00:02Z' }, () => {});
 	flushSync();
 	expect(get(activeModelId)).toBe(target);

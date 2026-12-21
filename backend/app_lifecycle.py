@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import app_startup_init
 from contextlib import asynccontextmanager
 
@@ -14,12 +15,13 @@ from app_shutdown_refreshes import shutdown_refresh_owners
 from app_startup_runtime import (
     _start_runtime_services, _startup_harness_discovery as _startup_harness_discovery,
     _startup_cloud_discovery as _startup_cloud_discovery,
-    configure_sqlite_fetch_switch_interval, log_darwin_resource_policy, resume_local_setup, stop_runtime_logs,
+    configure_sqlite_fetch_switch_interval, resume_local_setup, stop_runtime_logs,
 )
 from app_shutdown_native import remaining_native_owners, shutdown_native_turns
 import infra.app_loop as app_loop
 import infra.startup_progress as startup_progress
-from infra import state
+from infra.background_tasks import remaining as background_remaining
+from infra.darwin_resource_policy import log_darwin_resource_policy
 from infra.db_async import run_in_db
 from infra.database import shutdown_pool
 from infra.otel_logs.lifecycle import start_corsia_logs
@@ -96,6 +98,8 @@ async def lifespan(app: FastAPI):
     """Start and stop backend runtime services for the FastAPI app."""
     from loguru import logger
 
+    if hasattr(sys, "_is_gil_enabled"):
+        logger.info("backend startup: GIL enabled={}", sys._is_gil_enabled())
     await _begin_startup(app, logger)
     startup_tasks: list[asyncio.Task | None] = [None, None, None, None, None, None]
     body_cancel: asyncio.CancelledError | None = None
@@ -319,7 +323,9 @@ async def _shutdown_runtime_services(
     from loguru import logger as _log_shutdown
 
     stop_watching_omlx()  # an oMLX exit during shutdown is never a crash
-    from app_shutdown_runtime import shutdown_agent_pool, shutdown_listeners
+    from app_shutdown_runtime import (
+        shutdown_agent_pool, shutdown_handoffs_and_background_tasks, shutdown_listeners,
+    )
 
     pending_cancel = await _shutdown_owned_tasks(startup_tasks, _log_shutdown)
     (devices_failure, otlp_failure), pending_cancel = await shutdown_listeners(
@@ -346,10 +352,9 @@ async def _shutdown_runtime_services(
     process_failure, process_cancel = await _shutdown_host_processes(_log_shutdown)
     pending_cancel = pending_cancel or process_cancel
 
-    handoff_failure, handoff_cancel = await _run_cleanup_owner(
-        "awaited application handoffs", app_loop.drain_awaited(), _log_shutdown,
+    handoff_failure, background_failure, pending_cancel = await shutdown_handoffs_and_background_tasks(
+        _log_shutdown, pending_cancel, _run_cleanup_owner,
     )
-    pending_cancel = pending_cancel or handoff_cancel
 
     pool_failure, pending_cancel = await shutdown_agent_pool(_log_shutdown, pending_cancel, _run_cleanup_owner)
     from infra.agent_pool import live_children as pool_live_children
@@ -368,6 +373,7 @@ async def _shutdown_runtime_services(
             "agent_pool_children": pool_live_children(),
             "native": remaining_native_owners(),
             "awaited_handoffs": app_loop.awaited_count(),
+            "background_tasks": background_remaining(),
             "forks": remaining_forks,
             "host_access": remaining_host_access,
             "host_processes": remaining_processes,
@@ -376,7 +382,8 @@ async def _shutdown_runtime_services(
         (
             fork_failure, fork_count_failure, host_access_count_failure,
             process_count_failure, rollup_failure, refresh_failure, harness_failure,
-            process_failure, host_access_failure, devices_failure, otlp_failure, mcp_failure, handoff_failure,
+            process_failure, host_access_failure, devices_failure, otlp_failure, mcp_failure,
+            handoff_failure, background_failure,
             pool_failure,
         ),
         process_failure=process_failure,

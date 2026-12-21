@@ -166,6 +166,11 @@ def names_plan_window(info: object) -> bool:
     return isinstance(info, dict) and refuses(info) and window_scope(info.get("rateLimitType")) is not None
 
 
+def refused_reset_at(info: object) -> str | None:
+    """The ISO reset time a refusing event carries, if it carries one."""
+    return _iso(info.get("resetsAt")) if isinstance(info, dict) and refuses(info) else None
+
+
 def apply_rate_limit_event(info: object, *, receipt: ReceiptFence | None, db=None) -> bool:
     """Persist a live Claude verdict on ``receipt``'s login; it wins an equal-time control-read tie."""
     if not isinstance(info, dict):

@@ -160,7 +160,7 @@ export async function markArtifactVerified(artifactId: string): Promise<Artifact
 	const response = await apiFetch(`/api/artifacts/${artifactId}/verify`, { sessionInAddress: true, method: 'POST' });
 	if (!response.ok) {
 		const body = await response.json().catch(() => null);
-		throw new Error(typeof body?.detail === 'string' ? body.detail : 'Could not mark this document verified.');
+		throw new Error(typeof body?.detail === 'string' ? body.detail : 'Couldn’t mark this document verified.');
 	}
 	return (await response.json()).artifact;
 }
@@ -269,8 +269,8 @@ export async function setArtifactPinned(
 }
 
 /** Read one thread's artifact pane. Read-only: the server repairs after responding. */
-export async function fetchArtifactPane(threadId: string): Promise<PaneData> {
-	return ok(await apiFetch(`/api/threads/${threadId}/artifacts`, { sessionInAddress: true }));
+export async function fetchArtifactPane(threadId: string, signal?: AbortSignal): Promise<PaneData> {
+	return ok(await apiFetch(`/api/threads/${threadId}/artifacts`, { sessionInAddress: true, signal }));
 }
 
 export interface ReconcileReceipt {

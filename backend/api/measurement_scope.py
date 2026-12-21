@@ -6,7 +6,7 @@ from datetime import date, datetime
 from fastapi import HTTPException
 
 from core import measurement_scope as scope
-from core.measurement_scope import Grain, MeasurementScope, query_params, scope_cte, usage_bounds
+from core.measurement_scope import Grain, MeasurementScope, query_params as query_params, scope_cte as scope_cte, usage_bounds
 
 
 def validate_scope(db, user_id: str, project: str, agent: str | None) -> MeasurementScope:

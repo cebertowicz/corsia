@@ -16,7 +16,7 @@ from codex_runtime_fixtures import (
     _make_mock_app_session,
     _reset_runtime,
     _run,
-    _seed_runtime_sessions,
+    _seed_runtime_threads,
 )
 
 DISCOVERED_MODELS = {"codex": ("codex/gpt-5-codex",)}
@@ -106,14 +106,14 @@ def test_trusted_occupancy_handle_rejects_thread_only_fallback():
 
     _reset_runtime()
     try:
-        codex_runtime._CODEX_THREADS["occupancy-session"] = "provider-thread"
+        codex_runtime._CODEX_THREADS["occupancy-thread"] = "provider-thread"
 
-        fallback = codex_runtime.current_handle_fingerprint("occupancy-session")
+        fallback = codex_runtime.current_handle_fingerprint("occupancy-thread")
 
         assert fallback is not None
         assert fallback.session_identity is None
         assert (
-            codex_runtime_state.trusted_handle_fingerprint("occupancy-session") is None
+            codex_runtime_state.trusted_handle_fingerprint("occupancy-thread") is None
         )
     finally:
         _reset_runtime()
@@ -135,11 +135,11 @@ def test_trusted_occupancy_handle_accepts_exact_idle_app_session():
             returncode=None,
             transport_generation_id=("11111111-1111-4111-8111-111111111111"),
         )
-        codex_runtime._APP_SESSIONS["occupancy-session"] = session
-        codex_runtime._CODEX_THREADS["occupancy-session"] = "provider-thread"
+        codex_runtime._APP_SESSIONS["occupancy-thread"] = session
+        codex_runtime._CODEX_THREADS["occupancy-thread"] = "provider-thread"
 
         fingerprint = codex_runtime_state.trusted_handle_fingerprint(
-            "occupancy-session",
+            "occupancy-thread",
         )
 
         assert fingerprint is not None
@@ -254,20 +254,20 @@ def test_occupancy_fingerprint_is_stable_when_app_session_becomes_idle():
             context_snapshot_id="ctx-a",
             context_snapshot=snapshot,
         )
-        codex_runtime._LIVE.put("occupancy-session", live)
-        codex_runtime._APP_SESSIONS["occupancy-session"] = session
-        codex_runtime._CODEX_THREADS["occupancy-session"] = "provider-thread"
+        codex_runtime._LIVE.put("occupancy-thread", live)
+        codex_runtime._APP_SESSIONS["occupancy-thread"] = session
+        codex_runtime._CODEX_THREADS["occupancy-thread"] = "provider-thread"
 
         live_handle = codex_runtime_state.trusted_handle_fingerprint(
-            "occupancy-session",
+            "occupancy-thread",
         )
         receipt_identity = codex_runtime_state.context_receipt_identity(
-            "occupancy-session",
+            "occupancy-thread",
             live,
         )
-        codex_runtime._LIVE.pop("occupancy-session")
+        codex_runtime._LIVE.pop("occupancy-thread")
         idle_handle = codex_runtime_state.trusted_handle_fingerprint(
-            "occupancy-session",
+            "occupancy-thread",
         )
 
         assert live_handle is not None
@@ -307,10 +307,10 @@ def test_live_occupancy_fingerprint_rejects_invalid_runtime_epoch(invalid_epoch)
             catalog_model_id="codex/gpt-5-codex",
             runtime_context_epoch=invalid_epoch,
         )
-        codex_runtime._LIVE.put("occupancy-session", live)
+        codex_runtime._LIVE.put("occupancy-thread", live)
 
         assert (
-            codex_runtime_state.trusted_handle_fingerprint("occupancy-session")
+            codex_runtime_state.trusted_handle_fingerprint("occupancy-thread")
             is None
         )
     finally:
@@ -341,14 +341,14 @@ def test_trusted_occupancy_handle_rejects_ineligible_idle_transport(
             "transport_generation_id": ("11111111-1111-4111-8111-111111111111"),
         }
         values.update(session_overrides)
-        codex_runtime._APP_SESSIONS["occupancy-session"] = SimpleNamespace(
+        codex_runtime._APP_SESSIONS["occupancy-thread"] = SimpleNamespace(
             **values,
         )
-        codex_runtime._CODEX_THREADS["occupancy-session"] = "provider-thread"
+        codex_runtime._CODEX_THREADS["occupancy-thread"] = "provider-thread"
 
         assert (
             codex_runtime_state.trusted_handle_fingerprint(
-                "occupancy-session",
+                "occupancy-thread",
             )
             is None
         )
@@ -374,18 +374,18 @@ def test_provider_occupancy_identity_tracks_context_not_app_transport():
 
     _reset_runtime()
     try:
-        codex_runtime._APP_SESSIONS["occupancy-session"] = session(
+        codex_runtime._APP_SESSIONS["occupancy-thread"] = session(
             "11111111-1111-4111-8111-111111111111",
         )
-        codex_runtime._CODEX_THREADS["occupancy-session"] = "provider-thread"
+        codex_runtime._CODEX_THREADS["occupancy-thread"] = "provider-thread"
         original = codex_runtime_state.trusted_handle_fingerprint(
-            "occupancy-session",
+            "occupancy-thread",
         )
-        codex_runtime._APP_SESSIONS["occupancy-session"] = session(
+        codex_runtime._APP_SESSIONS["occupancy-thread"] = session(
             "22222222-2222-4222-8222-222222222222",
         )
         replacement = codex_runtime_state.trusted_handle_fingerprint(
-            "occupancy-session",
+            "occupancy-thread",
         )
 
         assert original is not None
@@ -394,12 +394,12 @@ def test_provider_occupancy_identity_tracks_context_not_app_transport():
             producer_handle_fingerprint(replacement)
         )
 
-        codex_runtime._APP_SESSIONS["occupancy-session"] = session(
+        codex_runtime._APP_SESSIONS["occupancy-thread"] = session(
             "33333333-3333-4333-8333-333333333333",
             "ctx-b",
         )
         changed_context = codex_runtime_state.trusted_handle_fingerprint(
-            "occupancy-session",
+            "occupancy-thread",
         )
         assert changed_context is not None
         assert producer_handle_fingerprint(changed_context) != (
@@ -408,12 +408,12 @@ def test_provider_occupancy_identity_tracks_context_not_app_transport():
 
         changed = session("33333333-3333-4333-8333-333333333333")
         changed.codex_thread_id = "different-provider-thread"
-        codex_runtime._APP_SESSIONS["occupancy-session"] = changed
-        codex_runtime._CODEX_THREADS["occupancy-session"] = (
+        codex_runtime._APP_SESSIONS["occupancy-thread"] = changed
+        codex_runtime._CODEX_THREADS["occupancy-thread"] = (
             "different-provider-thread"
         )
         other = codex_runtime_state.trusted_handle_fingerprint(
-            "occupancy-session"
+            "occupancy-thread"
         )
         assert other is not None
         assert producer_handle_fingerprint(other) != (
@@ -497,7 +497,7 @@ class TestDeadGuard:
         assert codex_runtime._CODEX_THREADS["unprovable-dead"] == "thread_unprovable"
         assert "unprovable-dead" in codex_runtime._DEAD
 
-    def test_dead_session_never_accepts_feed(self):
+    def test_dead_thread_never_accepts_feed(self):
         from subagents import codex_runtime
 
         codex_runtime._DEAD.add("perm-dead")
@@ -515,7 +515,7 @@ class TestDeadGuard:
             is None
         )
 
-    def test_dead_session_never_accepts_feed_main(self):
+    def test_dead_thread_never_accepts_feed_main(self):
         from subagents import codex_runtime
 
         codex_runtime._DEAD.add("perm-dead-main")
@@ -1644,7 +1644,7 @@ class TestReasoningProvenance:
 class TestFailedTurnContextUsage:
     def setup_method(self):
         _reset_runtime()
-        _seed_runtime_sessions("codex-sid")
+        _seed_runtime_threads("codex-sid")
 
     def test_failed_terminal_keeps_last_observed_context_occupancy(self):
         from subagents import codex_runtime
@@ -2275,7 +2275,7 @@ class TestStop:
         mock_session._request_terminate = MagicMock()
         mock_session.revoke_dynamic_tool_admission = MagicMock()
         mock_session.wait_dynamic_tool_requests_idle = AsyncMock()
-        _seed_runtime_sessions("stop-sess")
+        _seed_runtime_threads("stop-sess")
         identity = _admit_active_turn(
             "stop-sess",
             turn_id="turn-stop",
@@ -2424,7 +2424,7 @@ class TestSurfaceExitError:
         from subagents import codex_runtime
         from core.turn_core import TurnIdentity
 
-        _seed_runtime_sessions("sess-fail")
+        _seed_runtime_threads("sess-fail")
         bcast = MagicMock()
         with patch("subagents.codex_runtime.insert_message", wraps=codex_runtime.insert_message) as ins:
             codex_runtime._surface_exit_error(

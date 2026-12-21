@@ -95,7 +95,7 @@ async def test_native_ordinary_chat_omits_max_tokens(monkeypatch):
         [],
         "hosted_vllm/example",
         {},
-        "session-output-budget",
+        "thread-output-budget",
         asyncio.Event(),
         on_step,
         1,

@@ -99,13 +99,13 @@ describe('ConnectAppFlow', () => {
 		expect(document.body.textContent).toContain('Set it up');
 	});
 
-	it('shows Where it works after a complete setup without the setup hint or safety notice', () => {
+	it('shows Access after a complete setup without the setup hint or safety notice', () => {
 		render();
 		press('Continue');
 		type('Name', 'Files');
 		type('What it runs', 'npx -y @example/app');
 		press('Continue');
-		expect(document.body.textContent).toContain('Where it works');
+		expect(document.body.textContent).toContain('Access');
 		expect(document.body.textContent).toContain('All projects');
 		expect(document.body.textContent).not.toContain('Agents in Garden plan, Outside projects and any new project will be able to use it.');
 		(document.body.querySelectorAll('input[type="radio"]')[1] as HTMLInputElement).click();
@@ -146,7 +146,7 @@ describe('ConnectAppFlow', () => {
 		type('What it runs', 'npx -y @example/app');
 		press('Continue');
 		press('Connect');
-		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't connect: no response"));
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t connect: no response"));
 		expect(document.body.textContent).toContain("The app didn't respond within 10 seconds. Go back and compare What it runs with the app's setup instructions, then try again. It may also need something that isn't installed on your computer; its setup instructions say what.");
 		expect(document.body.textContent).toContain('Retry');
 		press('Back');
@@ -161,7 +161,7 @@ describe('ConnectAppFlow', () => {
 		type('What it runs', 'npx -y @example/app');
 		press('Continue');
 		press('Connect');
-		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't connect: download failed"));
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t connect: download failed"));
 		expect(document.body.textContent).toContain("CORSIA couldn't download what this app needs to run on this computer. Check that you're connected to the internet, then try again. If it keeps happening, your network may be blocking the download.");
 	});
 

@@ -17,14 +17,21 @@ from tools.mcp_local_transport import mcp_oserror_detail, safehouse_stdio_parame
 
 TAIL_LINES = 20
 LINE_CHARS = 200
-# Lines are masked together, before each is cut to LINE_CHARS, so a key crossing the cut
-# or a key block spanning lines is still recognised; bytes past this point of a line can
-# never reach its kept part.
+# Kept lines are masked together, before each is cut to LINE_CHARS, so a key crossing the
+# cut or a credential spanning lines is still recognised; bytes past this point of a line
+# can never reach its kept part. A private key block never reaches the kept lines at all.
 _LINE_BYTES = LINE_CHARS * 4 + 4096
 # macOS's BIG_PIPE_SIZE in <sys/pipe.h> is 64 KiB, the maximum pipe capacity.
 # Bound one unfinished line to that capacity; drop it whole at the limit to avoid leaking fragments.
 _FORWARD_LINE_BYTES = 65536
 _OVERSIZE_MARKER = f"[REDACTED: stderr line over {_FORWARD_LINE_BYTES} bytes]"
+
+
+def _key_block(text: str, inside: bool) -> tuple[bool, bool]:
+    """Whether ``text`` is a line of a private key block, and whether the block is open after it."""
+    begins = "-----BEGIN " in text and "PRIVATE KEY-----" in text
+    ends = "-----END " in text and "PRIVATE KEY-----" in text
+    return inside or begins, (inside or begins) and not ends
 
 
 class StderrTail:
@@ -49,7 +56,6 @@ class StderrTail:
 
     def _relay(self, read_fd: int, forward: int | None) -> None:
         partial = b""
-        tail_partial = b""
         overflow = False
         private_block = False
 
@@ -57,10 +63,14 @@ class StderrTail:
             nonlocal private_block, forward
             try:
                 text = line.decode("utf-8", "replace")
-                begins_key = "-----BEGIN " in text and "PRIVATE KEY-----" in text
-                ends_key = "-----END " in text and "PRIVATE KEY-----" in text
-                hidden = truncated or private_block or begins_key or any("\n" in secret for secret in self._secrets)
-                private_block = (private_block or begins_key) and not ends_key
+                was_in_key = private_block
+                in_key, private_block = _key_block(text, was_in_key)
+                if not in_key:
+                    self._keep(line[:_LINE_BYTES].decode("utf-8", "replace").rstrip("\r"))
+                elif not was_in_key:
+                    # One marker stands for the whole block, so its body never reaches the tail.
+                    self._keep(REDACTION_MARKER)
+                hidden = truncated or in_key or any("\n" in secret for secret in self._secrets)
                 safe = _OVERSIZE_MARKER if truncated else REDACTION_MARKER if hidden else self.mask(text)
                 if forward is not None:
                     forward = _write_all(forward, (safe + ("\n" if newline else "")).encode("utf-8"))
@@ -70,9 +80,6 @@ class StderrTail:
 
         with open(read_fd, "rb", buffering=0, closefd=True) as pipe:
             while chunk := pipe.read(4096):
-                *complete, tail_partial = (tail_partial + chunk).split(b"\n")
-                tail_partial = tail_partial[:_LINE_BYTES]
-                self._keep(line[:_LINE_BYTES] for line in complete)
                 parts = chunk.split(b"\n")
                 for index, data in enumerate(parts):
                     ended = index < len(parts) - 1
@@ -88,13 +95,10 @@ class StderrTail:
                         partial, overflow = b"", False
         if partial:
             emit(partial, newline=False)
-        if tail_partial:
-            self._keep([tail_partial])
 
-    def _keep(self, lines: Iterable[bytes]) -> None:
-        decoded = [line.decode("utf-8", "replace").rstrip("\r") for line in lines]
+    def _keep(self, line: str) -> None:
         with self._lock:
-            self._lines.extend(decoded)
+            self._lines.append(line)
 
     def mask(self, text: str) -> str:
         """``text`` without any key CORSIA gave the app, stored grant, or credential-shaped value."""

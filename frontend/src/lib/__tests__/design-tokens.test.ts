@@ -63,6 +63,8 @@ const RUNTIME_PROVIDED = new Set([
 	'--panel-max',
 	// DocTouchCommentBar measures its own height and writes it on the document column, so the end room can clear the bar.
 	'--document-comment-room',
+	// browserPaneTouch writes it on the pane's page: how far the page is raised so a tapped field clears the phone keyboard.
+	'--pane-lift',
 ]);
 
 /**

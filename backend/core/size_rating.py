@@ -32,7 +32,6 @@ BASIS_AUTHOR_DECLARED = "author_declared"
 BASES = (BASIS_DELIVERED, BASIS_ACCEPTED)
 SERVED_BASES = (*BASES, BASIS_AUTHOR_DECLARED)
 UNKNOWN = "unknown"
-UNKNOWN_VERSION = "unknown"
 CLASS_MIDPOINT_HOURS: dict[str, float] = {
     "XS": 0.1, "S": 0.5, "M": 2.0, "L": 8.0, "XL": 40.0, "XXL": 120.0,
 }

@@ -55,14 +55,14 @@ async function openRow(name: string): Promise<void> {
 
 describe('a hosted app row: state to actions', () => {
 	it.each([
-		['working', figma({ state: 'working', sign_in: { status: 'idle', signed_in: false } }), ['Where it works…', 'Reconnect', 'Remove']],
-		['failed to start', figma({ state: 'failed', failure_class: 'cannot_start', sign_in: undefined }), ['Where it works…', 'Reconnect', 'Remove']],
-		['needs sign-in', figma(), ['Sign in', 'Where it works…', 'Remove']],
-		['sign-in failed, retryable', failedSignIn('app_busy'), ['Retry', 'Where it works…', 'Remove']],
-		['sign-in failed, no client ID', failedSignIn('address_mismatch'), ['Sign in', 'Where it works…', 'Remove']],
-		['sign-in blocked by an admin, who can lift it', failedSignIn('not_allowed'), ['Retry', 'Where it works…', 'Remove']],
-		['sign-in refused, app only lets in approved apps', failedSignIn('not_approved'), ['Where it works…', 'Remove']],
-		['sign-in cannot get the access it needs', failedSignIn('permissions'), ['Sign in', 'Where it works…', 'Remove']],
+		['working', figma({ state: 'working', sign_in: { status: 'idle', signed_in: false } }), ['Access…', 'Reconnect', 'Remove']],
+		['failed to start', figma({ state: 'failed', failure_class: 'cannot_start', sign_in: undefined }), ['Access…', 'Reconnect', 'Remove']],
+		['needs sign-in', figma(), ['Sign in', 'Access…', 'Remove']],
+		['sign-in failed, retryable', failedSignIn('app_busy'), ['Retry', 'Access…', 'Remove']],
+		['sign-in failed, no client ID', failedSignIn('address_mismatch'), ['Sign in', 'Access…', 'Remove']],
+		['sign-in blocked by an admin, who can lift it', failedSignIn('not_allowed'), ['Retry', 'Access…', 'Remove']],
+		['sign-in refused, app only lets in approved apps', failedSignIn('not_approved'), ['Access…', 'Remove']],
+		['sign-in cannot get the access it needs', failedSignIn('permissions'), ['Sign in', 'Access…', 'Remove']],
 	])('%s', async (_name, app, buttons) => {
 		stubApi(() => [app]);
 		await openRow('Figma');

@@ -1,8 +1,8 @@
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
 import { openLiveDocument, serverText, type LiveDocument } from '../support/liveDocument';
-import { agentComment, reviewerSession, suggest } from '../support/liveConcurrency';
+import { agentComment, reviewerThread, suggest } from '../support/liveConcurrency';
 import { selectLine } from '../support/liveCommentProof';
 import { agentCreatesSharedDocument, demoteAgent } from '../support/sharedLiveDocument';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
@@ -23,7 +23,7 @@ const body = (reword = false) => `# Long document\n\n${lines(reword).join('\n\n'
 
 async function open(browser: Browser, request: APIRequestContext, stamp: string, width: number, height: number) {
  const context = await browser.newContext({ viewport: { width, height } });
- const id = await createSession(request, `Writer ${stamp}`);
+ const id = await createThread(request, `Writer ${stamp}`);
  promoted.push(id);
  const agentPage = await context.newPage();
  await agentPage.setViewportSize({ width: 1440, height: 900 });
@@ -58,7 +58,7 @@ for (const [width, height] of [[1440, 900], [393, 852]] as const) {
   const stamp = `${Date.now()}`;
   const { context, viewer, agent, live } = await open(browser, request, stamp, width, height);
   try {
-   const other = await reviewerSession(request, `other-${stamp}`);
+   const other = await reviewerThread(request, `other-${stamp}`);
    promoted.push(other.id);
    const root = await agentComment(request, live, other.id, 'line 5 with ordinary text', 'Existing thread');
    await viewer.locator('.cm-scroller').evaluate(e => { e.scrollTop = e.scrollHeight * 0.45; });
@@ -139,7 +139,7 @@ test(`@comment-box-outside-write a comment box on text in a table survives an ag
  test.setTimeout(240_000);
  const stamp = `${Date.now()}`;
  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
- const id = await createSession(request, `Writer ${stamp}`);
+ const id = await createThread(request, `Writer ${stamp}`);
  promoted.push(id);
  try {
   const agentPage = await context.newPage();
@@ -205,7 +205,7 @@ test(`@comment-box-outside-write a comment box in a long table document survives
  test.setTimeout(240_000);
  const stamp = `${Date.now()}`;
  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
- const id = await createSession(request, `Writer ${stamp}`);
+ const id = await createThread(request, `Writer ${stamp}`);
  promoted.push(id);
  try {
   const agentPage = await context.newPage();

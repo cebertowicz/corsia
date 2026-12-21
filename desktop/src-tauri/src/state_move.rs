@@ -781,7 +781,7 @@ impl AppService {
     }
 
     fn python(&self) -> PathBuf {
-        self.resources.join("python/bin/python3")
+        self.resources.join("python314t/bin/python3")
     }
 }
 

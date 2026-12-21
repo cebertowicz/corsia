@@ -9,7 +9,7 @@
 import path from 'node:path';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { createSession, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
 import { raiseAsk } from '../support/reviewAsk';
 import { isolatedDb } from '../support/imageRegionComments';
 
@@ -51,7 +51,7 @@ const LABELS = [
 /** The frames' threads and documents, made for real: a review ask on each review document and an answered comment. */
 async function seedWorld(request: APIRequestContext): Promise<World> {
 	const threads: Record<string, string> = {};
-	for (const label of LABELS) threads[label] = await createSession(request, label);
+	for (const label of LABELS) threads[label] = await createThread(request, label);
 	const root = await workspaceRoot(request);
 	const stamp = Date.now().toString(36);
 	const docs: Record<string, string> = {

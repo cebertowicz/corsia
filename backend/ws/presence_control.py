@@ -28,6 +28,7 @@ from fastapi import WebSocket
 from loguru import logger
 
 from infra import presence, state, thread_updates, usage_summary
+from infra.background_tasks import track_background_task
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.time import utc_now
@@ -35,8 +36,6 @@ from infra.ws_session import session_id
 
 MAX_IDLE_FOR = timedelta(days=1)
 SWEEP_INTERVAL_SECONDS = 30
-
-_release_tasks: set[asyncio.Task] = set()
 
 
 
@@ -83,6 +82,26 @@ async def _apply(fn, **kwargs) -> None:
         thread_updates.notify_changed(user_id, list(dict.fromkeys(thread_ids)))
 
 
+def _keep_visible_artifact(thread_id: str, user_id: str, artifact_id: str) -> dict | None:
+    from infra.auth import may_access_artifact
+    from infra.queries import get_thread_for_user
+    from registry import models
+    from registry.keep_store import keep_artifact
+
+    db = get_db()
+    try:
+        if get_thread_for_user(thread_id, user_id, db=db) is None:
+            return None
+        artifact = models.get_artifact(artifact_id, db=db)
+        if artifact is None or not may_access_artifact(artifact["parent_thread_id"], user_id, db=db):
+            return None
+        if not keep_artifact(artifact_id, kind="shown", by_id=None, source="pane_open", db=db):
+            return None
+        return artifact
+    finally:
+        db.close()
+
+
 async def handle_presence(ws: WebSocket, user: dict, data: dict, *, owned_thread_fn) -> None:
     """Apply one presence frame from ``ws``; never raises."""
     thread_id = data.get("thread_id")
@@ -97,10 +116,16 @@ async def handle_presence(ws: WebSocket, user: dict, data: dict, *, owned_thread
             if capability is None:
                 logger.debug(f"presence: ignored malformed frame {data!r}")
                 return
-            presence.update_document_open_capability(
+            changed = presence.update_document_open_capability(
                 user_id=user["id"], thread_id=thread_id, session=session_id(ws),
                 can_show=capability[0], visible_artifact_id=capability[1],
             )
+            if changed and capability[1]:
+                artifact = await run_in_db(_keep_visible_artifact, thread_id, user["id"], capability[1])
+                if artifact is not None:
+                    from registry.service import notify_changed
+
+                    notify_changed(artifact)
             return
         if data.get("state") == "foreground":
             focused = data.get("focused") if isinstance(data.get("focused"), bool) else None
@@ -112,7 +137,7 @@ async def handle_presence(ws: WebSocket, user: dict, data: dict, *, owned_thread
             if await owned_thread_fn(user, thread_id) is None:
                 await state.send_to_client(ws, {
                     "type": "error", "thread_id": thread_id,
-                    "message": "not_authorized_for_session",
+                    "message": "not_authorized_for_thread",
                 })
                 return
             await _apply(presence.claim, user_id=user["id"], surface=surface,
@@ -139,11 +164,11 @@ async def _release_socket(session: str) -> None:
 def release_socket(ws: WebSocket) -> None:
     """Release every claim of a closing socket, in the background."""
     try:
-        task = asyncio.get_running_loop().create_task(_release_socket(session_id(ws)))
+        task = asyncio.get_running_loop().create_task(
+            _release_socket(session_id(ws)), name="presence_control:release_socket")
     except RuntimeError:
         return
-    _release_tasks.add(task)
-    task.add_done_callback(_release_tasks.discard)
+    track_background_task(task)
 
 
 async def presence_sweep_loop() -> None:

@@ -13,7 +13,7 @@ from infra.db_fts import _init_messages_fts
 from infra.input_admission import accept_thread_input
 from plans import service
 from plans.workflow_fields import STEPS_CREATED
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import execute_as, open_turn, registry_of
 from tests.skill_sidecar_helpers import POINTER
 from tools.workflow_run_parent import (
@@ -59,7 +59,7 @@ class Run:
             cwd=workspace, check=True,
         )
         monkeypatch.setattr(workflow_task_fields.config, "WORKSPACE", workspace)
-        self.thread_id = mk_session(f"workflow-run-{next(_IDS)}")
+        self.thread_id = mk_thread(f"workflow-run-{next(_IDS)}")
         db = get_db()
         try:
             self.plan_id = service.ensure_plan("thread", self.thread_id, db=db).id
@@ -92,10 +92,13 @@ class Run:
         return self.work_id
 
     async def start(self, workflow: str, mutation_id: str | None = None, **params):
+        """Add a run; a param given as None is left out (``deliverable=None`` omits it)."""
         parent = {} if "parent_id" in params else {"parent_id": await self.work()}
+        fields = {"size": "M", "deliverable": "Run recorded", **params}
         return await self.update("add", {
             "kind": "phase", "title": f"Run {workflow}", "acceptance_criteria": "Run recorded",
-            "workflow_ref": workflow, **parent, **{"size": "M", **params},
+            "workflow_ref": workflow, **parent,
+            **{name: value for name, value in fields.items() if value is not None},
         }, mutation_id)
 
     def rows(self, sql: str, *args):
@@ -275,7 +278,7 @@ async def test_an_insert_refuses_a_top_level_run_and_takes_one_beside_a_nested_s
     first = (await run.start("ship"))["node"]
     params = {
         "kind": "phase", "title": "Run again", "acceptance_criteria": "Run recorded",
-        "workflow_ref": "ship", "size": "M",
+        "workflow_ref": "ship", "size": "M", "deliverable": "Run recorded",
     }
 
     refused = await run.update("insert", {**params, "before_node_id": work})
@@ -366,7 +369,7 @@ async def test_a_coordinator_adds_plain_work_to_a_lane_plan_and_the_lane_starts_
 
     run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, SHIP_STEPS)})
     lane_work = await run.work()
-    conductor = mk_session("conductor-for-runs")
+    conductor = mk_thread("conductor-for-runs")
     db = get_db()
     try:
         assert set_corsia_agent(conductor, db=db)

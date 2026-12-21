@@ -31,9 +31,9 @@ def _status(monkeypatch, replies, fetch_error=None):
 
 
 _ON_BRANCH = {
-    ("symbolic-ref", "--quiet", "--short", "HEAD"): "dev",
+    ("symbolic-ref", "--quiet", "HEAD"): "refs/heads/dev",
     ("rev-parse", "HEAD"): "a" * 40,
-    ("fetch", "--quiet", "origin", "dev"): "",
+    ("fetch", "--quiet", "origin", "refs/heads/dev"): "",
     ("rev-parse", "origin/dev"): "b" * 40,
     ("rev-list", "--left-right", "--count", "HEAD...origin/dev"): "0\t3",
 }
@@ -305,6 +305,32 @@ def test_packaged_manifest_notes_cap_and_count_more(monkeypatch, tmp_path):
     }
 
 
+def test_packaged_manifest_full_list_line_becomes_link_not_item(monkeypatch, tmp_path):
+    url = "https://github.com/cebertowicz/corsia/blob/v1.1.0/CHANGELOG.md"
+    notes = f"- Faster search\n- Calmer updates\nFull list: {url}"
+    status = _packaged_status(monkeypatch, tmp_path, manifest={"version": "1.1.0", "notes": notes})
+
+    assert status.changes == {
+        "kind": "changelog",
+        "headline": None,
+        "items": ["Faster search", "Calmer updates"],
+        "more": 0,
+        "full_list_url": url,
+    }
+
+
+def test_packaged_manifest_non_https_full_list_line_stays_an_item(monkeypatch, tmp_path):
+    notes = "- Faster search\nFull list: http://example.com/changes\nFull list: javascript:alert(1)"
+    status = _packaged_status(monkeypatch, tmp_path, manifest={"version": "1.1.0", "notes": notes})
+
+    assert status.changes == {
+        "kind": "changelog",
+        "headline": None,
+        "items": ["Faster search", "Full list: http://example.com/changes", "Full list: javascript:alert(1)"],
+        "more": 0,
+    }
+
+
 def test_packaged_manifest_empty_notes_are_absent(monkeypatch, tmp_path):
     status = _packaged_status(monkeypatch, tmp_path, manifest={"version": "1.1.0", "notes": " \n\n "})
 
@@ -324,7 +350,7 @@ def test_source_checkout_still_uses_git(monkeypatch):
     monkeypatch.setattr(mod.platform_paths, "app_bundle_root", lambda: None)
     monkeypatch.setattr(mod, "_git", fake_git)
     assert mod.update_status(force=True).available is True
-    assert ("fetch", "--quiet", "origin", "dev") in calls
+    assert ("fetch", "--quiet", "origin", "refs/heads/dev") in calls
 
 
 def test_e2e_test_mode_never_contacts_git_or_updater_manifest(monkeypatch):

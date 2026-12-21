@@ -30,10 +30,8 @@ def stage_credential_end(db, kind, credential_id, *, deleted=True, defer=False):
         scope = credential_scope.get(db, kind, credential_id)
         if scope is not None:
             login = saved_logins.get_login(credential_id, db=db)
-            rows = db.execute('SELECT id FROM threads WHERE spawned_by IS NULL AND user_id=?',
-                              (login.saved_by,)).fetchall()
             empty = {'everyone': False, 'projects': [], 'outside': False, 'agents': []}
-            if any(credential_scope.loses_access(db, scope['selection'], empty, row['id']) for row in rows):
+            if credential_scope._removed_agents(db, kind, credential_id, scope['selection'], empty):
                 from host_access.browser_grant_effects import stage_site_end
                 clear = stage_site_end(db, login.saved_by, login.site,
                                        'login_deleted' if deleted else 'login_out_of_date', defer=defer)

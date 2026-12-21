@@ -5,7 +5,7 @@ start until an operator ran a converter by hand against a stopped instance.
 That is the failure this removes: an existing database at an older schema is
 migrated forward in-process, so a deploy is a deploy.
 
-Three properties are load-bearing, and each exists because of a specific way
+Four properties are load-bearing, and each exists because of a specific way
 this can destroy a production database.
 
 **The transaction is explicit.** Python's ``sqlite3`` does not open one for
@@ -23,6 +23,26 @@ write lock, so the loser blocks, then re-reads and finds nothing to do.
 **The backup is bound to the open connection**, not to a re-resolved path.
 Backing up a different file than the one being changed is indistinguishable
 from having no backup at all, and only becomes visible when it is needed.
+
+**A step writes the schema text it was written with.** A step never imports a
+live definition of a table, trigger or index; it carries its own frozen copy,
+byte-identical to the fresh-schema text of its day. SQLite stores statement
+text verbatim, so a difference stays in the database; the full-install tests
+normalize whitespace and ``IF NOT EXISTS`` and compare tables by their
+columns, so they do not catch a text-only difference. A later change to a
+shared trigger or index definition ships with a new step that rebuilds it
+from that step's own frozen copy. Otherwise the ladder diverges two ways: a
+database that ran the step before the definition changed keeps the old
+shape, which no fresh install has (#4147); and a database that runs the step
+afterwards gets today's shape early, ahead of the later steps written to
+produce it. At least one step in five written before this rule, and five
+imports in this module (two inside step functions), still use a live
+definition: schema text constants (``*_SCHEMA_SQL``, ``*_INDEX_SQL`` and
+similar), column lists (such as
+``NODE_AGGREGATE_COLUMNS``) or a function that creates the objects (such as
+``infra.db_fts._init_comment_fts``), imported from ``infra.schema``, the
+``*_schema`` modules, ``infra.db_fts`` and others. Before one of those
+definitions changes, every step that uses it gets its own frozen copy.
 
 Doctrine: category 5 — a new mechanism, which the first four cannot serve.
 
@@ -276,6 +296,16 @@ from infra.migration_213_to_214_script_item_audit import migrate_213_to_214
 from infra.migration_214_to_215_host_command_items import migrate_214_to_215
 from infra.migration_215_to_216_artifact_external_index import migrate_215_to_216
 from infra.migration_216_to_217_credential_scopes import migrate_216_to_217
+from infra.migration_217_to_218_step_standards_receipts import migrate_217_to_218
+from infra.migration_218_to_219_step_script_runs import migrate_218_to_219
+from infra.migration_219_to_220_file_keep import migrate_219_to_220
+from infra.migration_220_to_221_draft_discarded_by import migrate_220_to_221
+from infra.migration_221_to_222_thread_title_usage_index import migrate_221_to_222
+from infra.migration_222_to_223_page_claims import migrate_222_to_223
+from infra.migration_223_to_224_fork_usage_index import migrate_223_to_224
+from infra.migration_224_to_225_declared_indexes import migrate_224_to_225
+from infra.migration_225_to_226_plan_revision_trigger import migrate_225_to_226
+from infra.migration_226_to_227_usage_node_covering import migrate_226_to_227
 from infra.migration_mcp_secrets import FROM_VERSION as MCP_SECRETS_FROM_VERSION
 from infra.migration_mcp_secrets import migrate_mcp_secrets
 
@@ -375,12 +405,13 @@ class MigrationResult:
 #: build never inherits the ladder.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226})
 """From-versions proven to only create tables or indexes, add nullable columns
-without references, or create triggers, and never branch on data.
+without references, or create or replace triggers, and never branch on data.
 
-A trigger writes no row when it is created; one may only refuse a later change
-(214 refuses a change to ``host_access_leases.saved_items``), so it cannot add a
+A trigger writes no row when it is created or dropped; one may only refuse a later
+change (214 refuses a change to ``host_access_leases.saved_items``) or write on a
+later change (225 replaces the plan revision trigger), so it cannot add a
 foreign-key violation either.
 
 A table a step creates may declare a foreign key into an existing one: it is
@@ -998,6 +1029,16 @@ MIGRATIONS[213] = migrate_213_to_214
 MIGRATIONS[214] = migrate_214_to_215
 MIGRATIONS[215] = migrate_215_to_216
 MIGRATIONS[216] = migrate_216_to_217
+MIGRATIONS[217] = migrate_217_to_218
+MIGRATIONS[218] = migrate_218_to_219
+MIGRATIONS[219] = migrate_219_to_220
+MIGRATIONS[220] = migrate_220_to_221
+MIGRATIONS[221] = migrate_221_to_222
+MIGRATIONS[222] = migrate_222_to_223
+MIGRATIONS[223] = migrate_223_to_224
+MIGRATIONS[224] = migrate_224_to_225
+MIGRATIONS[225] = migrate_225_to_226
+MIGRATIONS[226] = migrate_226_to_227
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:

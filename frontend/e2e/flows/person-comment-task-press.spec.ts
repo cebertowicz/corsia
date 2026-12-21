@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type Locator, type Page } from '@playwright/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN } from '../support/corsia';
 import { shoot, useScheme } from '../support/comment-count-probe';
 
 const repo = path.resolve(process.cwd(), '..');
@@ -38,7 +38,7 @@ for (const width of [1440, 393]) test(`comment task press walk at ${width}px`, a
 	// The phone project presses by touch; the desktop project by mouse, at either width.
 	const touch = !!testInfo.project.use.hasTouch;
 	const title = `Press walk ${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const docFolder = path.join(workspace, 'comment-task-press', String(width));
 	mkdirSync(docFolder, { recursive: true });
 	const query = new URLSearchParams({ token: TEST_TOKEN });
@@ -237,7 +237,7 @@ test.describe('comment task highlight taps', () => {
 		const python = process.env.CORSIA_E2E_BACKEND_PYTHON;
 		if (!workspace || !state || !python || process.env.CORSIA_E2E_MOCK !== '1') throw new Error('Requires disposable mock environment');
 		const title = `Tap walk ${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const docFolder = path.join(workspace, 'comment-task-tap');
 		mkdirSync(docFolder, { recursive: true });
 		const query = new URLSearchParams({ token: TEST_TOKEN });

@@ -74,26 +74,32 @@ IDLE_HOURS_SQL = idle_hours_sql("u")
 # agrees with them. Cache tokens additionally need the writer's token contract:
 # the ledger keeps no per-row contract marker, so the recorded source is the only
 # evidence, and it must agree with the model's harness prefix. Claude Code rows
-# were always written disjoint (#1215). Two more Claude Code writers have kept
+# were always written disjoint (#1215). More Claude Code writers have kept
 # Anthropic's disjoint buckets since their first ledger row: source 'checkpoint'
 # began with #1764 (2026-09-15), whose Claude Code rows are
-# ``from_anthropic(...).ledger_row()`` in ``core.fork_cc_io``; the
+# ``from_anthropic(...).ledger_row()`` in ``core.fork_cc_io``; the fork-call
+# sources 'artifact_review' and 'comment_side_run' take the same fork capture
+# (``core.fork_cc_io`` through ``core.fork_usage.bind_usage``); the
 # host-access reviewer has copied the CLI's input, cache-creation and cache-read
 # counts field for field since its first row (2026-07-21,
 # ``llm.isolated_structured._capture_claude_telemetry``). Codex rows before the 2026-08-20
 # disjoint contract (#1056) may be thread-cumulative or cache-inclusive,
 # which neither a zero cache nor a matching total disproves. A Codex row is
 # priced only when its id is a 24-hex receipt id: ``_receipt_id`` (turn usage,
-# #1626, 2026-09-11) and the checkpoint writer (#1764, 2026-09-15) are the
-# only writers of that shape, both later than the contract. The checkpoint Codex
-# path is per-call and disjoint: ``subagents.codex_app_server_notifications.record_usage``
+# #1626, 2026-09-11), the checkpoint writer (#1764, 2026-09-15) and the
+# fork-call writer (``infra.fork_usage.record_fork_call``, sources
+# 'artifact_review' and 'comment_side_run', 24-hex since its first row) write
+# that shape, all later than the contract. The checkpoint Codex path is per-call and disjoint:
+# ``subagents.codex_app_server_notifications.record_usage``
 # emits ``CumulativeTurnVolume.observe`` deltas as ``TokenUsage.ledger_row()``, and
 # ``core.fork_codex_result.CodexForkCapture.publish_calls`` writes each
 # one. Direct writes use ``uuid4()[:12]`` (hyphenated, so never 24 hex). The
 # host-access reviewer's Codex rows always recorded cache creation NULL, as
 # Codex reports no cache-creation count (``infra.provider_usage.from_codex``),
 # so those rows stop at 'tokens_unreported' above; a reviewer Codex row with
-# every bucket reported is written by ``from_codex``. An External conversation row
+# every bucket reported is written by ``from_codex``. The chat-title call (source
+# 'thread_title') has used the reviewer's capture and conversion
+# (``llm.isolated_contract.recorded_usage``) since its first row. An External conversation row
 # is disjoint from 2026-09-17: the native path normalizes OpenAI-compatible
 # usage into disjoint buckets in ``infra.provider_usage.from_litellm``, present in
 # this repository's first commit, and the later rows carry cache reads larger

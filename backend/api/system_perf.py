@@ -10,6 +10,9 @@ from pydantic import BaseModel, Field, NonNegativeFloat, NonNegativeInt, Positiv
 from infra.auth import require_user
 from infra.client_request_timing import (
     BATCH_ROWS, BUCKET_COUNT, MAX_ISSUE_KEYS, MAX_WINDOW_DAYS, ROUTE_MAX_LENGTH, Engine, Measure, Method,
+    ingest,
+    query_client_timing,
+    registered_route_templates,
 )
 
 router = APIRouter(prefix="/api/system/perf", tags=["system"])
@@ -21,7 +24,7 @@ def route_timing(
     user: dict = Depends(require_user),
 ):
     """Return historical aggregate route timing without request content."""
-    from infra.analytics_db import connection
+    from infra.analytics_db import cursor_connection as connection
     from infra.request_timing import query_route_timing
 
     with connection() as db:
@@ -29,7 +32,10 @@ def route_timing(
         try:
             rows = query_route_timing(cur, days)
         finally:
-            cur.close()
+            try:
+                cur.close()
+            finally:
+                del cur
     return {"rows": [list(row) for row in rows]}
 
 
@@ -59,7 +65,6 @@ def post_client_timing(
     batch: ClientTimingBatch, request: Request, user: dict = Depends(require_user),
 ):
     """Store the browser's request timing aggregates. A row whose route is not a registered template is dropped and counted."""
-    from infra.client_request_timing import ingest, registered_route_templates
 
     kept, dropped = ingest(
         batch.engine,
@@ -76,13 +81,15 @@ def client_timing(
     user: dict = Depends(require_user),
 ):
     """Return browser-side timing aggregates: rows of day, engine, method, route, measure, count, sum, max, buckets."""
-    from infra.analytics_db import connection
-    from infra.client_request_timing import query_client_timing
+    from infra.analytics_db import cursor_connection as connection
 
     with connection() as db:
         cur = db.cursor()
         try:
             rows = query_client_timing(cur, days)
         finally:
-            cur.close()
+            try:
+                cur.close()
+            finally:
+                del cur
     return {"rows": [[str(row[0]), *row[1:]] for row in rows]}

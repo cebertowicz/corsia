@@ -22,6 +22,7 @@ a connection that wrote during it is compared with the recount oracle.
 
 from __future__ import annotations
 
+import inspect
 import os
 import sqlite3
 import threading
@@ -108,6 +109,39 @@ class _GuardedCursor(sqlite3.Cursor):
 
 _TRACKED: weakref.WeakKeyDictionary[sqlite3.Connection, int] = weakref.WeakKeyDictionary()
 _GUARDED: dict[type, type] = {}
+#: Per connection default cursor, that class with the translation guard on top.
+_GUARDED_CURSOR: dict[type, type] = {}
+
+
+def _default_cursor(connection_class: type) -> type:
+    """The cursor class ``connection_class.cursor()`` makes when asked for none.
+
+    Production gives its cursors work of their own (row counting, say). Guarding a
+    connection has to guard *that* class: substituting a plain ``sqlite3.Cursor``
+    here would quietly drop, under test, behaviour that runs in production.
+    """
+    constructor = getattr(connection_class, "cursor", None)
+    if constructor is None:
+        return sqlite3.Cursor
+    try:
+        default = inspect.signature(constructor).parameters["factory"].default
+    except (KeyError, TypeError, ValueError):
+        return sqlite3.Cursor
+    # CPython's own cursor() spells its default None, meaning "the standard cursor".
+    if not isinstance(default, type) or not issubclass(default, sqlite3.Cursor):
+        return sqlite3.Cursor
+    return default
+
+
+def _guarded_cursor(cursor_class: type) -> type:
+    """``cursor_class`` with :class:`_GuardedCursor`'s translation on top of it."""
+    if cursor_class is sqlite3.Cursor:
+        return _GuardedCursor
+    guarded = _GUARDED_CURSOR.get(cursor_class)
+    if guarded is None:
+        guarded = type("Guarded" + cursor_class.__name__, (_GuardedCursor, cursor_class), {})
+        _GUARDED_CURSOR[cursor_class] = guarded
+    return guarded
 #: Per connection, the thread that opened it and the database file (None for memory or a URI).
 _OWNER: weakref.WeakKeyDictionary[sqlite3.Connection, tuple[int, str | None]] = weakref.WeakKeyDictionary()
 #: Per database file another thread's connection writes, the file state last judged.
@@ -117,9 +151,11 @@ _JUDGED_FILES: dict[str, tuple] = {}
 def _guarded(base: type) -> type:
     """``base`` with cursors that name the route when the authorizer refuses a write."""
     if base not in _GUARDED:
+        guarded_cursor = _guarded_cursor(_default_cursor(base))
+
         class Guarded(base):  # type: ignore[valid-type, misc]
             def cursor(self, factory=sqlite3.Cursor):
-                return super().cursor(_GuardedCursor if factory is sqlite3.Cursor else factory)
+                return super().cursor(guarded_cursor if factory is sqlite3.Cursor else factory)
 
             # Each keeps the base class's own override (a test's observing connection).
             def execute(self, *args, **kwargs):

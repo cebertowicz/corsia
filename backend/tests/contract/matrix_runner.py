@@ -4,7 +4,7 @@ Phase 0 deliverable of the collapse plan — the executable half of the matrix
 ``{plain, tool, stop-mid-generation, retry, checkpoint-unavailable, queued-preemption, pressure,
 restart-recovery} x {native, claude-code, codex}``, run against the ISOLATED
 environment (``e2e_app`` + ``e2e_mock``) rather than mocks of our own code.
-Every path is driven the way a user drives it: an HTTP session create, a
+Every path is driven the way a user drives it: an HTTP thread create, a
 WebSocket that authenticates, subscribes and sends, and the event stream read
 back frame by frame.
 
@@ -108,7 +108,7 @@ class BackendClient:
             response.raise_for_status()
             return response.json()
 
-    async def create_session(self, title: str, model: str | None = None) -> str:
+    async def create_thread(self, title: str, model: str | None = None) -> str:
         """Create a thread on the isolated mock model — one thread per cell."""
         body = await self._request(
             "POST", f"/api/threads?token={TOKEN}",
@@ -128,13 +128,13 @@ class BackendClient:
             json={"model": model, **extra},
         )
 
-    async def session_row(self, thread_id: str) -> dict:
+    async def thread_row(self, thread_id: str) -> dict:
         """The thread's own durable row, as the client reads it back."""
         body = await self._request("GET", f"/api/threads?token={TOKEN}")
         for row in body["threads"]:
             if str(row["id"]) == thread_id:
                 return dict(row)
-        raise AssertionError(f"session {thread_id} is not in the list")
+        raise AssertionError(f"thread {thread_id} is not in the list")
 
     async def seed_replies(self, replies: list[dict]) -> int:
         """Replace the mock provider's reply queue; returns the accepted count."""
@@ -235,11 +235,11 @@ class TurnDriver:
             pass  # the peer is already gone — that is what a crash cell leaves
 
     async def subscribe(self, thread_id: str) -> list[dict]:
-        """Join the session's broadcast list and wait for its snapshot reply."""
-        frame = {"type": "subscribe_session", "thread_id": thread_id}
+        """Join the thread's broadcast list and wait for its snapshot reply."""
+        frame = {"type": "subscribe_thread", "thread_id": thread_id}
         await self._ws.send(json.dumps(frame))
         return await self.collect(
-            thread_id, until=("session_snapshot",), timeout=15,
+            thread_id, until=("thread_snapshot",), timeout=15,
         )
 
     async def observe_recovery(
@@ -249,10 +249,10 @@ class TurnDriver:
         recovered = await self.subscribe(thread_id)
         snapshots = [
             frame for frame in recovered
-            if frame.get("type") == "session_snapshot"
+            if frame.get("type") == "thread_snapshot"
         ]
         if not snapshots:
-            return recovered, "subscription never delivered an authoritative session snapshot"
+            return recovered, "subscription never delivered an authoritative thread snapshot"
         active_turn_id = snapshots[-1].get("turn_id")
         if active_turn_id is None:
             return recovered, None

@@ -92,6 +92,81 @@ async def test_resume_failure_drives_settlement_after_feed_returns(monkeypatch):
     assert order == ['caller', 'driver']
 
 
+@pytest.mark.asyncio
+async def test_failed_fence_retire_never_hides_a_committed_refusal(monkeypatch):
+    """A failing retire of a refused Turn's dead handle keeps the refusal's settlement."""
+    from core.turn_core import TerminalResult, TerminalSettlement
+    from subagents import cc_feed, cc_fence_exit
+    from subagents.cc_process_exit import _CommittedTerminalFailure
+
+    driven = asyncio.Event()
+    lock = asyncio.Lock()
+    settlement = TerminalSettlement(TerminalResult.APPLIED, 'thread')
+
+    async def refuse():
+        raise _CommittedTerminalFailure(settlement, RuntimeError('launch refused'))
+
+    async def retire_fails(*_args, **_kwargs):
+        raise RuntimeError('retire failed')
+
+    async def drive(actual):
+        assert actual is settlement
+        driven.set()
+
+    transition = SimpleNamespace(thread_id='thread', held_lock=lock, resume=refuse)
+    monkeypatch.setattr(cc_feed, '_LIVE', SimpleNamespace(get=lambda _: None, lock=lambda _: lock))
+    monkeypatch.setattr(cc_feed, 'CCFeedTransition', lambda **_: transition)
+    monkeypatch.setattr(cc_feed, 'require_owned_accept_db', lambda _: None)
+    monkeypatch.setattr(cc_fence_exit, 'retire_exit_deferred_to_fence', retire_fails)
+    monkeypatch.setattr('infra.thread_execution.drive_terminal_settlement', drive)
+    target = SimpleNamespace(harness='claude-code', transport_model='claude-code/test')
+
+    with pytest.raises(RuntimeError, match='launch refused'):
+        await cc_feed.ensure_live_then_feed('thread', 'hello', target=target, turn_id='turn')
+    await asyncio.wait_for(driven.wait(), timeout=5)
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('observed', ['deferred', 'not-yet-observed', 'rejected-resume'])
+async def test_fence_retire_takes_only_an_exit_its_observer_deferred(monkeypatch, observed):
+    """The fence holder retires only an exit the observer deferred to it.
+
+    An exit the observer has not yet seen (the child is reaped before its
+    callback runs) stays the observer's, and a refused native resume, which
+    never defers, stays bound so the next feed rebuilds it.
+    """
+    from subagents import cc_fence_exit
+
+    finalized = []
+    session = SimpleNamespace(returncode=1)
+    kept = observed != 'deferred'
+    live = SimpleNamespace(
+        session=session, event_lock=asyncio.Lock(),
+        turn_active=False, pending_process_exit=None,
+        resume_rejected=observed == 'rejected-resume',
+        exit_deferred_session=session if observed == 'deferred' else None,
+        checkpoint_wait_scope=SimpleNamespace(stop_requested=False),
+        process_exit_resolved=False,
+    )
+    bound = {'thread': live}
+
+    def finalize(child_thread_id, *_args, **_kwargs):
+        finalized.append(child_thread_id)
+        bound.pop(child_thread_id, None)
+
+    monkeypatch.setattr(cc_fence_exit, '_LIVE', SimpleNamespace(get=bound.get))
+    monkeypatch.setattr('subagents.cc_process_exit._LIVE', SimpleNamespace(get=bound.get))
+
+    retired = await cc_fence_exit.retire_exit_deferred_to_fence(
+        'thread', None, finalize_callback=finalize,
+    )
+
+    assert retired is not kept
+    assert finalized == ([] if kept else ['thread'])
+    assert (bound.get('thread') is live) is kept
+
+
 def test_codex_refusal_holds_until_new_sign_in(accounts, monkeypatch):  # noqa: F811
     from pathlib import Path
     from connections.account_holds import refresh_account_holds

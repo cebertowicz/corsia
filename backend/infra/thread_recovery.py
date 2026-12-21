@@ -60,8 +60,9 @@ def recover_threads(
     """Run the only boot pass; it is not a periodic repair mechanism."""
 
     from infra.thread_driver import (
-        StartupRecovery, TerminalResult, TerminalSettlement, finish_turn,
+        TerminalResult, TerminalSettlement, finish_turn,
     )
+    from infra.thread_driver_types import StartupRecovery
 
     settlements: list[TerminalSettlement] = []
     ended_turns: list[tuple[str, str]] = []

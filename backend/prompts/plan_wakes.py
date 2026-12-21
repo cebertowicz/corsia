@@ -1,13 +1,18 @@
 """Words a thread reads when a plan result it did not cause reaches it.
 
 Text constants and text formatting functions only (package rule). Every plan
-wake line, its transcript chip, and the pause lines live here;
+wake line and its transcript chip live here, and the pause lines are re-exported
+from ``prompts.plan_pause_wakes``;
 ``prompts.plan_tools`` keeps the words of a tool's own reply and ``next`` block.
 """
 
 from __future__ import annotations
 
 from typing import Literal
+
+from prompts.plan_pause_wakes import (  # noqa: F401 - re-exported: readers import them from here
+    PAUSED_LINE, PAUSED_WITH_PARENT, WAKE_PAUSED, paused_line,
+)
 
 
 #: What a thread is told when a plan result it did not cause reaches it. Each
@@ -42,6 +47,9 @@ WAKE_INTENT_REVISED = (
 )
 WAKE_INTENT_INPUT = ("[CORSIA plan] New words from the person may bear on {title} (revision {requirements_revision}). "
                      "If they change the task, revise its intent and add these words; if not, carry on.")
+#: The same wake's line for another agent's items on the page: evidence to weigh, never intent.
+WAKE_PAGE_INPUT = ("[CORSIA plan] New on {title} (revision {requirements_revision}) from {author}: "
+                   "weigh it against the page and what the page was written from as your next step, then carry on.")
 #: Added to ``WAKE_INTENT_INPUT`` once per reply that joined a task its owner is working (``plans.feedback_join``).
 INTENT_INPUT_ANSWER_REPLY = "Answer comment {comment_id} in its thread before you finish this task."
 #: The revision_requested text for a delegated worker, which works a step seeded in its own plan.
@@ -118,28 +126,6 @@ WAKE_CHILD_PAUSED_ITSELF = (
     "[CORSIA plan] The child delegated for {title} is paused, so no return is"
     " coming until the person or their conductor resumes it. Tell them if needed now."
 )
-#: Rule 1 (#1970): a Turn running when its plan is paused is told, not killed.
-#: ``{how}`` names the pause that reached a worker from the agent above it.
-WAKE_PAUSED = (
-    "[CORSIA plan] Your plan was paused{how} while this Turn was running."
-    " Stop at the next safe point: finish or back out the step in hand, note in"
-    " your plan where you stopped, and end this Turn. Start nothing new."
-)
-PAUSED_WITH_PARENT = " together with the agent that started you"
-#: Rule 5 (#1973): every input a paused agent receives opens with this line,
-#: the same for every harness and model. Rule 4 (#1975) will enforce it.
-PAUSED_LINE = (
-    "[Paused since {since}. In this Turn do only what the user's own "
-    "message here asks; otherwise read, reply and update your plan, and change "
-    "nothing else. The person or their conductor resumes.]"
-)
-
-
-def paused_line(since: str) -> str:
-    """Return the line opening an input stamped with its plan's pause time."""
-    return PAUSED_LINE.format(since=since[:16].replace("T", " ") + " UTC") + "\n\n"
-
-
 def ask_release_summary(
     *, ask: str, done: str, retired: bool, kind: str, title: str, node_id: str,
     verdict, note, other_holds: bool,
@@ -286,7 +272,10 @@ WAKE_CHIPS = {
     "plan.review_passed": "A review passed",
     "plan.review_failed": "A review failed; its revision is yours",
     "plan.intent_revised": "A task’s goal changed",
-    "plan.intent_input": "What you said may affect a running task",
+    "plan.intent_input": "You commented on or changed a page being worked on",
+    "plan.page_input": "Another agent commented on or changed a page being worked on",
+    "plan.page_news": "A side run ended, or a page changed, during other work",
+    "plan.side_run_progress": "A side run commented on or changed a page related to current work",
     "plan.prerequisite_settled": "A task you depend on settled",
     "plan.later_review": "Your Later tasks are due for review",
     "plan.conductor_task_settled": "A task you added settled",

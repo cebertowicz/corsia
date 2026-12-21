@@ -74,7 +74,7 @@ Source: `backend/infra/usage_schema.py`.
 | `context_manifest_id` | TEXT | No | No | — | — |
 | `reasoning_effort` | TEXT | No | No | — | — |
 
-Indexes: `idx_llm_usage_commitment` (plan_commitment_id, created_at), `idx_llm_usage_context_manifest` (context_manifest_id), `idx_llm_usage_created_at` (created_at), `idx_llm_usage_model` (model, created_at), `idx_llm_usage_plan_node` (plan_node_id), `idx_llm_usage_priceable_measurement_start` (created_at), `idx_llm_usage_session` (thread_id, created_at), `idx_llm_usage_source` (source, created_at), `idx_llm_usage_turn` (turn_id), `sqlite_autoindex_llm_usage_1` (id, unique).
+Indexes: `idx_llm_usage_commitment` (plan_commitment_id, created_at), `idx_llm_usage_context_manifest` (context_manifest_id), `idx_llm_usage_created_at` (created_at), `idx_llm_usage_model` (model, created_at), `idx_llm_usage_node_usage` (plan_node_id, model, context_manifest_id, prompt_tokens, completion_tokens, cache_creation_tokens, plan_id, thread_id), `idx_llm_usage_plan_node` (plan_node_id), `idx_llm_usage_priceable_measurement_start` (created_at), `idx_llm_usage_session` (thread_id, created_at), `idx_llm_usage_source` (source, created_at), `idx_llm_usage_turn` (turn_id), `sqlite_autoindex_llm_usage_1` (id, unique).
 
 ### `llm_usage_hourly`
 
@@ -356,3 +356,24 @@ Source: `backend/infra/outcome_events_schema.py`.
 | `retracted_at` | TEXT | No | No | — | — |
 
 Indexes: `idx_learning_loop_outcome_subject` (subject_key, partial unique), `idx_learning_loop_triage_subject` (subject_key, partial unique), `idx_measurement_size_rater` (expression, subject_key), `idx_outcome_events_agent_observed` (agent_thread_id, observed_ts, event_name), `idx_outcome_events_agent_ts` (agent_thread_id, ts), `idx_outcome_events_name_ts` (event_name, ts), `idx_outcome_events_project_ts` (project_id, ts), `idx_outcome_events_subject` (subject_key), `sqlite_autoindex_outcome_events_1` (id, unique), `sqlite_autoindex_outcome_events_2` (dedupe_key, unique).
+
+### `step_standards_receipts`
+
+Source: `backend/infra/usage_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `id` | TEXT | Yes | No | — | — |
+| `node_id` | TEXT | No | Yes | — | — |
+| `thread_id` | TEXT | No | Yes | — | — |
+| `turn_id` | TEXT | No | No | — | — |
+| `scope_kind` | TEXT | No | Yes | — | — |
+| `scope_id` | TEXT | No | Yes | — | — |
+| `path` | TEXT | No | Yes | — | — |
+| `sha256` | TEXT | No | No | — | — |
+| `bytes` | INTEGER | No | No | — | — |
+| `created_at` | TEXT | No | Yes | — | — |
+| `kind` | TEXT | No | Yes | — | — |
+| `error` | TEXT | No | No | — | — |
+
+Indexes: `idx_step_standards_receipts_node` (node_id), `idx_step_standards_receipts_path` (path, sha256), `sqlite_autoindex_step_standards_receipts_1` (id, unique).

@@ -19,7 +19,7 @@ from github_notifications_fixtures import (
     webhook_issue_comment,
     webhook_review_comment,
 )
-from tests.event_routing_helpers import mk_session, register_pr
+from tests.event_routing_helpers import mk_thread, register_pr
 from webhook_ingress_fixtures import WEBHOOK_SECRET, _make_signature
 
 
@@ -114,7 +114,7 @@ def test_every_github_call_is_a_read(through_broker):
 
 def test_polled_comment_routes_exactly_as_the_webhook_payload(monkeypatch):
     monkeypatch.setattr("events.connectors.github_content_facts.is_own", lambda login: login == "reviewer-human")
-    owner = mk_session("own-1")
+    owner = mk_thread("own-1")
     register_pr(REPO, PR, owner)
     comment = comment_object(501)
     review = comment_object(601, body="nit: rename")
@@ -330,7 +330,7 @@ def test_system_status_read_exposes_poller_state(monkeypatch):
 def test_reviewer_marker_and_self_authored_comments_stay_suppressed():
     from infra.settings import set_setting
 
-    owner = mk_session("own-1")
+    owner = mk_thread("own-1")
     register_pr(REPO, PR, owner)
     set_setting("event_routing", {"self_authors": ["corsia-automation"]})
     gh = FakeGh()

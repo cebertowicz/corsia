@@ -35,7 +35,7 @@ from connections.mailhost import read as mail_read
 from connections.mailhost.errors import IMAP_OFF, PASSWORD_REFUSED, SERVER_UNREACHABLE, MailHostError
 from infra import key_store
 from infra.database import get_db
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.calendar_list import CalendarListTool
 from tools.email_read import EmailReadTool, EmailSearchTool
 from tools.mail_host_connect import MailHostConnectTool
@@ -157,7 +157,7 @@ async def test_gmail_microsoft_and_unknown_hosts_are_refused_without_adding_a_ro
 
 
 async def test_only_the_corsia_thread_may_connect(conductor, servers) -> None:
-    other = make_session(get_db(), prefix="worker")
+    other = make_thread(get_db(), prefix="worker")
     refused = await _connect(other, address=ADDRESS, **_typed(servers()))
     assert refused == "Error: Only the designated CORSIA thread can use mail host tools."
     assert (await MailHostConnectTool().execute(address=ADDRESS)).startswith("Error: current thread identity")

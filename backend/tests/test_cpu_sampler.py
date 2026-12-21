@@ -431,16 +431,16 @@ def test_linux_stat_parser_handles_parentheses_and_spaces_in_comm() -> None:
 def test_darwin_reader_deallocates_every_port_and_array_when_thread_info_fails() -> None:
     class FakeLibc:
         def __init__(self) -> None:
-            self.ports = (thread_cpu._MACH_PORT_T * 2)(101, 102)
+            self.ports = (thread_cpu.MACH_PORT_T * 2)(101, 102)
             self.deallocated_ports: list[int] = []
             self.deallocated_arrays: list[tuple[int, int]] = []
 
         def task_threads(self, _task, threads_out, count_out) -> int:
             ctypes.cast(
                 threads_out,
-                ctypes.POINTER(ctypes.POINTER(thread_cpu._MACH_PORT_T)),
-            )[0] = ctypes.cast(self.ports, ctypes.POINTER(thread_cpu._MACH_PORT_T))
-            ctypes.cast(count_out, ctypes.POINTER(thread_cpu._MACH_MSG_TYPE_NUMBER_T))[0] = 2
+                ctypes.POINTER(ctypes.POINTER(thread_cpu.MACH_PORT_T)),
+            )[0] = ctypes.cast(self.ports, ctypes.POINTER(thread_cpu.MACH_PORT_T))
+            ctypes.cast(count_out, ctypes.POINTER(thread_cpu.MACH_MSG_TYPE_NUMBER_T))[0] = 2
             return 0
 
         def thread_info(self, port, flavor, _out, _count) -> int:
@@ -460,7 +460,7 @@ def test_darwin_reader_deallocates_every_port_and_array_when_thread_info_fails()
     assert thread_cpu._darwin_thread_cpu_seconds(libc, 77) == {}
     assert libc.deallocated_ports == [101, 102]
     assert libc.deallocated_arrays == [
-        (ctypes.addressof(libc.ports), 2 * ctypes.sizeof(thread_cpu._MACH_PORT_T))
+        (ctypes.addressof(libc.ports), 2 * ctypes.sizeof(thread_cpu.MACH_PORT_T))
     ]
 
 

@@ -1,6 +1,7 @@
 """Canonical Measurement view filters and completed-week windows, without HTTP."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
@@ -295,6 +296,30 @@ def parse_zone(name: str) -> ZoneInfo:
         raise ScopeError(422, "timezone must be an IANA timezone") from exc
 
 
+def local_midnights(days: Iterable[date], zone: ZoneInfo) -> tuple[list[datetime], int]:
+    """Each local date's first instant in UTC, and the text precision that tells them apart.
+
+    13 characters (to the hour) when every midnight falls on a UTC hour, else 16 (to the minute).
+    """
+    instants = [datetime.combine(day, time.min, zone).astimezone(timezone.utc) for day in days]
+    return instants, 13 if all(instant.minute == 0 for instant in instants) else 16
+
+
+def day_bucket_sql(column: str, midnights: Iterable[datetime]) -> str:
+    """SQL naming the UTC hour a stored timestamp falls in, split at each minute a local midnight falls on.
+
+    Every local midnight starts a bucket, so no bucket spans two local days, and a reader groups by
+    hour (``YYYY-MM-DD HH``), or by part of an hour (``YYYY-MM-DD HH:MM``) in a zone whose midnight
+    falls off the hour; never by minute. Either stored separator form reads the same.
+    """
+    hour = f"replace(substr({column},1,13),'T',' ')"
+    minutes = sorted({instant.minute for instant in midnights} - {0}, reverse=True)
+    if not minutes:
+        return hour
+    parts = " ".join(f"WHEN substr({column},15,2)>='{minute:02d}' THEN ':{minute:02d}'" for minute in minutes)
+    return f"{hour}||(CASE {parts} ELSE ':00' END)"
+
+
 def resolve_grain(kind: str, zone_name: str, *, now: datetime | None = None, averaged: bool = False) -> Grain:
     """The completed periods of one grain in the viewer's zone, ending with the one in progress.
 
@@ -309,9 +334,7 @@ def resolve_grain(kind: str, zone_name: str, *, now: datetime | None = None, ave
     lead = _COMPARE_PERIODS[kind] - 1 if averaged else 0
     count = _RANGE_PERIODS[kind] + lead
     firsts = [current - timedelta(days=step * back) for back in range(count, -1, -1)]
-    instants = [datetime.combine(day, time.min, zone).astimezone(timezone.utc)
-                for day in (*firsts, current + timedelta(days=step))]
-    precision = 13 if all(instant.minute == 0 for instant in instants) else 16
+    instants, precision = local_midnights((*firsts, current + timedelta(days=step)), zone)
     text = [instant.strftime("%Y-%m-%d %H" if precision == 13 else "%Y-%m-%d %H:%M") for instant in instants]
     return Grain(kind=kind, zone=zone_name, current=current.isoformat(),
                  periods=tuple(day.isoformat() for day in firsts[:-1]), starts=tuple(text[:-1]),

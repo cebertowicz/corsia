@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect, type Locator, type Page } from '@playwright/test';
-import { createSession, TEST_TOKEN } from '../support/corsia';
+import { createThread, TEST_TOKEN } from '../support/corsia';
 import { closeDetails, expectOneRow, openDetails, openFilesButton } from '../support/documentBar';
 import { closeComments, openComments } from '../support/commentDrawer';
 import {
@@ -8,7 +8,7 @@ import {
 	type TextDocument,
 } from '../support/heldComments';
 
-async function addUserComment(request: Parameters<typeof createSession>[0], artifactId: string): Promise<string> {
+async function addUserComment(request: Parameters<typeof createThread>[0], artifactId: string): Promise<string> {
 	const created = await request.post(`/api/artifacts/${artifactId}/comments?token=${encodeURIComponent(TEST_TOKEN)}`, {
 		data: { body: 'Deliver this as document feedback.', anchor_text: 'commentable', from_off: 2, to_off: 13, delivery_policy: 'immediate' },
 	});
@@ -30,8 +30,8 @@ async function tabControl(page: Page, fileName: string, action: 'close' | 'selec
 		: page.getByRole('tab', { name: fileName });
 }
 
-async function seedHeldDocument(request: Parameters<typeof createSession>[0], title: string, suffix: string, comments = 1) {
-	const threadId = await createSession(request, title);
+async function seedHeldDocument(request: Parameters<typeof createThread>[0], title: string, suffix: string, comments = 1) {
+	const threadId = await createThread(request, title);
 	const document: TextDocument = await seedTextDocument(request, threadId, title, suffix);
 	for (let index = 0; index < comments; index++) await leaveUnsent(request, await addUserComment(request, document.artifactId));
 	return { threadId, document };

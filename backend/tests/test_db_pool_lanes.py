@@ -236,9 +236,9 @@ def lanes_seen(monkeypatch):
     seen: list[str | None] = []
     real = request_timing.add_db_timing
 
-    def record(queue_seconds, execution_seconds, lane=None):
+    def record(queue_seconds, execution_seconds, lane=None, rows=0, cpu_ns=0):
         seen.append(lane)
-        real(queue_seconds, execution_seconds, lane)
+        real(queue_seconds, execution_seconds, lane, rows, cpu_ns)
 
     monkeypatch.setattr(request_timing, "add_db_timing", record)
     return seen

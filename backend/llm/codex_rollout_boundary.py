@@ -52,24 +52,6 @@ def _is_token_count(record: object) -> bool:
     )
 
 
-def _item_text(item: dict[str, Any]) -> str | None:
-    item_type = item.get("type")
-    if item_type == "agentMessage":
-        text = item.get("text")
-        return text if isinstance(text, str) else None
-    if item_type != "userMessage":
-        return None
-    content = item.get("content")
-    if not isinstance(content, list) or any(
-        not isinstance(part, dict)
-        or part.get("type") != "text"
-        or not isinstance(part.get("text"), str)
-        for part in content
-    ):
-        return None
-    return "".join(part["text"] for part in content)
-
-
 def _rollout_message_id(boundary: CodexRolloutBoundary) -> str | None:
     """The one id the rollout names this row by.
 
@@ -159,13 +141,17 @@ def _reverse_tail_records(stream: BinaryIO) -> Iterator[tuple[dict[str, Any], in
         stream.seek(start)
         chunk = stream.read(cursor - start)
         lines = (chunk + carry).splitlines(keepends=True)
+        if cursor == end and lines and not lines[-1].endswith(b"\n"):
+            # The file's final line without its newline: a record a running turn is still writing,
+            # which no cut reaches. Any other line without one is invalid below.
+            lines.pop()
         discard_first = start > floor or partial_first_line
         discarded = lines.pop(0) if discard_first and lines else b""
         carry = discarded
         offset = start + len(discarded)
         records: list[tuple[dict[str, Any], int]] = []
         for line in lines:
-            record = _rollout_record(line)
+            record = _rollout_record(line) if line.endswith(b"\n") else None
             if record is None:
                 raise ValueError("rollout tail contains an invalid record")
             records.append((record, offset))

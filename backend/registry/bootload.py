@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from loguru import logger
@@ -10,6 +9,10 @@ from loguru import logger
 from infra.database import get_db, write_transaction
 from infra.product_events import emit_product_event
 from registry import models, service
+
+#: Start of the description each synced row carries; the owner-row cleanup matches on it.
+DESCRIPTION_PREFIX = "Bootloader context for this project ("
+
 
 def thread_sentinel(project_id: str) -> str:
     """The ``parent_thread_id`` sentinel for settings-driven rows."""
@@ -42,7 +45,7 @@ def sync_bootload_documents(
                 service.register_write_strict(
                     thread_sentinel(project_id),
                     identity,
-                    f"Bootloader context for this project ({entry}).",
+                    f"{DESCRIPTION_PREFIX}{entry}).",
                     title=Path(entry).name,
                     db=connection,
                 )
@@ -70,19 +73,3 @@ def report_sync_failure(project_id: str, error: Exception | None, *, source: str
             "error": type(error).__name__,
         },
     )
-
-
-def resolve_designation(project_id: str, db=None) -> list[str] | None:
-    """Read the raw designation list off the project row (JSON or None)."""
-    _db = db or get_db()
-    try:
-        r = _db.execute(
-            "SELECT bootloader_files FROM projects WHERE id=?", (project_id,)
-        ).fetchone()
-        if r and r["bootloader_files"]:
-            parsed = json.loads(r["bootloader_files"])
-            return [str(x) for x in parsed] if isinstance(parsed, list) else None
-        return None
-    finally:
-        if not db:
-            _db.close()

@@ -365,6 +365,11 @@ def leaves(rows: list, *, work: set[str] | None = None, parents: set[str] | None
     return [row for row in rows if str(row["id"]) in work and str(row["id"]) not in parents]
 
 
+def incomplete_leaves(rows: list) -> list:
+    """Select leaves whose admission state contributes to progress."""
+    return [row for row in rows if row["state"] not in _TERMINAL_STATES]
+
+
 def in_play(
     rows: list, *, leaf_rows: list | None = None, parents: set[str] | None = None,
 ) -> list:

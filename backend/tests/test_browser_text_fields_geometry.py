@@ -54,7 +54,7 @@ async def test_scrolled_page_hit_tests_in_document_pixels_and_clips_to_its_viewp
     fields, _focused = await browser_text_fields.probe_fields('test', 400, 600)
     assert hit_points == [(65, 1030), (65, 1295)]
     assert fields == [{'x': 10, 'y': 20, 'width': 100, 'height': 20, 'kind': 'email'},
-                      {'x': 10, 'y': 290, 'width': 100, 'height': 10, 'kind': 'email'}]
+                      {'x': 10, 'y': 290, 'width': 100, 'height': 10, 'kind': 'email', 'cut': True}]
 
 
 @pytest.mark.asyncio

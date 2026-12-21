@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from infra.analytics_db import connection
+from infra.analytics_db import cursor_connection as connection
 
 if TYPE_CHECKING:
     from infra.request_timing import Aggregate, SlowRequest
@@ -55,4 +55,7 @@ def write_batch(aggregates: dict[tuple[str, str, str, str], Aggregate],
                 )
             cur.sql("COMMIT")
         finally:
-            cur.close()  # an uncommitted transaction rolls back on close
+            try:
+                cur.close()  # an uncommitted transaction rolls back on close
+            finally:
+                del cur

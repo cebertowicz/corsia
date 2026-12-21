@@ -291,7 +291,7 @@ def _build_app(bundle: Path) -> None:
     # Read by the rollback's schema check, which never imports it.
     (infra / "schema.py").write_text(f"SCHEMA_VERSION = {APP_SCHEMA_VERSION}\n")
     _python_tool(
-        resources / "python" / "bin" / "python3",
+        resources / "python314t" / "bin" / "python3",
         """
 import os, sys
 from pathlib import Path
@@ -723,6 +723,41 @@ async def test_post_stage_room_refusal_runs_real_packaged_discard(app, isolated_
     assert raised.value.detail == {"code": "disk_space", "needed_bytes": 100, "free_bytes": 25}
     assert not staged.exists()
     drain.assert_not_awaited()
+    assert not app.launchd_calls()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_attempt_discards_the_real_packaged_stage(app, isolated_db, monkeypatch):
+    """#3274: a refusal before the spawn runs the real packaged discard."""
+    from unittest.mock import AsyncMock, Mock
+    from fastapi import HTTPException
+    from api import settings_restart
+    from infra import config
+
+    monkeypatch.setattr(config, "LOGS_DIR", app.root / "logs")
+    (app.root / "logs").mkdir()
+    monkeypatch.setattr("infra.drain.cancel_drain_projection", lambda: None)
+    monkeypatch.setattr("automation.restart_settlement.resume_threads_detached", lambda *_args: None)
+    monkeypatch.setattr("automation.update_failure_notice.tell_conductor_detached", lambda *_args: None)
+    staged = app.stage("2.0.0", "2")
+    monkeypatch.setattr(settings_restart, "_prepare_owned_release", AsyncMock())
+    monkeypatch.setattr(settings_restart, "_check_update_backup_room", AsyncMock())
+    monkeypatch.setattr(settings_restart, "_begin_settings_drain", AsyncMock())
+    monkeypatch.setattr(settings_restart, "fresh_update_target", AsyncMock(return_value=None))
+    # The update log's durable write refuses, the boundary just before the spawn.
+    monkeypatch.setattr("automation.self_restart.record_update_log", lambda *_args: False)
+    spawn = Mock(side_effect=AssertionError("spawn attempted"))
+    monkeypatch.setattr(settings_restart, "spawn_restart_lifecycle", spawn)
+
+    with pytest.raises(HTTPException) as raised:
+        await settings_restart.prelaunch_settings_restart(
+            {"id": "owner"}, "update", app.script, app.env(), ["restart"],
+            lambda name: app.root / name, caller_token="test",
+        )
+    assert raised.value.status_code == 409
+    assert getattr(raised.value, "update_failure_code", None) == "update_refused"
+    spawn.assert_not_called()
+    assert not staged.exists()
     assert not app.launchd_calls()
 
 

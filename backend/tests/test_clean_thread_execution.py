@@ -106,6 +106,7 @@ async def test_cc_admitted_failure_keeps_one_owner_and_drives_after_unlock(
     from infra.input_admission import accept_thread_input
     from infra.input_render import PreparedBatch
     from subagents import cc_accept, cc_feed, cc_runtime
+    from subagents import cc_runtime_state
     from tests.cc_runtime_fixtures import cc_target
     import infra.input_writes as writes
     import infra.send_dispatch as dispatch
@@ -131,12 +132,14 @@ async def test_cc_admitted_failure_keeps_one_owner_and_drives_after_unlock(
     )
 
     class Session:
+        returncode = None
+
         async def feed(self, *_args, **_kwargs):
             if failure_stage == "unacknowledged":
                 return
             raise RuntimeError("admitted failure")
 
-    live = cc_runtime._Live(Session(), None, "cc", model="sonnet")
+    live = cc_runtime_state._Live(Session(), None, "cc", model="sonnet")
     cc_runtime._LIVE.reset()
     cc_runtime._LIVE.put("thread-1", live)
     lock = cc_runtime._LIVE.lock("thread-1")

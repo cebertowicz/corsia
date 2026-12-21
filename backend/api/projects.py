@@ -195,7 +195,7 @@ def _notify_project_update(user_id, renamed, updated_at):
         from infra import state
         thread_id, title = renamed
         state.broadcast_event(thread_id, user_id, {
-            'type': 'session_updated', 'thread_id': thread_id, 'title': title,
+            'type': 'thread_updated', 'thread_id': thread_id, 'title': title,
             'updated_at': updated_at,
         })
 

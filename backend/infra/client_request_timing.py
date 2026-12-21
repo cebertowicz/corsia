@@ -34,7 +34,7 @@ from typing import Annotated, Final, Literal
 
 from loguru import logger
 
-from infra.analytics_db import connection
+from infra.analytics_db import cursor_connection as connection
 from infra.product_events import analytics_disabled
 from pydantic import AfterValidator
 
@@ -155,7 +155,10 @@ def write_rows(rows: list[Row]) -> None:
             cur.execute(sql, params)
             cur.sql("COMMIT")
         finally:
-            cur.close()  # an uncommitted transaction rolls back on close
+            try:
+                cur.close()  # an uncommitted transaction rolls back on close
+            finally:
+                del cur
 
 
 def ingest(engine: str, batch: list[Item], issues: dict[str, int], templates: frozenset[str]) -> tuple[int, int]:

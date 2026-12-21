@@ -40,7 +40,7 @@ def test_promote_and_demote_publish_the_committed_roster_fields(plain_thread, fr
     )
     (thread_id, user_id, promoted), = frames
     assert (thread_id, user_id) == ("t1", "user")
-    assert promoted["type"] == "session_updated"
+    assert promoted["type"] == "thread_updated"
     assert promoted["thread_id"] == "t1"
     assert promoted["agent_enabled"] == 1
     assert promoted["agent_responsibility"] == "Owns docs."

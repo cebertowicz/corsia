@@ -75,14 +75,14 @@
 			else if (app.kind === 'account') onSaved({ ...(await saveAccountReach(app, reach)).row, kind: 'account' });
 			else onSaved(await saveConnectedAppReach(app, reach));
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : 'Could not update this app. Try again.';
+			error = cause instanceof Error ? cause.message : 'Couldn’t update this app. Try again.';
 		} finally {
 			saving = false;
 		}
 	}
 </script>
 
-<Modal title={`Where ${appName} works`} size="sm" {onClose}>
+<Modal title={`Access for ${appName}`} size="sm" {onClose}>
 	<div class="where-it-works">
 		{#if onlyCorsia}<p class="second">Today, only CORSIA can use this account.</p>{/if}
 		<label class="choice">

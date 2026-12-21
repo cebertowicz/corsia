@@ -79,8 +79,8 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe('#117 — typewriter is bound to session-id and cleans up on switch', () => {
-	it('startTypewriter advances the message in its session while active', () => {
+describe('#117 — typewriter is bound to thread-id and cleans up on switch', () => {
+	it('startTypewriter advances the message in its thread while active', () => {
 		activeThreadId.set('A');
 		activate('A', TURN_A);
 		const longContent = 'a'.repeat(200);
@@ -96,13 +96,13 @@ describe('#117 — typewriter is bound to session-id and cleans up on switch', (
 		expect(after?.typewriterPos).toBeLessThan(200);
 	});
 
-	it('typewriter for session A does NOT mutate session B view after a switch', () => {
+	it('typewriter for thread A does NOT mutate thread B view after a switch', () => {
 		activeThreadId.set('A');
 		activate('A', TURN_A);
-		messages.set([assistantMsg('msg-A', 'A', 'streaming content for session A', 0)]);
+		messages.set([assistantMsg('msg-A', 'A', 'streaming content for thread A', 0)]);
 		startTypewriter('A', 'msg-A', 0, 32, TURN_A);
 		activeThreadId.set('B');
-		messages.set([assistantMsg('msg-B', 'B', 'session B message', undefined)]);
+		messages.set([assistantMsg('msg-B', 'B', 'thread B message', undefined)]);
 		const msgBBefore = get(messages).find(m => m.id === 'msg-B');
 		expect(msgBBefore?.typewriterPos).toBeUndefined();
 		vi.advanceTimersByTime(33 * 20);
@@ -111,7 +111,7 @@ describe('#117 — typewriter is bound to session-id and cleans up on switch', (
 		expect(_getActiveTypewriterCount('A')).toBe(0);
 	});
 
-	it('no `typewriter_tick` events fire for a session the user has left', () => {
+	it('no `typewriter_tick` events fire for a thread the user has left', () => {
 		const ticks: Array<{ messageId: string; threadId?: string }> = [];
 		const off = on('typewriter_tick', (d) => ticks.push(d));
 		activeThreadId.set('A');
@@ -147,8 +147,8 @@ describe('#117 — typewriter is bound to session-id and cleans up on switch', (
 		activate('A', TURN_A);
 		activate('B', TURN_B);
 		messages.set([
-			assistantMsg('msg-A', 'A', 'session A msg', 3),
-			assistantMsg('msg-B', 'B', 'session B msg', 5),
+			assistantMsg('msg-A', 'A', 'thread A msg', 3),
+			assistantMsg('msg-B', 'B', 'thread B msg', 5),
 		]);
 		startTypewriter('A', 'msg-A', 3, 13, TURN_A);
 		startTypewriter('B', 'msg-B', 5, 12, TURN_B);
@@ -161,7 +161,7 @@ describe('#117 — typewriter is bound to session-id and cleans up on switch', (
 		expect(msgs.find(m => m.id === 'msg-B')?.typewriterPos).toBe(5);
 	});
 
-	it('starting a typewriter twice for the same (session, message) is idempotent', () => {
+	it('starting a typewriter twice for the same (thread, message) is idempotent', () => {
 		activeThreadId.set('A');
 		activate('A', TURN_A);
 		messages.set([assistantMsg('msg-A', 'A', 'content', 0)]);
@@ -170,7 +170,7 @@ describe('#117 — typewriter is bound to session-id and cleans up on switch', (
 		expect(_getActiveTypewriterCount('A')).toBe(1);
 	});
 
-	it('turn_complete handler cancels typewriters for the completing session', () => {
+	it('turn_complete handler cancels typewriters for the completing thread', () => {
 		activeThreadId.set('A');
 		activate('A', TURN_A);
 		messages.set([assistantMsg('msg-A', 'A', 'streamed reply', 3)]);
@@ -180,7 +180,7 @@ describe('#117 — typewriter is bound to session-id and cleans up on switch', (
 		expect(get(messages).find(m => m.id === 'msg-A')?.typewriterPos).toBeUndefined();
 	});
 
-	it('turn_cancelled handler cancels typewriters for the cancelled session', () => {
+	it('turn_cancelled handler cancels typewriters for the cancelled thread', () => {
 		activeThreadId.set('A');
 		activate('A', TURN_A);
 		messages.set([assistantMsg('msg-A', 'A', 'partial reply', 2)]);
@@ -189,7 +189,7 @@ describe('#117 — typewriter is bound to session-id and cleans up on switch', (
 		expect(_getActiveTypewriterCount('A')).toBe(0);
 	});
 
-	it('step_text starts a session-bound typewriter only for the active session', () => {
+	it('step_text starts a thread-bound typewriter only for the active thread', () => {
 		activeThreadId.set('A');
 		handleMessage(lifecycleFrame({
 			type: 'step_text',
@@ -365,7 +365,7 @@ describe('#118 — turn_complete does NOT refetch / replace live messages', () =
 		expect(after.map(m => m.id)).toEqual(['step-1', 'step-2', 'step-3']);
 	});
 
-	it('turn_complete still clears session buffers (live deltas no longer in flight)', () => {
+	it('turn_complete still clears thread buffers (live deltas no longer in flight)', () => {
 		activeThreadId.set('A');
 		activate('A', TURN_A);
 		setThreadContent('A', 'in-flight content that step_text already drained');
@@ -373,7 +373,7 @@ describe('#118 — turn_complete does NOT refetch / replace live messages', () =
 		expect(get(streamContentByThread).get('A')).toBeUndefined();
 	});
 
-	it('turn_complete for a non-active session does not touch messages store at all', () => {
+	it('turn_complete for a non-active thread does not touch messages store at all', () => {
 		activeThreadId.set('A');
 		activate('B', TURN_B);
 		const aMsg = assistantMsg('msg-A', 'A', 'A content', undefined);
@@ -394,7 +394,7 @@ describe('#117 + #118 — combined regression: rapid switch + turn_complete', ()
 		messages.set([msgA]);
 		startTypewriter('A', 'msg-A', 0, 20, TURN_A);
 		activeThreadId.set('B');
-		messages.set([assistantMsg('msg-B', 'B', 'session B history', undefined)]);
+		messages.set([assistantMsg('msg-B', 'B', 'thread B history', undefined)]);
 		cancelThreadTypewriters('A');
 		const msgB1 = assistantMsg('msg-B1', 'B', 'replying in B', 0);
 		messages.update(m => [...m, msgB1]);
@@ -427,7 +427,7 @@ describe('generation ordering isolation', () => {
 		});
 
 		handleMessage(lifecycleFrame({
-			type: 'session_snapshot', thread_id: 'A',
+			type: 'thread_snapshot', thread_id: 'A',
 			state: { content: 'B-snapshot+', reasoning: '', active_tools: [], seq: 1 },
 		}, TURN_B), () => {});
 
@@ -450,7 +450,7 @@ describe('generation ordering isolation', () => {
 		});
 
 		handleMessage(lifecycleFrame({
-			type: 'session_snapshot', thread_id: 'A',
+			type: 'thread_snapshot', thread_id: 'A',
 			state: { content: 'stale-A', reasoning: '', active_tools: [], seq: 0 },
 		}, TURN_A), () => {});
 
@@ -495,7 +495,7 @@ describe('generation ordering isolation', () => {
 			type: 'tool_done', thread_id: 'A', tool_id: 'tool-B', result: 'stale',
 		}, TURN_A), () => {});
 		handleMessage(lifecycleFrame({
-			type: 'session_snapshot', thread_id: 'A',
+			type: 'thread_snapshot', thread_id: 'A',
 			state: { content: 'stale snapshot', reasoning: '', active_tools: [], seq: 999 },
 		}, TURN_A), () => {});
 
@@ -522,7 +522,7 @@ describe('generation ordering isolation', () => {
 		}, TURN_B), () => {});
 
 		handleMessage({
-			type: 'session_snapshot', thread_id: 'A',
+			type: 'thread_snapshot', thread_id: 'A',
 			turn_id: null, turn_order: null, state: null,
 		}, () => {});
 

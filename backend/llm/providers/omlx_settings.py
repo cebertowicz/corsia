@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
@@ -19,6 +20,23 @@ from llm.providers.omlx_endpoints import (
     admin_request,
 )
 
+
+log = logging.getLogger("llm.providers.omlx")
+
+# oMLX names a cache change by this group in runtime_applied, not by the fields sent.
+_CACHE_GROUP = "cache"
+CACHE_UNLOAD_NOTE = (
+    "Cache settings were applied by unloading every loaded model; each reloads on its next request."
+)
+# A cache change makes oMLX unload every loaded model before it answers (0.8.5
+# admin/routes.py, _apply_cache_settings_runtime), so the admin call's existing
+# 10 s answer wait can end before oMLX replies. That ends only CORSIA's wait: oMLX
+# has already saved the change and finishes the unload on its own (#4031). Such a
+# write is reported as sent and possibly applied, never as unreachable.
+SENT_NO_ANSWER = (
+    "oMLX took the change but did not answer in time; it may have applied. "
+    "Read the settings back before sending it again."
+)
 
 _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _AUTHORITY_END_RE = re.compile(r"[/?#]")
@@ -122,6 +140,24 @@ async def update_settings(_cfg: dict, _body: Any) -> dict[str, Any]:
     }
 
 
+# The two refusals for an agent's server-wide settings write: a credential, and where oMLX listens.
+_LISTENER_FIELDS = {"host", "port"}
+
+
+def refused_setting(value: Any) -> str | None:
+    """A short reason when a settings body names a credential or the listener, else None; checks nested fields."""
+    if not isinstance(value, dict):
+        return None
+    for name, item in value.items():
+        if _holds_key(name, item):
+            return "Settings can't carry keys, tokens or passwords."
+        if str(name).casefold() in _LISTENER_FIELDS:
+            return "Where oMLX listens (host and port) can't be changed here."
+        if (reason := refused_setting(item)) is not None:
+            return reason
+    return None
+
+
 async def save_global_settings(cfg: dict, pairs: dict[str, Any]) -> dict[str, Any]:
     """The sole oMLX global-settings writer, returning only safe status data."""
     try:
@@ -129,7 +165,12 @@ async def save_global_settings(cfg: dict, pairs: dict[str, Any]) -> dict[str, An
     except OmlxAdminError as e:
         message = str(e) if str(e) == ADMIN_KEY_NEEDED else "oMLX is unreachable"
         return {"ok": False, "status": 503, "message": message}
-    except Exception:
+    except httpx.ReadTimeout:
+        # The request reached oMLX; only its answer is missing, so the change may be saved.
+        log.warning("oMLX global-settings write sent but unanswered within %.0f s", _TIMEOUT)
+        return {"ok": False, "status": 504, "message": SENT_NO_ANSWER}
+    except Exception as e:
+        log.warning("oMLX global-settings write failed: %s", type(e).__name__)
         return {"ok": False, "status": 503, "message": "oMLX is unreachable"}
     if response.status_code != 200:
         # CORSIA's own status: oMLX's 401 must not read as the caller's sign-in failing.
@@ -141,7 +182,13 @@ async def save_global_settings(cfg: dict, pairs: dict[str, Any]) -> dict[str, An
         payload = {}
     applied = payload.get("runtime_applied", []) if isinstance(payload, dict) else []
     applied = applied if isinstance(applied, list) else []
-    return {"ok": True, "runtime_applied": [key for key in applied if key in pairs]}
+    result: dict[str, Any] = {
+        "ok": True,
+        "runtime_applied": [key for key in applied if key in pairs or key == _CACHE_GROUP],
+    }
+    if _CACHE_GROUP in applied:
+        result["note"] = CACHE_UNLOAD_NOTE
+    return result
 
 
 async def get_model_config(cfg: dict, model_id: str) -> dict[str, Any]:
@@ -195,11 +242,21 @@ _OMLX_FIELD_ALIASES_REVERSE = {v: k for k, v in _OMLX_FIELD_ALIASES.items()}
 
 
 async def get_model_settings(cfg: dict, model_id: str) -> dict[str, Any]:
-    """Read per-model admin settings, and the model's ``thinking_default``, from the model list endpoint."""
+    """Read per-model admin settings, and the model's ``thinking_default``, from the model list endpoint.
+
+    A failure carries CORSIA's ``status``: 404 when oMLX lists no such model, 503 with
+    the admin call's own fixed reason (no admin key, no endpoint, unreachable, sign-in
+    refused), and 502 for anything else, whose message is upstream detail for the log.
+    """
     try:
         resp = await admin_request(cfg, "GET", "/models")
+    except OmlxAdminError as e:
+        return {"ok": False, "status": 503, "message": str(e)}
+    except Exception as e:
+        return {"ok": False, "status": 502, "message": str(e)}
+    try:
         if resp.status_code != 200:
-            return {"ok": False, "message": f"HTTP {resp.status_code}: {resp.text[:200]}"}
+            return {"ok": False, "status": 502, "message": f"HTTP {resp.status_code}: {resp.text[:200]}"}
         data = resp.json() or {}
         models = data if isinstance(data, list) else data.get("models", [])
         for m in models:
@@ -209,10 +266,10 @@ async def get_model_settings(cfg: dict, model_id: str) -> dict[str, Any]:
                     _OMLX_FIELD_ALIASES_REVERSE.get(k, k): v
                     for k, v in raw.items()
                 }
-                return {"ok": True, "settings": public, "thinking_default": m.get("thinking_default")}
-        return {"ok": False, "message": f"Model not found: {model_id}"}
+                return {"ok": True, "settings": display_safe(public), "thinking_default": m.get("thinking_default")}
+        return {"ok": False, "status": 404, "message": f"Model not found: {model_id}"}
     except Exception as e:
-        return {"ok": False, "message": str(e)}
+        return {"ok": False, "status": 502, "message": str(e)}
 
 
 async def update_model_settings(

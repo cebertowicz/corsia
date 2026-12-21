@@ -7,6 +7,7 @@ so the route layer stays provider-runtime agnostic.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -26,7 +27,9 @@ from api.network_server_helpers import (
     _add_omlx_server,
     add_external_server,
     update_external_server,
+    update_omlx_key,
 )
+from infra.background_tasks import track_background_task
 from infra.auth import require_user
 from infra.db_async import run_in_db
 from infra.key_store_servers import server_keys
@@ -37,6 +40,7 @@ from llm import network_endpoints as ne
 from llm.local_keep_loaded import forget_failure
 from llm.local_sources import corsia_omlx_server
 from llm.locality import server_locality
+from llm.server_observation import key_refusal
 from llm.providers import for_provider
 
 # Every route here, including the included job and lifecycle routers, can
@@ -71,6 +75,10 @@ def _public_server_view(row: dict, keys: dict[str, str] | None = None) -> dict:
     row["private"] = facts.private
     row["on_this_mac"] = facts.on_this_mac
     row["has_key"] = bool(stored)
+    # Why a remote oMLX's status read was refused, for its row. CORSIA's own oMLX never shows one, and a server
+    # that is off or removed reads as off, even if a sweep that was already running notes a refusal after it.
+    quiet = row.get("corsia_omlx") or row.get("provider") != "omlx" or row.get("status") in ("disabled", "removed")
+    row["key_problem"] = None if quiet else key_refusal(str(row.get("id")))
     row["masked_key"] = mask_key(stored) if stored else ""
     return row
 
@@ -94,6 +102,13 @@ async def list_servers():
         s.update(await run_in_db(_network_view, s["id"]))
         s.update(billing[s["id"]])
         s["corsia_omlx"] = own is not None and s["id"] == own["id"]
+        if s["corsia_omlx"]:
+            # Agent-readable only: an adopted server can run an older build than this app ships until it is
+            # replaced. "running" is the build its spawn record names; None when that record can't say.
+            from llm.omlx_release import OMLX_VERSION
+            from llm.providers.omlx_upgrade import recorded_version
+
+            s["omlx_version"] = {"running": await recorded_version(s["id"]), "bundled": OMLX_VERSION}
         if s["provider"] == "omlx":
             from llm.providers.omlx_supervisor import is_restarting
 
@@ -123,8 +138,9 @@ class AddServerBody(BaseModel):
     api_key: str | None = None  # optional admin token (--api-key)
 
 
-class UpdateExternalServerBody(BaseModel):
-    base_url: str
+class UpdateServerBody(BaseModel):
+    # Required to edit an External endpoint; an oMLX server on another computer takes only a key change.
+    base_url: str | None = None
     dialect: str = "openai"
     api_key: str | None = None
     # Declarative only: this remains endpoint metadata and does not schedule a
@@ -133,18 +149,38 @@ class UpdateExternalServerBody(BaseModel):
     agent_use_restriction: Literal["allowed", "interactive_only"] | None = None
     # None keeps the stored ids; a list (even empty) replaces them.
     model_ids: list[str] | None = None
+    # oMLX on another computer only: remove its saved key.
+    clear_key: bool = False
 
 
 @router.put("/{server_id}")
 async def update_server(
-    server_id: str, body: UpdateExternalServerBody, user: dict = Depends(require_user),
+    server_id: str, body: UpdateServerBody, user: dict = Depends(require_user),
 ):
-    """Update a user-owned External endpoint after validating its new settings."""
+    """Update a user-owned External endpoint, or change the key of oMLX on another computer."""
+    server = await run_in_db(nd.get_server, server_id)
+    if server and server.get("provider") == "omlx" and server.get("kind") != "external":
+        return await _update_omlx_key(server, body, user)
+    if body.base_url is None:
+        raise HTTPException(422, detail="base_url is required")
     if (body.api_key or "").strip():
         require_person_for_key(user, kind="server", name=server_id, action="write")
     result = await update_external_server(server_id, body)
     if (body.api_key or "").strip():
         audit_key_write(user, kind="server", name=server_id, action="write")
+    return result
+
+
+async def _update_omlx_key(server: dict, body: UpdateServerBody, user: dict) -> dict:
+    """Key change for oMLX on another computer; CORSIA's own oMLX key stays CORSIA's."""
+    if server.get("status") == "removed":
+        raise HTTPException(404, detail="Server not found")
+    if server.get("id") == (corsia_omlx_server([server], include_disabled=True) or {}).get("id"):
+        raise HTTPException(400, detail="CORSIA manages the key for its own oMLX.")
+    action = "clear" if body.clear_key else "write"
+    require_person_for_key(user, kind="server", name=server["id"], action=action)
+    result = await update_omlx_key(server, body)
+    audit_key_write(user, kind="server", name=server["id"], action=action)
     return result
 
 
@@ -236,8 +272,7 @@ async def load_model(server_id: str, body: ModelBody):
         raise HTTPException(status, detail=result.get("message", "Load failed"))
 
     notify_cached_model_loaded(server_id, body.model, generation)
-    import asyncio
-    asyncio.create_task(nd.discover_and_notify(server_id))
+    track_background_task(asyncio.create_task(nd.discover_and_notify(server_id)))
 
     emit_product_event(
         "model", "load.completed",
@@ -272,8 +307,7 @@ async def unload_model(server_id: str, body: ModelBody):
             "server_id": server_id,
         },
     )
-    import asyncio
-    asyncio.create_task(nd.discover_and_notify(server_id))
+    track_background_task(asyncio.create_task(nd.discover_and_notify(server_id)))
     return result
 
 
@@ -318,15 +352,11 @@ async def set_server_enabled(server_id: str, body: EnabledBody):
     if not await run_in_db(nd.set_server_enabled, server_id, body.enabled):
         raise HTTPException(404, detail="Server not found")
     if body.enabled:
-        import httpx
-
         # Probe now rather than at the next sweep; back online, it rediscovers.
-        server = await run_in_db(nd.get_server, server_id)
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            await nd._sweep_one(client, server)
+        server = await nd.sweep_now(await run_in_db(nd.get_server, server_id))
     else:
         nd._notify_models_changed_safe()
-    server = await run_in_db(nd.get_server, server_id)
+        server = await run_in_db(nd.get_server, server_id)
     return {"ok": True, "server_id": server_id, "status": server["status"]}
 
 

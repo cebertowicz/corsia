@@ -216,9 +216,9 @@ def test_a_retry_tells_the_person_not_to_start_a_sign_in():
 
 
 def test_microsoft_account_resolution_refuses_google_unknown_and_unreached_alike(isolated_db):
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    thread = mk_session("graph-caller")
+    thread = mk_thread("graph-caller")
     account = connect()
     assert microsoft_actions._visible_account(account, thread)["id"] == account
     google = str(create_account("google", "google@example.test", reach=REACH, created_by=("system", "test"))["id"])
@@ -238,9 +238,9 @@ async def test_mail_draft_resolves_sender_through_shared_visibility(isolated_db,
     import json
 
     from infra import config
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    thread, account = mk_session("draft-caller"), connect()
+    thread, account = mk_thread("draft-caller"), connect()
 
     async def designated(_kwargs):
         return None

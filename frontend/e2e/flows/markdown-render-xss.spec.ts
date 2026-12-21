@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { captureConsoleErrors, createSession, openAppPastLanding, TEST_TOKEN, waitForWsConnected, watchSessionSubscriptions, sidebarThread } from '../support/corsia';
+import { captureConsoleErrors, createThread, openAppPastLanding, TEST_TOKEN, waitForWsConnected, watchThreadSubscriptions, sidebarThread } from '../support/corsia';
 import { setFocusMode } from '../support/focusMode';
 import { injectMessage } from '../support/mock';
 
@@ -28,9 +28,9 @@ test.describe('@flow:markdown-xss @surface:chat renderMarkdown sanitizes chat me
 
 	test('an injected assistant message with script/handler payload is neutralized', async ({ page, request }) => {
 		const errors = captureConsoleErrors(page);
-		const subscriptions = watchSessionSubscriptions(page);
+		const subscriptions = watchThreadSubscriptions(page);
 		const title = `e2e md-xss chat ${Date.now()}`;
-		const sessionId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 
 		await openAppPastLanding(page);
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
@@ -38,9 +38,9 @@ test.describe('@flow:markdown-xss @surface:chat renderMarkdown sanitizes chat me
 		}
 		await sidebarThread(page, title).click({ timeout: 10_000 });
 		await waitForWsConnected(page);
-		await subscriptions.waitForSubscribed(sessionId);
+		await subscriptions.waitForSubscribed(threadId);
 
-		await injectMessage(request, sessionId, { role: 'assistant', content: PAYLOAD }, TEST_TOKEN);
+		await injectMessage(request, threadId, { role: 'assistant', content: PAYLOAD }, TEST_TOKEN);
 
 		const body = page.locator('.assistant-msg .md-content').first();
 		await expect(body).toBeVisible({ timeout: 10_000 });
@@ -65,9 +65,9 @@ test.describe('@flow:markdown-copy @surface:chat code-block copy still works aft
 
 	test('the delegated copy button copies the code (the inline onclick was removed)', async ({ page, request, context }) => {
 		await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-		const subscriptions = watchSessionSubscriptions(page);
+		const subscriptions = watchThreadSubscriptions(page);
 		const title = `e2e md-copy ${Date.now()}`;
-		const sessionId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 
 		await openAppPastLanding(page);
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
@@ -75,9 +75,9 @@ test.describe('@flow:markdown-copy @surface:chat code-block copy still works aft
 		}
 		await sidebarThread(page, title).click({ timeout: 10_000 });
 		await waitForWsConnected(page);
-		await subscriptions.waitForSubscribed(sessionId);
+		await subscriptions.waitForSubscribed(threadId);
 
-		await injectMessage(request, sessionId, { role: 'assistant', content: '```js\nconst answer = 42;\n```' }, TEST_TOKEN);
+		await injectMessage(request, threadId, { role: 'assistant', content: '```js\nconst answer = 42;\n```' }, TEST_TOKEN);
 
 		const copyBtn = page.locator('.assistant-msg .copy-btn').first();
 		await expect(copyBtn).toBeVisible({ timeout: 10_000 });
@@ -104,18 +104,18 @@ test.describe('@flow:markdown-xss @surface:documents renderMarkdown sanitizes th
 		const errors = captureConsoleErrors(page);
 		const tok = encodeURIComponent(TEST_TOKEN);
 		const title = `e2e md-xss document ${Date.now()}`;
-		const sessionId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
 		const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 		const wsRoot = (roots.find((r) => r.kind === 'workspace') ?? roots[0]).path;
 		const absPath = `${wsRoot}/${DOC_PATH}`;
 		let seed = await request.put(`/api/files/content?token=${tok}`, {
-			data: { path: absPath, text: DOC_TEXT, project_id: null, thread_id: sessionId, create: true }
+			data: { path: absPath, text: DOC_TEXT, project_id: null, thread_id: threadId, create: true }
 		});
 		if (!seed.ok() && seed.status() === 409) {
 			seed = await request.put(`/api/files/content?token=${tok}`, {
-				data: { path: absPath, text: DOC_TEXT, project_id: null, thread_id: sessionId, create: false }
+				data: { path: absPath, text: DOC_TEXT, project_id: null, thread_id: threadId, create: false }
 			});
 		}
 		expect(seed.ok(), `seed failed: ${seed.status()} ${await seed.text()}`).toBeTruthy();

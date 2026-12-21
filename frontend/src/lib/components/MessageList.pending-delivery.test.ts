@@ -11,7 +11,7 @@ import { handleMessage } from '$lib/ws/handlers';
 import { _resetTurnStateForTests, applyLifecycle, applyTerminal } from '$lib/ws/turnState';
 import MessageList from './MessageList.svelte';
 
-const THREAD_ID = 'pending-delivery-session';
+const THREAD_ID = 'pending-delivery-thread';
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
@@ -175,7 +175,7 @@ describe('MessageList provider-pending apply-now region', () => {
 
 	it('preserves one backend digest and its source-event details while pending', () => {
 		messages.set([{
-			id: 'context-digest:session:1:2', thread_id: THREAD_ID, role: 'system',
+			id: 'context-digest:thread:1:2', thread_id: THREAD_ID, role: 'system',
 			content: '[PASSIVE CONTEXT DIGEST]\n2 context updates',
 			created_at: '2026-08-28T12:02:00Z',
 			metadata: {
@@ -191,7 +191,7 @@ describe('MessageList provider-pending apply-now region', () => {
 
 		renderList();
 
-		expect(rowIds()).toEqual(['context-digest:session:1:2']);
+		expect(rowIds()).toEqual(['context-digest:thread:1:2']);
 		host.querySelector<HTMLButtonElement>('[data-event-disclosure]')?.click();
 		flushSync();
 		expect(host.querySelectorAll('.ev-detail')).toHaveLength(2);

@@ -74,15 +74,18 @@ async def test_a_reviewer_step_without_an_instruction_has_no_how_line(deleg_db, 
     assert "How to review" not in _first_input(deleg_db, worker)
 
 
-async def test_a_reviewer_step_settled_by_a_script_is_not_asked_for_a_verdict(deleg_db, spawned):
+async def test_a_reviewer_step_settled_by_a_script_is_asked_for_a_verdict_too(deleg_db, spawned):
     plan_id = _seed_parent(deleg_db)
     node_id = _step(deleg_db, plan_id, by="reviewer", settle="check-totals")
 
-    worker = (await _receipt(plan_node_id=node_id))["thread_id"]
+    # A step its settle script settles is handed over with the version the script checks.
+    worker = (await _receipt(plan_node_id=node_id, version="abc123"))["thread_id"]
 
     text = _first_input(deleg_db, worker)
     assert 'reviewer for the workflow step "Review the notes"' in text
-    assert "verdict" not in text
+    # The script decides what the verdict settles; the reviewer still has to hand one in,
+    # so it is told the rule at hand-over instead of on its first refused request_review.
+    assert REVIEWER_VERDICT.strip() in text
 
 
 async def test_an_ordinary_step_keeps_the_authors_message_as_is(deleg_db, spawned):

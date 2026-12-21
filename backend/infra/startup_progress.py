@@ -55,6 +55,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from infra.fs_durability import write_atomic
+
 log = logging.getLogger(__name__)
 
 FILE_NAME = "startup-progress.json"
@@ -247,11 +249,9 @@ def _write() -> None:
     assert _state is not None and _path is not None
     _state["seq"] += 1
     _state["updated_at"] = _now_iso()
-    temporary = _path.with_name(f".{FILE_NAME}.{os.getpid()}.tmp")
     try:
         _path.parent.mkdir(parents=True, exist_ok=True)
-        temporary.write_text(json.dumps(_state) + "\n")
-        os.replace(temporary, _path)
+        write_atomic(_path, (json.dumps(_state) + "\n").encode("utf-8"))
     except OSError as error:
         log.warning("Startup progress stopped publishing: %s", error)
         _state = None

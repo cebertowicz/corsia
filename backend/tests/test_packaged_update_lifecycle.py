@@ -605,7 +605,7 @@ async def test_update_verifies_the_build_staging_installed(
 
     stamped: list[str | None] = []
 
-    async def drain(operation_id: str, _mode: str) -> None:
+    async def drain(operation_id: str, _mode: str, *, before_abort: object = None) -> None:
         # The drain is the point of no return: the launch and the swap follow it.
         stamped.append(self_restart.operation_by_id(operation_id)["target_version"])
 
@@ -682,7 +682,7 @@ async def test_update_keeps_the_probed_target_when_nothing_is_staged(
     )
     stamped: list[str | None] = []
 
-    async def drain(operation_id: str, _mode: str) -> None:
+    async def drain(operation_id: str, _mode: str, *, before_abort: object = None) -> None:
         stamped.append(self_restart.operation_by_id(operation_id)["target_version"])
 
     monkeypatch.setattr(settings_restart, "_begin_settings_drain", drain)

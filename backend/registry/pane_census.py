@@ -254,5 +254,7 @@ def log_census() -> None:
         logger.exception("pane_census failed")
         return
     elapsed_ms = round((time.monotonic() - started) * 1000)
-    fields = " ".join(f"{key}={value}" for key, value in sorted(counts.items()))
+    # Number lists go last: a reader that clips a long line still sees every count.
+    ordered = sorted(counts.items(), key=lambda item: (item[0].startswith("open_pr_numbers."), item[0]))
+    fields = " ".join(f"{key}={value}" for key, value in ordered)
     logger.info("pane_census: elapsed_ms={} {}", elapsed_ms, fields)

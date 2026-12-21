@@ -293,13 +293,35 @@ def _tables(db: sqlite3.Connection) -> set[str]:
     return {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
 
+def _object_sql(sql) -> str:
+    """The text of a trigger, view or index, normalized for a fresh-vs-upgraded compare.
+
+    Only whitespace and ``IF NOT EXISTS`` are normalized away: a fresh install and an
+    upgrade step write the same object with and without it. Everything else is compared
+    as written, so a stale body or a missing clause fails.
+    """
+    text = " ".join(sql.split())
+    return " ".join(text.replace("IF NOT EXISTS", " ").split())
+
+
 def _whole_database_shape(db: sqlite3.Connection) -> dict:
-    result = {}
+    result: dict[object, object] = {}
     for name, sql in db.execute("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
         columns = sorted(tuple(row)[1:] for row in db.execute(f'PRAGMA table_info("{name}")'))
         fks = sorted(tuple(row)[2:] for row in db.execute(f'PRAGMA foreign_key_list("{name}")'))
         indexes = sorted(tuple(row)[1:] for row in db.execute(f'PRAGMA index_list("{name}")'))
         result[name] = columns, fks, indexes, _checks(sql)
+    # Triggers, views and the SQL of every explicit index: a table's columns, keys and
+    # index list say nothing about them, so an upgrade that leaves a stale trigger body
+    # or drops a view would otherwise pass. Tuple keys cannot collide with a table name,
+    # and an index built by a UNIQUE or PRIMARY KEY has no SQL of its own to compare.
+    for name, tbl_name, sql in db.execute("SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger'"):
+        result["trigger", name] = tbl_name, _object_sql(sql)
+    for name, sql in db.execute("SELECT name,sql FROM sqlite_master WHERE type='view'"):
+        result["view", name] = _object_sql(sql)
+    for name, tbl_name, sql in db.execute(
+            "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"):
+        result["index", name] = tbl_name, _object_sql(sql)
     return result
 
 
@@ -352,6 +374,8 @@ def test_full_startup_78_to_current_parity_once_and_r1_usage_survives(tmp_path):
         initialize_schema(fresh)
         # This comparison is at _LADDER_END, before the later turn-index migration.
         fresh.execute("DROP INDEX idx_llm_usage_turn")
+        # Nor at 226 -> 227, which adds the covering usage index the per-task read now uses.
+        fresh.execute("DROP INDEX idx_llm_usage_node_usage")
         billing_objects = {
             "vendor_account_billing_revisions",
             "vendor_account_billing_facts",
@@ -909,6 +933,36 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 216 -> 217 adds credential scope and generation tables.
         from infra.migration_216_to_217_credential_scopes import migrate_216_to_217
         migrate_216_to_217(db)
+        # 217 -> 218 adds the standards receipts table.
+        from infra.migration_217_to_218_step_standards_receipts import migrate_217_to_218
+        migrate_217_to_218(db)
+        # 218 -> 219 adds the step script queue.
+        from infra.migration_218_to_219_step_script_runs import migrate_218_to_219
+        migrate_218_to_219(db)
+        # 219 -> 220 creates Keep state and backfills person activity.
+        from infra.migration_219_to_220_file_keep import migrate_219_to_220
+        migrate_219_to_220(db)
+        # 220 -> 221 adds the draft withdrawal column.
+        from infra.migration_220_to_221_draft_discarded_by import migrate_220_to_221
+        migrate_220_to_221(db)
+        # 221 -> 222 rebuilds the priceable-usage index for chat-title calls.
+        from infra.migration_221_to_222_thread_title_usage_index import migrate_221_to_222
+        migrate_221_to_222(db)
+        # 222 -> 223 adds the page claim table and the answered and edit-checked columns.
+        from infra.migration_222_to_223_page_claims import migrate_222_to_223
+        migrate_222_to_223(db)
+        # 223 -> 224 rebuilds the priceable-usage index for the fork-call sources.
+        from infra.migration_223_to_224_fork_usage_index import migrate_223_to_224
+        migrate_223_to_224(db)
+        # 224 -> 225 creates the four indexes only SCHEMA_SQL declares.
+        from infra.migration_224_to_225_declared_indexes import migrate_224_to_225
+        migrate_224_to_225(db)
+        # 225 -> 226 rebuilds the plan revision trigger from its frozen copy.
+        from infra.migration_225_to_226_plan_revision_trigger import migrate_225_to_226
+        migrate_225_to_226(db)
+        # 226 -> 227 adds the covering index the per-task usage read is planned against.
+        from infra.migration_226_to_227_usage_node_covering import migrate_226_to_227
+        migrate_226_to_227(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
@@ -1042,7 +1096,7 @@ def test_the_ladder_keeps_stored_names_at_78_and_the_account_steps_after_it() ->
     from infra.migration_82_to_83_account_rollover import migrate_82_to_83
     from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
 
-    assert SCHEMA_VERSION == 217
+    assert SCHEMA_VERSION == 227
     assert MIGRATIONS[_LADDER_END] is migrate_166_to_167
     assert (MIGRATIONS[78], MIGRATIONS[79], MIGRATIONS[80], MIGRATIONS[81]) == (migrate_78_to_79, migrate_79_to_80, migrate_80_to_81, migrate_81_to_82)
     assert MIGRATIONS[82] is migrate_82_to_83

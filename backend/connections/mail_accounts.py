@@ -17,7 +17,7 @@ from connections.google import accounts as google_accounts
 from connections.mailhost import store
 
 NONE_AVAILABLE = (
-    "No email account is available here. If one should be, ask the person to change Where it works "
+    "No email account is available here. If one should be, ask the person to change its Access "
     "on its row in Connected apps."
 )
 CHOOSE = (

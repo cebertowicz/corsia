@@ -173,13 +173,25 @@ async def _search_roots(
         *_glob_arguments(_thread_listing_globs(glob_filter, scope) + exclusions),
         "--", str(search_dir),
     ], cwd=cwd)
+    # Every listed line is a path and a scope check, so a huge listing is a long
+    # pass: it runs in a worker thread, not on the loop that serves everything.
+    folders = await asyncio.to_thread(
+        _allowed_thread_folders, search_dir, listing.output, scope)
+    return [*roots, *folders], listing
+
+
+def _allowed_thread_folders(search_dir: Path, output: str, scope: SearchScope) -> list[Path]:
+    """The sorted thread folders below ``search_dir`` that hold a listed file the scope allows.
+
+    Pure work over the listing's text, so a huge listing cannot stop the server:
+    the pass runs in a worker thread instead of on the event loop.
+    """
     folders = {
-        folder
-        for line in listing.output.splitlines()
+        folder for line in output.splitlines()
         if (folder := _thread_folder(search_dir, Path(line))) is not None
         and keep_path(folder, scope.current_thread_id, scope.all_threads)
     }
-    return [*roots, *sorted(folders)], listing
+    return sorted(folders)
 
 
 def _thread_folder(search_dir: Path, listed: Path) -> Path | None:

@@ -52,7 +52,7 @@ def _parents() -> dict[str, str | None]:
         db.close()
 
 
-def test_session_project_move_rehomes_the_plan_and_its_subagents(isolated_db):
+def test_thread_project_move_rehomes_the_plan_and_its_subagents(isolated_db):
     from api.thread_mutations import _write_metadata_patch
 
     plans = _seed()

@@ -98,6 +98,8 @@ def screencast(monkeypatch):
     async def idle_targets(*_args):
         await asyncio.Future()
     monkeypatch.setattr(browser_pane, "watch_targets", idle_targets)
+    # The file-dialog watch opens its own page connection; test_browser_file_chooser_real covers it on real Chrome.
+    monkeypatch.setattr(browser_pane, "watch_file_chooser", idle_targets)
     return cast
 
 

@@ -24,6 +24,10 @@ from plans import (
     notifications,
     service,
 )
+from infra.input_admission import accept_thread_input
+from infra.input_writes import begin_batch_write, settle_batch_write
+from infra.thread_driver import finish_turn
+from infra.thread_inputs import start_idle_turn
 from plans.projections import liveness_signal
 from tests.child_parent_notice_helpers import db, delegated, wakes
 from tests.plan_delegation_journey_helpers import attach_child, wake_payload
@@ -169,6 +173,69 @@ def test_journey4_f2_open_stop_wakes_once_and_stays_actionable(db):
 
     mutations.fail_node(step.id, actor_id="parent", db=db)
     assert service.get_node(step.id, db=db).state == "failed"
+
+
+def test_journey4_f2_a_turn_with_a_claimed_successor_is_not_a_stop(db):
+    """A Turn whose successor is already claimed is running, not a stop.
+
+    Its next Turn was claimed from a message queued behind this one, so that
+    Turn's own end answers for it and the parent is told nothing.
+    """
+    _step, _plan, _node = delegated(db)
+    signal = liveness_signal("worker", db=db)
+    plan_liveness.arm_plan_wake("worker", signal, cycle=1, db=db)
+
+    accept_thread_input(
+        "worker", role="user", content="Start", intent="apply_now", message_id="first", db=db,
+    )
+    started = start_idle_turn(
+        "worker", turn_id="turn-1", boot_epoch="test",
+        started_at="2026-10-11T16:00:00+00:00", db=db,
+    )
+    assert type(started).__name__ == "ClaimedBatch"
+    # The Turn writes the inputs it claimed, as the runtime does before it ends:
+    # an unsettled row stays claimable, so every later finish_turn would then
+    # claim a successor of its own and the queue would never drain.
+    begin_batch_write(
+        started, attempt_id="turn-1:write", started_at="2026-10-11T16:00:00+00:00", db=db,
+    )
+    settle_batch_write("turn-1:write", outcome="accepted", db=db)
+
+    accept_thread_input(
+        "worker", role="user", content="Next step", intent="apply_now",
+        message_id="second", db=db,
+    )
+
+    settlement = finish_turn(
+        "turn-1", outcome="completed", ended_at="2026-10-11T16:01:00+00:00",
+        successor_turn_id="turn-2", boot_epoch="test", db=db,
+    )
+    assert settlement.successor is not None
+    assert [item.message_id for item in settlement.successor.items] == ["second"]
+
+    plan_liveness_terminal.on_thread_turn_complete(
+        "worker", turn_id="turn-1", db=db, effects=PendingTurnEndEffects(),
+    )
+    assert wakes(db) == []
+
+    begin_batch_write(
+        settlement.successor, attempt_id="turn-2:write",
+        started_at="2026-10-11T16:01:00+00:00", db=db,
+    )
+    settle_batch_write("turn-2:write", outcome="accepted", db=db)
+
+    following = finish_turn(
+        "turn-2", outcome="completed", ended_at="2026-10-11T16:02:00+00:00",
+        successor_turn_id="turn-3", boot_epoch="test", db=db,
+    )
+    assert following.successor is None
+
+    plan_liveness_terminal.on_thread_turn_complete(
+        "worker", turn_id="turn-2", db=db, effects=PendingTurnEndEffects(),
+    )
+    appended = wakes(db)
+    assert len(appended) == 1
+    assert "stopped with its work still open" in str(appended[0]["content"])
 
 
 def test_journey4_f3_purge_wakes_once_and_releases_the_attachment_to_redelegate(db):

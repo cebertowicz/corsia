@@ -10,7 +10,7 @@ import duckdb
 import pytest
 
 from infra import request_timing
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_off_db
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +53,7 @@ async def test_middleware_preserves_streaming_and_adds_server_timing(monkeypatch
     )
     assert [item["body"] for item in sent[1:]] == [b"one", b"two"]
     assert any(name == b"server-timing" for name, _ in sent[0]["headers"])
-    assert len(recorded) == 1 and recorded[0][-1] == 6
+    assert len(recorded) == 1 and recorded[0][5] == 6  # the response bytes, not the trailing snapshot
 
 
 def test_real_app_records_route_template_and_unhandled_errors():
@@ -127,6 +127,47 @@ def test_request_over_five_seconds_is_logged_with_its_db_timing(caplog):
             "response_bytes=None") in message
 
 
+def test_a_slow_request_logs_whether_it_was_computing_or_waiting(caplog, monkeypatch):
+    """Rows and CPU are the request's own; the proc_ pair is the process's over the window."""
+    import time
+
+    from infra import proc_rusage
+
+    monkeypatch.setattr(proc_rusage, "snapshot", lambda: (1_005, 64 * 1024))
+    scope = {"method": "GET", "route": SimpleNamespace(path="/api/items/{item_id}")}
+    timing = request_timing.DbTiming(queue_ms=10, execution_ms=4_000, rows_fetched=12_000,
+                                     cpu_ns=1_500_000_000)
+
+    with caplog.at_level("WARNING", logger=request_timing.__name__):
+        request_timing.RequestTimingMiddleware._record(
+            scope, time.perf_counter() - 6, 200, timing, 10, (1_000, 44 * 1024),
+        )
+
+    [record] = [r for r in caplog.records if r.name == request_timing.__name__]
+    assert record.getMessage().endswith(
+        "response_bytes=10 db_rows_fetched=12000 db_cpu_ms=1500.0 proc_pageins=5 proc_disk_read_kb=20"
+    )
+
+
+def test_a_slow_request_prints_no_proc_field_where_no_counter_exists(caplog, monkeypatch):
+    import time
+
+    from infra import proc_rusage
+
+    monkeypatch.setattr(proc_rusage, "snapshot", lambda: None)
+    scope = {"method": "GET", "route": SimpleNamespace(path="/api/items/{item_id}")}
+    timing = request_timing.DbTiming(execution_ms=6_000, rows_fetched=3, cpu_ns=1_000_000)
+
+    with caplog.at_level("WARNING", logger=request_timing.__name__):
+        request_timing.RequestTimingMiddleware._record(
+            scope, time.perf_counter() - 6, 200, timing, 10, (1, 1),
+        )
+
+    [record] = [r for r in caplog.records if r.name == request_timing.__name__]
+    assert record.getMessage().endswith("db_rows_fetched=3 db_cpu_ms=1.0")
+    assert "proc_pageins" not in record.getMessage()
+
+
 @pytest.mark.asyncio
 async def test_websocket_passthrough():
     seen = []
@@ -145,5 +186,29 @@ async def test_db_pool_timing_accumulates_in_request_context():
         assert await run_in_db(lambda: "ok") == "ok"
         timing = request_timing._request_db_timing.get()
         assert timing is not None and timing.execution_ms >= 0 and timing.queue_ms >= 0
+    finally:
+        request_timing._request_db_timing.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_default_executor_work_books_no_database_timing():
+    """Shell, Git and filesystem work runs off the DB pool, so it reaches no db figure (#3768).
+
+    ``run_off_db`` uses the default executor and ``run_in_db`` the DB pool, and both pass
+    ``lane=None``, so the two are told apart by the executor alone.
+    """
+    import time
+
+    def job():
+        time.sleep(0.01)
+        return "ok"
+
+    token = request_timing._request_db_timing.set(request_timing.DbTiming())
+    try:
+        assert await run_off_db(job) == "ok"
+        assert request_timing._request_db_timing.get() == request_timing.DbTiming()
+        assert await run_in_db(job) == "ok"
+        pooled = request_timing._request_db_timing.get()
+        assert pooled is not None and pooled.execution_ms >= 10 and pooled.queue_ms >= 0
     finally:
         request_timing._request_db_timing.reset(token)

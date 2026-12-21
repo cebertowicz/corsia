@@ -1,6 +1,7 @@
 """Bridge synchronous fill-grant transitions to browser cleanup."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -25,6 +26,25 @@ def owner_profile(user_id: str) -> str:
     if not isinstance(user_id, str) or not browser_launch._OWNER_KEY.fullmatch(user_id):
         raise ValueError("browser owner unavailable")
     return str(browser_launch.profile_root() / user_id)
+
+
+def saved_profile_used() -> bool:
+    """Whether managed browsers launch on the owner's saved profile. On Linux every one starts on a throwaway profile
+    (browser_session_launch.resolve_profile), so no saved profile keeps a site's sign-in between browsers."""
+    from host_access import browser_session_launch
+    return browser_session_launch.sys.platform != "linux"
+
+
+async def session_profile(thread_id: str, profile: str | None) -> str | None:
+    """The owner's profile a session's grants are recorded under, for a session launching on ``profile``.
+
+    Where browsers launch on the saved profile, that profile. On Linux, where none does, the same owner's profile
+    path, so a grant's end still fences and clears the session's throwaway browser (browser_grant_cleanup).
+    """
+    if profile is not None or saved_profile_used():
+        return profile
+    path = await asyncio.to_thread(browser_launch.profile_dir, thread_id)
+    return str(path) if path is not None else None
 
 
 def arm(item: Any) -> None:
@@ -58,12 +78,15 @@ def end(item: Any, commit: Callable[[], Any], cause: str, *, schedule: bool = Tr
         return
     target = profile(item)
     domain = url_domain(item.site)
-    records.end(target, item.site, counted=True)
+    records.end(target, item.site, counted=False)
     try:
         commit()
     except Exception as exc:
+        assert domain is not None
+        records.release(target, domain)
         log.warning("saved-login grant end failed for %s (%s)", domain, type(exc).__name__)
         raise
+    records.drop_grant(target, item.site)
     with _timer_lock:
         timer = _timers.pop(item.id, None)
     if timer is not None:

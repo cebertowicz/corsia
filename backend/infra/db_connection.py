@@ -9,6 +9,7 @@ import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
+from infra.db_row_count import CountingCursor, row_counter, stop_counting
 from infra.db_wal_checkpoint import WalCheckpoint
 
 log = logging.getLogger(__name__)
@@ -109,6 +110,8 @@ def checkpoint_and_close(conns: list[sqlite3.Connection]) -> None:
     which denies the checkpoint PRAGMA, is lifted first.
     """
     for conn in conns:
+        if isinstance(conn, PooledConnection):
+            conn.adopt_for_shutdown()
         try:
             conn.set_authorizer(None)
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -135,7 +138,30 @@ class PooledConnection(sqlite3.Connection):
     db_lane: str | None = None  # set by apply_thread_lane on a read or bulk lane
     wal_checkpoint: WalCheckpoint | None = None
 
-    def cursor(self, factory=sqlite3.Cursor):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._owner_ident = threading.get_ident()
+        self._owner_name = threading.current_thread().name
+        self._off_thread_producers: set[tuple] = set()
+        self._off_thread_lock = threading.Lock()
+
+    def adopt_for_shutdown(self) -> None:
+        """Hand ownership to the closing thread once admission is closed."""
+        self._owner_ident = threading.get_ident()
+        self._owner_name = threading.current_thread().name
+
+    def cursor(self, factory=CountingCursor):
+        if threading.get_ident() != self._owner_ident:
+            producer = _producer(sys._getframe(1))
+            with self._off_thread_lock:
+                first = producer not in self._off_thread_producers
+                self._off_thread_producers.add(producer)
+            if first:
+                log.error(
+                    "pooled connection used off its owning thread: scope=%s owner=%s current=%s producer=%s",
+                    getattr(_jobs, "scope", None), self._owner_name,
+                    threading.current_thread().name, _describe(producer),
+                )
         cursor = super().cursor(factory)
         cursors = getattr(_jobs, "cursors", None)
         if cursors is not None:
@@ -170,9 +196,39 @@ def _describe(producer: tuple) -> str:
     return f"{path.rpartition('/backend/')[2] or path}:{code.co_qualname}:{line}"
 
 
+def job_cursor_producers() -> list[str]:
+    """Name tracked producers without stepping or exposing their statements."""
+    cursors = getattr(_jobs, "cursors", None)
+    return sorted({_describe(producer) for producer in cursors.values()}) if cursors is not None else []
+
+
+def has_unfinished_statements(error: BaseException) -> bool:
+    """Whether SQLite refused this write because one of its own statements has not finished.
+
+    The one answer to that question, shared by the report below and the lock
+    classifier in ``infra.database``: the refusal carries SQLITE_BUSY, but the
+    unfinished statement belongs to the writer that hit it, so no other writer
+    is holding anything.
+    """
+    return isinstance(error, sqlite3.OperationalError) and "sql statements in progress" in str(error).lower()
+
+
+def report_unfinished_statements(scope: str, error: BaseException) -> bool:
+    """Report a pending-statement commit refusal separately from a lock."""
+    if not has_unfinished_statements(error):
+        return False
+    log.error("SQLite commit refused: statements still in progress: scope=%s producers=%s",
+              scope, job_cursor_producers())
+    return True
+
+
 @contextmanager
-def job_cursors(scope: str) -> Iterator[None]:
+def job_cursors(scope: str, rows: list[int] | None = None) -> Iterator[list[int]]:
     """Close every pooled cursor this job opened before the next job can run.
+
+    The window also opens this job's row counter and yields it: every cursor
+    created here adds the rows it hands back, so the caller can report how many
+    rows the job read.
 
     Only cursors created on this thread's pooled connections while this job
     runs are owned; a nested job owns only its own. Private and caller-owned
@@ -185,15 +241,17 @@ def job_cursors(scope: str) -> Iterator[None]:
     private values.
     """
     outer = getattr(_jobs, "cursors", None)
+    outer_scope = getattr(_jobs, "scope", None)
     owned: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-    _jobs.cursors = owned
+    _jobs.cursors, _jobs.scope = owned, scope
     try:
-        yield
+        with row_counter(rows) as counted:
+            yield counted
     except BaseException as error:
-        _jobs.cursors = outer
+        _jobs.cursors, _jobs.scope = outer, outer_scope
         _close(owned, scope, raised=type(error).__name__)
         raise
-    _jobs.cursors = outer
+    _jobs.cursors, _jobs.scope = outer, outer_scope
     _close(owned, scope, raised=None)
 
 
@@ -205,7 +263,9 @@ def _close(owned: weakref.WeakKeyDictionary, scope: str, *, raised: str | None) 
             # row, so a finished SELECT, an empty one and DML return None here
             # without stepping; only a statement still holding a pending row
             # (and its snapshot) yields one. The cursor closes next, so the
-            # probed row is not lost to anyone.
+            # probed row is not lost to anyone. It is detached from the row
+            # counter first: a row the caller never took is not a row it read.
+            stop_counting(cursor)
             query = cursor.fetchone() is not None
         except sqlite3.ProgrammingError:
             continue  # its connection or cursor is already closed: no snapshot remains

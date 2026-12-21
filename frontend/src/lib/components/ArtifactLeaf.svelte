@@ -35,7 +35,7 @@
 	import type { ArtifactLeafProps } from '$lib/artifactLeafProps';
 
 	let {
-		threadId, targetThreadId = null, notice, protectReplyLanding = false, collapsible = true, mode, escapeCloses = false, onEscapeClose, onOpenLightbox = () => {},
+		threadId, targetThreadId = null, notice, bottom, protectReplyLanding = false, collapsible = true, mode, escapeCloses = false, onEscapeClose, onOpenLightbox = () => {},
 	}: ArtifactLeafProps = $props();
 
 	const workspace = $derived(threadId ? ($threadWorkspaces[threadId] ?? emptyWorkspace()) : emptyWorkspace());
@@ -319,6 +319,7 @@
 				{#if imageOpen && !imageComments}<DeliveryConfirmation artifactId={target.artifactId} />{/if}
 			{/if}
 		</div>
+		{#if bottom}<div class="leaf-bottom">{@render bottom()}</div>{/if}
 	</div>
 {/if}
 
@@ -362,6 +363,7 @@
 		overflow: hidden;
 	}
 	.canvas-header-strip :global(.strip) { height: 100%; padding-left: var(--space-3); padding-right: var(--space-2); border-bottom: 0; background: transparent; }
+	.leaf-bottom { position: relative; flex: none; z-index: 5; }
 	.leaf-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 20px 20px; }
 	/* In compact the document header's own 44px row meets the app bar directly, so no band sits above the ask line (RSR-5). */
 	.leaf-body.document-canvas, .leaf-body.image-canvas { overflow: hidden; container: doc-canvas / inline-size; padding-top: 0; }

@@ -7,8 +7,9 @@ import logging
 import httpx
 from fastapi import HTTPException
 
+from infra.background_tasks import track_background_task
 from infra.db_async import run_in_db
-from infra.database import get_db, write_transaction
+from infra.database import write_transaction
 from infra.key_store import KeyStoreError
 from infra.key_store_servers import (
     clean_key, remove_server_key, resolve_server, set_server_key,
@@ -35,30 +36,47 @@ def _entered_key(raw: str | None) -> str:
         raise HTTPException(400, detail=str(exc)) from None
 
 
-async def _add_omlx_server(body) -> dict:
-    """Probe oMLX and register on success. The key, if any, goes to the key store."""
-    key = _entered_key(body.api_key)
+class _KeyRefused(HTTPException):
+    """oMLX answered 401 or 403: it wants a key, or a different one. Other refusals stay plain."""
+
+
+def _probe_refusal(url: str, status: int, key: str) -> HTTPException:
+    """Why an oMLX probe was refused. A 401 or 403 means the server wants a key."""
+    if status in (401, 403):
+        if key:
+            return _KeyRefused(400, detail="Couldn’t sign in with that API key. Check the key and try again.")
+        return _KeyRefused(400, detail="oMLX on that Mac needs an API key. Enter it and try again.")
+    return HTTPException(400, detail=f"{url} returned HTTP {status}")
+
+
+async def _check_omlx_key(hostname: str, port: int, key: str) -> None:
+    """Reach oMLX at ``hostname:port`` with ``key`` or raise a named 400; add and key change share it."""
     # oMLX owns its health surface; the catalog probe comes from the
     # same owner that answers the call, so add-flow and sweep agree.
-    health_url = omlx_health_url(body.hostname, body.port)
-    catalog_url = ne.models_probe_url(ne.lan_base(body.hostname, body.port))
+    health_url = omlx_health_url(hostname, port)
+    catalog_url = ne.models_probe_url(ne.lan_base(hostname, port))
     try:
         candidate_cfg = {"api_key": key}
         health_headers = await public_headers(candidate_cfg, url=health_url)
         catalog_headers = await public_headers(candidate_cfg, url=catalog_url)
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=nd.PROBE_TIMEOUT_SECONDS) as client:
             health = await client.get(health_url, headers=health_headers)
             if health.status_code != 200:
-                raise HTTPException(400, detail=f"{health_url} returned HTTP {health.status_code}")
+                raise _probe_refusal(health_url, health.status_code, key)
             models_resp = await client.get(catalog_url, headers=catalog_headers)
             if models_resp.status_code != 200:
-                raise HTTPException(
-                    400, detail=f"{catalog_url} returned HTTP {models_resp.status_code}")
+                raise _probe_refusal(catalog_url, models_resp.status_code, key)
     except HTTPException:
         raise
     except Exception:
         log.exception("Could not reach model server")
-        raise HTTPException(400, detail=f"Couldn’t reach {body.hostname}:{body.port}. Check the address and that the server is running.")
+        raise HTTPException(400, detail=f"Couldn’t reach {hostname}:{port}. Check the address and that the server is running.")
+
+
+async def _add_omlx_server(body) -> dict:
+    """Probe oMLX and register on success. The key, if any, goes to the key store."""
+    key = _entered_key(body.api_key)
+    await _check_omlx_key(body.hostname, body.port, key)
 
     def _persist_registration():
         with write_transaction(None, scope="register_network_server") as db:
@@ -77,9 +95,47 @@ async def _add_omlx_server(body) -> dict:
         return sid
 
     sid = await run_in_db(_persist_registration)
-    asyncio.create_task(nd.discover_and_notify(sid))
+    track_background_task(asyncio.create_task(nd.discover_and_notify(sid)))
     return {"ok": True, "server_id": sid, "status": "online"}
 
+
+async def update_omlx_key(server: dict, body) -> dict:
+    """Give, replace or remove the API key of an oMLX server on another computer.
+
+    A typed key is checked against the server first, with the add form's own refusal lines,
+    so a wrong key never replaces a working one. Removing (``clear_key``) needs no check.
+    Either way the server is read once more, so its row and models follow at once.
+    """
+    from infra.product_events import emit_product_event
+
+    server_id = server["id"]
+    key = _entered_key(body.api_key)
+    if key and body.clear_key:
+        raise HTTPException(400, detail="Enter a key or remove the saved one, not both.")
+    if not key and not body.clear_key:
+        raise HTTPException(400, detail="Enter the API key.")
+    if key:
+        endpoints = await run_in_db(ne.get_endpoints, server_id)
+        if not endpoints:
+            raise HTTPException(400, detail="Couldn’t find this server’s address. Remove it and add it again.")
+        try:
+            await _check_omlx_key(str(endpoints[0]["host"]), int(server["port"]), key)
+        except _KeyRefused:
+            # Only the server's own refusal counts; an unreachable server says nothing about the key.
+            emit_product_event("omlx_server", "key_rejected")
+            raise
+
+    def _persist() -> None:
+        with write_transaction(None, scope="update_omlx_server_key") as db:
+            if key:
+                set_server_key(server_id, key, db=db)
+            else:
+                remove_server_key(server_id, db=db)
+
+    await run_in_db(_persist)
+    fresh = await nd.sweep_now(server)
+    emit_product_event("omlx_server", "key_saved" if key else "key_deleted", properties={"status": fresh["status"]})
+    return {"ok": True, "server_id": server_id, "status": fresh["status"]}
 
 
 def _validated_external_request(body) -> tuple[str, str]:
@@ -252,7 +308,7 @@ async def update_external_server(server_id: str, body) -> dict:
             nd.set_server_metadata(server_id, db=db, clear=cleared, **fields)
 
     await run_in_db(_persist_update)
-    asyncio.create_task(nd.discover_and_notify(server_id))
+    track_background_task(asyncio.create_task(nd.discover_and_notify(server_id)))
     emit_product_event(
         "external_endpoint", "edited",
         properties={"dialect": dialect, "models": len(observed), "moved": moved,
@@ -313,7 +369,7 @@ async def add_external_server(body) -> dict:
         return sid
 
     sid = await run_in_db(_persist_registration)
-    asyncio.create_task(nd.discover_and_notify(sid))
+    track_background_task(asyncio.create_task(nd.discover_and_notify(sid)))
     from infra.product_events import emit_product_event
 
     emit_product_event(

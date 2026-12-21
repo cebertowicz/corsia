@@ -29,7 +29,7 @@ from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.internal_principal import internal_request
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.corsia_api import CorsiaApiTool
 from tools.google_account import GoogleConnectTool, GoogleStatusTool, _account_reply
 
@@ -108,7 +108,7 @@ def google(isolated_db, tmp_path, monkeypatch):
 @pytest.fixture
 def conductor(google):
     db = get_db()
-    thread_id = make_session(db, prefix="conductor")
+    thread_id = make_thread(db, prefix="conductor")
     assert set_corsia_agent(thread_id, db=db)
     return thread_id
 
@@ -317,7 +317,7 @@ async def test_connect_when_connected_and_without_a_client_file(google, conducto
     account_id = await _connect(google, conductor, client_file)
     out = json.loads(await GoogleConnectTool().execute(_thread_id=conductor, account_id=account_id))
     assert out == {
-        "reply": f"{EMAIL} is already connected for all your projects. To change where it works, use Where it works… on its row in Connected apps.",
+        "reply": f"{EMAIL} is already connected for all your projects. To change its access, use Access… on its row in Connected apps.",
         "link": f"#connected-apps/{account_id}",
     }
     [status] = json.loads(await GoogleStatusTool().execute(_thread_id=conductor))["accounts"]
@@ -361,14 +361,14 @@ async def test_existing_connected_account_returns_the_b_g1_reply_for_each_reach(
     if reach["mode"] == "selected":
         db = get_db()
         try:
-            caller = make_session(db, project_id="garden", prefix="garden-agent")
+            caller = make_thread(db, project_id="garden", prefix="garden-agent")
             db.commit()
         finally:
             db.close()
     reply, link = await _account_reply(account_id, caller)
 
     assert {"reply": reply, "link": link} == {
-        "reply": f"{EMAIL} is already connected{reach_phrase}. To change where it works, use Where it works… on its row in Connected apps.",
+        "reply": f"{EMAIL} is already connected{reach_phrase}. To change its access, use Access… on its row in Connected apps.",
         "link": f"#connected-apps/{account_id}",
     }
     assert [account["id"] for account in _accounts()] == [account_id]
@@ -390,13 +390,13 @@ async def test_existing_connected_account_reply_names_when_the_calling_scope_is_
         db.close()
     from connections.account_actions import change_account_reach
 
-    workspace_reply = f"{EMAIL} is already connected for all your projects. To change where it works, use Where it works… on its row in Connected apps."
+    workspace_reply = f"{EMAIL} is already connected for all your projects. To change its access, use Access… on its row in Connected apps."
     needs_sign_in_reply = f"{EMAIL} is already connected, but it needs you to sign in again. Use Sign in on its row in Connected apps."
     assert json.loads(await GoogleConnectTool().execute(_thread_id=conductor, account_id=account_id))["reply"] == workspace_reply
 
     db = get_db()
     try:
-        launch_agent = make_session(db, project_id="launch", prefix="launch-agent")
+        launch_agent = make_thread(db, project_id="launch", prefix="launch-agent")
         db.commit()
     finally:
         db.close()
@@ -418,17 +418,17 @@ async def test_existing_connected_account_reply_names_when_the_calling_scope_is_
     async with _http() as http:
         duplicate = await http.get("/api/google/oauth/callback", params={"code": "auth-code", "state": state})
     assert duplicate.status_code == 400 and (
-        f"{EMAIL} is connected, but not for Q4 launch. To add Q4 launch, use Where it works… on its row in Connected apps."
+        f"{EMAIL} is connected, but not for Q4 launch. To add Q4 launch, use Access… on its row in Connected apps."
     ) in duplicate.text
 
     db = get_db()
     try:
-        outside_agent = make_session(db, prefix="outside-agent")
+        outside_agent = make_thread(db, prefix="outside-agent")
         db.commit()
     finally:
         db.close()
     all_projects_reply = (
-        f"{EMAIL} is connected, but not for all your projects. To make it work for all of them, use Where it works… on its row in Connected apps."
+        f"{EMAIL} is connected, but not for all your projects. To make it work for all of them, use Access… on its row in Connected apps."
     )
     with pytest.raises(oauth.GoogleSignInError) as refused:
         await _account_reply(account_id, outside_agent)
@@ -447,7 +447,7 @@ async def test_existing_connected_account_reply_names_when_the_calling_scope_is_
 
     db = get_db()
     try:
-        garden_agent = make_session(db, project_id="garden", prefix="garden-agent")
+        garden_agent = make_thread(db, project_id="garden", prefix="garden-agent")
         db.execute("UPDATE connected_accounts SET state='needs_sign_in' WHERE id=?", (account_id,))
         db.commit()
     finally:
@@ -520,7 +520,7 @@ async def test_a_file_that_is_not_a_client_is_refused_without_echo(google, condu
 
 
 async def test_only_the_designated_thread_may_use_the_tools(google, client_file):
-    other = make_session(get_db(), prefix="other")
+    other = make_thread(get_db(), prefix="other")
     for tool in (GoogleConnectTool(), GoogleStatusTool()):
         out = await tool.execute(_thread_id=other, client_file=client_file)
         assert out == "Error: Only the designated CORSIA thread can use Google tools."
@@ -564,7 +564,7 @@ async def test_no_token_or_secret_reaches_any_output_or_log(google, conductor, c
 
 async def test_agent_routes_filter_status_and_refuse_an_unreachable_reconnect(google, conductor, client_file):
     account_id = await _connect(google, conductor, client_file)
-    other = make_session(get_db(), prefix="other-agent")
+    other = make_thread(get_db(), prefix="other-agent")
     db = get_db()
     try:
         db.executemany(
@@ -618,7 +618,7 @@ def _reach_cast(conductor: str) -> tuple[str, dict[str, str]]:
             [("a", "Project A", "t", "t"), ("b", "Project B", "t", "t")],
         )
         db.commit()
-        conductor_a = make_session(db, project_id="a", prefix="conductor-a")
+        conductor_a = make_thread(db, project_id="a", prefix="conductor-a")
         assert set_project_conductor("a", conductor_a, db=db)
         db.commit()
         reaches = {
@@ -743,7 +743,7 @@ async def test_the_mail_and_calendar_resolver_answers_an_out_of_reach_account_li
         assert _refusal(hidden, conductor_a) == _refusal(unknown, conductor_a)
         assert hidden_address not in _refusal(hidden, conductor_a)
     # A caller that reaches no account, or has no thread, gets one text that names no place.
-    nobody = make_session(get_db(), project_id="b", prefix="nobody")
+    nobody = make_thread(get_db(), project_id="b", prefix="nobody")
     db = get_db()
     try:
         db.execute("DELETE FROM connected_account_reach WHERE project_id='b'")

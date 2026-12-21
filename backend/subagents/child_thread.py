@@ -1,12 +1,12 @@
-"""CC child-session persistence.
+"""CC child-thread persistence.
 
-A delegated CC subagent is a child session rendered in the same chat canvas as
+A delegated CC subagent is a child thread rendered in the same chat canvas as
 every other conversation. Its transcript uses the canonical message shape:
 assistant rows carry ``metadata.llm_tool_calls`` and ``metadata.reasoning``;
 tool results are separate ``role=tool`` rows naming both the tool call and its
 emitting Assistant Step. ``llm_to_display`` joins those child rows by lineage.
 
-Child sessions get ``spawned_by`` set to their parent, which is the single
+Child threads get ``spawned_by`` set to their parent, which is the single
 source of truth for subagent-ness: the sidebar's ``spawned_by IS NULL`` filter
 excludes them; they're reached via the inline chip in the parent thread.
 """
@@ -23,7 +23,7 @@ from core.reasoning_provenance import normalize_reasoning_provenance
 from infra.database import get_db, write_transaction
 from infra.fresh_threads import create_fresh_thread
 from infra.queries import insert_message
-from subagents.assistant_step_display import load_assistant_step_display
+from subagents.assistant_step_display import load_assistant_step_display as load_assistant_step_display
 from subagents.assistant_step_tool_append import append_tool_use_locked
 from subagents.model_display_name import external_model_display_name
 
@@ -52,10 +52,10 @@ def provider_message_metadata(
 ) -> dict:
     """Return external-harness metadata using provider-reported model truth.
 
-    ``model`` is what the harness reported, never the selected session label.
+    ``model`` is what the harness reported, never the thread's selected label.
     ``expected_model`` is the discovery row's resolved identity. Keeping those
     facts separate makes a provider reroute or missing identity explicit while
-    ``sessions.model`` remains the sole owner of the user's saved selection.
+    ``threads.model`` remains the sole owner of the user's saved selection.
     """
     # ``cc`` means Claude Code, not "any external harness"; Codex rows carry
     # their own marker so transcript consumers do not conflate providers.
@@ -179,7 +179,7 @@ def _insert_message_once(
 def create_child_thread(
     *, user_id: str, parent_thread_id: str, thread_id: str | None = None,
     title: str | None = None, model: str, project_id: str | None = None,
-    account_id: str | None = None, db=None,
+    account_id: str | None = None, reasoning_effort: str | None = None, db=None,
 ) -> str:
     """Create a hidden child via the shared scoped creation transaction."""
     sid = thread_id or str(uuid.uuid4())
@@ -187,7 +187,7 @@ def create_child_thread(
         user_id=user_id, thread_id=sid, title=title or "Subagent", model=model,
         project_id=project_id, spawned_by=parent_thread_id,
         parent_thread_id=parent_thread_id, created_at=_now(),
-        account_id=account_id, actor_thread_id=parent_thread_id, db=db,
+        account_id=account_id, actor_thread_id=parent_thread_id, reasoning_effort=reasoning_effort, db=db,
     )
     return sid
 
@@ -545,7 +545,7 @@ def record_user_frame(
 
     ``edited`` tags the row as an edit-and-resend (parity with main-chat and
     non-CC conversation edits, which set ``metadata.edited``) so the canvas
-    renders the "edited" indicator and the session metadata is correct.
+    renders the "edited" indicator and the thread metadata is correct.
     ``extra_meta`` merges additional inbound-source keys into the row metadata
     (e.g. sender attribution from a delegation send or ``routed_event`` from
     event delivery). Never mutates the base ``{"cc": True}`` shape.

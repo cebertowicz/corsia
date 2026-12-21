@@ -233,9 +233,9 @@ journey('a failed refresh offers Retry, and Retry reads as Loading', [['1440 lig
 	try {
 		reads = 'fail';
 		await reply(request, doc, first, 'Agreed, ring two waits for the canary.');
-		await expect(drawer.getByText(/Couldn't load comments/)).toBeVisible({ timeout: 15_000 });
+		await expect(drawer.getByText(/Couldn’t load comments/)).toBeVisible({ timeout: 15_000 });
 		await settled(page);
-		await expect(drawer.getByText("Couldn't load comments. Check the connection and retry.")).toBeVisible();
+		await expect(drawer.getByText("Couldn’t load comments. Check the connection and retry.")).toBeVisible();
 		await expect(drawer).not.toContainText('Failed to fetch');
 		await shot(page, 'rs-22a-load-failed-retry', info);
 		reads = 'hold';

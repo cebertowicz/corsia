@@ -34,7 +34,7 @@ import {
 } from './handlersTurns';
 import { recoverInput } from './turnState';
 import { handleCheckpointChanged } from './checkpointInvalidation';
-import { handleSessionUpdated, handleSubagentMeta } from './handlersSession';
+import { handleThreadUpdated, handleSubagentMeta } from './handlersThread';
 import { FORWARDED_TYPES } from './forwardedTypes';
 
 function reconcileCorrelatedMessage(
@@ -117,9 +117,9 @@ export function handleMessage(data: any, resetHeartbeat: () => void, isCurrentOw
 			emit('subagent_closed', data);
 			break;
 
-		case 'session_created':
-			if (data.session) upsertVisibleThread(data.session);
-			emit('session_created', data);
+		case 'thread_created':
+			if (data.thread) upsertVisibleThread(data.thread);
+			emit('thread_created', data);
 			break;
 
 		case 'plans_changed':
@@ -178,7 +178,7 @@ export function handleMessage(data: any, resetHeartbeat: () => void, isCurrentOw
 			handleCheckpointChanged(data.thread_id);
 			break;
 
-		case 'session_snapshot': {
+		case 'thread_snapshot': {
 			handleThreadSnapshot(data);
 			break;
 		}
@@ -238,8 +238,8 @@ export function handleMessage(data: any, resetHeartbeat: () => void, isCurrentOw
 			break;
 		}
 
-		case 'session_updated':
-			handleSessionUpdated(data);
+		case 'thread_updated':
+			handleThreadUpdated(data);
 			break;
 
 		case 'models_updated': case 'classifier_updated': case 'thread_warm_progress': {

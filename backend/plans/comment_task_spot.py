@@ -1,4 +1,4 @@
-"""Where a comment task lands in its plan: under the task the document belongs to.
+"""Where a page's task lands in its plan: with the page's work.
 
 Plan order is priority, and the newest thing is not first: a task opened by
 comments on a document takes its place right after the task that owns that
@@ -8,9 +8,11 @@ another agent's comments, each kind oldest first.
 
 The owning task is the owner registration's origin node (the task the document
 was registered for), else the newest task in the plan that took the document as
-a result. A task inside a workflow run lands after the run, so the run's steps
-keep their order. With no owning task in the plan, the task goes last.
-Nothing here writes.
+a result, else the newest task that asked the person to review it. A task inside
+a workflow run lands after the run, so the run's steps keep their order. With no
+owning task in the plan, the task goes in as its own item right after the
+top-level item the recipient is working in now; with no current task either, it
+goes last. Nothing here writes.
 """
 
 from __future__ import annotations
@@ -25,7 +27,11 @@ PERSON, AGENT, OTHER = 0, 1, 2
 
 
 def owning_node(db, plan_id: str, artifact_id: str):
-    """Return the node in ``plan_id``'s work the document belongs to, or None."""
+    """Return the node in ``plan_id``'s work the document belongs to, or None.
+
+    A task that asked the person to review the document (its ``attention`` link)
+    owns it only when no task was registered for it or took it as a result.
+    """
     marks = ",".join("?" for _ in OWNER_REGISTRATION_STATES)
     in_work = f"{node_states.in_work_sql('n')} AND {node_states.outside_retired_branch_sql('n')}"
     row = db.execute(
@@ -40,10 +46,16 @@ def owning_node(db, plan_id: str, artifact_id: str):
         return row
     return db.execute(
         f"""SELECT n.* FROM plan_node_artifact_links l JOIN plan_nodes n ON n.id=l.node_id
-            WHERE l.artifact_id=? AND l.role='result' AND n.plan_id=? AND {in_work}
-            ORDER BY l.created_at DESC, n.id DESC LIMIT 1""",
+            WHERE l.artifact_id=? AND l.role IN ('result','attention') AND n.plan_id=? AND {in_work}
+            ORDER BY CASE l.role WHEN 'result' THEN 0 ELSE 1 END, l.created_at DESC, n.id DESC LIMIT 1""",
         (artifact_id, plan_id),
     ).fetchone()
+
+
+def owner_outside_runs(db, plan_id: str, artifact_id: str):
+    """The owning node, climbed out of workflow runs as placement does, or None."""
+    owner = owning_node(db, plan_id, artifact_id)
+    return None if owner is None else _outside_runs(db, owner)
 
 
 def _outside_runs(db, node):
@@ -71,21 +83,38 @@ def _kind(db, node_id: str) -> int:
     return AGENT if review is not None else OTHER
 
 
+def _current_item(db, plan_id: str):
+    """The top-level item holding the plan owner's current task, or None."""
+    from plans import related_work, selection_validity
+
+    plan = db.execute("SELECT owner_kind, owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
+    if plan is None or plan["owner_kind"] != "thread":
+        return None
+    selection = selection_validity.attributed_selection(db, str(plan["owner_id"]))
+    if selection is None:
+        return None
+    item = related_work.top_level(db, str(selection["node_id"]))
+    row = None if item is None else db.execute("SELECT * FROM plan_nodes WHERE id=?", (item,)).fetchone()
+    return row if row is not None and str(row["plan_id"]) == plan_id else None
+
+
 def spot(db, plan_id: str, artifact_id: str, *, person: bool) -> tuple[bool, str | None, int | None]:
     """Return ``(placed, parent_id, position)`` for a new comment task.
 
-    ``placed`` False means no owning task: append as before. Otherwise create it
-    under ``parent_id`` at ``position`` among that parent's open children (the
-    position ``plans.node_creation`` takes), or last there when it is None.
+    ``placed`` False means no owning task and no current task: append as before.
+    Otherwise create it under ``parent_id`` at ``position`` among that parent's
+    open children (the position ``plans.node_creation`` takes), or last there
+    when it is None.
     """
-    owner = owning_node(db, plan_id, artifact_id)
+    owner = owner_outside_runs(db, plan_id, artifact_id) or _current_item(db, plan_id)
     if owner is None:
         return False, None, None
-    owner = _outside_runs(db, owner)
+    # Beside its owner, as the owner's next sibling.
+    parent_id = owner["parent_id"]
     siblings = db.execute(
         "SELECT id, order_key FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
         f"AND {aggregates.open_siblings_sql(db)} ORDER BY order_key, id",
-        (plan_id, owner["parent_id"]),
+        (plan_id, parent_id),
     ).fetchall()
     mark = (owner["order_key"], str(owner["id"]))
     # A person's comment task goes after the person's ones already there; another
@@ -95,5 +124,5 @@ def spot(db, plan_id: str, artifact_id: str, *, person: bool) -> tuple[bool, str
         if (sibling["order_key"], str(sibling["id"])) <= mark:
             continue
         if _kind(db, str(sibling["id"])) > last:
-            return True, owner["parent_id"], position
-    return True, owner["parent_id"], None
+            return True, parent_id, position
+    return True, parent_id, None

@@ -110,6 +110,8 @@ async def start_chrome(owner: Any, runtime: Any) -> None:
         owned = frozenset(item.chrome.process.pid for item in owner._sessions.values()
                           if item.chrome is not None and not item.chrome.closed)
         await asyncio.to_thread(close_orphans, runtime.record.profile, owned)
+        # No browser runs on the profile now; this session starts without the last browser's pages.
+        await asyncio.to_thread(browser_launch.forget_open_pages, runtime.record.profile)
     runtime.chrome = await ChromeProcess.launch(
         owner._chrome, profile=runtime.record.profile,
         headless=not runtime.record.show_window, ua=owner._user_agent,
@@ -147,9 +149,9 @@ async def verify_stream(owner: Any, runtime: Any, result: Any = None) -> None:
     await asyncio.to_thread(require_listener, runtime.record.binding.pid, actual)
 
 
-async def close_after_failure(runtime: Any) -> Exception | None:
-    """Retain an unresolved Chrome handle without replacing the original cleanup cause."""
-    from host_access.browser_session_state import BrowserSessionCleanupError
+async def close_after_failure(runtime: Any, cause: BaseException | None = None) -> Exception | None:
+    """Retain an unresolved Chrome handle; the log names ``cause``, which the returned error replaces upstream."""
+    from host_access.browser_session_state import BrowserSessionCleanupError, error_name
     if runtime.chrome is None:
         return None
     try:
@@ -157,7 +159,8 @@ async def close_after_failure(runtime: Any) -> Exception | None:
         runtime.chrome = None
         return None
     except Exception:
-        logger.exception("managed Chrome cleanup also failed during session recovery")
+        logger.exception("managed Chrome cleanup also failed during session recovery (after %s)",
+                         error_name(cause) if cause is not None else "a reap")
         return BrowserSessionCleanupError("managed Chrome cleanup could not be verified")
 
 
@@ -190,7 +193,7 @@ def assign(sessions: Mapping[str, Any], profile: str | None, thread_id: str) -> 
 def flags(record: Any, ua: str | None) -> Sequence[str]:
     """Keep launch settings stable across the CDP connection's commands."""
     if sys.platform == "linux":
-        args = ["--args", browser_launch.managed_launch_args(None, headless=False)]
+        args = ["--args", browser_launch.managed_launch_args(None, headless=not record.show_window)]
         if not record.show_window and ua:
             args.extend(["--user-agent", ua])
         return [*args, "--init-script", str(browser_launch.STEALTH_INIT_SCRIPT)]

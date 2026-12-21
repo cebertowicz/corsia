@@ -96,10 +96,10 @@ def test_every_window_consumer_reports_one_number(isolated_db):
     from llm.catalog import get_model
     from llm.model_status import get_model_status_rows
     from llm.resolution import resolve_execution_target
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
     _discover_provider_window(STALE_WINDOW, override=REAL_WINDOW)
-    _insert_session("i7-single-source", model=MODEL_ID, spawned_by=None)
+    _insert_thread("i7-single-source", model=MODEL_ID, spawned_by=None)
     rows = get_model_status_rows()
     status_row = next((r for r in rows if r["id"] == MODEL_ID), {})
     db = get_db()
@@ -171,10 +171,10 @@ def test_fit_math_uses_the_window_the_catalog_now_holds(isolated_db):
     """
     from core.context_admission import check_context_preflight
     from infra.database import get_db
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
     _discover_provider_window(STALE_WINDOW)
-    _insert_session("i7-freshness", model=MODEL_ID, spawned_by=None)
+    _insert_thread("i7-freshness", model=MODEL_ID, spawned_by=None)
 
     def _window() -> int:
         db = get_db()
@@ -213,9 +213,9 @@ def _thread_with_measured_occupancy(
     """Seed one settled native thread whose CTX proof recorded ``window``."""
     from infra.context_receipts import ContextReceiptIdentity, attach_context_receipt
     from infra.database import get_db
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
-    _insert_session(thread_id, model=MODEL_ID, spawned_by=None)
+    _insert_thread(thread_id, model=MODEL_ID, spawned_by=None)
     turn_id = f"{thread_id}-turn"
     message_id = f"{thread_id}-a1"
     db = get_db()

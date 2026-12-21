@@ -4,6 +4,7 @@ from __future__ import annotations
 
 
 from plans import aggregates, errors, intent_creation, later_fields, regroup, service, writer_context
+from plans.intent_creation import validate_intent
 from plans.models import PlanNode
 
 _UNSET = object()
@@ -125,9 +126,9 @@ def edit_node(
     expected_revision: int | None = None,
     actor_id: str | None = None,
     provenance: str = "plan_mutation",
-    db=None, reconcile_move: bool = True,
+    db=None, reconcile_move: bool = True, moved_with: list[str] | None = None,
 ) -> PlanNode:
-    """Amend durable node intent, or re-hang the node under another branch, in one write."""
+    """Amend node intent or re-hang the node, in one write; ``moved_with`` gets the tasks it moved with it."""
     given: list[object] = [v for v in (title, description, acceptance_criteria, difficulty_rerated) if v is not None]
     given += [v for v in (intent, watchdog_budget_seconds, size, later, parent_id) if v is not _UNSET]
     if not given:
@@ -151,7 +152,6 @@ def edit_node(
 
             _user_step_description({"kind": node["kind"], "assignee": "user", "description": description})
         if intent is not _UNSET:
-            from plans.intent_creation import validate_intent
             intent = validate_intent(intent)
         next_title, next_description, next_dod, next_intent, next_watchdog, next_size, restated = _next_edit_values(
             node, title, description, acceptance_criteria, intent, watchdog_budget_seconds, size,
@@ -189,7 +189,7 @@ def edit_node(
             connection, node_id, restated or requirements_changed, updated, next_title, next_dod,
             difficulty_rerated, node["size"], next_size, actor_id, provenance, crosses, bool(named), reason,
         )
-        later_fields.after_edit(connection, node_id, named, bool(moved), reason=reason, actor_id=actor_id, provenance=provenance)
+        later_fields.after_edit(connection, node_id, named, bool(moved), reason=reason, actor_id=actor_id, provenance=provenance, into=moved_with)
         return service._node_from_row(connection, service._node_row(connection, node_id))
 
 
@@ -246,6 +246,7 @@ def insert_node(
     watchdog_budget_seconds: int | None = None,
     actor_id: str | None = None,
     provenance: str = "plan_mutation", db=None, later: bool | None = None,
+    stated: dict[str, str] | None = None,
 ) -> PlanNode:
     """Insert a DOD-bearing node before a sibling or append within a parent."""
     with service._connection(db) as connection, service._write(connection):
@@ -265,7 +266,7 @@ def insert_node(
             spawn_kind=spawn_kind,
             watchdog_budget_seconds=watchdog_budget_seconds, follow_up_of=None,
             actor_id=actor_id, provenance=provenance, node_id=service._id(),
-            later=later,
+            later=later, stated=stated,
         )
 
 

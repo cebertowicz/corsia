@@ -124,7 +124,7 @@
 			{:else if problem === 'refused' || problem === 'revoked'}<span class="account-action"><Button variant="primary" size="sm" disabled={offline} onclick={onSetKey}>Replace key</Button></span>
 			{:else if problem === 'imap_off'}<span class="account-action"><Button variant="primary" size="sm" loading={busy} disabled={offline} onclick={() => void tryAgain()}>Retry</Button></span>
 			{:else if problem === 'unreachable'}<span class="account-action"><Button variant="primary" size="sm" disabled={offline || busy} onclick={edit}>Edit server</Button></span><span class="account-action"><Button variant="ghost" size="sm" loading={busy} disabled={offline} onclick={() => void tryAgain()}>Retry</Button></span>{/if}
-			<span class="account-action"><Button variant="ghost" size="sm" disabled={offline || busy} onclick={onWhere}>Where it works…</Button></span>
+			<span class="account-action"><Button variant="ghost" size="sm" disabled={offline || busy} onclick={onWhere}>Access…</Button></span>
 			<span class="danger-text account-action"><Button variant="ghost" size="sm" disabled={offline || busy} onclick={onRemove}>Remove</Button></span>
 		{/if}
 	</div>
@@ -142,7 +142,6 @@
 	.actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 	.actions.outdent { margin-left: calc(-1 * var(--button-pad-x-sm)); }
 	.account-action { position: relative; display: inline-flex; }
-	.account-action :global(.btn:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.account-action::after { content: ''; position: absolute; inset: calc(-1 * var(--space-2)); }
 	.account-action :global(button) { position: relative; z-index: 1; }
 	.danger-text :global(.btn.ghost), .danger-text :global(.btn.ghost:hover:not(:disabled)) { color: var(--red-text); }

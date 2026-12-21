@@ -439,13 +439,13 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 
 	it('TD-5: subscriptions go only to the socket whose auth_ok is handled', () => {
 		const a = authenticated('session-a', 'user-a');
-		const aSubscribes = a.types().filter(type => type === 'subscribe_session').length;
+		const aSubscribes = a.types().filter(type => type === 'subscribe_thread').length;
 		const b = authenticated('session-b', 'user-b');
-		const bSubscribes = b.types().filter(type => type === 'subscribe_session').length;
+		const bSubscribes = b.types().filter(type => type === 'subscribe_thread').length;
 		expect(bSubscribes).toBeGreaterThan(0);
 		a.authOk('user-a');
-		expect(a.types().filter(type => type === 'subscribe_session')).toHaveLength(aSubscribes);
-		expect(b.types().filter(type => type === 'subscribe_session')).toHaveLength(bSubscribes);
+		expect(a.types().filter(type => type === 'subscribe_thread')).toHaveLength(aSubscribes);
+		expect(b.types().filter(type => type === 'subscribe_thread')).toHaveLength(bSubscribes);
 	});
 
 	it('TD-6: a duplicate receipt on A writes nothing after B replaces it, and the input goes to B', async () => {

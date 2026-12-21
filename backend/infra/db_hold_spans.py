@@ -1,8 +1,8 @@
 """Temporary inclusive timings for the current thread's write hold.
 
-Also the process-wide CPU, page-in and block I/O deltas across a hold: with the holder's own CPU
-they tell a holder waiting while other threads ran (GIL or a lock) from a stalled process, paging
-or disk reads and writes.
+Also the process-wide CPU, page-in, block I/O and device-read deltas across a hold: with the
+holder's own CPU they tell a holder waiting while other threads ran (GIL or a lock) from a stalled
+process, paging or disk reads and writes.
 """
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ import threading
 import time
 from contextlib import contextmanager
 from typing import Iterator
+
+from infra import proc_rusage
 
 _local = threading.local()
 
@@ -44,22 +46,35 @@ def span(name: str) -> Iterator[None]:
         spans[name] = (count + 1, total + elapsed)
 
 
-Usage = resource.struct_rusage
+# One sampling of the hold's window: the process's getrusage reading, and proc_rusage's
+# (pages brought in, bytes read from the device) pair, which is None where the platform
+# keeps no such counter.
+Usage = tuple[resource.struct_rusage, tuple[int, int] | None]
 
 
 def usage() -> Usage:
-    """This process's resource usage now: one getrusage call."""
-    return resource.getrusage(resource.RUSAGE_SELF)
+    """This process's resource usage now: one getrusage call and one proc_rusage snapshot."""
+    return resource.getrusage(resource.RUSAGE_SELF), proc_rusage.snapshot()
 
 
 def format_usage(started: Usage | None) -> str:
-    """Process CPU (user + system, all threads), major faults (page-ins) and block I/O since ``started``."""
+    """Process CPU (user + system, all threads), major faults (page-ins), block I/O and the
+    device reads taken since ``started``.
+
+    ``inblock``/``oublock`` come from ``getrusage``. On macOS the kernel (XNU) never fills
+    ``ru_inblock``/``ru_oublock``, so there ``inblock=0`` is not evidence of no disk wait; on
+    Linux they do move. ``proc_disk_read_kb`` is the device figure on macOS, rendered by
+    ``proc_rusage.format_window`` so its names and units have one owner. Where the platform
+    keeps no device counter no ``proc_`` field prints, rather than a zero one.
+    """
     if started is None:
         return ""
-    now = usage()
-    cpu = (now.ru_utime + now.ru_stime) - (started.ru_utime + started.ru_stime)
-    return (f" proc_cpu={cpu:.3f}s majflt={now.ru_majflt - started.ru_majflt}"
-            f" inblock={now.ru_inblock - started.ru_inblock} oublock={now.ru_oublock - started.ru_oublock}")
+    then, then_proc = started
+    now = resource.getrusage(resource.RUSAGE_SELF)
+    cpu = (now.ru_utime + now.ru_stime) - (then.ru_utime + then.ru_stime)
+    return (f" proc_cpu={cpu:.3f}s majflt={now.ru_majflt - then.ru_majflt}"
+            f" inblock={now.ru_inblock - then.ru_inblock} oublock={now.ru_oublock - then.ru_oublock}"
+            f"{proc_rusage.format_window(then_proc)}")
 
 
 def format_spans(spans: dict[str, tuple[int, float]]) -> str:

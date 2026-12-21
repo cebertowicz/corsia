@@ -8,7 +8,6 @@ import type {
 	AttentionQueueItem,
 	AttentionSource,
 	DecisionDetail,
-	ExternalReviewDetail,
 	HeldReplyDetail,
 } from '$lib/api/attentionQueue';
 
@@ -48,52 +47,6 @@ export function decisionDetail(over: Partial<DecisionDetail> = {}): DecisionDeta
 export function decisionItem(over: Partial<DecisionDetail> = {}): AttentionQueueItem {
 	const detail = decisionDetail(over);
 	return { external_id: detail.id, renderer: 'decision', detail };
-}
-
-/** A pick-any decision: three independent extras, the first two recommended. */
-export function pickAnyDetail(over: Partial<DecisionDetail> = {}): DecisionDetail {
-	return decisionDetail({
-		id: 'decision-any',
-		title: 'Add these to your agents?',
-		tradeoff: 'Ticked items take a few minutes now; unticked ones can be added later.',
-		rationale: 'None of them changes anything else on this Mac.',
-		pick: 'any',
-		recommendation: ['A', 'B'],
-		options: [
-			{ id: 'A', label: 'Bring over your MCP servers (3)', detail: 'Copies your config.' },
-			{ id: 'B', label: 'Web search', detail: 'Needs a search key.' },
-			{ id: 'C', label: 'Daily summary', detail: 'One note each morning.' },
-		],
-		...over,
-	});
-}
-
-export function pickAnyItem(over: Partial<DecisionDetail> = {}): AttentionQueueItem {
-	const detail = pickAnyDetail(over);
-	return { external_id: detail.id, renderer: 'decision', detail };
-}
-
-export function externalReviewDetail(
-	over: Partial<ExternalReviewDetail> = {},
-): ExternalReviewDetail {
-	return {
-		review_key: 'rk-1',
-		title: 'Reviewer findings on PR 9',
-		requester: { kind: 'thread', label: 'Reviewer subagent', lane: 'documents' },
-		pending_count: 2,
-		total_count: 5,
-		node_id: 'node-review',
-		destination: { version: 1, pane: 'documents', id: 'doc-9' },
-		source: { ...SOURCE },
-		...over,
-	};
-}
-
-export function externalReviewItem(
-	over: Partial<ExternalReviewDetail> = {},
-): AttentionQueueItem {
-	const detail = externalReviewDetail(over);
-	return { external_id: `pr-${detail.review_key}`, renderer: 'external-review', detail };
 }
 
 export function queueBody(
@@ -243,24 +196,6 @@ export function activityFrameItems(): ActivityQueueItem[] {
 			detail: { artifact_id: 'art-later', unread_replies: 3 },
 		}),
 	];
-}
-
-/** Forty items, the fourth with a very long title. */
-export function activityFortyItems(): ActivityQueueItem[] {
-	const long = activityItem({
-		key: 'review:when-to-ask', kind: 'review',
-		title: "Approve or change the wording every agent loads on each turn about when to ask you, when to decide and tell you afterwards, and when to leave it to the project's conductor, including the three cases you corrected last week and the new line on dates.",
-		raised_at: ago(6), source: activitySource('Agent Substrate', 'thread-substrate'),
-		open: { artifact_id: 'art-when-to-ask' }, rank: rank(4, 'Every agent loads this text.'),
-		detail: { artifact_id: 'art-when-to-ask' },
-	});
-	const rest = Array.from({ length: 36 }, (_, k) => activityItem({
-		key: `review:bulk-${k}`, kind: 'review', title: `Approve change ${k + 1} before it ships.`,
-		raised_at: ago(24 * (k + 1) + 1), source: activitySource('Quality Gate', 'thread-quality'),
-		open: { artifact_id: `art-bulk-${k}` }, rank: rank(k + 5, 'Ranked after the release items.'),
-		detail: { artifact_id: `art-bulk-${k}` },
-	}));
-	return [...activityFrameItems().slice(0, 3), long, ...rest];
 }
 
 /** A document with unread replies to the person's comments, as Notifications lists it. */

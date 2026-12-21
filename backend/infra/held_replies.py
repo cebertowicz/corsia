@@ -33,7 +33,7 @@ def recipient_label(title: str | None) -> str:
 
 def hold(
     *, user_id: str, sender_thread_id: str, recipient_thread_id: str, text: str, via: str,
-    plan_node_id: str | None = None, idempotency_key: str | None = None,
+    plan_node_id: str | None = None, idempotency_key: str | None = None, version: str | None = None,
     db: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Store one message for the person's decision; a retry with the same key returns the first row."""
@@ -57,7 +57,7 @@ def hold(
             "text": text, "via": via,
             "plan_node_id": plan_node_id,
             "idempotency_key": key, "state": HELD, "error": None,
-            "created_at": utc_now_iso(), "decided_at": None,
+            "created_at": utc_now_iso(), "decided_at": None, "version": version,
         }
         connection.execute(
             f"INSERT INTO held_replies ({','.join(row)}) VALUES ({','.join('?' * len(row))})",

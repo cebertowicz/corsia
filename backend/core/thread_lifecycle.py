@@ -59,9 +59,10 @@ from core.thread_lifecycle_workers import (  # noqa: F401 - this module is the o
     archive_settled_worker, archive_stopped_worker,
     reactivate_retired_worker,
 )
-from core.thread_lifecycle_paths import remove_tree as _remove_tree, thread_dir as _thread_dir
+from core.thread_lifecycle_paths import thread_dir as _thread_dir
+from core.thread_lifecycle_paths import remove_worker_start_dirs
 from core.thread_lifecycle_plans import (
-    announce_lifecycle as _announce_lifecycle,
+    announce_lifecycle as _announce_lifecycle, on_archived as _on_archived,
     wake_parent_of_ended_child as _wake_parent_of_ended_child,
     withdraw_owned_decisions as _withdraw_owned_decisions,
 )
@@ -186,7 +187,7 @@ def set_user_archive_state(
     if cursor.rowcount:
         if archived:
             _rehome_on_end(db, sid, "archived")
-            _withdraw_owned_decisions(db, sid, reason="owner thread archived")
+            _on_archived(db, sid)
             invalidate_markers_for_archive(db, sid)
             from plans import public
             public.on_child_thread_archived(db, sid, archived_at=timestamp)
@@ -224,7 +225,7 @@ def _apply_archive(db, sid: str, now: datetime, reason: str) -> None:
     )
     if cursor.rowcount:
         _rehome_on_end(db, sid, "archived")
-        _withdraw_owned_decisions(db, sid, reason="owner thread archived")
+        _on_archived(db, sid)
 
 
 def _apply_purge(db, sid: str, now: datetime) -> None:
@@ -330,8 +331,14 @@ def _evaluate_candidate(
     cfg: LifecycleConfig,
     workspace: Path,
     report: RetentionReport,
+    purged: list[tuple[str, Path]],
 ) -> None:
-    """Revalidate under the writer; only committed purges may remove files."""
+    """Revalidate under the writer; only committed purges may remove files.
+
+    A purged thread's folder is not removed here. It is added to ``purged``, and the
+    sweep removes every such folder once all rows are judged, so the Keep reader is
+    asked once for the night and not once for each folder.
+    """
     with write_transaction(db, scope="thread_lifecycle_candidate"):
         row = db.execute(
             "SELECT s.id, s.project_id, s.lifecycle_state, s.dormant_at, "
@@ -351,24 +358,10 @@ def _evaluate_candidate(
             state = _evaluate_thread(db, row, now, cfg, report)
 
     if state == "purged":
-        from core.thread_lifecycle_paths import remove_worker_start_dirs
-        from registry import service as registry_service
-
         remove_worker_start_dirs(db, sid)
         thread_root = _thread_dir(db, sid, _row_get(row, "project_id"), workspace)
-        if thread_root is None:
-            return
-        try:
-            _remove_tree(thread_root)
-        except OSError as exc:
-            # The purge is committed and a later sweep retries its retained
-            # bytes; one stuck tree must not stop the other candidates or trims.
-            report.purge_cleanup_errors += 1
-            logger.warning("retention kept purged thread {} files: {}", sid, exc)
-            return
-        registry_service.retire_missing_temporary_under(
-            thread_root, parent_thread_id=sid, db=db, include_archived=True,
-        )
+        if thread_root is not None:
+            purged.append((sid, thread_root))
 
 
 def run_retention_sweep(
@@ -399,6 +392,7 @@ def run_retention_sweep(
 
     # Purged rows also let this existing owner finish interrupted physical cleanup.
     candidates = db.execute("SELECT id FROM threads").fetchall()
+    purged: list[tuple[str, Path]] = []
     for candidate in candidates:
         _evaluate_candidate(
             db,
@@ -407,7 +401,13 @@ def run_retention_sweep(
             config,
             workspace,
             report,
+            purged,
         )
+
+    # The purges above are committed; their files go here, Keep asked once for all.
+    from core.thread_lifecycle_keep import purge_folders
+
+    purge_folders(db, workspace, now, purged, report)
 
     from core.thread_lifecycle_trims import _trim_tool_payloads, _trim_working_tmp
 

@@ -1,4 +1,4 @@
-"""Cursor-paging helpers for the session-messages API."""
+"""Cursor-paging helpers for the thread-messages API."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from api.thread_lineage import _fetch_lineage_rows, _parse_metadata  # noqa: F40
 
 
 class CursorNotFound(Exception):
-    """Raised when a `before` cursor id does not resolve in the session.
+    """Raised when a `before` cursor id does not resolve in the thread.
 
     Caller maps this to an empty page response (spec §3.6), NOT a 404.
     """
