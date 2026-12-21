@@ -75,8 +75,21 @@ def _owner_dir() -> Path:
     return PROCESS_OWNER.browser_sessions().socket_dir
 
 
+def staging_dir(owner_dir: Path, thread_id: str) -> Path:
+    """The folder under ``owner_dir`` that holds this thread's staged copies."""
+    return owner_dir / STAGING_FOLDER / hashlib.sha256(thread_id.encode()).hexdigest()[:24]
+
+
 def _thread_dir(thread_id: str) -> Path:
-    return _owner_dir() / STAGING_FOLDER / hashlib.sha256(thread_id.encode()).hexdigest()[:24]
+    return staging_dir(_owner_dir(), thread_id)
+
+
+def is_staged(path: str, folder: os.PathLike[str] | None) -> bool:
+    """Whether ``path`` is absolute and resolves to somewhere below the staging ``folder``."""
+    if folder is None or not os.path.isabs(path):
+        return False
+    root, real = os.path.realpath(folder), os.path.realpath(path)
+    return real != root and os.path.commonpath((real, root)) == root
 
 
 def stage(thread_id: str, fd: int, name: str) -> StagedFile:
