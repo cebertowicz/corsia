@@ -362,6 +362,36 @@ async def test_drain_cancels_the_first_use_image_check(drained, monkeypatch) -> 
 
 
 @pytest.mark.asyncio
+async def test_drain_cancels_the_merged_pr_worktree_reap(drained, monkeypatch) -> None:
+    """The merged-PR reap is the process keeper's task, so shutdown drains it.
+
+    The reap body runs in a worker thread, so the drain cancels its task here and
+    the thread is released afterwards to let it finish.
+    """
+    from infra import worktree_reaper_pr
+
+    release = threading.Event()
+
+    def blocking(_payload: dict) -> None:
+        release.wait(_HANG_GUARD_SECONDS)
+
+    monkeypatch.setattr(worktree_reaper_pr, "_reap_merged_pr_safely", blocking)
+    loop = asyncio.get_running_loop()
+    try:
+        worktree_reaper_pr.schedule_merged_pr_reap({})
+        await asyncio.sleep(0)
+        reaps = [task for task in background_tasks
+                 if task.get_name() == "worktree_reaper_pr:merged_pr_reap"
+                 and task.get_loop() is loop]
+        assert len(reaps) == 1, f"the merged-PR reap is not kept by the keeper: {reaps}"
+        await drain()
+        assert all(task.cancelled() for task in reaps), "the reap survived the drain"
+        assert remaining() == 0
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
 async def test_drain_repeats_to_catch_a_task_started_during_a_pass(drained) -> None:
     child: asyncio.Task | None = None
 
