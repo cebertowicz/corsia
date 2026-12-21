@@ -12,6 +12,7 @@ import pytest
 from events import router
 from events.connectors import github_pr_notice
 from events.connectors import github_route_preparation as prep
+from infra.background_tasks import background_tasks
 from infra.settings import get_setting
 from tests.event_routing_helpers import mk_thread, pr_payload, register_pr
 
@@ -283,7 +284,11 @@ async def test_real_route_branches_have_no_loop_writes(owned, monkeypatch, branc
     result = await router.route_event(event, payload)
     assert result.outcome is expected
     if branch == "merged":
-        await asyncio.gather(*list(worktree_reaper_pr._PENDING))
+        loop = asyncio.get_running_loop()
+        reaps = [task for task in background_tasks
+                 if task.get_name() == "worktree_reaper_pr:merged_pr_reap"
+                 and task.get_loop() is loop]
+        await asyncio.gather(*reaps)
         assert called.is_set(), "actual loop-owned reap task was not run"
 
 
