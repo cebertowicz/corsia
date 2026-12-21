@@ -771,6 +771,8 @@ start_backend() {
     cd "$BACKEND_DIR"
     [ ! -L "$BACKEND_LOG" ] || rm -f "$BACKEND_LOG" || return 1
     # Keep the previous run (a failed start's traceback) as .1; two runs at most.
+    # A link at .1 is removed, never followed: mv would move the log into a linked folder.
+    [ ! -L "$BACKEND_LOG.1" ] || rm -f "$BACKEND_LOG.1" || return 1
     [ ! -e "$BACKEND_LOG" ] || mv -f "$BACKEND_LOG" "$BACKEND_LOG.1" || return 1
     env -u CORSIA_RESTART_BACKEND_PORT -u CORSIA_RESTART_OPERATION_ID \
         -u CORSIA_TEST_MODE -u CORSIA_ALLOW_HOME_WORKSPACE_IN_CI \
