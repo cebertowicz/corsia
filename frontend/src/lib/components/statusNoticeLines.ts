@@ -2,8 +2,7 @@ import type { ConnectionState, DrainStatus, SecurityAlert } from '$lib/stores/co
 
 /**
  * The app-wide status notices, one line per kind, top to bottom: the connection or restart line (only one of the
- * two; restart wins), then security. Signed-out accounts take their place between those two when they exist.
- * A line whose button needs the server (security's Dismiss) hides while the connection or restart line shows and
+ * two; restart wins), then security. A line whose button needs the server (security's Dismiss) hides while the connection or restart line shows and
  * comes back when it clears. Several conditions of one kind fold into one line that names the count.
  */
 export type StatusNoticeLine =
