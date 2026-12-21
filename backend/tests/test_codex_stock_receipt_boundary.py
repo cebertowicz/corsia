@@ -1,6 +1,7 @@
 """Synthetic upstream proof against the installed stock CLI, with denied egress."""
 
 import asyncio
+import json
 import shutil
 import time
 from pathlib import Path
@@ -104,6 +105,28 @@ async def test_ci_budget_tolerates_controlled_process_exit_delay(monkeypatch):
 
     await session.terminate(timeout=CI_STARTUP_TIMEOUT_SECONDS)
     assert process_group.observed_budgets == [1, CI_STARTUP_TIMEOUT_SECONDS]
+
+
+def _record_shape(line: bytes) -> tuple:
+    """A rollout record's types and ids, without its content."""
+    record = json.loads(line)
+    payload = record.get("payload") or {}
+    item = payload.get("item") or {}
+    return (record.get("type"), payload.get("type"), payload.get("call_id"), item.get("type"), item.get("id"))
+
+
+def assert_a_fork_can_end_on_the_tool_row(rollout: Path, tool_call_id: str) -> None:
+    """The rollout stock Codex wrote names the CORSIA tool row a fork's copy may end on."""
+    from llm.codex_rollout_boundary import CodexRolloutBoundary, codex_rollout_boundary_cut
+
+    with rollout.open("rb") as stream:
+        cut = codex_rollout_boundary_cut(
+            stream, CodexRolloutBoundary(role="tool", content="", tool_call_id=tool_call_id))
+    data = rollout.read_bytes()
+    shapes = "\n".join(str(_record_shape(line)) for line in data.splitlines())
+    assert isinstance(cut, int), f"{cut} for tool row {tool_call_id}; the rollout's records:\n{shapes}"
+    kept = [_record_shape(line) for line in data[:cut].splitlines()]
+    assert ("response_item", "function_call_output", tool_call_id) in [shape[:3] for shape in kept], shapes
 
 
 @pytest.mark.integration
@@ -248,3 +271,6 @@ async def test_stock_direct_barrier_and_code_mode_bypass(tmp_path, monkeypatch, 
         await fixture.close()
     assert session.returncode is not None
     assert not session._tool_requests.tasks
+    if not code_mode:
+        [tool_use] = [event for event in events if event["kind"] == "tool_use"]
+        assert_a_fork_can_end_on_the_tool_row(Path(session._tool_requests.rollout_path), tool_use["id"])
