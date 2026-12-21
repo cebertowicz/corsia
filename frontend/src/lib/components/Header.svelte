@@ -218,19 +218,25 @@
 		box-shadow: var(--glass-rim);
 		-webkit-app-region: drag; app-region: drag;
 	}
+	/* The header's band. With a status notice showing it reaches down behind the notices to the lowest one's bottom
+	   plus --space-2 (--status-notices-height, StatusBanners.svelte), so nothing under it shows between the header and
+	   a notice. Its fade, half the header tall with no notice, shortens to --space-2 under the lowest notice. */
 	.shell-header::before {
 		content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+		bottom: calc(-1 * var(--status-notices-height, 0px));
+		--band-fade: max(var(--space-2), var(--header-height) / 2 - var(--status-notices-height, 0px));
 		background-image: linear-gradient(
 			180deg,
 			var(--header-gradient-top) 0%,
-			var(--glass-thin) 50%,
-			color-mix(in srgb, var(--glass-thin) 50%, transparent) 80%,
+			var(--glass-thin) calc(var(--header-height) / 2),
+			var(--glass-thin) calc(100% - var(--band-fade)),
+			color-mix(in srgb, var(--glass-thin) 50%, transparent) calc(100% - 0.4 * var(--band-fade)),
 			transparent 100%
 		);
 		backdrop-filter: var(--glass-blur);
 		-webkit-backdrop-filter: var(--glass-blur);
-		-webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,1) 0%, rgba(0,0,0,0.95) 50%, rgba(0,0,0,0.5) 80%, transparent 100%);
-		mask-image: linear-gradient(180deg, rgba(0,0,0,1) 0%, rgba(0,0,0,0.95) 50%, rgba(0,0,0,0.5) 80%, transparent 100%);
+		-webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,1) 0%, rgba(0,0,0,0.95) calc(var(--header-height) / 2), rgba(0,0,0,0.95) calc(100% - var(--band-fade)), rgba(0,0,0,0.5) calc(100% - 0.4 * var(--band-fade)), transparent 100%);
+		mask-image: linear-gradient(180deg, rgba(0,0,0,1) 0%, rgba(0,0,0,0.95) calc(var(--header-height) / 2), rgba(0,0,0,0.95) calc(100% - var(--band-fade)), rgba(0,0,0,0.5) calc(100% - 0.4 * var(--band-fade)), transparent 100%);
 	}
 	:global(html[data-shell="tauri"]) .shell-header.shell-inset { padding-left: 99px; }
 	.shell-header :global(button) { -webkit-app-region: no-drag; app-region: no-drag; }
