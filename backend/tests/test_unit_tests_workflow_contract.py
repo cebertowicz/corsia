@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from requirements_files import requirement_names
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github/workflows/unit-tests.yml"
@@ -666,22 +668,6 @@ def test_runtime_image_dependency_is_declared() -> None:
     assert "pillow==13.0.0" in locked_requirements
 
 
-def _requirement_names(path: Path) -> set[str]:
-    """Distribution names declared in a requirements file, without versions.
-
-    Parsed rather than substring-matched: package names also appear in these
-    files' explanatory comments, so a whole-file ``in`` check passes even when
-    the declarations themselves are gone.
-    """
-    names = set()
-    for line in path.read_text().splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        names.add(re.split(r"[=<>~!\[;]", stripped, maxsplit=1)[0].strip().casefold())
-    return names
-
-
 def test_the_test_dependency_set_has_exactly_one_owner() -> None:
     """Every workflow that runs or type-checks the tests installs one file.
 
@@ -705,13 +691,13 @@ def test_the_test_dependency_set_has_exactly_one_owner() -> None:
     which ``backend/pytest.ini`` never collects. Widening this scan to every
     ``pip`` invocation would fail that legitimate line.
     """
-    declared = _requirement_names(TEST_REQUIREMENTS)
+    declared = requirement_names(TEST_REQUIREMENTS)
     assert declared, f"{TEST_REQUIREMENTS.name} declares no packages"
 
     # requirements.txt is installed before this file in every workflow that
     # uses it, so anything declared in both is a second owner that can only
     # drift from the pinned runtime version.
-    also_runtime = declared & _requirement_names(RUNTIME_REQUIREMENTS)
+    also_runtime = declared & requirement_names(RUNTIME_REQUIREMENTS)
     assert not also_runtime, (
         f"{sorted(also_runtime)} are declared in both {TEST_REQUIREMENTS.name} "
         f"and {RUNTIME_REQUIREMENTS.name}. The runtime file is installed first "
