@@ -18,6 +18,7 @@
 	import { docPickerTarget } from '$lib/stores/docPickerTarget';
 	import { toasts } from '$lib/stores/toast';
 	import { toastAnchorSurface } from '$lib/stores/toastAnchor';
+	import { preserveNoticeScroll } from '$lib/actions/preserveNoticeScroll';
 	import { statusNoticesHeight } from '$lib/stores/statusNotices';
 
 	import Sidebar from './Sidebar.svelte';
@@ -206,6 +207,7 @@
 	}}
 >
 	<div class="app-content" inert={$updateScreenVisible} style:--status-notices-height="{$statusNoticesHeight}px">
+	<div class="notice-height-probe" aria-hidden="true" use:preserveNoticeScroll={$statusNoticesHeight}></div>
 	<Sidebar
 		bind:open={sidebarOpen}
 		onNewChat={onNewChat}
@@ -265,9 +267,9 @@
 				onBrowseSkills={openDocumentsForSkills}
 			/>
 		{:else if activeView === 'measurement'}
-			<div class="measurement-scroller"><MeasurementPage onClose={onCloseMeasurement} /></div>
+			<div class="measurement-scroller" data-notice-scroll><MeasurementPage onClose={onCloseMeasurement} /></div>
 		{:else if activeView === 'documents'}
-			<div class="docs-scroller"><DocumentsView /></div>
+			<div class="docs-scroller" data-notice-scroll><DocumentsView /></div>
 		{/if}
 		<button
 			class="main-close-tap"
@@ -298,6 +300,11 @@
 	.app { position: fixed; inset: 0; display: flex; overflow: hidden; background: transparent; }
 	/* Views under the header ease their top padding with a status notice's entrance. */
 	.app-content { flex: 1; display: flex; min-width: 0; transition: --status-notices-height var(--dur-tight) var(--ease-entrance); }
+	.notice-height-probe { position: absolute; height: var(--status-notices-height); visibility: hidden; pointer-events: none; }
+	.app-content :global([data-notice-shifting]) { overflow-anchor: none; }
+	@media (prefers-reduced-motion: reduce) {
+		.app-content { transition: none; }
+	}
 	@media (max-width: 1024px) {
 		.main { transition: transform var(--dur-spring) var(--ease-entrance); }
 		.main.pane-open { transform: translateX(calc(-1 * min(420px, 92vw))); }
@@ -310,7 +317,7 @@
 		z-index: 10;
 	}
 	.main-close-tap {
-		display: none; position: absolute; inset: var(--header-bottom) 0 0; z-index: 9;
+		display: none; position: absolute; inset: var(--header-bottom) 0 0; z-index: 11;
 		background: transparent; border: none; cursor: default;
 		opacity: 0; pointer-events: none;
 		-webkit-tap-highlight-color: transparent;

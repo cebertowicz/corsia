@@ -124,6 +124,7 @@
 		aria-label="Message CORSIA"
 		aria-disabled={$updateRestarting}
 		tabindex={$updateRestarting ? -1 : 0}
+		data-message-composer
 		data-placeholder={composerPlaceholder}
 		enterkeyhint="enter"
 		inputmode="text"

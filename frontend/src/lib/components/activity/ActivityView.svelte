@@ -326,7 +326,7 @@
 
 <div class="activity" class:phone={$isMobile} class:phone-item={$isMobile && phoneOpen && openItem} class:phone-artifact={$isMobile && phoneOpen && !!$activityPhoneItem?.artifact}>
 	<section class="list-col" aria-label="Activity">
-		<div class="list-scroll" bind:this={listScroll}>
+		<div class="list-scroll" data-notice-scroll bind:this={listScroll}>
 			<ActivityList
 				bind:this={list}
 				{tab}

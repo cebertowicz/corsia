@@ -1,6 +1,6 @@
 import { get } from 'svelte/store';
 import { token, user } from '../stores/auth';
-import { connectionState, connectionError } from '../stores/connection';
+import { connectionState, connectionError, connectionInterrupted } from '../stores/connection';
 import { ws, setWs } from './state';
 import { handleMessage } from './handlers';
 import { resendUnconfirmedFrames } from './send';
@@ -32,6 +32,7 @@ let probeOwner: (() => void) | null = null;
 // arm timers or schedule a retry. The session never leaves this module.
 let ownerSession: string | null = null;
 let ownerEpoch = 0;
+let authenticatedSession: string | null = null;
 
 function clearReconnectTimer() {
 	if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -58,6 +59,10 @@ function retireOwner(): WebSocket | null {
 // one. Callers that sign in decide when to connect.
 token.subscribe((session) => {
 	if (ownerSession !== null && session !== ownerSession) retireOwner()?.close();
+	if (session !== authenticatedSession) {
+		authenticatedSession = null;
+		connectionInterrupted.set(false);
+	}
 });
 
 export function connect() {
@@ -93,6 +98,7 @@ function openOwner(session: string) {
 			ownerSession = null;
 			return;
 		}
+		if (authenticatedSession === session) connectionInterrupted.set(true);
 		connectionState.set('disconnected');
 		reconnectAttempts++;
 		const delay = Math.min(1000 * Math.pow(1.5, reconnectAttempts), MAX_RECONNECT_DELAY);
@@ -141,7 +147,11 @@ function openOwner(session: string) {
 		if (!owns()) return;
 		const data = JSON.parse(event.data);
 		// A socket the server authenticated got through: the next drop starts the backoff over, not from where the last outage left it.
-		if (data.type === 'auth_ok') reconnectAttempts = 0;
+		if (data.type === 'auth_ok') {
+			reconnectAttempts = 0;
+			authenticatedSession = session;
+			connectionInterrupted.set(false);
+		}
 		// Any frame on an authenticated socket shows it still carries frames.
 		if (heartbeatTimer !== null) resetHeartbeat();
 		handleMessage(data, resetHeartbeat, owns);
@@ -154,6 +164,7 @@ function openOwner(session: string) {
 
 	socket.onerror = () => {
 		if (!owns()) return;
+		if (authenticatedSession === session) connectionInterrupted.set(true);
 		connectionState.set('error');
 		connectionError.set('Connection lost');
 		socket.close();
@@ -168,6 +179,8 @@ if (typeof document !== 'undefined') {
 
 export function disconnect() {
 	retireOwner()?.close();
+	authenticatedSession = null;
+	connectionInterrupted.set(false);
 }
 
 export function isConnected(): boolean {

@@ -40,7 +40,7 @@
 	const designatedName = $derived(scopeTarget?.title || ($uiScope ? 'Conductor' : 'CORSIA'));
 </script>
 
-<div class="ts-scroll">
+<div class="ts-scroll" data-notice-scroll>
 	<div class="ts">
 		{#if conductor && !scopeTarget}
 			<p role="status">{conductorLoading ? `Loading ${$uiScope ? 'conductor' : 'CORSIA'} settings…` : `${designatedName} settings unavailable. Try reopening this view.`}</p>

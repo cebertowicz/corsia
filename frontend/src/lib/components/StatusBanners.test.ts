@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import StatusBanners from './StatusBanners.svelte';
 import {
+	connectionInterrupted,
 	connectionState,
 	drainStatus,
 	securityAlert,
@@ -19,12 +20,14 @@ let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
 
 beforeEach(() => {
+	vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+	connectionInterrupted.set(false);
 	connectionState.set('connected');
 	drainStatus.set(null);
 	securityAlert.set(null);
 	token.set(null);
 	resetUpdateStoreForTests();
-	host = document.createElement('div');
+	host = document.createElement('main');
 	document.body.appendChild(host);
 });
 
@@ -32,6 +35,7 @@ afterEach(() => {
 	if (component) unmount(component);
 	component = null;
 	host.remove();
+	connectionInterrupted.set(false);
 	connectionState.set('disconnected');
 	drainStatus.set(null);
 	securityAlert.set(null);
@@ -52,7 +56,7 @@ const turn = (title: string, n: number) => ({
 	startedAt: '2026-08-03T21:47:32Z',
 });
 const alert = { date: '2026-10-14', vulns: 2, errors: 1, report: '/state/security/audit-2026-10-14.md' };
-const kinds = () => [...host.querySelectorAll('.notice-stack > .notice')].map((n) => n.classList[1]);
+const kinds = () => [...host.querySelectorAll('.notice-stack > .notice:not(.leaving):not([inert])')].map((n) => n.classList[1]);
 const text = (selector: string) => host.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim();
 
 describe('StatusBanners', () => {
@@ -61,8 +65,9 @@ describe('StatusBanners', () => {
 		component = mount(StatusBanners, { target: host });
 		flushSync();
 
-		expect(text('.notice.restart')).toBe('Restart waits for “Inspect Batch 2 history/tool storage”');
-		expect(host.querySelector('.notice.restart .notice-title')?.textContent).toBe('Inspect Batch 2 history/tool storage');
+		expect(text('.notice.restart .notice-lead')).toBe('Restart waits for');
+		expect(text('.notice.restart .notice-quote .name-read')).toBe('Inspect Batch 2 history/tool storage');
+		expect(host.querySelector('.notice.restart .notice-quote .name')?.getAttribute('title')).toBe('Inspect Batch 2 history/tool storage');
 		expect(host.textContent).not.toContain('thread-1');
 	});
 
@@ -153,13 +158,15 @@ describe('StatusBanners', () => {
 		expect(text('.notice.security .notice-text')).toBe('Security audit found 12 problems');
 
 		// The server's reading of an audit summary it could not parse: no counts and no day.
-		securityAlert.set({ vulns: -1, errors: -1, report, date: 'unknown' });
+		securityAlert.set({ vulns: -1, errors: -1, report: '<STATE_ROOT>/security/ALERT', date: 'unknown' });
 		flushSync();
 		expect(text('.notice.security .notice-text')).toBe('Security audit found problems');
-		expect(host.querySelector('.notice.security .notice-detail')?.textContent?.startsWith('Report:')).toBe(true);
+		expect(host.querySelector('.notice.security .notice-detail')).toBeNull();
+		expect(text('.notice.security button')).toBe('Dismiss');
 	});
 
 	it('says CORSIA is reconnecting, after a lost or a failed socket alike, with a Retry', () => {
+		connectionInterrupted.set(true);
 		connectionState.set('disconnected');
 		component = mount(StatusBanners, { target: host });
 		flushSync();
@@ -169,17 +176,24 @@ describe('StatusBanners', () => {
 		expect(text('.notice.connection .notice-text')).toBe('You’re offline. Reconnecting…');
 		expect(notice?.querySelector('button')?.textContent).toBe('Retry');
 
+		connectionInterrupted.set(true);
 		connectionState.set('error');
 		flushSync();
 		expect(text('.notice.connection .notice-text')).toBe('You’re offline. Reconnecting…');
 
 		connectionState.set('connecting');
 		flushSync();
-		expect(host.querySelector('.notice')).toBeNull();
+		expect(host.querySelector('.notice.connection button')).toBe(notice?.querySelector('button'));
+
+		connectionInterrupted.set(false);
+		connectionState.set('connected');
+		flushSync();
+		expect(kinds()).toEqual([]);
 	});
 
 	// APP-MAP B6: one line per kind, the connection or restart line first, then security.
 	it('stacks the connection or restart line above security, with restart winning over connection', () => {
+		connectionInterrupted.set(true);
 		connectionState.set('disconnected');
 		drainStatus.set(drain({ countdown: 5 }));
 		component = mount(StatusBanners, { target: host });
@@ -190,6 +204,7 @@ describe('StatusBanners', () => {
 		flushSync();
 		expect(kinds()).toEqual(['connection']);
 
+		connectionInterrupted.set(false);
 		connectionState.set('connected');
 		securityAlert.set(alert);
 		flushSync();
@@ -204,10 +219,12 @@ describe('StatusBanners', () => {
 		flushSync();
 		expect(kinds()).toEqual(['security']);
 
+		connectionInterrupted.set(true);
 		connectionState.set('error');
 		flushSync();
 		expect(kinds()).toEqual(['connection']);
 
+		connectionInterrupted.set(false);
 		connectionState.set('connected');
 		drainStatus.set(drain({ activeProcesses: 2 }));
 		flushSync();
@@ -216,6 +233,51 @@ describe('StatusBanners', () => {
 		drainStatus.set(null);
 		flushSync();
 		expect(kinds()).toEqual(['security']);
+	});
+
+	it('keeps Dismiss on 503, coalesces pending presses and restores keyboard focus on success', async () => {
+		token.set('test-session');
+		securityAlert.set(alert);
+		const composer = document.createElement('div');
+		composer.tabIndex = 0;
+		composer.setAttribute('data-message-composer', '');
+		host.append(composer);
+		let respond!: (response: Response) => void;
+		const request = vi.fn(() => new Promise<Response>((resolveResponse) => { respond = resolveResponse; }));
+		vi.stubGlobal('fetch', request);
+		component = mount(StatusBanners, { target: host });
+		flushSync();
+		const button = host.querySelector<HTMLButtonElement>('.notice.security button')!;
+		button.focus();
+		button.click();
+		button.click();
+		expect(request).toHaveBeenCalledTimes(1);
+		respond(new Response(null, { status: 503 }));
+		await vi.waitFor(() => expect(get(securityAlert)).toBe(alert));
+		expect(document.activeElement).toBe(button);
+		button.click();
+		expect(request).toHaveBeenCalledTimes(2);
+		respond(new Response(null, { status: 204 }));
+		await vi.waitFor(() => expect(document.activeElement).toBe(composer));
+		expect(get(securityAlert)).toBeNull();
+	});
+
+	it('keeps the notice for the computed 0.12 second exit animation', async () => {
+		vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
+		securityAlert.set(alert);
+		component = mount(StatusBanners, { target: host });
+		flushSync();
+		const notice = host.querySelector<HTMLElement>('.notice.security')!;
+		// jsdom does not load the component CSS. These are the values Chrome reads from the built CSS.
+		notice.style.animationDuration = '0.12s';
+		notice.style.setProperty('--dur-tight', '.12s');
+		const animate = vi.spyOn(notice, 'animate');
+		try {
+			flushSync(() => securityAlert.set(null));
+			await vi.waitFor(() => expect(animate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ duration: 120 })));
+		} finally {
+			animate.mockRestore();
+		}
 	});
 
 	// A notice is a compact capsule on the elevated surface, never a full-width tinted bar. jsdom cannot paint,
@@ -273,6 +335,7 @@ describe('StatusBanners', () => {
 			if (this.classList.contains('notice')) return { bottom: stack.bottom - 8, height: 52, top: stack.bottom - 60 } as DOMRect;
 			return { bottom: 0, height: 0, top: 0 } as DOMRect;
 		});
+		connectionInterrupted.set(true);
 		connectionState.set('error');
 		component = mount(StatusBanners, { target: host });
 		flushSync();

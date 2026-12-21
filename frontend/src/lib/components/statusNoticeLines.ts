@@ -1,4 +1,4 @@
-import type { ConnectionState, DrainStatus, SecurityAlert } from '$lib/stores/connection';
+import type { DrainStatus, SecurityAlert } from '$lib/stores/connection';
 
 /**
  * The app-wide status notices, one line per kind, top to bottom: the connection or restart line (only one of the
@@ -9,10 +9,10 @@ export type StatusNoticeLine =
 	| { kind: 'restart'; countdown: number; text: string }
 	| { kind: 'restart'; countdown: null; text: string; title: string | null }
 	| { kind: 'connection'; text: string }
-	| { kind: 'security'; text: string; date: string | null; report: string };
+	| { kind: 'security'; text: string; date: string | null; report: string | null };
 
 export type StatusNoticeInputs = {
-	connection: ConnectionState;
+	connectionInterrupted: boolean;
 	drain: DrainStatus;
 	/** The update's own progress toast shows this restart, so the restart line stays out of its way. */
 	updateOwnsDrain: boolean;
@@ -44,19 +44,21 @@ function auditDay(date: string): string | null {
 
 function securityLine(alert: Exclude<SecurityAlert, null>): StatusNoticeLine {
 	// One count, so the line fits one line on a phone; the report carries the split into vulnerabilities and errors.
-	// The server sends -1 counts when it cannot read the audit's summary; the report still says what it found.
+	// Negative counts mean the server couldn't read the audit. Its fallback path isn't a report.
+	if (alert.vulns < 0 || alert.errors < 0) {
+		return { kind: 'security', text: 'Security audit found problems', date: null, report: null };
+	}
 	const problems = alert.vulns + alert.errors;
-	const text = alert.vulns < 0 || alert.errors < 0 || problems === 0
+	const text = problems === 0
 		? 'Security audit found problems'
 		: `Security audit found ${plural(problems, 'problem', 'problems')}`;
 	return { kind: 'security', text, date: auditDay(alert.date), report: alert.report };
 }
 
-export function statusNoticeLines({ connection, drain, updateOwnsDrain, security }: StatusNoticeInputs): StatusNoticeLine[] {
+export function statusNoticeLines({ connectionInterrupted, drain, updateOwnsDrain, security }: StatusNoticeInputs): StatusNoticeLine[] {
 	const lines: StatusNoticeLine[] = [];
 	if (drain?.active && !updateOwnsDrain) lines.push(restartLine(drain));
-	// A socket error closes the socket, and its close schedules the next try: either way CORSIA is reconnecting.
-	else if (connection === 'disconnected' || connection === 'error') lines.push({ kind: 'connection', text: 'You’re offline. Reconnecting…' });
+	else if (connectionInterrupted) lines.push({ kind: 'connection', text: 'You’re offline. Reconnecting…' });
 	const linkDown = lines.length > 0;
 	if (security && !linkDown) lines.push(securityLine(security));
 	return lines;

@@ -6,6 +6,8 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'err
 
 export const connectionState = writable<ConnectionState>('disconnected');
 export const connectionError = writable<string | null>(null);
+/** An authenticated socket was lost and its replacement hasn't authenticated yet. */
+export const connectionInterrupted = writable(false);
 
 export type DrainTurnBlocker = {
 	threadId: string;
@@ -98,6 +100,7 @@ export type SecurityAlert = {
 } | null;
 
 export const securityAlert = writable<SecurityAlert>(null);
+let dismissingSession: string | null = null;
 
 export async function checkSecurityAlert(): Promise<void> {
 	if (!get(token)) {
@@ -112,9 +115,19 @@ export async function checkSecurityAlert(): Promise<void> {
 	} catch {}
 }
 
-export async function dismissSecurityAlert(): Promise<void> {
+export async function dismissSecurityAlert(): Promise<boolean> {
+	const session = get(token);
+	const alert = get(securityAlert);
+	if (!session || !alert || dismissingSession === session) return false;
+	dismissingSession = session;
 	try {
-		await apiFetch(`/api/security/alert`, { sessionInAddress: true, method: 'DELETE' });
+		const response = await apiFetch('/api/security/alert', { sessionInAddress: true, method: 'DELETE' });
+		if (!response.ok || get(token) !== session || get(securityAlert) !== alert) return false;
 		securityAlert.set(null);
-	} catch {}
+		return true;
+	} catch {
+		return false;
+	} finally {
+		if (dismissingSession === session) dismissingSession = null;
+	}
 }

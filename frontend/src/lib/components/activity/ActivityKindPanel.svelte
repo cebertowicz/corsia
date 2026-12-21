@@ -29,7 +29,7 @@
 	{#if notice}{@render notice()}{/if}
 	<div class="canvas" class:pinned>
 		<div class="box">
-			<div class="scroll">
+			<div class="scroll" data-notice-scroll>
 				<div class="content" class:pinned>{@render body()}</div>
 			</div>
 			{#if band}{@render band()}{/if}

@@ -14,6 +14,13 @@ test.describe('@flow:status-banner-tab-strip tab strip stays in the header band'
 		const title = `banner-strip-${Date.now()}`;
 		await createThread(request, title);
 		await page.setViewportSize({ width: 1440, height: 900 });
+		let dropConnection: (() => Promise<void>) | undefined;
+		let holdReconnect = false;
+		await page.routeWebSocket((url) => url.pathname === '/ws', (socket) => {
+			if (holdReconnect) return;
+			socket.connectToServer();
+			dropConnection = () => socket.close();
+		});
 		await loginByUrl(page);
 		await sidebarThread(page, title).click();
 		await waitForWsConnected(page);
@@ -22,10 +29,10 @@ test.describe('@flow:status-banner-tab-strip tab strip stays in the header band'
 		await expect(pill).toBeVisible();
 		const before = (await pill.boundingBox())!;
 
-		await page.evaluate(async () => {
-			const connection = await import('/src/lib/stores/connection.ts');
-			connection.connectionState.set('disconnected');
-		});
+		// Lose the authenticated socket and leave the replacement handshake pending.
+		holdReconnect = true;
+		if (!dropConnection) throw new Error('Expected an authenticated WebSocket');
+		await dropConnection();
 		const notice = page.locator('.notice.connection');
 		await expect(notice).toBeVisible();
 		// Wait out the entrance: the notice's drop and the content's padding both end at --dur-tight.

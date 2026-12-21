@@ -259,7 +259,7 @@
 			</div>
 		{/if}
 		{#if notice}{@render notice()}{/if}
-		<div class="leaf-body" class:document-canvas={!!target || !!linkTab} class:image-canvas={!!imageTarget} class:browser-canvas={activeTab?.kind === 'browser'} bind:this={leafBodyEl}>
+		<div class="leaf-body" data-notice-scroll class:document-canvas={!!target || !!linkTab} class:image-canvas={!!imageTarget} class:browser-canvas={activeTab?.kind === 'browser'} bind:this={leafBodyEl}>
 			{#if activeTab?.kind === 'browser' && activeTab.threadId}
 				<BrowserLeaf threadId={activeTab.threadId} />
 				{:else if activeTab?.kind === 'subagent' && activeTab.threadId}

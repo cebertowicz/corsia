@@ -19,7 +19,7 @@ import { sendMessage, stopRequestedTurns, stopTurn } from './send';
 import { subscribedThreads } from './state';
 import { _resetTurnStateForTests, getTurnState } from './turnState';
 import { logout, token, user } from '../stores/auth';
-import { connectionError, connectionState, drainStatus } from '../stores/connection';
+import { connectionError, connectionInterrupted, connectionState, drainStatus } from '../stores/connection';
 import { activeThreadId, messages } from '../stores/threads';
 
 type Frame = Record<string, unknown>;
@@ -134,6 +134,34 @@ afterEach(() => {
 });
 
 describe('connection ownership lifecycle', () => {
+	it('keeps an outage through manual Retry and three failed handshakes, clearing it on authentication', () => {
+		signIn('session-a');
+		let socket = sockets().at(-1)!;
+		socket.open();
+		expect(get(connectionState)).toBe('connecting');
+		expect(get(connectionInterrupted)).toBe(false);
+		socket.authOk('user-a');
+		socket.nativeClose();
+		expect(get(connectionInterrupted)).toBe(true);
+
+		reconnectNow();
+		for (const delay of [1500, 2250, 3375]) {
+			socket = sockets().at(-1)!;
+			socket.open();
+			expect(get(connectionState)).toBe('connecting');
+			expect(get(connectionInterrupted)).toBe(true);
+			socket.nativeClose();
+			vi.advanceTimersByTime(delay);
+			expect(sockets().at(-1)).not.toBe(socket);
+		}
+		socket = sockets().at(-1)!;
+		socket.open();
+		expect(get(connectionInterrupted)).toBe(true);
+		socket.authOk('user-a');
+		expect(get(connectionState)).toBe('connected');
+		expect(get(connectionInterrupted)).toBe(false);
+	});
+
 	it('reuses the same-session owner while connecting and open', () => {
 		signIn('session-a');
 		connect();
