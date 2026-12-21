@@ -24,6 +24,7 @@ from events.connectors import github_pr_facts as pr_facts
 from events.connectors import github_repo_activity as poller
 from events.connectors.github_pr_quiet_reasons import rank
 from events.intake_retry import admit_with_retry
+from infra.background_tasks import track_background_task
 
 log = logging.getLogger(__name__)
 DEBOUNCE_SECONDS = 30
@@ -112,7 +113,9 @@ class HeadCheckAggregator:
         number = (selected_pr or {}).get("number")
         self._facts[key] = (branch if isinstance(branch, str) else previous_branch,
                             number if isinstance(number, int) and not isinstance(number, bool) else previous_pr)
-        self._tasks[key] = asyncio.create_task(self._settle(key), name=f"github-head:{repo}:{head_sha}")
+        task = asyncio.create_task(self._settle(key), name=f"github_head_checks:settle_head:{repo}:{head_sha}")
+        track_background_task(task)
+        self._tasks[key] = task
 
     def rearm(self, entry: dict[str, Any]) -> None:
         """Wait out a full window again for a head that was pending when the backend stopped."""
@@ -122,7 +125,9 @@ class HeadCheckAggregator:
         key, branch, number = (repo, head_sha), entry.get("branch"), entry.get("pr_number")
         self._facts[key] = (branch if isinstance(branch, str) else None,
                             number if isinstance(number, int) and not isinstance(number, bool) else None)
-        self._tasks[key] = asyncio.create_task(self._settle(key, persist=False), name=f"github-head:{repo}:{head_sha}")
+        task = asyncio.create_task(self._settle(key, persist=False), name=f"github_head_checks:settle_head:{repo}:{head_sha}")
+        track_background_task(task)
+        self._tasks[key] = task
 
     async def _settle(self, key: tuple[str, str], persist: bool = True) -> None:
         keep = False  # cancelled, or settled but not admitted: the kept key re-arms at the next start

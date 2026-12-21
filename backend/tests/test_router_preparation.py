@@ -13,6 +13,7 @@ from events import router
 from events.connectors import github_pr_notice
 from events.connectors import github_route_preparation as prep
 from infra.settings import get_setting
+from tests.background_tasks_helpers import webhook_dispatch_tasks
 from tests.event_routing_helpers import mk_thread, pr_payload, register_pr
 
 
@@ -290,7 +291,6 @@ async def test_real_route_branches_have_no_loop_writes(owned, monkeypatch, branc
 @pytest.mark.asyncio
 async def test_admission_drain_waits_for_cancelled_preparation_cleanup(owned, monkeypatch):
     from events.connectors.github_admission import admit_github_delivery_async
-    from events.connectors.github_webhook import _BG_DISPATCH
     from infra import drain
 
     entered, release = threading.Event(), threading.Event()
@@ -306,7 +306,7 @@ async def test_admission_drain_waits_for_cancelled_preparation_cleanup(owned, mo
     outcome = await admit_github_delivery_async("pull_request", pr_payload("o/r", 1), "drain-proof")
     assert outcome.status_code == 200
     await _wait(entered)
-    dispatches = list(_BG_DISPATCH)
+    dispatches = webhook_dispatch_tasks()
     assert dispatches
     assert drain._turn_admissions > initial_admissions
     for dispatch in dispatches:
