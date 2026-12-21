@@ -292,8 +292,9 @@ class CorrectionsWorker:
                 self.arrived.clear()
                 if not self.queue.empty():
                     return "yielded"
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(self.arrived.wait(), self.call_seconds)
+                with contextlib.suppress(TimeoutError):  # Not wait_for: on 3.11 it can swallow a cancel (#3364).
+                    async with asyncio.timeout(self.call_seconds):
+                        await self.arrived.wait()
         return "yielded"
 
     async def run(self) -> None:

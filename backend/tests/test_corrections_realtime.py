@@ -1029,16 +1029,18 @@ async def test_backfill_pauses_one_call_duration_not_counting_a_cold_load(worker
     async def next_batch(*args, **kwargs):
         return batches.pop(0)
 
-    async def wait_for(awaitable, timeout):
-        awaitable.close()
-        paused.append(timeout)
+    real_timeout = asyncio.timeout
+
+    def timeout(delay):
+        paused.append(delay)
+        return real_timeout(0)  # expire at once; only the requested pause matters here
 
     monkeypatch.setattr(corrections_recording, "next_pending_batch", next_batch)
     monkeypatch.setattr(corrections_runtime, "OnnxChild", SlowChild)
     monkeypatch.setattr(corrections_realtime, "record_classification", AsyncMock())
     monkeypatch.setattr(corrections_realtime, "activate_after_backfill", AsyncMock(return_value="done"))
     monkeypatch.setattr(corrections_realtime, "_clock", lambda: now[0])
-    monkeypatch.setattr(corrections_realtime.asyncio, "wait_for", wait_for)
+    monkeypatch.setattr(corrections_realtime.asyncio, "timeout", timeout)
 
     await worker._scan_pass()
 
@@ -1074,6 +1076,35 @@ async def test_an_arrival_queued_during_the_backfill_pause_is_picked_up_at_once(
 
     assert asyncio.get_running_loop().time() - started < 1.0
     assert worker.scan == "owed" and worker.queue.qsize() == 1
+
+
+@pytest.mark.asyncio
+async def test_an_arrival_in_the_same_pass_as_a_cancel_still_stops_the_scan(worker, monkeypatch):
+    """shutdown cancels the worker; an arrival landing in that same loop pass must not keep it scanning (#3364)."""
+    from jobs import corrections_realtime, corrections_recording
+    from jobs.corrections_runtime import ClassificationOutcome
+
+    batches = [_one_candidate_batch(_candidate()), SimpleNamespace(selected_keys=[], candidates=[])]
+
+    async def next_batch(*args, **kwargs):
+        return batches.pop(0)
+
+    monkeypatch.setattr(corrections_recording, "next_pending_batch", next_batch)
+    monkeypatch.setattr(worker, "_classify", AsyncMock(return_value=ClassificationOutcome("recorded")))
+    monkeypatch.setattr(corrections_realtime, "activate_after_backfill", AsyncMock(return_value="done"))
+    worker.call_seconds = 30.0
+    task = asyncio.create_task(worker._scan_pass())
+    await asyncio.sleep(0.05)  # Inside the pause for an arrival.
+    assert not task.done() and len(batches) == 1
+    worker.arrived.set()
+    task.cancel()
+    try:
+        async with asyncio.timeout(1):
+            await asyncio.gather(task, return_exceptions=True)
+    finally:
+        stopped = task.done()
+        task.cancel()
+    assert stopped and task.cancelled()
 
 
 @pytest.mark.asyncio
