@@ -15,6 +15,7 @@
 	import HeaderDocTitle from './HeaderDocTitle.svelte';
 	import { haptic } from '$lib/haptic';
 	import { toastTopSurface } from '$lib/stores/toastTop';
+	import { statusNoticesHeight } from '$lib/stores/statusNotices';
 	import { inlineReach } from '$lib/actions/inlineReach';
 	import { openMeasurementFromThread } from '$lib/stores/measurementNavigation';
 	import type { HeaderProps } from '$lib/headerProps';
@@ -129,7 +130,7 @@
 	{/if}
 {/snippet}
 
-<header bind:this={headerEl} class="shell-header" class:shell-inset={$sidebarCollapsed} class:phone-document={phoneDocument} class:links={isTakeover && h?.links} data-document-bar-row data-tauri-drag-region use:toastTopSurface>
+<header bind:this={headerEl} class="shell-header" class:shell-inset={$sidebarCollapsed} class:phone-document={phoneDocument} class:links={isTakeover && h?.links} class:with-notices={$statusNoticesHeight > 0} data-document-bar-row data-tauri-drag-region use:toastTopSurface>
 	<div
 		class="chat-header"
 		class:with-canvas={artifactHeaderInset !== null}
@@ -235,8 +236,16 @@
 		);
 		backdrop-filter: var(--glass-blur);
 		-webkit-backdrop-filter: var(--glass-blur);
-		-webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,1) 0%, rgba(0,0,0,0.95) calc(var(--header-height) / 2), rgba(0,0,0,0.95) calc(100% - var(--band-fade)), rgba(0,0,0,0.5) calc(100% - 0.4 * var(--band-fade)), transparent 100%);
-		mask-image: linear-gradient(180deg, rgba(0,0,0,1) 0%, rgba(0,0,0,0.95) calc(var(--header-height) / 2), rgba(0,0,0,0.95) calc(100% - var(--band-fade)), rgba(0,0,0,0.5) calc(100% - 0.4 * var(--band-fade)), transparent 100%);
+		/* The header's mask is 0.95; from --band-step down it is --band-below (the same 0.95 with no notice). */
+		--mask-solid: rgba(0,0,0,1); --mask-header: rgba(0,0,0,0.95); --mask-half: rgba(0,0,0,0.5);
+		--band-step: calc(100% - var(--band-fade)); --band-below: var(--mask-header);
+		--band-mask: linear-gradient(180deg, var(--mask-solid) 0%, var(--mask-header) calc(var(--header-height) / 2), var(--mask-header) var(--band-step), var(--band-below) calc(var(--band-step) + var(--band-ramp, 0px)), var(--band-below) calc(100% - var(--band-fade)), var(--mask-half) calc(100% - 0.4 * var(--band-fade)), transparent 100%);
+		-webkit-mask-image: var(--band-mask); mask-image: var(--band-mask);
+	}
+	/* Behind notices the band turns opaque over the strip's top gap under the header (a ramp, so no line shows), so no
+	   glyph of the view shows beside them; the ramp starts higher while the strip eases in, so it moves smoothly. */
+	@media (min-width: 769px) {
+		.shell-header.with-notices::before { --band-step: min(var(--header-height), 100% - var(--band-fade)); --band-below: var(--mask-solid); --band-ramp: var(--space-2); }
 	}
 	:global(html[data-shell="tauri"]) .shell-header.shell-inset { padding-left: 99px; }
 	.shell-header :global(button) { -webkit-app-region: no-drag; app-region: no-drag; }
