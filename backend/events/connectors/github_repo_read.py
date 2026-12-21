@@ -43,6 +43,10 @@ async def get(runner: feed.GhRunner, path: str, state: dict[str, Any], now: date
         if exc.error_class == "read_refused":
             log.warning("github-repo-read: %s", exc)
         return None, exc.error_class
+    except asyncio.CancelledError:
+        # The request was sent and its worker thread runs on: count it as a read, never under.
+        prune_reads(state, now).append(_stamp(now))
+        raise
     if keep_etag and response.headers.get("etag"):
         state.setdefault("etags", {})[path] = response.headers["etag"]
     counted(response, state, now)

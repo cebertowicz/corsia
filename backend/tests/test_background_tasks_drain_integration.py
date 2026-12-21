@@ -78,36 +78,43 @@ async def test_drain_cancels_the_observed_and_the_rearmed_head_check(isolated_db
 @pytest.mark.asyncio
 @pytest.mark.parametrize("caller", ["head_check", "pr_facts"])
 async def test_drain_joins_a_github_read_its_cancelled_caller_leaves_running(drained, monkeypatch, caller) -> None:
-    """A GitHub read in flight outlives its cancelled caller; the drain joins it, budget write included."""
+    """A GitHub read in flight outlives its cancelled caller; the drain joins it and the sent request is counted."""
+    import threading
+
     from events.connectors import github_head_checks as checks
     from events.connectors import github_pr_facts as pr_facts
     from events.connectors import github_repo_activity as poller
     from infra.background_tasks import track_background_task
 
-    saved: list[str] = []
-    sent = asyncio.Event()
+    saved: list[tuple[str, list[str]]] = []
+    sent, release = threading.Event(), threading.Event()
     monkeypatch.setattr(poller, "_locks", {})
     monkeypatch.setattr(poller, "_repo_state", lambda _repo: {"reads": []})
-    monkeypatch.setattr(poller, "_save_state", lambda repo, _state: saved.append(repo))
+    monkeypatch.setattr(poller, "_save_state", lambda repo, state: saved.append((repo, list(state["reads"]))))
 
-    async def in_flight(*_args, **_kwargs) -> None:
+    def in_flight(*_args, **_kwargs) -> None:  # the real read's worker thread, still waiting on GitHub
         sent.set()
-        await asyncio.Event().wait()
+        release.wait(_HANG_GUARD_SECONDS)
+        raise poller.feed.FeedError("unavailable", "released after the test")
 
     async def instant(_delay: float) -> None:
         return None
 
-    monkeypatch.setattr(poller.repo_read, "get", in_flight)
+    monkeypatch.setattr(poller.feed, "gh_get", in_flight)
     if caller == "head_check":  # the tracked head check, re-armed so it skips the restart record
         checks.HeadCheckAggregator(lambda *_a, **_kw: None, checks.IntakeSink(), sleep=instant).rearm(
             {"repo": "o/r", "head_sha": "abc"})
     else:  # a live PR-facts read, as a tracked webhook dispatch makes it
         track_background_task(asyncio.create_task(pr_facts._read(None, "o/r", "repos/o/r/pulls/7")))
-    await asyncio.wait_for(sent.wait(), _HANG_GUARD_SECONDS)
-
-    reads = _tracked("github_repo_activity:gated_read:o/r")
-    await drain()
-    assert saved == ["o/r"], "the read's budget write had not run when the drain returned"
+    try:
+        assert await asyncio.wait_for(asyncio.to_thread(sent.wait, _HANG_GUARD_SECONDS), _HANG_GUARD_SECONDS)
+        reads = _tracked("github_repo_activity:gated_read:o/r")
+        await drain()
+    finally:
+        release.set()
+    assert len(saved) == 1, f"the read's budget writes when the drain returned: {saved}"
+    (repo, counted), = saved
+    assert repo == "o/r" and len(counted) == 1, f"the sent request is not counted in the saved budget: {counted}"
     assert len(reads) == 1, f"GitHub reads the keeper tracked on this loop: {reads}"
     assert reads[0].cancelled(), "the GitHub read survived the drain"
     assert remaining() == 0
