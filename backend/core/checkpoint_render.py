@@ -53,21 +53,25 @@ PRIOR_PROVIDER_ERROR_WARNING = (
 
 def carry_partial_narrative(previous: str, partial: str) -> str:
     """Keep prior narrative when a cut-off update cannot replace it completely."""
+    # An output that is nothing but the label is left as it is, never stored blank.
+    unmarked = _without_marker_label(partial)
     if not previous:
-        return partial
+        return unmarked if unmarked.strip() else partial
+    partial = unmarked
     suffix = "\n\n" + INCOMPLETE_UPDATE + partial if partial.strip() else ""
     return previous + suffix
 
 
 def complete_narrative(previous: CheckpointRecord | None) -> str:
-    """The previous narrative without a partial it carried from a provider error.
+    """The previous narrative without a partial carried from a provider error or truncation.
 
     A carried partial is replaced by the next one, never stacked under it.
     """
     if previous is None:
         return ""
     body = previous.raw_result or ""
-    if is_partial_provider_error(previous.error) and (start := body.rfind(INCOMPLETE_UPDATE)) >= 0:
+    cut_off = previous.error == FORK_CONTEXT_TRUNCATED or is_partial_provider_error(previous.error)
+    if cut_off and (start := body.rfind(INCOMPLETE_UPDATE)) >= 0:
         return body[:start].rstrip("\n")
     return body
 
@@ -77,14 +81,21 @@ def complete_lines(partial: str) -> str:
     return partial[:partial.rfind("\n") + 1].strip("\n")
 
 
+def _without_marker_label(partial: str) -> str:
+    """Drop copies of the marker from a partial before it is carried.
+
+    The fold model sees the marker in its input; a copy in its output would
+    move ``complete_narrative``'s split into the partial. The label is removed
+    with or without its line break, because ``complete_lines`` strips the break
+    from a copy on a partial's last line.
+    """
+    return partial.replace(INCOMPLETE_UPDATE.rstrip("\n"), "")
+
+
 def carry_provider_error_partial(previous: str, partial: str) -> str:
     """Append assistant output cut short by a provider error after the last complete narrative."""
     head = previous + "\n\n" if previous else ""
-    # The fold model sees the marker in its input; a copy in its output would
-    # move ``complete_narrative``'s split into the partial. The label is removed
-    # with or without its line break: a copy on the partial's last line has lost
-    # it to ``complete_lines`` and gets one back below.
-    partial = partial.replace(INCOMPLETE_UPDATE.rstrip("\n"), "")
+    partial = _without_marker_label(partial)
     return head + INCOMPLETE_UPDATE + partial + "\n" + PARTIAL_UPDATE_END
 
 

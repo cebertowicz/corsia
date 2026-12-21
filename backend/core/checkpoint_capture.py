@@ -87,7 +87,7 @@ async def capture_and_install(checkpoint_id: str, result: ProviderForkResult) ->
                     "checkpoint provider error left no complete line"))
             body = carry_provider_error_partial(complete_narrative(previous), partial)
             result = replace(result, raw_body=body)
-        elif previous is not None:
+        else:
             body = carry_partial_narrative(complete_narrative(previous), result.raw_body)
             result = replace(result, raw_body=body)
     usage = (
