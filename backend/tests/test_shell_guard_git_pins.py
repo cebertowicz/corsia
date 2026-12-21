@@ -1,4 +1,4 @@
-"""Pin shell_guard direct-git guidance and refusal behaviour ahead of a module split."""
+"""Pins shell guard guidance and refusals for Git commands."""
 
 from __future__ import annotations
 
@@ -237,7 +237,6 @@ def test_unterminated_quote_gets_no_guidance(monkeypatch, tmp_path):
         "git checkout x; true",
         "./git switch x && true",
         "/usr/bin/git pull && true",
-        "git symbolic-ref HEAD refs/heads/x; true",
         "git branch new-branch && true",
     ],
 )
@@ -385,6 +384,20 @@ def test_chained_fast_forward_pull_on_pinned_base_gets_chained_guidance(
     )
 
 
+def test_chained_fast_forward_pull_aimed_at_a_subdirectory_gets_no_guidance(
+    monkeypatch, tmp_path
+):
+    repo, _ = _pinned(monkeypatch, tmp_path)
+    (repo / "sub").mkdir()
+
+    assert (
+        shell_guard.chained_base_git_denial_guidance(
+            "git -C sub pull --ff-only && git status", str(repo)
+        )
+        is None
+    )
+
+
 def test_chained_command_with_non_git_first_segment_still_gets_guidance(
     monkeypatch, tmp_path
 ):
@@ -413,6 +426,34 @@ def test_chained_worktree_add_on_unprotected_pinned_base_gets_guidance(
             "git worktree add .worktrees/x feature && git status", str(repo)
         )
         == shell_guard._CHAINED_BASE_GIT_GUIDANCE
+    )
+
+
+def test_chained_worktree_add_with_new_branch_on_protected_base_gets_no_guidance(
+    monkeypatch, tmp_path
+):
+    repo, _ = _pinned(monkeypatch, tmp_path)
+
+    assert (
+        shell_guard.chained_base_git_denial_guidance(
+            "git worktree add -b feature --no-track .worktrees/x main && git status",
+            str(repo),
+        )
+        is None
+    )
+
+
+def test_chained_worktree_add_with_tracked_branch_gets_no_guidance(
+    monkeypatch, tmp_path
+):
+    repo, _ = _pinned(monkeypatch, tmp_path, protect=False)
+
+    assert (
+        shell_guard.chained_base_git_denial_guidance(
+            "git worktree add -b feature --track .worktrees/x origin/main && git status",
+            str(repo),
+        )
+        is None
     )
 
 

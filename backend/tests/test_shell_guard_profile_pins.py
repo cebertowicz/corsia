@@ -1,4 +1,4 @@
-"""Pin pinned_repo_sandbox_profile behaviour ahead of a shell_guard module split."""
+"""Pins sandbox profile grants and denies for Git operations."""
 
 from __future__ import annotations
 
@@ -137,9 +137,32 @@ def test_controlled_fetch_grants_git_metadata_but_not_the_whole_repository(
         policies=[policy],
     )
 
-    assert _git_allow(repo) in profile
+    allow = _git_allow(repo)
+    assert allow in profile
+    for path in base_git_control_paths(repo):
+        deny = f'(deny file-write* (literal "{path}"))'
+        assert profile.index(deny) > profile.index(allow)
     assert _repo_subpath_allow(repo) not in profile
     assert f'(deny file-write* (subpath "{repo}"))' in profile
+
+
+def test_controlled_merge_grants_repository_and_keeps_branch_selector_denies(
+    monkeypatch, tmp_path
+):
+    repo = _make_repo(tmp_path)
+    policy = RepoPolicy("p", "app", repo, "main", True)
+    _register(monkeypatch, [policy])
+
+    profile = shell_guard.pinned_repo_sandbox_profile(
+        "", str(repo),
+        controlled_policy=policy,
+        controlled_operation="merge",
+        policies=[policy],
+    )
+
+    assert _repo_subpath_allow(repo) in profile
+    for name in ("HEAD", "HEAD.lock"):
+        assert f'(deny file-write* (literal "{repo / ".git" / name}"))' in profile
 
 
 def test_unknown_controlled_operation_is_refused(monkeypatch, tmp_path):
@@ -271,12 +294,15 @@ def test_worktree_add_drops_only_the_packed_refs_lock_deny(
     )
 
     assert _lock_deny(repo) not in profile
+    allow = _git_allow(repo)
     controls = base_git_control_paths(repo)
     assert repo / ".git" / "packed-refs.lock" in controls
     for path in controls:
         if path == repo / ".git" / "packed-refs.lock":
             continue
-        assert f'(deny file-write* (literal "{path}"))' in profile
+        deny = f'(deny file-write* (literal "{path}"))'
+        assert deny in profile
+        assert profile.index(deny) > profile.index(allow)
 
 
 def test_worktree_add_receives_git_worktrees_and_repo_literal_allows(
