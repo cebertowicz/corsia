@@ -233,6 +233,7 @@ class TestArtifactRegistration:
         self, child_db, fake_claude, fake_claude_home, monkeypatch
     ):
         import subagents.cc_runtime as rt
+        from subagents import cc_runtime_lifecycle
         import connections.models as cm
         # Closing the child emits a parent wake. This registry/resume test
         # must not launch parent inference beyond its fake child transport.
@@ -248,7 +249,7 @@ class TestArtifactRegistration:
             "parent", "task", binary=fake_claude,
             model="opus",
             claude_dir=fake_claude_home, broadcast=lambda s, m: None)
-        assert await rt._close_live(child_id) is True
+        assert await cc_runtime_lifecycle.retire_live(child_id) is True
         assert not rt.is_live(child_id)
         # Resume needs the transcript in the root the launch resumes from.
         transcript = Path(fake_claude_home) / "projects" / "-child" / f"{child_id}.jsonl"
@@ -519,10 +520,10 @@ class TestContextUsage:
         )
         cc_runtime._LIVE.reset()
         try:
-            cc_runtime._LIVE.put("occupancy-session", live)
+            cc_runtime._LIVE.put("occupancy-thread", live)
 
             fingerprint = cc_runtime.trusted_handle_fingerprint(
-                "occupancy-session",
+                "occupancy-thread",
             )
 
             assert fingerprint is not None
@@ -534,7 +535,7 @@ class TestContextUsage:
 
             live.provider_context_untrusted = True
             assert (
-                cc_runtime.trusted_handle_fingerprint("occupancy-session")
+                cc_runtime.trusted_handle_fingerprint("occupancy-thread")
                 is None
             )
         finally:
@@ -559,9 +560,9 @@ class TestContextUsage:
         )
         cc_runtime._LIVE.reset()
         try:
-            cc_runtime._LIVE.put("occupancy-session", live)
+            cc_runtime._LIVE.put("occupancy-thread", live)
             fingerprint = cc_runtime.trusted_handle_fingerprint(
-                "occupancy-session"
+                "occupancy-thread"
             )
             assert fingerprint is not None
             assert fingerprint.provider_session_id == "provider-session"
@@ -593,18 +594,18 @@ class TestContextUsage:
         cc_runtime._LIVE.reset()
         try:
             cc_runtime._LIVE.put(
-                "occupancy-session",
+                "occupancy-thread",
                 live("11111111-1111-4111-8111-111111111111"),
             )
             original = cc_runtime.trusted_handle_fingerprint(
-                "occupancy-session",
+                "occupancy-thread",
             )
             cc_runtime._LIVE.put(
-                "occupancy-session",
+                "occupancy-thread",
                 live("22222222-2222-4222-8222-222222222222"),
             )
             replacement = cc_runtime.trusted_handle_fingerprint(
-                "occupancy-session",
+                "occupancy-thread",
             )
 
             assert original is not None
@@ -618,8 +619,8 @@ class TestContextUsage:
                 "33333333-3333-4333-8333-333333333333",
                 "ctx-b",
             )
-            cc_runtime._LIVE.put("occupancy-session", changed_context)
-            other = cc_runtime.trusted_handle_fingerprint("occupancy-session")
+            cc_runtime._LIVE.put("occupancy-thread", changed_context)
+            other = cc_runtime.trusted_handle_fingerprint("occupancy-thread")
             assert other is not None
             assert producer_handle_fingerprint(other) != (
                 producer_handle_fingerprint(replacement)
@@ -627,8 +628,8 @@ class TestContextUsage:
 
             changed = live("33333333-3333-4333-8333-333333333333")
             changed.session.session_id = "different-provider-session"
-            cc_runtime._LIVE.put("occupancy-session", changed)
-            other = cc_runtime.trusted_handle_fingerprint("occupancy-session")
+            cc_runtime._LIVE.put("occupancy-thread", changed)
+            other = cc_runtime.trusted_handle_fingerprint("occupancy-thread")
             assert other is not None
             assert producer_handle_fingerprint(other) != (
                 producer_handle_fingerprint(replacement)
@@ -1470,7 +1471,7 @@ class TestContextUsage:
         from infra.thread_driver import admit_input
         from infra.time import utc_now_iso
         from subagents import cc_event_context, cc_event_result, cc_stream_control
-        from subagents.cc_runtime import _accept_reconstructed_input
+        from subagents.cc_accept import accept_reconstructed_input as _accept_reconstructed_input
         from subagents.cc_runtime_events import _make_on_event
         from subagents.cc_runtime_state import _Live
 

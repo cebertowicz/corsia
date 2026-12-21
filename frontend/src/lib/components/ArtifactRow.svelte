@@ -131,7 +131,7 @@
 			return;
 		}
 		// A refused opener must not vanish: the same toast the markdown link path shows.
-		openExternalUrl(href).catch(() => toasts.show("Couldn't open the external link", 'error'));
+		openExternalUrl(href).catch(() => toasts.show("Couldn’t open the external link", 'error'));
 	}
 </script>
 

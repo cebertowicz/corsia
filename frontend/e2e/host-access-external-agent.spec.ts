@@ -4,7 +4,7 @@ import { expect, type Page, type TestInfo, type WebSocketRoute } from '@playwrig
 import { externalLease } from './fixtures/external-agent-lease';
 import {
 	captureConsoleErrors,
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	TEST_SESSION_TOKEN,
@@ -197,14 +197,14 @@ async function scrollWorkingDirectoryAboveFooter(dialog: ReturnType<Page['getByR
 
 async function runJourney(
 	page: Page,
-	request: Parameters<typeof createSession>[0],
+	request: Parameters<typeof createThread>[0],
 	testInfo: TestInfo,
 	viewport: typeof viewports[number],
 ) {
 	await page.setViewportSize(viewport);
 	const suffix = `${viewport.name}-${testInfo.project.name}-${Date.now()}`;
 	const ownerTitle = `External-agent lease ${suffix}`;
-	const threadId = await createSession(request, ownerTitle);
+	const threadId = await createThread(request, ownerTitle);
 	const initial = leaseFor(threadId, ownerTitle);
 	const presentation = await installPresentation(page, threadId, initial);
 	const hostAccessSocket = await routeHostAccessRefresh(page);

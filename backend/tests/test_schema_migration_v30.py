@@ -30,7 +30,7 @@ def _columns(db, table: str) -> set[str]:
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 225
+    assert SCHEMA_VERSION == 227
 
 
 def test_fresh_schema_creates_the_presence_tables():

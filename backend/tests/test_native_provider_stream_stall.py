@@ -567,11 +567,11 @@ def test_error_terminal_frees_the_thread_for_the_queued_input():
     """Existing terminal owner: an errored Turn hands the FIFO head to a successor."""
     from infra.input_admission import accept_thread_input
     from infra.thread_driver import TerminalResult, finish_turn
-    from tests.test_clean_turn_terminal import _db, _running_turn, _session
+    from tests.test_clean_turn_terminal import _db, _running_turn, _insert_thread
 
     db: sqlite3.Connection = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         db.commit()
         _running_turn(db, THREAD, "stalled-turn")
         accept_thread_input(

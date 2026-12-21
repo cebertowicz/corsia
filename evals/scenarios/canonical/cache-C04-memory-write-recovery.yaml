@@ -45,53 +45,53 @@ pre_conditions:
     args:
       model: "qwen-3.6-35b-a3b"
       pin: true
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_cache
-      session_id: sess_c04_memwrite
+      thread_id: sess_c04_memwrite
 
 steps:
   - action: user_send
     args:
-      session_id: sess_c04_memwrite
+      thread_id: sess_c04_memwrite
       content: "What's the difference between TCP and UDP?"
   - action: wait_for_event
     args:
-      session_id: sess_c04_memwrite
+      thread_id: sess_c04_memwrite
       event: turn_completed
       timeout_ms: 60000
   - action: user_send
     args:
-      session_id: sess_c04_memwrite
+      thread_id: sess_c04_memwrite
       content: >
         Save a note in working memory that I'm currently studying networking
         protocols, then explain DNS resolution at a high level.
   - action: wait_for_event
     args:
-      session_id: sess_c04_memwrite
+      thread_id: sess_c04_memwrite
       event: turn_completed
       timeout_ms: 60000
   - action: assert_event_occurred
     args:
-      session_id: sess_c04_memwrite
+      thread_id: sess_c04_memwrite
       event_kind: cross_context_updated
       since_step: 0
   - action: user_send
     args:
-      session_id: sess_c04_memwrite
+      thread_id: sess_c04_memwrite
       content: "How does HTTPS differ from HTTP?"
   - action: wait_for_event
     args:
-      session_id: sess_c04_memwrite
+      thread_id: sess_c04_memwrite
       event: turn_completed
       timeout_ms: 60000
   - action: user_send
     args:
-      session_id: sess_c04_memwrite
+      thread_id: sess_c04_memwrite
       content: "And what about HTTP/2 vs HTTP/3?"
   - action: wait_for_event
     args:
-      session_id: sess_c04_memwrite
+      thread_id: sess_c04_memwrite
       event: turn_completed
       timeout_ms: 60000
 

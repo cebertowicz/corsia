@@ -23,7 +23,7 @@ from core.workspace_layout import (
 from infra import config
 from infra.db_async import run_in_db, run_off_db
 from tools.base import Tool
-from tools.file_write_completion import GUIDANCE_PARAMETERS
+from tools.file_write_completion import GUIDANCE_PARAMETERS, record_context_source_change
 
 log = logging.getLogger(__name__)
 
@@ -274,7 +274,6 @@ class ConductorInstructionFileReplaceTool(Tool):
         audit_error = await run_in_db(_audit, user_id, actor_thread_id, target_thread_id, receipt)
         if audit_error is not None:
             receipt["audit_error"] = audit_error
-        from tools.file_write_completion import record_context_source_change
 
         notice_error = record_context_source_change(file_path, thread_id=actor_thread_id, workspace=config.WORKSPACE)
         if notice_error is not None:

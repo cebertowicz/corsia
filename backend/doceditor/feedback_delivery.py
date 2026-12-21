@@ -12,7 +12,6 @@ from infra.thread_inputs import thread_admission_state
 from llm.resolution import ModelUnavailableError, resolve_execution_target
 from plans.public import (
     create_feedback_node,
-    feedback_display,
     feedback_item_counts,
     load_feedback_items,
 )

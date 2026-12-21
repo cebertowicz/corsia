@@ -1,9 +1,11 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type { KeyFiguresState } from '$lib/stores/keyFigures';
 	import { measurementGrain } from '$lib/stores/measurementGrain';
 	import { loadMeasurementCost, measurementCost } from '$lib/stores/measurementCost';
 	import { loadMeasurementPanel, measurementPanels } from '$lib/stores/measurement';
 	import { KPI_MEASURES, measureTiles, tokensTile, type KpiTile } from './measurementKpiTiles';
+	import Button from './ui/Button.svelte';
 
 	/** The row answers for whichever grain the page is on; each figure is the one its section below headlines. */
 	let { state: figures, onRetry }: { state: KeyFiguresState; onRetry: () => void } = $props();
@@ -27,10 +29,21 @@
 		cost: { error: !!cost.error && !cost.data, retry: () => void loadMeasurementCost() },
 		tokens: { error: !!figures.error, retry: onRetry },
 	});
+	/** A new grain or scope reloads every source at once, and the stores drop the old figures so one
+	 *  selection's values never show under another. The row keeps the height it had while every tile
+	 *  showed a figure, so the page below doesn't jump up and back while the new figures load (#3955). */
+	const allShown = $derived(order.every((slot) => !!tiles[slot.id]));
+	let row = $state<HTMLElement>();
+	let heldHeight = $state<number | null>(null);
+	// A pre-effect runs before the DOM changes, so it reads the height the row had while settled.
+	$effect.pre(() => {
+		const shown = allShown;
+		untrack(() => { heldHeight = shown ? null : (heldHeight ?? (row?.offsetHeight || null)); });
+	});
 </script>
 
 <div class="frame">
-<section class="kpis" aria-label="Key figures for the latest window">
+<section class="kpis" aria-label="Key figures for the latest window" bind:this={row} style:min-height={heldHeight ? `${heldHeight}px` : null}>
 	{#each order as slot (slot.id)}
 		{@const tile = tiles[slot.id]}
 		<div class="tile" data-kpi={slot.id}>
@@ -42,7 +55,7 @@
 					<dl>{#each tile.parts as part (part.id)}<div data-token={part.id}><dt>{part.label}</dt><dd>{part.value}</dd></div>{/each}</dl>
 				{/if}
 			{:else if sources[slot.id].error}
-				<div class="error" role="alert">Couldn't load this figure.<button onclick={sources[slot.id].retry}>Retry</button></div>
+				<p class="error-text" role="alert">Couldn’t load this figure. <Button variant="ghost" size="sm" onclick={sources[slot.id].retry}>Retry</Button></p>
 			{:else}
 				<div class="skeleton" aria-label={`Loading ${slot.label}`}></div>
 			{/if}
@@ -70,7 +83,7 @@
 	dl > div { display: flex; flex-direction: column; min-width: 0; }
 	dt { color: var(--text-secondary); font-size: 11px; }
 	dd { margin: auto 0 0; overflow-wrap: anywhere; color: var(--text-primary); font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
-	.error { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--red-text); font-size: 12px; }
-	.error button { font: inherit; color: var(--text-primary); background: var(--bg-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); padding: 5px 9px; cursor: pointer; }
+	/* Same top gap as the loading skeleton it replaces, so the tile's text doesn't move when a load fails. */
+	.error-text { margin-top: 8px; }
 	.skeleton { min-height: 56px; margin-top: 8px; border-radius: var(--radius-xs); background: var(--bg-hover); }
 </style>

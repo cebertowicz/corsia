@@ -263,6 +263,49 @@ async def test_shutdown_cancels_all_recovery_children_without_duplicate_wakes(mo
 
 
 @pytest.mark.asyncio
+async def test_a_cancelled_drive_orphans_no_action_coroutine(monkeypatch):
+    """A drive cancelled before its actions run leaves no coroutine behind unawaited.
+
+    Building each action first and awaiting it inside the child would leave one
+    "was never awaited" per action in the backend log; the actions are callables, so a
+    cancelled gather has no coroutine to finalize.
+    """
+    import gc
+    import warnings
+
+    from automation import restart_startup
+    from infra import thread_execution
+
+    async def no_work(*_args):
+        return None
+
+    monkeypatch.setattr(thread_execution, "drive_claimed_batch", no_work)
+    monkeypatch.setattr(thread_execution, "drive_thread", no_work)
+    monkeypatch.setattr(restart_startup, "_replay_held_webhooks", no_work)
+    recovery = StartupRecovery(
+        settlements=(),
+        ended_turns=(),
+        batches=tuple(SimpleNamespace(thread_id=t, turn_id=t) for t in ("cc", "native")),
+    )
+    task = asyncio.create_task(restart_startup.drive_startup_continuity(
+        recovery, ("cc", "native", "extra"), logger,
+    ))
+    # One yield runs the drive up to its gather: a child task per action exists, and none
+    # of them has started, which is the window a shutdown cancellation lands in.
+    await asyncio.sleep(0)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # The unawaited coroutines are freed by the collection, not by the cancellation.
+        await asyncio.sleep(0)
+        gc.collect()
+    leaked = [str(w.message) for w in caught if "never awaited" in str(w.message)]
+    assert not leaked, leaked
+
+
+@pytest.mark.asyncio
 async def test_independent_recovery_cancellation_is_not_success(monkeypatch):
     from automation import restart_startup
     from infra import thread_execution

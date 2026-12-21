@@ -7,7 +7,7 @@ import pytest
 from automation import plan_liveness_terminal
 from infra.database import get_db
 from infra.conductor import WORKSPACE_SCOPE
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 _ERROR = "provider sent no data for 600s"
 
@@ -40,7 +40,7 @@ def told(monkeypatch):
 
 
 def _agent(thread_id: str, *, project_id: str | None = "proj-1", spawned_by: str | None = None) -> str:
-    mk_session(thread_id, project_id=project_id, spawned_by=spawned_by)
+    mk_thread(thread_id, project_id=project_id, spawned_by=spawned_by)
     db = get_db()
     db.execute("UPDATE threads SET agent_enabled=1, title=? WHERE id=?", (f"Agent {thread_id}", thread_id))
     db.commit()
@@ -76,7 +76,7 @@ def test_the_real_delivery_queues_one_message_for_a_repeated_turn(isolated_db, m
     import events.delivery as delivery
     import infra.conductor as conductor
 
-    mk_session("conductor", project_id="proj-1")
+    mk_thread("conductor", project_id="proj-1")
     _agent("lane")
     monkeypatch.setattr(conductor, "get_scope_coordinator", lambda scope, db=None: "conductor")
     monkeypatch.setattr(delivery, "start_idle_after_commit", lambda db, thread_id: None)
@@ -99,8 +99,8 @@ def test_a_repeated_turn_with_a_new_payload_is_not_parked_or_passed_on(isolated_
     import events.delivery as delivery
     import infra.conductor as conductor
 
-    mk_session("conductor", project_id="proj-1")
-    mk_session("corsia", project_id=None)
+    mk_thread("conductor", project_id="proj-1")
+    mk_thread("corsia", project_id=None)
     _agent("lane")
     monkeypatch.setattr(
         conductor, "get_scope_coordinator",
@@ -168,8 +168,8 @@ def test_the_corsia_agent_itself_tells_no_agent(isolated_db, told):
 
 def test_a_worker_is_left_to_its_parents_plan_wake(isolated_db, told):
     told["coordinators"] = {"proj-1": "conductor", WORKSPACE_SCOPE: "corsia"}
-    mk_session("parent", project_id="proj-1")
-    mk_session("worker", project_id="proj-1", spawned_by="parent")
+    mk_thread("parent", project_id="proj-1")
+    mk_thread("worker", project_id="proj-1", spawned_by="parent")
 
     _tell("worker")
 

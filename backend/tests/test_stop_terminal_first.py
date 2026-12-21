@@ -89,7 +89,7 @@ def _hung_live(harness: str, identity, *, fails: bool = False):
 
 
 async def _join_new_background(before) -> None:
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     pending = background_tasks - before
     if pending:
@@ -113,7 +113,7 @@ async def test_hung_stop_holding_the_lock_cannot_block_the_next_input(
     from infra import state, thread_execution
     from infra.input_admission import accept_thread_input
     from subagents import live_registry
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     expired: list[float] = []
     monkeypatch.setattr(live_registry, "STOP_LOCK_TIMEOUT_S", _BOUND_S)
@@ -197,7 +197,7 @@ async def test_delete_queued_behind_the_stalled_owner_fails_when_stop_abandons_i
     from subagents import live_registry
     from thread.model_state import ThreadQuiescenceError
     from thread.runtime_boundary import quiesce_thread_runtimes
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     monkeypatch.setattr(live_registry, "STOP_LOCK_TIMEOUT_S", _BOUND_S)
     monkeypatch.setattr(processes.PROCESS_OWNER, "terminate_turn", _no_processes)

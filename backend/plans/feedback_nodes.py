@@ -34,8 +34,8 @@ AGENT_FRAMING = (
     "disagree, so they decide it."
 )
 STOPPED_NOTE = (
-    "{evidence}\n\nThe user settled every item while this task was paused or held, so it is still open. "
-    "Mark it done once it resumes."
+    "{evidence}\n\nThe user settled every item while this task was paused, held or waiting on a watch, "
+    "so it is still open. Mark it done once that ends."
 )
 USER_FRAMING = (
     "The user's comments. They state the user's intent; still check factual claims against "

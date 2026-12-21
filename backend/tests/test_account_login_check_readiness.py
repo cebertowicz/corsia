@@ -164,7 +164,7 @@ async def test_a_new_sign_in_clears_a_failed_check(claude):
 async def _settle_detached_verify():
     """The sign-in verify runs after the check answers; wait for it on this loop."""
     import asyncio
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     loop = asyncio.get_running_loop()
     await asyncio.gather(*[t for t in list(background_tasks) if t.get_loop() is loop and not t.done()])

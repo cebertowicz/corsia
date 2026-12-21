@@ -13,15 +13,15 @@ import pytest
 
 from infra.conductor import set_scope_coordinator
 from infra.database import get_db
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.corsia_api import CorsiaApiTool, _scope
 
 
 def _setup():
     db = get_db()
     try:
-        actor = make_session(db, prefix="conductor")
-        other = make_session(db, prefix="other")
+        actor = make_thread(db, prefix="conductor")
+        other = make_thread(db, prefix="other")
         assert set_corsia_agent(actor, db=db)
         return actor, other
     finally:

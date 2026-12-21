@@ -21,8 +21,8 @@ from fastapi import FastAPI
 from cc_runtime_fixtures import trust_live_tool_step_ids
 from infra.default_port import DEFAULT_BACKEND_PORT
 
-_SESSION = "thread-rot"
-_BRIDGE_PATH = f"/api/cc/_tool-bridge/{_SESSION}"
+_THREAD = "thread-rot"
+_BRIDGE_PATH = f"/api/cc/_tool-bridge/{_THREAD}"
 _CALL = {
     "name": "read_file",
     "arguments": {"path": "README.md"},
@@ -38,10 +38,10 @@ def _clear_rotation_state(monkeypatch):
     # real-transport tests and is outside the synthetic successor's contract.
     monkeypatch.setattr("subagents.harness_tool_bridge.settle_cc_tool_result", AsyncMock())
     trust_live_tool_step_ids(monkeypatch)
-    _LIVE.pop(_SESSION, None)
+    _LIVE.pop(_THREAD, None)
     reset_tool_token_grace()
     yield
-    _LIVE.pop(_SESSION, None)
+    _LIVE.pop(_THREAD, None)
     reset_tool_token_grace()
 
 
@@ -101,9 +101,9 @@ async def test_rotation_mid_call_succeeds_under_grace(monkeypatch):
     from subagents.cc_runtime_state import _LIVE, record_tool_token_rotation
 
     registry = object()
-    record_tool_token_rotation(_SESSION, "old-secret")
+    record_tool_token_rotation(_THREAD, "old-secret")
     live = _successor(registry)
-    _LIVE.put(_SESSION, live)
+    _LIVE.put(_THREAD, live)
     execute = AsyncMock(return_value=live._mock_result)
     monkeypatch.setattr(route_module, "execute_tool", execute)
     from subagents import cc_event_tool_settlement
@@ -127,7 +127,7 @@ async def test_rotation_mid_call_succeeds_under_grace(monkeypatch):
     assert called.status_code == 200
     assert called.text == "exact result"
     call_kwargs = execute.await_args.kwargs
-    assert call_kwargs["thread_id"] == _SESSION
+    assert call_kwargs["thread_id"] == _THREAD
     assert call_kwargs["name"] == "read_file"
     assert call_kwargs["arguments"] == {"path": "README.md"}
 
@@ -138,8 +138,8 @@ async def test_grace_calls_face_the_same_admission_gates(monkeypatch):
     from api import cc_attach as route_module
     from subagents.cc_runtime_state import _LIVE, record_tool_token_rotation
 
-    record_tool_token_rotation(_SESSION, "old-secret")
-    _LIVE.put(_SESSION, _successor(object(), turn_active=False))
+    record_tool_token_rotation(_THREAD, "old-secret")
+    _LIVE.put(_THREAD, _successor(object(), turn_active=False))
     execute = AsyncMock(return_value="must not execute")
     monkeypatch.setattr(route_module, "execute_tool", execute)
 
@@ -163,13 +163,13 @@ async def test_predecessor_token_expires_after_the_grace_window(monkeypatch):
     from subagents.cc_runtime_state import (
         _LIVE,
         record_tool_token_rotation,
-        session_recently_rotated,
+        thread_recently_rotated,
     )
 
     record_tool_token_rotation(
-        _SESSION, "old-secret", now=time.monotonic() - 31.0,
+        _THREAD, "old-secret", now=time.monotonic() - 31.0,
     )
-    _LIVE.put(_SESSION, _successor(object()))
+    _LIVE.put(_THREAD, _successor(object()))
     execute = AsyncMock(return_value="must not execute")
     monkeypatch.setattr(route_module, "execute_tool", execute)
 
@@ -182,7 +182,7 @@ async def test_predecessor_token_expires_after_the_grace_window(monkeypatch):
     # token, and the auth read swept its record.
     assert called.status_code == 401
     assert called.json() == {"detail": "Invalid Claude Code tool token"}
-    assert session_recently_rotated(_SESSION) is False
+    assert thread_recently_rotated(_THREAD) is False
     execute.assert_not_awaited()
 
 
@@ -191,10 +191,10 @@ async def test_back_to_back_rotations_invalidate_the_grandparent(monkeypatch):
     from api import cc_attach as route_module
     from subagents.cc_runtime_state import _LIVE, record_tool_token_rotation
 
-    record_tool_token_rotation(_SESSION, "grandparent-secret")
-    record_tool_token_rotation(_SESSION, "parent-secret")
+    record_tool_token_rotation(_THREAD, "grandparent-secret")
+    record_tool_token_rotation(_THREAD, "parent-secret")
     live = _successor(object())
-    _LIVE.put(_SESSION, live)
+    _LIVE.put(_THREAD, live)
     execute = AsyncMock(return_value=live._mock_result)
     monkeypatch.setattr(route_module, "execute_tool", execute)
     from subagents import cc_event_tool_settlement
@@ -233,7 +233,7 @@ async def test_rejections_name_the_exact_condition(monkeypatch):
     monkeypatch.setattr(route_module, "execute_tool", execute)
 
     # Foreign token while a handle is live: unchanged bare invalid-token 401.
-    _LIVE.put(_SESSION, _successor(object()))
+    _LIVE.put(_THREAD, _successor(object()))
     async with await _client() as client:
         foreign = await client.post(
             _BRIDGE_PATH, headers=_header("garbage"), json=_CALL,
@@ -244,8 +244,8 @@ async def test_rejections_name_the_exact_condition(monkeypatch):
     # Mid-transition gap: handle popped, rotation recorded. The predecessor
     # token is told the token rotated (retryable); a foreign token only
     # learns the session has no live handle.
-    _LIVE.pop(_SESSION, None)
-    record_tool_token_rotation(_SESSION, "old-secret")
+    _LIVE.pop(_THREAD, None)
+    record_tool_token_rotation(_THREAD, "old-secret")
     async with await _client() as client:
         predecessor = await client.post(
             _BRIDGE_PATH, headers=_header("old-secret"), json=_CALL,
@@ -301,13 +301,13 @@ async def test_revoke_then_rebuild_window_settles_into_grace(monkeypatch):
         tool_registry=object(),
         tool_token="old-secret",
     )
-    _LIVE.put(_SESSION, old)
+    _LIVE.put(_THREAD, old)
 
-    revoke_tool_access(old, thread_id=_SESSION)
+    revoke_tool_access(old, thread_id=_THREAD)
 
     assert old.tool_token == ""
     assert old.tool_registry is None
-    assert is_grace_tool_token(_SESSION, "old-secret") is True
+    assert is_grace_tool_token(_THREAD, "old-secret") is True
 
     # Inside the revoke-then-rebuild window the predecessor call is named a
     # rotation (client may retry once), never a bare auth failure or a 503.
@@ -319,7 +319,7 @@ async def test_revoke_then_rebuild_window_settles_into_grace(monkeypatch):
     assert mid_transition.json() == {"detail": "Claude Code tool token rotated"}
 
     # Once the successor settles, the same retried call executes under it.
-    _LIVE.put(_SESSION, successor)
+    _LIVE.put(_THREAD, successor)
     async with await _client() as client:
         retried = await client.post(
             _BRIDGE_PATH, headers=_header("old-secret"), json=_CALL,
@@ -338,13 +338,13 @@ def test_configure_records_a_replaced_in_place_token(monkeypatch):
 
     config = configure_cc_tool_bridge(
         live,
-        thread_id=_SESSION,
+        thread_id=_THREAD,
         working_dir=None,
         registry=object(),
     )
 
     try:
-        assert is_grace_tool_token(_SESSION, "prev-secret") is True
+        assert is_grace_tool_token(_THREAD, "prev-secret") is True
         assert live.tool_token
         assert live.tool_token != "prev-secret"
     finally:
@@ -355,29 +355,29 @@ def test_rotation_records_are_bounded():
     from subagents.cc_runtime_state import (
         is_grace_tool_token,
         record_tool_token_rotation,
-        session_recently_rotated,
+        thread_recently_rotated,
     )
 
     now = time.monotonic()
-    record_tool_token_rotation(_SESSION, "t1", now=now)
-    assert is_grace_tool_token(_SESSION, "t1", now=now + 29.9) is True
-    assert is_grace_tool_token(_SESSION, "t1", now=now + 30.0) is False
+    record_tool_token_rotation(_THREAD, "t1", now=now)
+    assert is_grace_tool_token(_THREAD, "t1", now=now + 29.9) is True
+    assert is_grace_tool_token(_THREAD, "t1", now=now + 30.0) is False
 
-    # A later write sweeps expired records from other sessions.
+    # A later write sweeps expired records from other threads.
     record_tool_token_rotation("thread-other", "t2", now=now + 31.0)
-    assert session_recently_rotated(_SESSION, now=now + 31.0) is False
-    assert session_recently_rotated("thread-other", now=now + 31.0) is True
+    assert thread_recently_rotated(_THREAD, now=now + 31.0) is False
+    assert thread_recently_rotated("thread-other", now=now + 31.0) is True
     record_tool_token_rotation("thread-other", "", now=now + 31.0)
     assert is_grace_tool_token("thread-other", "t2", now=now + 31.0) is True
 
     from subagents.cc_runtime_state import reset_tool_token_grace
 
     reset_tool_token_grace()
-    assert session_recently_rotated("thread-other") is False
+    assert thread_recently_rotated("thread-other") is False
 
 
 def test_rotate_once_then_idle_record_is_swept_by_a_read():
-    """A session that rotates once and dies leaves nothing after expiry."""
+    """A thread that rotates once and dies leaves nothing after expiry."""
     from subagents.cc_runtime_state import (
         _TOOL_TOKEN_GRACE,
         is_grace_tool_token,
@@ -385,10 +385,10 @@ def test_rotate_once_then_idle_record_is_swept_by_a_read():
     )
 
     now = time.monotonic()
-    record_tool_token_rotation(_SESSION, "only-rotation", now=now - 31.0)
-    assert _SESSION in _TOOL_TOKEN_GRACE
+    record_tool_token_rotation(_THREAD, "only-rotation", now=now - 31.0)
+    assert _THREAD in _TOOL_TOKEN_GRACE
 
-    # Any auth read — even for an unrelated session — sweeps the expired
+    # Any auth read — even for an unrelated thread — sweeps the expired
     # record; no later rotation anywhere is required.
     assert is_grace_tool_token("thread-unrelated", "whatever", now=now) is False
     assert _TOOL_TOKEN_GRACE == {}
@@ -396,9 +396,9 @@ def test_rotate_once_then_idle_record_is_swept_by_a_read():
 
 @pytest.mark.asyncio
 async def test_terminal_close_purges_the_rotation_record():
-    """A handle popped for good takes its session's grace record with it."""
+    """A handle popped for good takes its thread's grace record with it."""
     from subagents import cc_runtime_lifecycle as lifecycle
-    from subagents.cc_runtime_state import _LIVE, _Live, session_recently_rotated
+    from subagents.cc_runtime_state import _LIVE, _Live, thread_recently_rotated
 
     class DrainedSession:
         mcp_config = None
@@ -414,20 +414,20 @@ async def test_terminal_close_purges_the_rotation_record():
         tool_registry=object(),
         tool_token="final-secret",
     )
-    _LIVE.put(_SESSION, live)
+    _LIVE.put(_THREAD, live)
 
-    assert await lifecycle.retire_live(_SESSION, lambda *_args: None) is True
+    assert await lifecycle.retire_live(_THREAD, lambda *_args: None) is True
 
-    assert _LIVE.get(_SESSION) is None
+    assert _LIVE.get(_THREAD) is None
     assert live.tool_token == ""
-    assert session_recently_rotated(_SESSION) is False
+    assert thread_recently_rotated(_THREAD) is False
 
 
 @pytest.mark.asyncio
 async def test_replacement_close_keeps_the_rotation_record():
     """A direct replacement-style close must leave grace for the successor."""
     from subagents import cc_runtime_lifecycle as lifecycle
-    from subagents.cc_runtime_state import _LIVE, _Live, session_recently_rotated
+    from subagents.cc_runtime_state import _LIVE, _Live, thread_recently_rotated
 
     class DrainedSession:
         mcp_config = None
@@ -443,14 +443,14 @@ async def test_replacement_close_keeps_the_rotation_record():
         tool_registry=object(),
         tool_token="replaced-secret",
     )
-    _LIVE.put(_SESSION, live)
+    _LIVE.put(_THREAD, live)
 
     assert await lifecycle.close_and_finalize(
-        _SESSION, live, lambda *_args: None,
+        _THREAD, live, lambda *_args: None,
     ) is True
 
-    assert _LIVE.get(_SESSION) is None
-    assert session_recently_rotated(_SESSION) is True
+    assert _LIVE.get(_THREAD) is None
+    assert thread_recently_rotated(_THREAD) is True
 
 
 def test_rotated_detail_wire_contract_matches_client_literal():

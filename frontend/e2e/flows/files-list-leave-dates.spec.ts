@@ -4,7 +4,7 @@ import path from 'node:path';
 import { test, expect } from '../support/test';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { LONG_PRESS_MS } from '../../src/lib/components/ui/rowMenu.svelte';
-import { createSession, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
 import { isolatedDb } from '../support/heldComments';
 import { createProject } from '../support/measurement-fixture';
 
@@ -49,31 +49,31 @@ function writeFile(file: string, changed: Date): string {
 }
 
 /** A file in the session's own working folder — an agent work area, so it is temporary. */
-function workingFile(sessionId: string, name: string, changedDaysAgo: number): string {
-	return writeFile(path.join(workspaceRoot(), '.threads', sessionId, 'working', name), daysAgo(changedDaysAgo));
+function workingFile(threadId: string, name: string, changedDaysAgo: number): string {
+	return writeFile(path.join(workspaceRoot(), '.threads', threadId, 'working', name), daysAgo(changedDaysAgo));
 }
 
-async function register(request: APIRequestContext, file: string, sessionId: string): Promise<string> {
+async function register(request: APIRequestContext, file: string, threadId: string): Promise<string> {
 	const response = await request.post(`/api/files/register?token=${tok}`, {
-		data: { path: file, project_id: null, thread_id: sessionId },
+		data: { path: file, project_id: null, thread_id: threadId },
 	});
 	expect(response.ok(), `${file}: ${await response.text()}`).toBeTruthy();
 	return (await response.json()).artifact.id as string;
 }
 
 /** One entry cleanup removed, recorded the way the nightly job records it. */
-function seedRemoval(sessionId: string, file: string, leftDaysAgo: number): void {
+function seedRemoval(threadId: string, file: string, leftDaysAgo: number): void {
 	isolatedDb([
 		"connection.execute('INSERT INTO file_removals(path,removed_at,owner_thread_id,is_folder,artifact_id)"
 			+ " VALUES (?,?,?,0,NULL)', (sys.argv[2], sys.argv[3], sys.argv[4]))",
 		"connection.execute('INSERT INTO file_removal_panes(removal_id,thread_id)"
 			+ " SELECT id,? FROM file_removals WHERE path=?', (sys.argv[4], sys.argv[2]))",
-	], file, isoDaysFromNow(-leftDaysAgo), sessionId);
+	], file, isoDaysFromNow(-leftDaysAgo), threadId);
 }
 
 /** A real repository with a real linked worktree, so the list shows a genuine group. */
-async function seedWorktreeGroup(request: APIRequestContext, sessionId: string) {
-	const name = `keep-pr-${sessionId.slice(0, 8)}`;
+async function seedWorktreeGroup(request: APIRequestContext, threadId: string) {
+	const name = `keep-pr-${threadId.slice(0, 8)}`;
 	const project = await createProject(request, name);
 	const repo = path.join(fs.realpathSync(project.path), 'widget');
 	writeFile(path.join(repo, 'src', 'widget.py'), new Date());
@@ -102,7 +102,7 @@ async function seedWorktreeGroup(request: APIRequestContext, sessionId: string) 
 	for (const [file, hours] of [['welcome-email.md', 2], ['faq.md', 12]] as const) {
 		const written = new Date(Date.now() - hours * 3_600_000);
 		const seedFile = writeFile(path.join(worktree, file), written);
-		rows[file] = { id: await register(request, seedFile, sessionId), path: seedFile, changed: written };
+		rows[file] = { id: await register(request, seedFile, threadId), path: seedFile, changed: written };
 	}
 	return { projectId: project.id, repo, rows };
 }
@@ -169,10 +169,10 @@ for (const scheme of ['light', 'dark'] as const) {
 
 				// Each test names its own chat: several tests in this file seed a list, so a shared
 				// title would let a click land on another one's rows.
-				const sessionTitle = `Launch prep ${w} ${scheme}`;
-				const sessionId = await createSession(request, sessionTitle);
+				const threadTitle = `Launch prep ${w} ${scheme}`;
+				const threadId = await createThread(request, threadTitle);
 				const workspace = workspaceRoot();
-				const group = await seedWorktreeGroup(request, sessionId);
+				const group = await seedWorktreeGroup(request, threadId);
 				const ids: Record<string, string> = {};
 				const seeded: { path: string; changed: Date }[] = [];
 				for (const row of Object.values(group.rows)) {
@@ -182,21 +182,21 @@ for (const scheme of ['light', 'dark'] as const) {
 					seeded.push({ path: row.path, changed: row.changed });
 				}
 				for (const [name, days] of STAYS) {
-					const file = workingFile(sessionId, name, days);
-					ids[name] = await register(request, file, sessionId);
+					const file = workingFile(threadId, name, days);
+					ids[name] = await register(request, file, threadId);
 					seeded.push({ path: file, changed: daysAgo(days) });
 				}
 				for (const [name, days] of TEMPORARY) {
-					const file = workingFile(sessionId, name, days);
-					ids[name] = await register(request, file, sessionId);
+					const file = workingFile(threadId, name, days);
+					ids[name] = await register(request, file, threadId);
 					seeded.push({ path: file, changed: daysAgo(days) });
 				}
 				// Vendor contacts changed 80 days ago and is kept, so it sits among the rows that
 				// stay and shows how long ago it changed. Its 90 days run from the file's own time,
 				// which this run wrote, so no date is due yet: a kept row stays quiet until the
 				// date is inside its last 14 days (FK5), which the unit tests fix the clock for.
-				const vendor = workingFile(sessionId, 'vendor-contacts.md', 80);
-				ids['vendor-contacts.md'] = await register(request, vendor, sessionId);
+				const vendor = workingFile(threadId, 'vendor-contacts.md', 80);
+				ids['vendor-contacts.md'] = await register(request, vendor, threadId);
 				seeded.push({ path: vendor, changed: daysAgo(80) });
 
 				// Keeping and pinning go through the app's own routes, so the rows it writes are the
@@ -204,12 +204,12 @@ for (const scheme of ['light', 'dark'] as const) {
 				for (const name of ['launch-checklist.md', 'q4-budget.csv', 'welcome-email.md', 'faq.md',
 					'vendor-contacts.md']) {
 					const kept = await request.patch(`/api/artifacts/${ids[name]}/keep?token=${tok}`, {
-						data: { thread_id: sessionId },
+						data: { thread_id: threadId },
 					});
 					expect(kept.ok(), `keep ${name}: ${await kept.text()}`).toBeTruthy();
 				}
 				const pinned = await request.patch(`/api/artifacts/${ids['launch-checklist.md']}/pinned?token=${tok}`, {
-					data: { thread_id: sessionId, pinned: true },
+					data: { thread_id: threadId, pinned: true },
 				});
 				expect(pinned.ok(), await pinned.text()).toBeTruthy();
 
@@ -217,13 +217,13 @@ for (const scheme of ['light', 'dark'] as const) {
 
 				for (const [file, left] of [['scratch-numbers.csv', 9], ['old-agenda.md', 12],
 					['supplier-list-2025.md', 21]] as const) {
-					seedRemoval(sessionId, path.join(workspace, '.threads', sessionId, 'working', file), left);
+					seedRemoval(threadId, path.join(workspace, '.threads', threadId, 'working', file), left);
 				}
 
 				await page.setViewportSize({ width: w, height: h });
 				await loginByUrl(page);
 				if (w <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-				await sidebarThread(page, sessionTitle).click();
+				await sidebarThread(page, threadTitle).click();
 				// On a phone the pane starts closed, so it is opened the way a person opens it.
 				const paneWidth = async () => (await page.locator('aside.pane').boundingBox())?.width ?? 0;
 				if (await paneWidth() < 40) await page.getByRole('button', { name: 'Toggle panel' }).click();

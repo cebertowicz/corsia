@@ -160,8 +160,8 @@ def _branch_summary(
 
 _BRANCH_FINISHED = {
     "failed": {"label_key": "finished", "tone_key": "failed"},
-    "done": node_state.TERMINAL_DISPLAY["accepted"],
-    "empty": node_state.TERMINAL_DISPLAY["closed"],
+    "done": display_state.TERMINAL_DISPLAY["accepted"],
+    "empty": display_state.TERMINAL_DISPLAY["closed"],
 }
 
 

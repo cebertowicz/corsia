@@ -23,7 +23,7 @@ from typing import Any
 
 from loguru import logger
 
-from core.placement_decide import GUIDE
+from core.placement_decide import GUIDE, destination_texts
 
 _HEAD = """[CORSIA saved-entry review]
 Nothing lives in continuity permanently: each entry below is due, so write it
@@ -140,7 +140,6 @@ def _fixed_text(connection: sqlite3.Connection, thread_id: str, writes: bool) ->
     if not writes:
         return head + "\n" + _NO_WRITES + "\n\nEntries:\n"
     from core.placement_answer import thread_place
-    from core.placement_decide import destination_texts
 
     place = thread_place(connection, thread_id)
     where = {

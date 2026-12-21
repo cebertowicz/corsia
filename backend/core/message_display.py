@@ -83,7 +83,7 @@ def llm_to_display(rows: list[dict]) -> list[dict]:
         # anomaly (for example a duplicate Assistant Step id) must degrade to
         # assistants-without-results, never to an unopenable thread.
         logger.warning(
-            "display lineage disabled for session {}: {}",
+            "display lineage disabled for thread {}: {}",
             next((row.get("thread_id") for row in rows), None),
             error,
         )

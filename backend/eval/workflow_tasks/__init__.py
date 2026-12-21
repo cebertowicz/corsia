@@ -4,9 +4,9 @@ from typing import Any
 
 
 def _load_task(task_name: str) -> Any:
-    from . import task_full_session, task_multi_turn_with_tools, task_error_recovery
+    from . import task_full_thread, task_multi_turn_with_tools, task_error_recovery
     mapping = {
-        "corsia_full_session": task_full_session.corsia_full_session,
+        "corsia_full_thread": task_full_thread.corsia_full_thread,
         "corsia_multi_turn_with_tools": task_multi_turn_with_tools.corsia_multi_turn_with_tools,
         "corsia_error_recovery": task_error_recovery.corsia_error_recovery,
     }
@@ -16,7 +16,7 @@ def _load_task(task_name: str) -> Any:
 class _WorkflowTaskRegistry:
 
     _names = (
-        "corsia_full_session",
+        "corsia_full_thread",
         "corsia_multi_turn_with_tools",
         "corsia_error_recovery",
     )
@@ -55,7 +55,7 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
-    "corsia_full_session",
+    "corsia_full_thread",
     "corsia_multi_turn_with_tools",
     "corsia_error_recovery",
     "WORKFLOW_TASKS",

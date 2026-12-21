@@ -310,7 +310,7 @@ def test_caller_transaction_recovers_after_inner_failure(monkeypatch):
     ).fetchone()[0] == "recovered"
 
 
-def test_missing_session_failure_preserves_earlier_caller_work():
+def test_missing_thread_failure_preserves_earlier_caller_work():
     conn = _make_db()
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("UPDATE threads SET title='keep me' WHERE id='s1'")

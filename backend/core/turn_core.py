@@ -11,7 +11,7 @@ from infra.database import get_db, is_lock_refusal, write_transaction
 from infra.db_async import run_in_db
 from infra.lock_retry import LockRefused, retry_until_committed
 from infra.thread_driver import TerminalResult, TerminalSettlement, finish_turn
-from infra.thread_inputs import TurnIdentity
+from infra.thread_input_types import TurnIdentity
 from infra.time import utc_now_iso
 
 from core.thread_identity import visible_root_or_none
@@ -66,7 +66,7 @@ def persist_turn_start(
                 f"Turn {turn_id} has no atomically admitted input batch"
             )
         if str(row["id"]) != turn_id:
-            raise TurnAlreadyActiveError(f"turn already active on session {thread_id}")
+            raise TurnAlreadyActiveError(f"turn already active on thread {thread_id}")
         if str(row["model"]) != model:
             raise TurnNotPreadmittedError(
                 f"Turn {turn_id} was admitted for {row['model']}, not {model}"

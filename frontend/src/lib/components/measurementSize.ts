@@ -20,11 +20,6 @@ export function shortDate(iso: string): string {
 export function addDays(iso: string, days: number): string {
 	return new Date(Date.parse(`${iso.slice(0, 10)}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 }
-/** The first and last day a run of weeks covers, e.g. "Sep 7 to Oct 4". */
-export function spanText(periodStarts: string[]): string {
-	return `${shortDate(periodStarts[0])} to ${shortDate(addDays(periodStarts[periodStarts.length - 1], 6))}`;
-}
-
 /** Whether a period (its first local date) falls inside a served window, both ends inclusive. */
 export const inSpan = (period: string, span: PeriodSpan): boolean => period >= span.from && period <= span.to;
 

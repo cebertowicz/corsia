@@ -98,7 +98,7 @@ async def _sweep() -> None:
     from connections import harness_usage_check as checks
     from infra.connection_limit_drive import drive_limit_releases
 
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     await drive_limit_releases(datetime.now(timezone.utc))
     await asyncio.gather(*checks._CHECKS.values(), return_exceptions=True)

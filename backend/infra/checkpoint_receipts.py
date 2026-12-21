@@ -114,11 +114,11 @@ def _presence_line_at(
     An install must publish even when a stored time cannot be read, and an
     absent line renders nothing extra.
     """
-    from infra import presence
+    from infra import presence_time
     from infra.presence_view import presence_line
 
     try:
-        as_of = presence.parse(installed_at)
+        as_of = presence_time.parse(installed_at)
     except (TypeError, ValueError):
         log.warning(
             "checkpoint receipt has unreadable presence timestamp thread_id={} checkpoint_id={}",

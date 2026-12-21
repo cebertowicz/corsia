@@ -345,6 +345,7 @@ class TestMainModeRobustness:
     ):
         from infra.corsia_agent import set_corsia_agent
         import subagents.cc_runtime as rt
+        from subagents import cc_runtime_lifecycle
 
         assert set_corsia_agent("main-1", db=main_db)
         home = tmp_path / "cc-home"
@@ -353,7 +354,7 @@ class TestMainModeRobustness:
                   broadcast=lambda sid, m: None)
         await _feed_main("main-1", "first", **kw)
         cc_sid = rt._LIVE.get("main-1").session.session_id
-        assert await rt._close_live("main-1") is True
+        assert await cc_runtime_lifecycle.retire_live("main-1") is True
         (home / "projects" / "-x" / f"{cc_sid}.jsonl").write_text(
             '{"type":"user","cwd":"/x","message":{"role":"user","content":"first"}}\n')
         await _feed_main("main-1", "second", **kw)
@@ -379,7 +380,7 @@ class TestMainModeRobustness:
 
 
 class TestModelSwitch:
-    def test_session_model_resolves_through_canonical_target(self, main_db):
+    def test_thread_model_resolves_through_canonical_target(self, main_db):
         from llm.resolution import ModelUnavailableError, resolve_execution_target
 
         target = resolve_execution_target("claude-code/opus", db=main_db)
@@ -479,7 +480,7 @@ class TestModelSwitch:
     ):
         import subagents.cc_runtime as rt
         from infra.config import WORKSPACE
-        from subagents.cc_context_reconstruction import _transcript_path_for_cwd
+        from subagents.cc_transcript_store import _transcript_path_for_cwd
 
         stale_sid = str(uuid.uuid4())
         home = tmp_path / "cc-home"
@@ -783,8 +784,6 @@ class TestModelSwitch:
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
         point_default_home("claude-code", home)
         from connections import models as cm
-        import subagents.cc_runtime as _rt
-        _rt._default_broadcast  # noqa: B018
         import unittest.mock as _m
         with _m.patch.object(cm, "get_connection",
                              lambda provider, db=None: {"config": {"binary": fake_claude}}):
@@ -922,7 +921,7 @@ def _seed_native_resume(main_db, tmp_path, monkeypatch) -> tuple[list[int], str]
     """Seed CORSIA history plus a provider transcript Claude will resume."""
     from infra.config import WORKSPACE
     from subagents import cc_startup_process
-    from subagents.cc_context_reconstruction import _transcript_path_for_cwd
+    from subagents.cc_transcript_store import _transcript_path_for_cwd
 
     original_new_live = cc_startup_process._new_live
     launches: list[int] = []

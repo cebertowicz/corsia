@@ -125,13 +125,13 @@
 		const authToken = $token;
 		renamingThreadId = null;
 		if (!authToken) {
-			toasts.show("Couldn't rename conversation", 'error');
+			toasts.show("Couldn’t rename conversation", 'error');
 			return;
 		}
 		try {
 			await saveThreadTitle(id, title);
 		} catch {
-			toasts.show("Couldn't rename conversation", 'error');
+			toasts.show("Couldn’t rename conversation", 'error');
 		}
 	}
 

@@ -25,7 +25,7 @@ from typing import Any
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
 from infra import saved_login_fills, saved_login_scope, saved_logins
 from infra.key_store_values import KeyStoreError
-from infra.saved_fill_identity import FillApprovalError, duration, own_thread
+from infra.saved_fill_identity import FillApprovalError, duration, own_thread, context_thread
 from infra.saved_login_fills import ITEM
 
 _NOT_SECURE = "A saved item is filled only on a site whose address starts with https://."
@@ -77,7 +77,6 @@ def granted_site(thread_id: str, name: str, *, site: str | None = None, db=None)
     """A standing site or exact-thread timed grant, while the item is still fillable."""
     from infra import credential_scope
     from infra.database import get_db
-    from infra.saved_fill_identity import context_thread
 
     if not isinstance(name, str) or not name or not isinstance(thread_id, str) or not thread_id:
         return None

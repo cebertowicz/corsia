@@ -49,6 +49,28 @@ def test_a_link_out_of_the_build_gets_the_app_page(build):
     assert _serve("linked.txt").body == b"app page"
 
 
+@pytest.mark.parametrize("path", [
+    "webhooks",
+    "webhooks/",
+    "webhooks/github",
+    "webhooks/github/x",
+])
+def test_a_webhooks_path_gets_404(build, path):
+    import json
+
+    response = _serve(path)
+    assert response.status_code == 404
+    assert json.loads(response.body) == {"error": "Not found"}
+
+
+def test_a_webhooks_path_gets_404_without_a_build(tmp_path, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "FRONTEND_DIR", tmp_path / "not-built")
+    response = _serve("webhooks/github/x")
+    assert response.status_code == 404
+
+
 def test_an_io_fault_on_a_build_file_still_raises(build, monkeypatch):
     import pathlib
 

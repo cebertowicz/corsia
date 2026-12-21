@@ -254,7 +254,7 @@ def _seed_parent(db, sid="parent"):
     db.commit()
 
 
-class TestCreateChildSession:
+class TestCreateChildThread:
     def test_creates_subagent_with_parent_linkage(self, child_db):
         from infra.execution_class import is_subagent
         from subagents.child_thread import create_child_thread

@@ -185,7 +185,7 @@ def change_agent(
     _publish_roster_row(row)
     if row["title"] != thread["title"]:
         emit_product_event(
-            "session", "renamed", thread_id=thread_id, user_id=row["user_id"],
+            "thread", "renamed", thread_id=thread_id, user_id=row["user_id"],
             properties={"title_len": len(row["title"])},
         )
     return {"ok": True, "changed": True, "thread_id": thread_id}
@@ -194,14 +194,14 @@ def change_agent(
 def _publish_roster_row(row: dict[str, Any]) -> None:
     """Tell the owner's open clients the committed roster fields of one thread.
 
-    Rides the `session_updated` frame that already patches a cached thread row,
+    Rides the `thread_updated` frame that already patches a cached thread row,
     so promotion and demotion move it between conversations and Agents without
     a reload. Best-effort: the committed row stays authoritative.
     """
     from infra import state
 
     state.broadcast_event(row["id"], row["user_id"], {
-        "type": "session_updated",
+        "type": "thread_updated",
         "thread_id": row["id"],
         **{key: row[key] for key in ROSTER_FRAME_FIELDS},
         "updated_at": row["updated_at"],

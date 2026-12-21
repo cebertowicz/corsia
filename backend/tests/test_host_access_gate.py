@@ -311,6 +311,7 @@ async def test_outside_path_without_active_lease_requires_host_access(
     monkeypatch,
 ):
     from tools import host_access_gate as gate
+    from tools import host_access_errors
 
     monkeypatch.setattr(gate, "is_path_allowed", lambda *_a, **_k: False)
     monkeypatch.setattr(gate, "check_repo_write_path", lambda _path: None)
@@ -320,7 +321,7 @@ async def test_outside_path_without_active_lease_requires_host_access(
 
     monkeypatch.setattr(gate, "_resolve_active_lease", no_lease)
 
-    with pytest.raises(gate.HostAccessRequired) as raised:
+    with pytest.raises(host_access_errors.HostAccessRequired) as raised:
         await gate.authorize_host_action(
             thread_id="thread-1",
             project_id=None,
@@ -403,6 +404,96 @@ async def test_outside_write_has_deterministic_redacted_descriptor_and_hash(
     assert "permit-secret-id" not in repr(authorization)
     with pytest.raises(TypeError):
         json.dumps(authorization)
+
+
+def test_empty_edit_replacement_binds_as_empty_text_hash(tmp_path) -> None:
+    """#3557: a pure deletion binds into the descriptor as sha256(""), never a refusal."""
+    from tools import host_access_gate as gate
+    from tools.host_action_values import sha256_text
+
+    target = tmp_path / "notes.txt"
+    tool = _tool(_workspace=tmp_path)
+
+    edit = gate._path_action(
+        "edit_file",
+        {"path": str(target), "old_string": "NEEDLE", "new_string": ""},
+        tool=tool,
+    )
+    descriptor = edit.review_descriptor()
+    assert descriptor["new_string"] == sha256_text("")
+    assert descriptor["old_string"] == sha256_text("NEEDLE")
+
+    multi = gate._path_action(
+        "multi_edit",
+        {
+            "path": str(target),
+            "edits": [
+                {"old_string": "alpha", "new_string": ""},
+                {"old_string": "beta", "new_string": "gamma"},
+            ],
+        },
+        tool=tool,
+    )
+    assert multi.review_descriptor()["edits"] == [
+        {
+            "old_string": sha256_text("alpha"),
+            "new_string": sha256_text(""),
+            "replace_all": False,
+        },
+        {
+            "old_string": sha256_text("beta"),
+            "new_string": sha256_text("gamma"),
+            "replace_all": False,
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "params", "message"),
+    [
+        (
+            "edit_file",
+            {"old_string": "alpha", "new_string": None},
+            "Host action new_string is invalid.",
+        ),
+        (
+            "edit_file",
+            {"old_string": "alpha"},
+            "Host action new_string is invalid.",
+        ),
+        (
+            "edit_file",
+            {"old_string": "", "new_string": "beta"},
+            "Host action old_string is invalid.",
+        ),
+        (
+            "multi_edit",
+            {"edits": [{"old_string": "alpha", "new_string": None}]},
+            "Host action new_string is invalid.",
+        ),
+        (
+            "multi_edit",
+            {"edits": [{"old_string": "", "new_string": "beta"}]},
+            "Host action old_string is invalid.",
+        ),
+    ],
+)
+def test_invalid_edit_string_fields_stay_refused(
+    tmp_path, tool_name, params, message
+) -> None:
+    """#3557 kept the refusals: only an empty replacement text is accepted."""
+    import re
+
+    from tools import host_access_gate as gate
+
+    with pytest.raises(
+        gate.HostAccessBlocked, match=re.escape(message)
+    ):
+        gate._path_action(
+            tool_name,
+            {"path": str(tmp_path / "notes.txt"), **params},
+            tool=_tool(_workspace=tmp_path),
+        )
 
 
 @pytest.mark.asyncio
@@ -644,6 +735,7 @@ async def test_host_true_bash_without_lease_is_denied_with_variant_a(
     denial that steers the agent to request a lease first, never the reviewer.
     """
     from tools import host_access_gate as gate
+    from tools import host_access_errors
 
     async def resolve(_thread_id):
         return None
@@ -655,7 +747,7 @@ async def test_host_true_bash_without_lease_is_denied_with_variant_a(
     monkeypatch.setattr(gate, "_review_host_action", review)
     tool = _tool(working_dir=str(tmp_path))
 
-    with pytest.raises(gate.HostAccessRequired) as excinfo:
+    with pytest.raises(host_access_errors.HostAccessRequired) as excinfo:
         await gate.authorize_host_action(
             thread_id="thread-1",
             project_id=None,

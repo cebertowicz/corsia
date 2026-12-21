@@ -110,7 +110,7 @@ async def _submit(entry, path: Path, kwargs: dict, thread_id: str, producer: str
     """Run one write through the document's lane: its receipt, and whether it changed the text."""
     from doceditor.live_preview import previews
     from infra.state.context import _current_provider_call_id
-    from registry.registration_writer import origin_from_tool_context
+    from registry.registration_origin import origin_from_tool_context
     origin = origin_from_tool_context(thread_id, kwargs, producer)
     call_id = _current_provider_call_id.get()
     actor = WriteActor(thread_id, kwargs.get("_thread_project_id"), description=description,

@@ -232,8 +232,8 @@ def test_person_batch_deadlines_keep_immediate_retries_fast_and_held_lanes_open(
         }
 
         assert deadlines == {
-            feedback_batches.IMMEDIATE: feedback_batches.IMMEDIATE_IDLE,
-            feedback_batches.DOCUMENT_HELD: feedback_batches.USER_IDLE,
+            feedback_batches.IMMEDIATE: feedback_batch_core.IMMEDIATE_IDLE,
+            feedback_batches.DOCUMENT_HELD: feedback_batch_core.USER_IDLE,
         }
     finally:
         db.close()

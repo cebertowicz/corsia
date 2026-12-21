@@ -1,7 +1,7 @@
 import { test } from "../support/test";
 import { expect } from "@playwright/test";
 import {
-  createSession,
+  createThread,
   openAppByUrl,
   saveEvidenceScreenshot,
 } from "../support/corsia";
@@ -84,7 +84,7 @@ test.describe("@flow:contextual-plan @surface:chat @surface:plans contextual thr
       await page.setViewportSize({ width: 390, height: 844 });
     }
     const threadTitle = `task-details-${Date.now()}`;
-    const threadId = await createSession(request, threadTitle);
+    const threadId = await createThread(request, threadTitle);
     const taskTitle = "Inspect task details";
     const turns = { completed: 3, error: 0, cancelled: 0, running: 0, waiting_retry: 0 };
     const amount = {
@@ -185,8 +185,8 @@ test.describe("@flow:contextual-plan @surface:chat @surface:plans contextual thr
     const stamp = Date.now();
     const parentTitle = `parent-plan-${stamp}`;
     const childTitle = `child-plan-${stamp}`;
-    const parentId = await createSession(request, parentTitle);
-    const childId = await createSession(request, childTitle);
+    const parentId = await createThread(request, parentTitle);
+    const childId = await createThread(request, childTitle);
     const delegatedTitle = "Delegate projection audit";
 
     const parentNodes = [

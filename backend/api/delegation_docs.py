@@ -298,7 +298,7 @@ async def patch_agent_comment(comment_id: str, token: str, body: AgentCommentPat
     if "body" in fields and not str(fields["body"]).strip():
         raise HTTPException(400, "Empty comment body")
 
-    await _require_session(body, user)
+    await _require_actor_thread(body, user)
     try:
         updated = await agent_comment_writes.update(
             comment_id, fields, thread_id=body.as_session_id, user_id=user["id"], regions=False)
@@ -311,7 +311,7 @@ async def patch_agent_comment(comment_id: str, token: str, body: AgentCommentPat
     return {"comment": updated[0]}
 
 
-async def _require_session(body: AgentCommentPatch, user: dict) -> dict:
+async def _require_actor_thread(body: AgentCommentPatch, user: dict) -> dict:
     def _actor():
         db = get_db()
         try:
@@ -329,7 +329,7 @@ async def _post_as_is(comment_id: str, body: AgentCommentPatch, user: dict) -> d
     """Post the write this agent saved in line on the thread, unchanged."""
     if any(key not in {"post_as_is", "as_session_id"} for key in body.model_dump(exclude_none=True, exclude_defaults=True)):
         raise HTTPException(400, "post_as_is cannot be combined with other fields")
-    await _require_session(body, user)
+    await _require_actor_thread(body, user)
     try:
         posted = await agent_comment_writes.post_as_is(comment_id, thread_id=body.as_session_id, user_id=user["id"])
     except CommentActionError as exc:
@@ -343,7 +343,7 @@ async def _decide_as_agent(comment_id: str, body: AgentCommentPatch, user: dict)
     if any(key not in allowed for key in body.model_dump(exclude_none=True)):
         raise HTTPException(400, "decision cannot be combined with other fields")
 
-    actor = await _require_session(body, user)
+    actor = await _require_actor_thread(body, user)
     try:
         decide = agent_comment_writes.decide_all if body.all_from_author else agent_comment_writes.decide
         row = await decide(

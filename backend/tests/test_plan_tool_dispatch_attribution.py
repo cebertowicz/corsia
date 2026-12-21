@@ -17,7 +17,7 @@ import pytest
 
 from infra.database import get_db
 from plans import admission, admission_attempts, service
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     ProbeTool,
     add_task,
@@ -92,7 +92,7 @@ async def test_stale_turn_accounting_does_not_refuse_or_redirect_the_selection(
     isolated_db,
 ):
     """The Turn still names finished Task A while Task B is selected."""
-    thread_id = mk_session("attr-stale-accounting")
+    thread_id = mk_thread("attr-stale-accounting")
     db = get_db()
     plan = service.ensure_plan("thread", thread_id, db=db)
     first = add_task(db, plan.id, "Finished first", order_key=0)
@@ -127,8 +127,8 @@ async def test_only_the_callers_own_plan_selection_records_its_calls(isolated_db
     runs unrecorded until the child selects work in its own plan, and is then
     recorded under that selection. Turn accounting never changes.
     """
-    parent_id = mk_session("attr-own-parent")
-    child_id = mk_session("attr-own-child", spawned_by=parent_id)
+    parent_id = mk_thread("attr-own-parent")
+    child_id = mk_thread("attr-own-child", spawned_by=parent_id)
     db = get_db()
     parent_plan = service.ensure_plan("thread", parent_id, db=db)
     legacy = leave_attempt_in_plan(db, parent_plan.id, child_id)
@@ -184,7 +184,7 @@ async def test_control_and_stop_calls_are_recorded_under_the_selection(
         monkeypatch.setattr(
             "tools.host_access_gate.authorize_host_action", _host_review_allows,
         )
-    thread_id = mk_session(f"attr-uniform-{name}")
+    thread_id = mk_thread(f"attr-uniform-{name}")
     db = get_db()
     identity = open_turn(db, thread_id)
     _plan, selected = selected_plan(db, thread_id)
@@ -204,8 +204,8 @@ async def test_control_and_stop_calls_are_recorded_under_the_selection(
 @pytest.mark.asyncio
 async def test_a_completion_return_is_recorded_under_the_selection(isolated_db):
     """A child's completion return is an ordinary started call."""
-    parent_id = mk_session("attr-completion-parent")
-    child_id = mk_session("attr-completion-child", spawned_by=parent_id)
+    parent_id = mk_thread("attr-completion-parent")
+    child_id = mk_thread("attr-completion-child", spawned_by=parent_id)
     db = get_db()
     identity = open_turn(db, child_id)
     _plan, selected = selected_plan(db, child_id)
@@ -226,7 +226,7 @@ async def test_a_completion_return_is_recorded_under_the_selection(isolated_db):
 @pytest.mark.asyncio
 async def test_recording_never_binds_turn_accounting(isolated_db):
     """The dispatch recorder writes its row and nothing on the Turn."""
-    thread_id = mk_session("attr-never-binds")
+    thread_id = mk_thread("attr-never-binds")
     db = get_db()
     _plan, selected = selected_plan(db, thread_id)
     identity = open_turn(db, thread_id)

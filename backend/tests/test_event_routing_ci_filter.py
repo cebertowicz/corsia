@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from tests.event_routing_helpers import check_suite_payload as _cs_payload
-from tests.event_routing_helpers import mk_session as _mk_session
+from tests.event_routing_helpers import mk_thread as _mk_thread
 from tests.event_routing_helpers import register_pr as _register_pr
 from tests.event_routing_helpers import route as _route
 
@@ -29,7 +29,7 @@ class TestCancelledDrop:
 
     @pytest.mark.asyncio
     async def test_check_suite_cancelled_dropped_with_no_owner(self, isolated_db):
-        conductor_thread = _mk_session("cond-cancel-1")
+        conductor_thread = _mk_thread("cond-cancel-1")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -48,7 +48,7 @@ class TestCancelledDrop:
     async def test_check_suite_cancelled_dropped_even_for_registered_owner(
         self, isolated_db
     ):
-        worker = _mk_session("wk-cancel")
+        worker = _mk_thread("wk-cancel")
         _register_pr("o/r", 71, worker)
 
         with patch("events.router.delivery.deliver_to_thread") as mock_deliver:
@@ -70,9 +70,9 @@ class TestWorkerPrCIIsolation:
     async def test_worker_pr_failure_delivered_to_worker_not_conductor(
         self, isolated_db
     ):
-        worker = _mk_session("wk-fail-b")
+        worker = _mk_thread("wk-fail-b")
         _register_pr("o/r", 80, worker)
-        conductor_thread = _mk_session("cond-fail-b")
+        conductor_thread = _mk_thread("cond-fail-b")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -91,7 +91,7 @@ class TestWorkerPrCIIsolation:
 
     @pytest.mark.asyncio
     async def test_conductor_owned_pr_failure_reaches_conductor(self, isolated_db):
-        conductor_thread = _mk_session("cond-own")
+        conductor_thread = _mk_thread("cond-own")
         _register_pr("o/r", 81, conductor_thread)
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
@@ -113,7 +113,7 @@ class TestNoOwnerFailure:
 
     @pytest.mark.asyncio
     async def test_unregistered_main_pr_failure_dead_letters(self, isolated_db):
-        conductor_thread = _mk_session("cond-pf-1")
+        conductor_thread = _mk_thread("cond-pf-1")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -131,7 +131,7 @@ class TestNoOwnerFailure:
 
     @pytest.mark.asyncio
     async def test_unregistered_non_main_pr_failure_still_filtered(self, isolated_db):
-        conductor_thread = _mk_session("cond-pf-2")
+        conductor_thread = _mk_thread("cond-pf-2")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -147,7 +147,7 @@ class TestNoOwnerFailure:
 
     @pytest.mark.asyncio
     async def test_unregistered_main_pr_success_still_filtered(self, isolated_db):
-        conductor_thread = _mk_session("cond-pf-3")
+        conductor_thread = _mk_thread("cond-pf-3")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -165,7 +165,7 @@ class TestNoOwnerFailure:
     async def test_unregistered_main_pr_other_terminal_failures_dead_letter(
         self, isolated_db, conclusion
     ):
-        conductor_thread = _mk_session(f"cond-pf-{conclusion}")
+        conductor_thread = _mk_thread(f"cond-pf-{conclusion}")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -181,7 +181,7 @@ class TestNoOwnerFailure:
 
     @pytest.mark.asyncio
     async def test_unregistered_no_base_ref_failure_still_filtered(self, isolated_db):
-        conductor_thread = _mk_session("cond-pf-4")
+        conductor_thread = _mk_thread("cond-pf-4")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 
@@ -196,7 +196,7 @@ class TestNoOwnerFailure:
 
     @pytest.mark.asyncio
     async def test_registered_conductor_pr_failure_still_delivered(self, isolated_db):
-        conductor_thread = _mk_session("cond-pf-5")
+        conductor_thread = _mk_thread("cond-pf-5")
         _register_pr("o/r", 115, conductor_thread)
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
@@ -214,7 +214,7 @@ class TestNoOwnerFailure:
 
     @pytest.mark.asyncio
     async def test_cancelled_main_pr_still_dropped_before_failure(self, isolated_db):
-        conductor_thread = _mk_session("cond-pf-7")
+        conductor_thread = _mk_thread("cond-pf-7")
         from infra import conductor
         corsia_agent.set_corsia_agent(conductor_thread)
 

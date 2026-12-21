@@ -136,7 +136,7 @@ async def test_external_tool_boundary_advances_after_awaited_earlier_cut(
 ) -> None:
     """An oversized awaited replay prepares from its newly installed predecessor."""
     from core import checkpoint_resume, checkpoint_runtime
-    import infra.checkpoints as store
+    from infra import checkpoint_receipts
     import infra.checkpoint_queries as query_store
     from infra.database import get_db
     from subagents import harness_checkpoint_resume as bridge
@@ -239,7 +239,7 @@ async def test_external_tool_boundary_advances_after_awaited_earlier_cut(
         assert all(
             db.execute(
                 "SELECT COUNT(*) FROM messages WHERE id=?",
-                (store.completion_receipt_id(checkpoint_id),),
+                (checkpoint_receipts.completion_receipt_id(checkpoint_id),),
             ).fetchone()[0] == 1
             for checkpoint_id in (earlier_id, head.id)
         )
