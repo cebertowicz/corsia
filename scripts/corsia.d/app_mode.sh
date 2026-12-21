@@ -178,7 +178,7 @@ app_mode_job_is_this_bundle() {
 # and a running backend reports this bundle's generation. Anything else is
 # another copy of CORSIA and is refused.
 app_mode_require_owned_service() {
-    local job expected actual
+    local job expected actual listener_state
     service_is_loaded || return 0
     if ! job="$(launchctl print "$(service_domain)/$(service_label)" 2>/dev/null)"; then
         fail "Could not inspect $(service_label); refusing to act on it"
@@ -188,9 +188,11 @@ app_mode_require_owned_service() {
         fail "$(service_label) is running from another copy of CORSIA, not $_corsia_app_bundle; refusing to act on it"
         return 1
     fi
-    [ "$(backend_listener_state)" != down ] || return 0
+    listener_state="$(backend_listener_state)"
+    [ "$listener_state" != down ] || return 0
     expected="$(app_mode_generation "$_corsia_app_bundle")" || return 1
     if ! actual="$(app_mode_backend_generation)"; then
+        [ "$listener_state" != unhealthy ] || return 0
         fail "The running CORSIA service did not report its version; refusing to act on it"
         return 1
     fi
@@ -525,7 +527,7 @@ app_mode_rollback_swapped_update() {
     warn "$reason Trying to restore version $previous_generation."
     if [ "${_corsia_app_update_reported:-false}" != true ] \
         && ! app_mode_report_update false "$reason"; then
-        if [ "$(backend_listener_state)" != down ]; then
+        if is_backend_running; then
             fail "The Update failure could not be recorded; the running service was left in place"
             return 1
         fi

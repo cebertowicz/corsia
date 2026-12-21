@@ -64,6 +64,7 @@ warn() { echo "$*"; }
 ok() { echo "$*"; }
 resolve_bind_host() { echo 127.0.0.1; }
 is_backend_running() { return 1; }
+backend_listener_state() { printf down; }
 backend_pids() { :; }
 backend_pid_serves_this_checkout() { [ "${STUB_FOREIGN_PID:-no}" = no ]; }
 source "$SERVICE_SCRIPT"
