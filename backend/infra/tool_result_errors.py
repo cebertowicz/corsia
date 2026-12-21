@@ -36,22 +36,23 @@ def reported_failure(result: object) -> bool | None:
     return failed if isinstance(failed, bool) else None
 
 
-# A stored tool-result row's metadata key saying its ``is_error`` is the tool's own verdict.
-# Written only for a typed result; a row without it was judged by the prefix rule.
+# A stored tool-result row's metadata key saying its ``is_error`` was settled when the tool
+# returned, so the row's content is not re-read. Written only for a typed result, including
+# plain text ``reports_own_failure`` typed by the prefix rule; a row without it was judged by
+# the prefix rule when stored.
 IS_ERROR_FROM_TOOL = "is_error_from_tool"
 
 
 def is_error_from_tool(metadata: dict) -> bool:
-    """Whether a stored row's ``is_error`` is the verdict its tool reported itself."""
+    """Whether a stored row's ``is_error`` was settled when its tool returned."""
     return metadata.get(IS_ERROR_FROM_TOOL) is True
 
 
 def is_error_result(result: object) -> bool:
     """Whether a CORSIA tool result reports failure.
 
-    A tool that says whether it failed (``ToolResultText``) is taken at its
-    word. Any other tool reports failure by returning text that starts with
-    "Error". Settlement, dispatch outcomes, the harness bridges and the
+    A typed result (``ToolResultText``) is taken at its word. Untyped text is
+    failed when it starts with "Error". Settlement, dispatch outcomes, the harness bridges and the
     tool-row display all read a result's error state through this predicate.
     """
     failed = reported_failure(result)
@@ -63,12 +64,12 @@ def is_error_result(result: object) -> bool:
 def reports_own_failure(
     execute: Callable[P, Coroutine[Any, Any, str]],
 ) -> Callable[P, Coroutine[Any, Any, str]]:
-    """Give every plain text an async ``execute`` returns the tool's own verdict.
+    """Type every plain text an async ``execute`` returns, with the verdict it already had.
 
-    A return the tool already typed keeps its verdict. Any other plain text is
-    text the tool authored itself (a refusal, a policy or exception message, a
-    confirmation), and keeps the verdict the prefix rule gave it: failed when
-    it starts with "Error".
+    A return the tool already typed keeps its verdict. Any other plain text gets
+    the prefix rule's verdict, failed when it starts with "Error", whoever wrote
+    it: a tool that passes on outside content as plain text (a page's value,
+    command output) still has that guess as its verdict until it types its own.
     """
 
     @functools.wraps(execute)

@@ -1,4 +1,4 @@
-"""Every tool reports its own verdict: ``Tool`` marks each ``execute`` a class defines itself.
+"""Every tool's result is typed as it returns: ``Tool`` marks each ``execute`` a class defines itself.
 
 A typed result keeps the verdict its tool gave it; plain text keeps the one the
 prefix rule gives it; a result of another text type (credential-safe content,

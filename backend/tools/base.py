@@ -78,11 +78,13 @@ class Tool(ABC):
     _TYPE_MAP: dict[str, Any] = _JSON_TYPES
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Every tool reports its own verdict: mark the ``execute`` a class defines itself.
+        """Type every tool's result as it returns: mark the ``execute`` a class defines itself.
 
-        A result the tool typed keeps its verdict; plain text keeps the one the
-        prefix rule gives it (``reports_own_failure``). An inherited ``execute``
-        is left alone: the class that defined it already marked it.
+        A result the tool typed keeps its verdict; plain text gets the one the
+        prefix rule gives it (``reports_own_failure``), which for outside content
+        is still a guess. An inherited ``execute`` is left alone: the class that
+        defined it already marked it. An ``execute`` from a mixin that is not a
+        ``Tool``, or assigned after the class exists, is not marked.
         """
         super().__init_subclass__(**kwargs)
         execute = cls.__dict__.get("execute")
