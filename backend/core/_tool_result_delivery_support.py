@@ -104,7 +104,7 @@ class ToolExecutionResult:
     media_metadata: dict[str, Any] | None = None
     # Why CORSIA authored this result instead of a tool, for a synthetic row.
     synthetic_reason: str | None = None
-    # ``is_error`` is the tool's own verdict (``infra.tool_result_errors``), not its text's.
+    # ``is_error`` was settled when the tool returned (``infra.tool_result_errors``), not from its text.
     is_error_from_tool: bool = False
 
     @property
