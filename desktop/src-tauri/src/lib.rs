@@ -2656,8 +2656,10 @@ mod tests {
     use base64::Engine;
     use std::fs;
 
+    /// A port nothing listens on. It is never bound here: a port bound and then dropped can go to another test's
+    /// server, or still accept a connection while a child another test is spawning holds a copy of the socket.
     fn closed_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        1
     }
 
     fn write_progress(file: &Path, pid: u32, seq: u64, phase: &str) {
