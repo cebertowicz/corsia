@@ -1092,19 +1092,21 @@ async def test_an_arrival_in_the_same_pass_as_a_cancel_still_stops_the_scan(work
     monkeypatch.setattr(corrections_recording, "next_pending_batch", next_batch)
     monkeypatch.setattr(worker, "_classify", AsyncMock(return_value=ClassificationOutcome("recorded")))
     monkeypatch.setattr(corrections_realtime, "activate_after_backfill", AsyncMock(return_value="done"))
+    pausing = asyncio.Event()
+    wait_for_arrival = worker.arrived.wait
+
+    async def wait():
+        pausing.set()
+        return await wait_for_arrival()
+
+    monkeypatch.setattr(worker.arrived, "wait", wait)
     worker.call_seconds = 30.0
     task = asyncio.create_task(worker._scan_pass())
-    await asyncio.sleep(0.05)  # Inside the pause for an arrival.
-    assert not task.done() and len(batches) == 1
+    await pausing.wait()
     worker.arrived.set()
     task.cancel()
-    try:
-        async with asyncio.timeout(1):
-            await asyncio.gather(task, return_exceptions=True)
-    finally:
-        stopped = task.done()
-        task.cancel()
-    assert stopped and task.cancelled()
+    await asyncio.gather(task, return_exceptions=True)  # A lost cancel ends the scan on the empty second batch.
+    assert task.cancelled()
 
 
 @pytest.mark.asyncio
