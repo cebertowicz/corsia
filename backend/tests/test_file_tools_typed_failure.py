@@ -1,10 +1,10 @@
 """edit_file, multi_edit, write_file and read_file say when nothing was done, whatever their first word.
 
-A single edit whose old_string matches more than once ("Warning: ..."), a live-document
-write that did not start or is still settling, and a locked or damaged PDF all return
-no result, yet none starts with "Error", so the prefix rule read them as done
-(corsia#4149). Each now reports failed itself. Failures that already started with
-"Error" still read failed.
+A single edit whose old_string matches more than once ("Warning: ...") and a locked or
+damaged PDF return no result, yet neither starts with "Error", so the prefix rule read
+them as done (corsia#4149). Each now reports failed itself. Failures that already
+started with "Error" still read failed. A live-document write that did not start or is
+still settling keeps its untyped receipt, as before.
 """
 
 from __future__ import annotations
