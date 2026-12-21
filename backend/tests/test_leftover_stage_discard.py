@@ -511,6 +511,13 @@ def _failure_records(caplog) -> list[logging.LogRecord]:
     ]
 
 
+# Hang guard only, not a timing expectation: both events are normally set within
+# milliseconds of the discard thread starting. The bound is generous so a slow,
+# loaded CI runner never fails falsely, while a real hang fails with a named
+# message instead of stalling the run.
+_HANG_GUARD_SECONDS = 30
+
+
 async def _cancel_the_caller_while_the_discard_is_running(
     discard: Callable[[], None], caplog
 ) -> None:
@@ -524,19 +531,27 @@ async def _cancel_the_caller_while_the_discard_is_running(
 
     started = threading.Event()
     release = threading.Event()
+    release_waited: list[bool] = []
 
     def gated_discard() -> None:
         started.set()
-        release.wait(30)
+        # Recorded, not asserted here: the helper absorbs exceptions from the discard.
+        release_waited.append(release.wait(_HANG_GUARD_SECONDS))
         discard()
 
     caller = asyncio.create_task(discard_stage_after_failed_attempt(gated_discard))
     with caplog.at_level(logging.WARNING):
-        await asyncio.to_thread(started.wait, 30)  # the discard is running
+        started_wait = await asyncio.to_thread(
+            started.wait, _HANG_GUARD_SECONDS
+        )  # the discard is running
+        assert started_wait, "the discard thread never started"
         caller.cancel()
         release.set()
         await caller  # the helper absorbs the cancellation; it never raises
     assert not caller.cancelled()
+    assert release_waited == [True], (
+        "the cancel was never delivered while the discard was running"
+    )
 
 
 @pytest.mark.asyncio
