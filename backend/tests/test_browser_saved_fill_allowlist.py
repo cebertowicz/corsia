@@ -19,9 +19,12 @@ from host_access import (
 )
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionError, BrowserSessionRecord
+from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
 
 THREAD = "thread-saved-fill"
 FILLED, OTHER = "loader-filled", "loader-other"
+# browser_screenshot's shape: the browser writes into the private browser staging folder.
+SHOT = ("screenshot", str(private_runtime_path(BROWSER_STAGING_DIR) / "corsia-browser-screenshot-x" / "shot.png"))
 
 
 @pytest.fixture(autouse=True)
@@ -152,9 +155,9 @@ async def test_a_new_document_in_the_tab_hands_over_from_the_page_rule_to_the_se
     access = await _access(("eval", "1"), visit=OTHER)
     assert access.filled_field_visit is False and access.saved_fill is False
     # ...a screenshot runs there, though not on the filled page...
-    assert await _run(monkeypatch, ("screenshot", "shot.png"), visit=OTHER) == "ok"
+    assert await _run(monkeypatch, SHOT, visit=OTHER) == "ok"
     with pytest.raises(BrowserSessionError) as refused:
-        await _run(monkeypatch, ("screenshot", "shot.png"), visit=FILLED)
+        await _run(monkeypatch, SHOT, visit=FILLED)
     assert str(refused.value) == browser_control.SAVED_FILL_REFUSED
     # ...and the session's own rule still refuses scripts and every other unlisted command on it.
     for args in (("eval", "1"), ("get", "text", "@e1"), ("dblclick", "@e1"), ("network", "route", "**/*")):
@@ -284,7 +287,6 @@ async def test_a_mark_for_one_session_does_not_reach_another(monkeypatch):
 # --- A later page that shows a saved value --------------------------------------------------------------------
 
 VALUE = "sk-test-4417-1234-5678"  # gitleaks:allow - a fake fixture value
-SHOT = ("screenshot", "shot.png")
 
 
 def _snapshot(text: str, returncode: int = 0) -> browser_cli.CommandResult:

@@ -6,6 +6,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from infra.tool_result_errors import settle_verdict_on_return
+
 
 def _container_type(schema: Any) -> str | None:
     """The object or array type a property declares, directly or by every oneOf branch.
@@ -74,6 +76,20 @@ class Tool(ABC):
     always_advertised: bool = False
 
     _TYPE_MAP: dict[str, Any] = _JSON_TYPES
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Type every tool's result as it returns: mark the ``execute`` a class defines itself.
+
+        A result the tool typed keeps its verdict; plain text gets the one the
+        prefix rule gives it (``settle_verdict_on_return``), which for outside content
+        is still a guess. An inherited ``execute`` is left alone: the class that
+        defined it already marked it. An ``execute`` from a mixin that is not a
+        ``Tool``, or assigned after the class exists, is not marked.
+        """
+        super().__init_subclass__(**kwargs)
+        execute = cls.__dict__.get("execute")
+        if execute is not None:
+            cls.execute = settle_verdict_on_return(execute)  # type: ignore[method-assign]
 
     @property
     def workspace(self) -> Path | None:

@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
 from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
+from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
 from infra.product_events import emit_product_event
 
 # Pane commands are the person's, so the agent password guard does not refuse them.
@@ -97,8 +98,8 @@ def _script_config(config: dict) -> bool:
     return configured or any(os.environ.get(key) for key in env) or "--load-extension" in launch_args
 
 
-def _saved_command(args: Sequence[str], *, pane: bool, single_dash_fill: bool = False) -> bool:
-    """Admit only command shapes produced by the public browser callers."""
+def _saved_command(args: Sequence[str], *, pane: bool, single_dash_fill: bool = False, upload_dir: os.PathLike[str] | None = None) -> bool:
+    """Admit only command shapes produced by the public browser callers (uploads: staged copies in ``upload_dir``)."""
     command = args[0]
     if command == "open" and len(args) == 2 and _javascript_url(args[1]):
         return False
@@ -127,11 +128,10 @@ def _saved_command(args: Sequence[str], *, pane: bool, single_dash_fill: bool = 
             command == "click" and len(args) == 2 and not args[1].startswith("-") or
             command == "fill" and len(args) == 3 and not args[1].startswith("-") or
             command == "wait" and len(args) == 2 and not args[1].startswith("-") or
-            command == "screenshot" and len(args) == 2 and not args[1].startswith("-") or
-            tuple(args[:2]) == ("screenshot", "--full") and len(args) == 3 and not args[2].startswith("-") or
-            command == "tab" and (len(args) == 1 or len(args) == 2 and args[1] not in {"new", "close"}) or
+            command == "screenshot" and (len(args) == 2 or len(args) == 3 and args[1] == "--full") and browser_upload.is_staged(args[-1], private_runtime_path(BROWSER_STAGING_DIR)) or
+            command == "tab" and (len(args) == 1 or len(args) == 2 and args[1].lower() not in {"new", "close"}) or
             command == "upload" and len(args) >= 3 and not args[1].startswith("-") and
-            all(os.path.isabs(path) for path in args[2:]) or
+            all(browser_upload.is_staged(path, upload_dir) for path in args[2:]) or
             command in browser_agent_verbs.VERBS and browser_agent_verbs.admitted(args))
 
 
@@ -158,7 +158,8 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
     trusted_navigation, open_url = browser_own_open.own_open(
         args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
     if (saved_sign_in := bool(runtime.record.profile or runtime.record.copy_of)) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
-        if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2")):
+        upload_dir = browser_upload.staging_dir(owner.socket_dir, thread_id) if args[0] == "upload" else None
+        if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2", upload_dir=upload_dir)):
             raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted, launch_scripts=scripted and not pane) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
     await browser_grant_cleanup.lift_stranded_fence(owner, runtime, pane=pane)
     browser_grant_cleanup.require_unfenced(runtime, pane=pane)
