@@ -166,7 +166,8 @@ def _replace_pending_switch(
     )
     changed_destination = db.execute(
         "UPDATE messages SET target_model=?,delivery_revision=delivery_revision+1 WHERE thread_id=? "
-        "AND target_execution_epoch=? AND active_turn_id IS NULL RETURNING id",
+        "AND target_execution_epoch=? AND input_order IS NOT NULL "
+        "AND active_turn_id IS NULL RETURNING id",
         (destination, thread_id, destination_epoch),
     ).fetchall()
     current = db.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone()

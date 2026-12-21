@@ -184,7 +184,8 @@ def return_unstarted_suffix_to_source(
     stranded = db.execute(
         "SELECT id,seq,active_turn_id,delivery_state,write_started_at,write_outcome,"
         "delivery_attempt_id FROM messages WHERE thread_id=? "
-        "AND target_execution_epoch=? AND delivery_state!='cancelled' "
+        "AND target_execution_epoch=? AND input_order IS NOT NULL "
+        "AND delivery_state!='cancelled' "
         "ORDER BY input_order", (str(row["id"]), int(pending_epoch)),
     ).fetchall()
     returned: list[str] = []
