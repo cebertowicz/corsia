@@ -30,7 +30,7 @@ from loguru import logger
 #: passed over only when the provider file doesn't have it yet (or Codex has no receipt after it yet), which
 #: is the last step or two of a running turn.
 NEWEST_CUTS = 8
-_PASS_OVER = ("boundary_not_found:", "receipt_missing:")
+_PASS_OVER = ("boundary_not_found:", "receipt_missing:", "results_unwritten:")
 #: A copy of another account's send: every fork kind starts cold, as it did when the account was checked first.
 ANOTHER_ACCOUNT = "warm_fork_home_mismatch"
 

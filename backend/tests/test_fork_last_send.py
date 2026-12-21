@@ -740,3 +740,40 @@ def test_a_thread_that_ends_drops_its_held_native_send(monkeypatch, isolated_db,
         db.close()
 
     assert store.last_send(THREAD) is None
+
+
+# A parallel step: two calls whose results CORSIA saved p-1 then p-2, so its last result row is p-2.
+AP = _row(2, "ap", "assistant", "", calls=("toolu-p1", "toolu-p2"), provider="msg-ap")
+TP1 = _row(3, "tp1", "tool", "read ok", call_id="toolu-p1", step="ap")
+TP2 = _row(4, "tp2", "tool", "read ok", call_id="toolu-p2", step="ap")
+CC_PARALLEL = {
+    "ap": _rollout_bytes(_cc_assistant(
+        "msg-ap",
+        {"type": "tool_use", "id": "toolu-p1", "name": "Read", "input": {}},
+        {"type": "tool_use", "id": "toolu-p2", "name": "Read", "input": {}},
+    )),
+    "tp1": _rollout_bytes(_cc_result("toolu-p1")),
+    "tp2": _rollout_bytes(_cc_result("toolu-p2")),
+}
+
+
+@pytest.mark.parametrize(("written", "copied", "ends_on"), [
+    # Claude writes a parallel step's results in its own order. Every result is in, so the copy is the
+    # whole send, whichever order the file holds them in.
+    (("u1", "ap", "tp1", "tp2"), ("u1", "ap", "tp1", "tp2"), "tp2"),
+    (("u1", "ap", "tp2", "tp1"), ("u1", "ap", "tp2", "tp1"), "tp2"),
+    # One result isn't written yet: the file doesn't have the step's send yet, so the step is passed
+    # over and the copy ends one send early, still exact. It is never refused.
+    (("u1", "ap", "tp2"), ("u1",), "u1"),
+])
+def test_a_claude_code_parallel_step_is_copied_whatever_order_its_results_are_written(
+        cc, written, copied, ends_on):
+    parts = {**CC, **CC_PARALLEL}
+    cc.history.rows[:] = [U1, AP, TP1, TP2]
+    cc.transcript.write_bytes(b"".join(parts[part] for part in written))
+
+    source = _copy("claude-code")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == b"".join(parts[part] for part in copied)
+    assert source.boundary.message_id == ends_on
