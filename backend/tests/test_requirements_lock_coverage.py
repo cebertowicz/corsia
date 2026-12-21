@@ -2,35 +2,15 @@
 
 from pathlib import Path
 
-from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
+from requirements_files import requirement_names
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_REQUIREMENTS = REPO_ROOT / "backend" / "requirements.txt"
 LOCKED_REQUIREMENTS = REPO_ROOT / "backend" / "requirements.lock"
 
 
-def _requirement_names(path: Path) -> set[str]:
-    """Distribution names a requirements file declares, PEP 503-normalized.
-
-    Parsed rather than split on the version operators: a direct reference
-    (``litellm @ git+https://...``) declares no operator, so splitting on
-    ``=<>~!`` yields the whole line as the name. Normalizing is what lets
-    ``Foo_Bar`` in one file meet ``foo-bar`` in the other, which is how these
-    two files are actually written against each other.
-    """
-    names: set[str] = set()
-    for line in path.read_text().splitlines():
-        declared = line.split("#", 1)[0].strip()
-        # Option lines (--hash, -r) name no distribution.
-        if not declared or declared.startswith("-"):
-            continue
-        names.add(canonicalize_name(Requirement(declared).name))
-    return names
-
-
 def _names_missing_from_lock(requirements: Path, lock: Path) -> set[str]:
-    return _requirement_names(requirements) - _requirement_names(lock)
+    return requirement_names(requirements) - requirement_names(lock)
 
 
 def test_every_runtime_requirement_is_locked() -> None:
@@ -76,5 +56,5 @@ def test_names_are_normalized_and_option_and_comment_lines_are_skipped(
     lock.write_text(
         "foo-bar==1\nextras==2.0\nlitellm @ git+https://example.test/litellm.git@abc\n",
     )
-    assert _requirement_names(requirements) == {"foo-bar", "extras", "litellm"}
+    assert requirement_names(requirements) == {"foo-bar", "extras", "litellm"}
     assert _names_missing_from_lock(requirements, lock) == set()
