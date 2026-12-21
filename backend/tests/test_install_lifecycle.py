@@ -143,6 +143,30 @@ wait
     assert "--host 127.0.0.1 --port 9999" in trace.read_text()
 
 
+def test_start_backend_keeps_the_previous_runs_log(tmp_path):
+    log = tmp_path / "logs" / "backend.log"
+    result = run_bash(
+        """
+warn() { :; }
+ok() { :; }
+fail() { :; }
+BACKEND_PORT=9999
+source scripts/corsia.d/runtime.sh
+require_port_served_by_this_checkout() { return 0; }
+is_backend_running() { return 1; }
+backend_pids() { :; }
+env() { printf 'run %s\\n' "$RUN"; }
+RUN=first start_backend
+wait
+RUN=second start_backend
+wait
+""",
+        env=_resolver_env(_bootstrap(tmp_path, **LOCAL), BACKEND_LOG=str(log)),
+    )
+    assert result.returncode == 0, result.stderr
+    assert log.read_text() == "run first\nrun second\n"
+
+
 def test_start_backend_refuses_a_bad_setup_without_starting(tmp_path):
     trace = tmp_path / "effects.log"
     result = run_bash(
