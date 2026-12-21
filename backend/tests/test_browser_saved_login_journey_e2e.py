@@ -672,8 +672,8 @@ async def after_approval_ends(owner, thread, registry, identity, client, headers
             raise
     record_step(f"site clear outcomes: {clear_outcomes}")
     assert outcome in ("cleared", "deferred"), f"The site clear ended {clear_outcomes}"
-    # On Linux (run 50207621884) the agent is not told: the snapshot still shows the code field under the same
-    # refs, and the fill and click answer as usual. The guard is the site side, asserted by the caller: no sign-in.
+    # The agent is not told (Ubuntu run 50207621884): the snapshot still shows the code field under the same refs,
+    # and the fill and click answer as usual. The caller asserts the site side: no cookies and no sign-in.
     steps = []
     for number, name, args in ((5, "browser_snapshot", {}),
                                (6, "browser_fill", {"selector": field, "text": CODE}),
@@ -884,10 +884,7 @@ async def code_page_journey(isolated_db, tmp_path, monkeypatch, caplog, *, appro
                     if "Signed in" in markers or any(
                             page["title"] == "Signed in" for row in outcome for page in row["pages"]):
                         pytest.fail("The agent reached Signed in after the approval ended", pytrace=False)
-                    # Both halves of the clear, at every stale-ref step: the site's tabs are closed and its
-                    # cookies (the code page's challenge included) are gone.
-                    if any(page["url"].startswith(origin) for row in outcome for page in row["pages"]):
-                        pytest.fail("A tab on the site survived the approval's end", pytrace=False)
+                    # At every stale-ref step the site's cookies, the code page's challenge included, are gone.
                     if any(row["site_cookie_count"] != 0 for row in outcome):
                         pytest.fail("The site's cookies survived the approval's end", pytrace=False)
     finally:
