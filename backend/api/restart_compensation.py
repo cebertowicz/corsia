@@ -42,19 +42,29 @@ async def await_preparation(task: asyncio.Task[None]) -> None:
 async def discard_stage_after_failed_attempt(discard: Callable[[], None]) -> None:
     """Discard the staged update after an attempt failed before its restart.
 
-    Runs the discard the way the post-staging room check does: as a task
-    awaited through the shield, so it finishes even while the caller is
-    cancelled. A discard that fails or is cancelled is logged and never
-    replaces the failure the caller must raise.
+    Runs the discard as a shielded task, like the post-staging room check, so
+    it finishes even while the caller is cancelled. Unlike the room check it
+    never raises: every caller compensates and re-raises its own original
+    error or cancellation right afterwards, so a discard failure is logged
+    here and nothing replaces what the caller must raise.
     """
+    cleanup = asyncio.create_task(asyncio.to_thread(discard))
     try:
-        cleanup = asyncio.create_task(asyncio.to_thread(discard))
         await await_preparation(cleanup)
     except asyncio.CancelledError:
-        # A client disconnect is not an ERROR; the swallow behaviour is unchanged.
-        logger.warning(
-            "Could not finish discarding the prepared update after the failed attempt"
-        )
+        # Report the discard's own outcome; the cancellation decides nothing.
+        if cleanup.cancelled() or not cleanup.done():
+            logger.warning(
+                "Could not finish discarding the prepared update after the failed attempt"
+            )
+        else:
+            error = cleanup.exception()
+            if error is not None:
+                logger.error(
+                    "Could not discard the prepared update after the failed attempt",
+                    exc_info=error,
+                )
+            # A discard that succeeded needs no failure record: the stage is gone.
     except Exception:
         logger.exception(
             "Could not discard the prepared update after the failed attempt"

@@ -16,6 +16,8 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -499,3 +501,69 @@ async def test_a_raising_discard_hook_still_releases_with_the_drain_error(
     # The abort ran despite the hook raising, so the operation is released.
     row = self_restart.operation_by_id(env["CORSIA_RESTART_OPERATION_ID"])
     assert row["status"] == "failed"
+
+
+def _failure_records(caplog) -> list[logging.LogRecord]:
+    """The helper's failure records, whatever their level."""
+    return [
+        record for record in caplog.records
+        if "the prepared update after the failed attempt" in record.getMessage()
+    ]
+
+
+async def _cancel_the_caller_while_the_discard_is_running(
+    discard: Callable[[], None], caplog
+) -> None:
+    """Run the helper in a task and cancel the caller while the discard runs.
+
+    The discard blocks on an event until the cancellation has been delivered,
+    so the test exercises the real cancel-during-discard window rather than a
+    stand-in for it.
+    """
+    from api.restart_compensation import discard_stage_after_failed_attempt
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def gated_discard() -> None:
+        started.set()
+        release.wait(30)
+        discard()
+
+    caller = asyncio.create_task(discard_stage_after_failed_attempt(gated_discard))
+    with caplog.at_level(logging.WARNING):
+        await asyncio.to_thread(started.wait, 30)  # the discard is running
+        caller.cancel()
+        release.set()
+        await caller  # the helper absorbs the cancellation; it never raises
+    assert not caller.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_caller_after_a_successful_discard_logs_no_failure(caplog):
+    """A cancel is not a discard failure: the stage is gone, nothing went wrong."""
+    ran = threading.Event()
+
+    def discard():
+        ran.set()
+
+    await _cancel_the_caller_while_the_discard_is_running(discard, caplog)
+    assert ran.is_set()
+    assert _failure_records(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_caller_over_a_failed_discard_logs_its_cause(caplog):
+    """A discard that raises under the caller's cancel is logged with its cause."""
+    boom = RuntimeError("discard exploded")
+
+    def discard():
+        raise boom
+
+    await _cancel_the_caller_while_the_discard_is_running(discard, caplog)
+    records = _failure_records(caplog)
+    assert len(records) == 1
+    assert records[0].levelno == logging.ERROR
+    exc_info = records[0].exc_info
+    assert exc_info is not None
+    assert exc_info[1] is boom
