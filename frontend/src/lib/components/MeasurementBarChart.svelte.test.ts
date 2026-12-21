@@ -115,28 +115,37 @@ describe('MeasurementBarChart', () => {
 		expect(states.map((n) => Number(n.getAttribute('x')))).toEqual([xs[1] - 3.5, xs[3] - 3.5]);
 	});
 
-	it('writes desktop states downward only when two of them would run into each other', () => {
-		const states = (count: number, isLowN: (i: number) => boolean) => {
-			const g = desktopGeometry(props(Array.from({ length: count }, (_, i) => point(i, 5, isLowN(i) ? 3 : 100))), 1100);
+	it('writes desktop states downward only when two of them would run together', () => {
+		const states = (points: BarPoint[], width: number, missingText?: string) => {
+			const g = desktopGeometry({ ...props(points), missingText }, width);
 			return { height: g.height, labels: g.items.flatMap((item) => (item.kind === 'text' && item.cls === 'lo' ? [item] : [])) };
 		};
 		// Across the page a downward label takes one line of text; a horizontal one takes its own length.
-		const boxes = (labels: ReturnType<typeof states>['labels']) => labels.map(({ x, text, rotate }) => {
-			const half = text.length * 0.53 * 8.5 / 2;
-			return rotate ? { left: x, right: x + 8.5 } : { left: x - half, right: x + half };
-		});
-		const overlaps = (labels: ReturnType<typeof states>['labels']) => boxes(labels).filter((box, i, all) => i > 0 && box.left < all[i - 1].right).length;
+		const smallestGap = (labels: ReturnType<typeof states>['labels']) => {
+			const boxes = labels.map(({ x, text, rotate }) => {
+				const half = text.length * 0.53 * 8.5 / 2;
+				return rotate ? { left: x, right: x + 8.5 } : { left: x - half, right: x + half };
+			});
+			return Math.min(...boxes.slice(1).map((box, i) => box.left - boxes[i].right));
+		};
+		const row = (count: number, at: (i: number) => BarPoint) => Array.from({ length: count }, (_, i) => at(i));
+		// Days draws 14 completed days and today; a workflow trend draws one bar a week.
+		const lowDays = row(15, (i) => point(i, 5, 3));
+		const lowDaysAndToday = row(15, (i) => ({ ...point(i, 5, 3), partial: i === 14 }));
+		const withheld = (count: number) => row(count, (i) => point(i, null, 3));
 
-		const crowded = states(70, () => true);
-		expect(crowded.labels).toHaveLength(70);
-		expect(overlaps(crowded.labels)).toBe(0);
-		expect(crowded.labels.every((label) => label.rotate?.deg === 90)).toBe(true);
+		// Touching, overlapping, and only a word space apart.
+		for (const tight of [states(lowDaysAndToday, 600), states(withheld(12), 560, 'not recorded'), states(withheld(15), 560)]) {
+			expect(tight.labels.length).toBeGreaterThan(1);
+			expect(tight.labels.every((label) => label.rotate?.deg === 90)).toBe(true);
+			expect(smallestGap(tight.labels)).toBeGreaterThanOrEqual(6);
+		}
 
-		// With room, and in a crowded range whose few states are apart, the labels stay horizontal and the chart keeps its height.
-		const plain = states(70, () => false).height;
-		for (const roomy of [states(10, () => true), states(70, (i) => i % 10 === 0)]) {
-			expect(overlaps(roomy.labels)).toBe(0);
+		// With room between them the labels stay horizontal and the chart keeps its height.
+		const plain = states(row(15, (i) => point(i, 5)), 560).height;
+		for (const roomy of [states(lowDays, 560), states(lowDaysAndToday, 1100), states(withheld(12), 1100, 'not recorded'), states(withheld(15), 1100)]) {
 			expect(roomy.labels.every((label) => !label.rotate && label.anchor === 'middle')).toBe(true);
+			expect(smallestGap(roomy.labels)).toBeGreaterThanOrEqual(6);
 			expect(roomy.height).toBe(plain);
 		}
 	});

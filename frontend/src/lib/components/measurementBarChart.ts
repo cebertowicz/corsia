@@ -106,7 +106,7 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 	const nText = (n: number) => (n >= 10000 || (needsCompact && n >= 1000) ? compact(n) : full(n));
 	const nSize = nrow && pts.length ? Math.max(8.5, Math.min(fs, (slot - 3) / (Math.max(...pts.map((p) => nText(p.n).length)) * 0.6))) : fs;
 	// The state of a period is spelled under its own n; a phone writes it downward so it can never sit under a neighbour,
-	// and a wider chart does the same once two of its states would run into each other.
+	// and a wider chart does the same once two of its states would touch or read as one string.
 	const stateOf = (p: BarPoint) => (p.partial ? 'today so far' : p.value === null ? (isWithheld(p) ? (spec.missingText ?? 'too few') : '') : isLow(p, minN) ? 'low n' : '');
 	const loFs = rot ? 10 : 8.5;
 	let stateEnd = -Infinity;
@@ -116,7 +116,8 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 		// 0.53 em a character is the widest any state renders, so labels that fit stay horizontal.
 		const width = state.length * 0.53 * loFs;
 		const start = slot * (i + 0.5) - width / 2;
-		const collides = start < stateEnd + 1;
+		// Under 6 px, about two word spaces, neighbours read as one phrase.
+		const collides = start < stateEnd + 6;
 		stateEnd = start + width;
 		return collides;
 	});
