@@ -57,6 +57,37 @@ def test_google_verification_requires_vendor_identity_before_any_browser_probe(t
                                     '-R=' + trusted.GOOGLE_REQUIREMENT, str(tmp_path / 'Chrome.app')]
 
 
+def test_google_verification_reads_each_app_file_once_before_codesign(tmp_path, monkeypatch):
+    app = tmp_path / 'Chrome.app'
+    executable = app / 'Contents/MacOS/Chrome'
+    framework = app / 'Contents/Frameworks/Versions/159/Framework'
+    unreadable = app / 'Contents/Resources/unreadable'
+    for path in (executable, framework, unreadable):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'fixture')
+    (framework.parent.parent / 'Current').symlink_to('159')
+    monkeypatch.setattr(trusted.platform, 'system', lambda: 'Darwin')
+    events = []
+
+    def recording_open(path, *args, **kwargs):
+        events.append(Path(path).name)
+        if Path(path) == unreadable:
+            raise PermissionError('fixture')
+        return open(path, *args, **kwargs)
+
+    def codesign(argv, **kwargs):
+        events.append('codesign')
+        assert kwargs['timeout'] == 30
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(trusted, 'open', recording_open, raising=False)
+    monkeypatch.setattr(trusted.subprocess, 'run', codesign)
+    trusted.verify_google(str(executable))
+    # The unreadable file neither stops the check nor replaces it: codesign alone decides.
+    assert sorted(events[:-1]) == ['Chrome', 'Framework', 'unreadable']
+    assert events[-1] == 'codesign'
+
+
 def test_signed_app_from_writable_location_is_copied_before_launch(tmp_path, monkeypatch):
     import shutil
     executable = tmp_path / 'user-apps' / 'Chrome.app' / 'Contents' / 'MacOS' / 'Chrome'
