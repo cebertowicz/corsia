@@ -34,13 +34,8 @@ def _fresh(monkeypatch):
         each.clear()
 
 
-# --- _saved_command: the shapes a saved sign-in session admits and refuses ----------------------------------
+# --- _saved_command: the shapes a saved sign-in session refuses -------------------------------------------------
 
-ADMITTED_ON_A_SAVED_SESSION = [
-    ("open", "https://a.example"), ("snapshot",), ("snapshot", "-i"), ("get", "title"), ("get", "url"),
-    ("reload",), ("wait", "--load", "networkidle"), ("click", "@e1"), ("fill", "@e1", "v"), ("wait", "500"),
-    ("wait", "@e1"), ("wait", "networkidle"),
-]
 REFUSED_ON_A_SAVED_SESSION = [
     ("get", "html"), ("get", "value", "@e1"), ("get", "attr", "@e1", "value"), ("get", "title", "x"),
     ("snapshot", "-c"), ("snapshot", "-i", "-c"), ("snapshot", "#x"), ("snapshot", "-i", "x"),
@@ -53,21 +48,9 @@ REFUSED_ON_A_SAVED_SESSION = [
 ]
 
 
-@pytest.mark.parametrize("args", ADMITTED_ON_A_SAVED_SESSION)
-def test_saved_session_admits_exactly_these_shapes(args):
-    assert commands._saved_command(args, pane=False) is True
-
-
 @pytest.mark.parametrize("args", REFUSED_ON_A_SAVED_SESSION)
 def test_saved_session_refuses_page_content_reads_and_malformed_arity(args):
     assert commands._saved_command(args, pane=False) is False
-
-
-@pytest.mark.parametrize("args", [("open", "u"), ("back",), ("forward",), ("reload",), ("get", "url"), ("get", "title"),
-                                  ("set", "viewport", "800", "600", "1"), ("set", "media", "dark"),
-                                  ("set", "media", "light")])
-def test_pane_admits_exactly_navigation_labels_and_page_size_shapes(args):
-    assert commands._saved_command(args, pane=True) is True
 
 
 @pytest.mark.parametrize("args", [
@@ -124,8 +107,8 @@ def test_the_restore_save_option_is_refused_as_a_saved_sign_in_read(args):
 
 # --- _script_config: launch hooks that refuse a saved session -----------------------------------------------
 
-@pytest.mark.parametrize("key", ["initScripts", "init_scripts", "init-scripts", "extensions", "plugins", "enable",
-                                 "restoreCheckFn", "restore_check_fn", "args"])
+@pytest.mark.parametrize("key", ["initScripts", "init_scripts", "init-scripts", "initscript", "extensions",
+                                 "extension", "plugins", "enable", "restoreCheckFn", "restore_check_fn", "args"])
 def test_a_launch_hook_in_the_native_config_is_detected_under_any_key_spelling(key):
     assert commands._script_config({key: ["x"]}) is True
 

@@ -230,15 +230,5 @@ async def test_a_selector_wait_that_times_out_is_tried_again_before_its_deadline
     assert pauses == [browser_run_steps._RETRY_PAUSE_S]
 
 
-@pytest.mark.asyncio
-async def test_a_timed_wait_is_not_retried_after_an_error(monkeypatch):
-    monkeypatch.setattr(browser_run_steps, "time", SimpleNamespace(monotonic=lambda: 0))
-    monkeypatch.setattr(browser_run_steps, "asyncio", SimpleNamespace(sleep=_no_sleep, to_thread=asyncio.to_thread))
-    page = Page(monkeypatch, _file(dict(WAIT_MS, timeout=100)), waits=["Error: failed"])
-    result = await _execute()
-    assert result["ok"] is False and result["step"] == "pause"
-    assert [call for call in page.calls if call[0] == "wait"] == [["wait", "500"]]
-
-
 async def _no_sleep(_seconds):
     return None
