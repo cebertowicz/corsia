@@ -1,4 +1,4 @@
-"""Pin Codex runtime failed-admission behaviour ahead of a module split."""
+"""Pin Codex runtime failed-admission behaviour."""
 
 from __future__ import annotations
 

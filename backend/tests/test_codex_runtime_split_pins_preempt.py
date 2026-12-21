@@ -1,4 +1,4 @@
-"""Pin Codex runtime hard-preempt behaviour ahead of a module split."""
+"""Pin Codex runtime hard-preempt behaviour."""
 
 from __future__ import annotations
 
@@ -146,6 +146,7 @@ def test_hard_preempt_looks_up_project_when_none_and_keeps_an_explicit_one(
     live = _preempt_live("hp-project")
 
     _preempt("hp-project", live, project_id=None)
+    assert preempt_seams.project.call_args.args == ("hp-project",)
     assert preempt_seams.spawn.await_args.kwargs["project_id"] == "resolved-project"
     assert preempt_seams.spawn.await_args.kwargs["working_dir"] == "/resolved/work"
     assert preempt_seams.work_dir.call_args.args == ("resolved-project",)

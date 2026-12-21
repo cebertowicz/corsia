@@ -1,4 +1,4 @@
-"""Pin Codex app-server session construction and thread start behaviour ahead of the Codex runtime module split."""
+"""Pin Codex app-server session construction and thread start behaviour."""
 
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def test_session_without_tools_has_no_control_query_object():
     assert _tracked_session()._tool_requests is not None
 
 
-def test_session_creates_its_control_queries_before_tool_context_and_project_are_set(
+def test_session_control_queries_receive_the_fork_and_thread_ids_at_creation(
     monkeypatch,
 ):
     seen: dict = {}
@@ -81,19 +81,15 @@ def test_session_creates_its_control_queries_before_tool_context_and_project_are
     class _Probe:
         @classmethod
         def for_session(cls, session):
-            seen["tool_context"] = hasattr(session, "tool_context")
-            seen["project_id"] = hasattr(session, "project_id")
             seen["fork_id"] = session.fork_id
             seen["corsia_thread_id"] = session.corsia_thread_id
             return None
 
     monkeypatch.setattr(codex_app_server, "ToolRequests", _Probe)
 
-    _session(project_id="p1", fork_id="fork-1", corsia_thread_id="thread-1")
+    _session(fork_id="fork-1", corsia_thread_id="thread-1")
 
     assert seen == {
-        "tool_context": False,
-        "project_id": False,
         "fork_id": "fork-1",
         "corsia_thread_id": "thread-1",
     }

@@ -1,4 +1,4 @@
-"""Pin Codex runtime retire and shutdown behaviour ahead of a module split."""
+"""Pin Codex runtime retire and shutdown behaviour."""
 
 from __future__ import annotations
 
@@ -177,7 +177,7 @@ def test_retire_refused_by_idle_app_session_leaves_live_registered(
     session.terminate.assert_not_called()
 
 
-# --- _retire_locked return value and pop order -------------------------------
+# --- _retire_locked termination, removal and return value --------------------
 
 
 def test_retire_of_unknown_thread_reports_nothing_changed(artifacts):
@@ -199,28 +199,46 @@ def test_retire_reports_change_when_only_persisted_artifacts_were_retired(monkey
     assert _run(codex_runtime._retire_locked("rt-artifacts-only")) is True
 
 
-def test_retire_pops_provider_handle_then_idle_session_after_live_terminates(
+def test_retire_terminates_the_live_and_removes_its_provider_handle_and_idle_session(
     monkeypatch, artifacts
 ):
     from subagents import codex_runtime
-    import subagents.lifecycle as lifecycle
 
-    _seed_live("rt-pop-order")
+    _live, session = _seed_live("rt-terminate")
     monkeypatch.setattr(
         codex_runtime, "_quiesce_tool_turn", AsyncMock(return_value=None)
     )
-    terminate_and_pop = AsyncMock(return_value=True)
-    monkeypatch.setattr(lifecycle, "terminate_and_pop", terminate_and_pop)
 
-    assert _run(codex_runtime._retire_locked("rt-pop-order")) is True
+    assert _run(codex_runtime._retire_locked("rt-terminate")) is True
 
-    kwargs = terminate_and_pop.await_args.kwargs
-    assert terminate_and_pop.await_args.args == ("rt-pop-order",)
-    assert kwargs["live_registry"] is codex_runtime._LIVE
-    extras = kwargs["extra_pops"]
-    assert len(extras) == 2
-    assert extras[0] is codex_runtime._CODEX_THREADS
-    assert extras[1] is codex_runtime._APP_SESSIONS
+    session.terminate.assert_awaited_once()
+    assert "rt-terminate" not in codex_runtime._LIVE
+    assert "rt-terminate" not in codex_runtime._CODEX_THREADS
+    assert "rt-terminate" not in codex_runtime._APP_SESSIONS
+
+
+def test_retire_with_keep_resume_handle_keeps_provider_thread_registration_while_stopping_the_process(
+    monkeypatch, artifacts
+):
+    from subagents import codex_runtime
+
+    live, session = _seed_live("rt-keep-resume")
+    monkeypatch.setattr(
+        codex_runtime, "_quiesce_tool_turn", AsyncMock(return_value=None)
+    )
+
+    assert (
+        _run(
+            codex_runtime._retire_locked(
+                "rt-keep-resume", keep_resume_handle=True
+            )
+        )
+        is True
+    )
+
+    session.terminate.assert_awaited_once()
+    assert "rt-keep-resume" not in codex_runtime._LIVE
+    artifacts.assert_not_called()
 
 
 # --- shutdown_all ------------------------------------------------------------

@@ -1,4 +1,4 @@
-"""Pin Codex runtime spawn-chain and failed-admission behaviour ahead of a module split."""
+"""Pin Codex runtime spawn behaviour."""
 
 from __future__ import annotations
 
