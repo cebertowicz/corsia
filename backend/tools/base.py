@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from infra.tool_result_errors import reports_own_failure
+from infra.tool_result_errors import settle_verdict_on_return
 
 
 def _container_type(schema: Any) -> str | None:
@@ -81,7 +81,7 @@ class Tool(ABC):
         """Type every tool's result as it returns: mark the ``execute`` a class defines itself.
 
         A result the tool typed keeps its verdict; plain text gets the one the
-        prefix rule gives it (``reports_own_failure``), which for outside content
+        prefix rule gives it (``settle_verdict_on_return``), which for outside content
         is still a guess. An inherited ``execute`` is left alone: the class that
         defined it already marked it. An ``execute`` from a mixin that is not a
         ``Tool``, or assigned after the class exists, is not marked.
@@ -89,7 +89,7 @@ class Tool(ABC):
         super().__init_subclass__(**kwargs)
         execute = cls.__dict__.get("execute")
         if execute is not None:
-            cls.execute = reports_own_failure(execute)  # type: ignore[method-assign]
+            cls.execute = settle_verdict_on_return(execute)  # type: ignore[method-assign]
 
     @property
     def workspace(self) -> Path | None:

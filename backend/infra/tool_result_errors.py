@@ -38,7 +38,7 @@ def reported_failure(result: object) -> bool | None:
 
 # A stored tool-result row's metadata key saying its ``is_error`` was settled when the tool
 # returned, so the row's content is not re-read. Written only for a typed result, including
-# plain text ``reports_own_failure`` typed by the prefix rule; a row without it was judged by
+# plain text ``settle_verdict_on_return`` typed by the prefix rule; a row without it was judged by
 # the prefix rule when stored.
 IS_ERROR_FROM_TOOL = "is_error_from_tool"
 
@@ -61,7 +61,7 @@ def is_error_result(result: object) -> bool:
     return isinstance(result, str) and result.startswith("Error")
 
 
-def reports_own_failure(
+def settle_verdict_on_return(
     execute: Callable[P, Coroutine[Any, Any, str]],
 ) -> Callable[P, Coroutine[Any, Any, str]]:
     """Type every plain text an async ``execute`` returns, with the verdict it already had.
