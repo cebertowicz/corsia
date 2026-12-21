@@ -76,6 +76,44 @@ async def test_drain_cancels_the_observed_and_the_rearmed_head_check(isolated_db
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("caller", ["head_check", "pr_facts"])
+async def test_drain_joins_a_github_read_its_cancelled_caller_leaves_running(drained, monkeypatch, caller) -> None:
+    """A GitHub read in flight outlives its cancelled caller; the drain joins it, budget write included."""
+    from events.connectors import github_head_checks as checks
+    from events.connectors import github_pr_facts as pr_facts
+    from events.connectors import github_repo_activity as poller
+    from infra.background_tasks import track_background_task
+
+    saved: list[str] = []
+    sent = asyncio.Event()
+    monkeypatch.setattr(poller, "_locks", {})
+    monkeypatch.setattr(poller, "_repo_state", lambda _repo: {"reads": []})
+    monkeypatch.setattr(poller, "_save_state", lambda repo, _state: saved.append(repo))
+
+    async def in_flight(*_args, **_kwargs) -> None:
+        sent.set()
+        await asyncio.Event().wait()
+
+    async def instant(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(poller.repo_read, "get", in_flight)
+    if caller == "head_check":  # the tracked head check, re-armed so it skips the restart record
+        checks.HeadCheckAggregator(lambda *_a, **_kw: None, checks.IntakeSink(), sleep=instant).rearm(
+            {"repo": "o/r", "head_sha": "abc"})
+    else:  # a live PR-facts read, as a tracked webhook dispatch makes it
+        track_background_task(asyncio.create_task(pr_facts._read(None, "o/r", "repos/o/r/pulls/7")))
+    await asyncio.wait_for(sent.wait(), _HANG_GUARD_SECONDS)
+
+    reads = _tracked("github_repo_activity:gated_read:o/r")
+    await drain()
+    assert saved == ["o/r"], "the read's budget write had not run when the drain returned"
+    assert len(reads) == 1, f"GitHub reads the keeper tracked on this loop: {reads}"
+    assert reads[0].cancelled(), "the GitHub read survived the drain"
+    assert remaining() == 0
+
+
+@pytest.mark.asyncio
 async def test_drain_cancels_the_account_polls_a_cancelled_cycle_leaves_running(drained, monkeypatch) -> None:
     """Cancelling a cycle reaches only the poll it is awaiting; the drain ends the others."""
     from events.connectors import mail_poller as poller

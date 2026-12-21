@@ -142,9 +142,9 @@ class HeadCheckAggregator:
             for attempt in range(1, MAX_ATTEMPTS + 1):
                 await self.sleep(DEBOUNCE_SECONDS * attempt)
                 try:
-                    # Shielded: a newer suite cancels this task, but the request that went out is still counted.
-                    response, reason = await asyncio.shield(poller.gated_read(
-                        self.runner, repo, f"repos/{repo}/commits/{head_sha}/check-suites"))
+                    # A newer suite cancels this task; gated_read still counts the request that went out.
+                    response, reason = await poller.gated_read(
+                        self.runner, repo, f"repos/{repo}/commits/{head_sha}/check-suites")
                 except Exception:
                     log.warning("github-head-checks: aggregate read failed for %s@%s", *key, exc_info=True)
                     continue
