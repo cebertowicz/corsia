@@ -105,8 +105,21 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 	const needsCompact = rot && pts.length > 0 && Math.max(...pts.map((p) => full(p.n).length)) * 0.6 * 8.5 > slot - 3;
 	const nText = (n: number) => (n >= 10000 || (needsCompact && n >= 1000) ? compact(n) : full(n));
 	const nSize = nrow && pts.length ? Math.max(8.5, Math.min(fs, (slot - 3) / (Math.max(...pts.map((p) => nText(p.n).length)) * 0.6))) : fs;
-	// The state of a period is spelled under its own n; a phone writes it downward so it can never sit under a neighbour.
+	// The state of a period is spelled under its own n; a phone writes it downward so it can never sit under a neighbour,
+	// and a wider chart does the same once two of its states would run into each other.
 	const stateOf = (p: BarPoint) => (p.partial ? 'today so far' : p.value === null ? (isWithheld(p) ? (spec.missingText ?? 'too few') : '') : isLow(p, minN) ? 'low n' : '');
+	const loFs = rot ? 10 : 8.5;
+	let stateEnd = -Infinity;
+	const statesDown = rot || pts.some((p, i) => {
+		const state = p.empty ? '' : stateOf(p);
+		if (!state) return false;
+		// 0.53 em a character is the widest any state renders, so labels that fit stay horizontal.
+		const width = state.length * 0.53 * loFs;
+		const start = slot * (i + 0.5) - width / 2;
+		const collides = start < stateEnd + 1;
+		stateEnd = start + width;
+		return collides;
+	});
 	let stateLen = 0;
 	// The latest highlight is the last completed period; a running one is outlined instead.
 	let latest = N - 1;
@@ -149,15 +162,15 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 			items.push({ kind: 'text', cls: 'nn', x: Number(f1(cx)), y: Number(f1(y0 + 3.7 * fs)), anchor: 'middle', text: nText(p.n), ...(nSize < fs ? { size: Number(nSize.toFixed(1)) } : {}) });
 		}
 		const state = stateOf(p);
-		if (state && rot) {
-			const lx = cx - 0.35 * 10, ly = y0 + 4.5 * fs;
-			stateLen = Math.max(stateLen, state.length * 0.56 * 10 + 4);
+		if (state && statesDown) {
+			const lx = cx - 0.35 * loFs, ly = y0 + 4.5 * fs;
+			stateLen = Math.max(stateLen, state.length * 0.56 * loFs + 4);
 			items.push({ kind: 'text', cls: 'lo', x: Number(f1(lx)), y: Number(f1(ly)), anchor: 'start', text: state, rotate: { x: Number(f1(lx)), y: Number(f1(ly)), deg: 90 } });
 		} else if (state) {
 			items.push({ kind: 'text', cls: 'lo', x: Number(f1(cx)), y: Number(f1(y0 + 4.8 * fs)), anchor: 'middle', text: state });
 		}
 	});
-	const height = y0 + (rot ? Math.max(7.6 * fs, 4.5 * fs + stateLen) : 6 * fs) + 8;
+	const height = y0 + Math.max((rot ? 7.6 : 6) * fs, 4.5 * fs + stateLen) + 8;
 	for (const run of runs) {
 		if (run.length >= 2) items.push({ kind: 'polyline', cls: 'ma', points: run.map(([a, b]) => `${a},${b}`).join(' ') });
 		else if (run.length === 1) items.push({ kind: 'circle', cls: 'ma', cx: run[0][0], cy: run[0][1], r: 2 });

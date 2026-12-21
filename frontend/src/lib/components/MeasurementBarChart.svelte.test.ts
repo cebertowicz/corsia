@@ -115,6 +115,32 @@ describe('MeasurementBarChart', () => {
 		expect(states.map((n) => Number(n.getAttribute('x')))).toEqual([xs[1] - 3.5, xs[3] - 3.5]);
 	});
 
+	it('writes desktop states downward only when two of them would run into each other', () => {
+		const states = (count: number, isLowN: (i: number) => boolean) => {
+			const g = desktopGeometry(props(Array.from({ length: count }, (_, i) => point(i, 5, isLowN(i) ? 3 : 100))), 1100);
+			return { height: g.height, labels: g.items.flatMap((item) => (item.kind === 'text' && item.cls === 'lo' ? [item] : [])) };
+		};
+		// Across the page a downward label takes one line of text; a horizontal one takes its own length.
+		const boxes = (labels: ReturnType<typeof states>['labels']) => labels.map(({ x, text, rotate }) => {
+			const half = text.length * 0.53 * 8.5 / 2;
+			return rotate ? { left: x, right: x + 8.5 } : { left: x - half, right: x + half };
+		});
+		const overlaps = (labels: ReturnType<typeof states>['labels']) => boxes(labels).filter((box, i, all) => i > 0 && box.left < all[i - 1].right).length;
+
+		const crowded = states(70, () => true);
+		expect(crowded.labels).toHaveLength(70);
+		expect(overlaps(crowded.labels)).toBe(0);
+		expect(crowded.labels.every((label) => label.rotate?.deg === 90)).toBe(true);
+
+		// With room, and in a crowded range whose few states are apart, the labels stay horizontal and the chart keeps its height.
+		const plain = states(70, () => false).height;
+		for (const roomy of [states(10, () => true), states(70, (i) => i % 10 === 0)]) {
+			expect(overlaps(roomy.labels)).toBe(0);
+			expect(roomy.labels.every((label) => !label.rotate && label.anchor === 'middle')).toBe(true);
+			expect(roomy.height).toBe(plain);
+		}
+	});
+
 	it('distinguishes unrecorded workflow values from values withheld for small samples', () => {
 		const geometry = phoneGeometry({ ...props([point(0, null, 1)]), missingText: 'not recorded' });
 		expect(geometry.items.some((item) => item.kind === 'text' && item.text === 'not recorded')).toBe(true);
