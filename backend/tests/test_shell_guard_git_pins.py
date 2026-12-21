@@ -237,6 +237,7 @@ def test_unterminated_quote_gets_no_guidance(monkeypatch, tmp_path):
         "git checkout x; true",
         "./git switch x && true",
         "/usr/bin/git pull && true",
+        "git symbolic-ref HEAD refs/heads/x; true",
         "git branch new-branch && true",
     ],
 )
