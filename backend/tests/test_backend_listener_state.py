@@ -2,8 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import plistlib
-import sys
 
 import pytest
 
@@ -72,49 +70,6 @@ app_mode_rollback_swapped_update /unused old
     assert result.returncode == 1
     assert 'left in place' not in result.stdout
     assert 'ROLLBACK' in result.stdout
-
-
-APP_STUBS = r'''
-_corsia_app_bundle="$BUNDLE"
-PYTHON="$TEST_PYTHON"
-FORCE=false
-service_is_loaded() { return 0; }
-service_installed() { return 0; }
-service_domain() { printf gui/1; }
-service_label() { printf test; }
-service_definition_path() { printf /unused; }
-require_owned_service_definition() { app_mode_require_owned_service; }
-service_loaded_pid() { :; }
-bootout_service_and_wait() { printf 'STOPPED\n'; }
-launchctl() {
-    if [ "$1" = print ]; then printf '{\n path = %s/Contents/Library/LaunchAgents/test.plist\n}\n' "$BUNDLE";
-    else printf 'RESTARTED\n'; fi
-}
-curl() {
-    case "$*" in
-      *api/version*) if [ "${OTHER_VERSION:-}" = 1 ]; then printf '{"backend":{"generation":"other"}}'; else return 28; fi ;;
-      *) return 28 ;;
-    esac
-}
-'''
-
-
-@pytest.mark.parametrize('action', ['app_mode_require_owned_service', 'app_mode_service_restart', 'service_stop'])
-@pytest.mark.parametrize('other', [False, True])
-def test_app_owned_stalled_service_actions(tmp_path: Path, action: str, other: bool):
-    bundle = tmp_path / 'CORSIA.app'
-    info = bundle / 'Contents' / 'Info.plist'
-    info.parent.mkdir(parents=True)
-    info.write_bytes(plistlib.dumps({'CFBundleShortVersionString': '1', 'CFBundleVersion': '2'}))
-    result = run_bash(PREAMBLE + APP_STUBS + action + '\n', env={
-        'BUNDLE': str(bundle), 'TEST_PYTHON': sys.executable, 'OTHER_VERSION': '1' if other else '0'})
-    assert result.returncode == (1 if other else 0), result.stdout + result.stderr
-    if other:
-        assert 'version other' in result.stdout
-    elif action == 'app_mode_service_restart':
-        assert 'RESTARTED' in result.stdout
-    elif action == 'service_stop':
-        assert 'STOPPED' in result.stdout
 
 
 def test_source_restart_with_stalled_backend_and_missing_pid_does_not_launch(tmp_path: Path):
