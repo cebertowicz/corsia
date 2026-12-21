@@ -299,3 +299,34 @@ async def test_the_stored_row_for_an_error_shaped_result_is_not_an_error(
     assert metadata.get("is_error_from_tool") is True
     assert portable.is_error is False
     assert handler.tool_calls[0]["outcome"] == "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search", _SEARCHES)
+async def test_a_fenced_search_keeps_its_verdict_end_to_end(isolated_db, workspace, monkeypatch, search):
+    """A fence that leaves a folder out appends its notice; the result still says it succeeded."""
+    from core import step_handler
+    from tools import project_fence
+
+    private = workspace / "projects" / "Private"
+    private.mkdir(parents=True)
+    (private / "secret.txt").write_text("disk full at 11:40\n", encoding="utf-8")
+    monkeypatch.setattr(project_fence, "fence_for_thread", lambda thread_id: Fence((FencedRoot(private),), thread_id))
+
+    async def run_job(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(step_handler, "run_in_db", run_job)
+    params = {"pattern": "disk full at|build", "output_mode": "files"}
+    handler = _native_step("grep", params)
+    result = await _call(workspace, monkeypatch, "grep", params, search=search)
+
+    _succeeded(result)
+    assert "secret.txt" not in result
+    assert result.endswith(NOTICE)
+    portable = await handler.handle("tool_complete", {"id": _CALL_ID, "name": "grep", "result": result})
+
+    metadata = _stored_metadata()
+    assert metadata.get("is_error") is not True
+    assert metadata.get("is_error_from_tool") is True
+    assert portable.is_error is False
