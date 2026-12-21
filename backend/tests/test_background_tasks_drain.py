@@ -336,6 +336,32 @@ async def test_drain_cancels_the_two_thread_title_tasks(drained, monkeypatch) ->
 
 
 @pytest.mark.asyncio
+async def test_drain_cancels_the_first_use_image_check(drained, monkeypatch) -> None:
+    """A successful reply's image check hands its task to the keeper, so drain cancels it.
+
+    The check outlives the reply that triggered it and can hold an outbound request
+    open, so shutdown has to end it before the storage teardown that follows.
+    """
+    from llm import external_image_input as image
+
+    async def blocking(*_args) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(image, "_detect_first_use", blocking)
+    image.schedule_first_use_detection("s1", "m1")
+    await asyncio.sleep(0)
+    loop = asyncio.get_running_loop()
+    checks = [task for task in background_tasks
+              if task.get_name() == "external_image_input:first_use:s1/m1"
+              and task.get_loop() is loop]
+    assert len(checks) == 1, f"first-use image checks the keeper tracks on this loop: {checks}"
+    (check,) = checks
+    await drain()
+    assert check.cancelled(), "the image check survived the drain"
+    assert remaining() == 0
+
+
+@pytest.mark.asyncio
 async def test_drain_repeats_to_catch_a_task_started_during_a_pass(drained) -> None:
     child: asyncio.Task | None = None
 
