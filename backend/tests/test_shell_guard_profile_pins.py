@@ -141,7 +141,7 @@ def test_controlled_fetch_grants_git_metadata_but_not_the_whole_repository(
     assert allow in profile
     for path in base_git_control_paths(repo):
         deny = f'(deny file-write* (literal "{path}"))'
-        assert profile.index(deny) > profile.index(allow)
+        assert profile.index(deny) > profile.rindex(allow)
     assert _repo_subpath_allow(repo) not in profile
     assert f'(deny file-write* (subpath "{repo}"))' in profile
 
@@ -302,7 +302,7 @@ def test_worktree_add_drops_only_the_packed_refs_lock_deny(
             continue
         deny = f'(deny file-write* (literal "{path}"))'
         assert deny in profile
-        assert profile.index(deny) > profile.index(allow)
+        assert profile.index(deny) > profile.rindex(allow)
 
 
 def test_worktree_add_receives_git_worktrees_and_repo_literal_allows(
