@@ -8,8 +8,10 @@ import platform
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -87,24 +89,29 @@ def _packaged_native(source: Path, bundle: Path) -> str:
         raise
 
 
-def _read_ahead(app: Path) -> None:
-    """Put the app's files in the page cache, which codesign's own reads then hit.
+def _read_ahead(app: Path, stop: threading.Event) -> None:
+    """Put the app's files in the page cache while codesign runs, so its own reads hit.
 
-    codesign waits on the disk for most of a cold check. Six fresh copies of Chrome 159 took
-    a median of 11.9 s to verify, and 2.1 s with this read included. This decides nothing: a
-    file it can't read is left for codesign to judge.
+    codesign waits on the disk for most of a cold check. This decides nothing: a file it can't
+    read is left for codesign to judge. The app is not verified yet, so links and anything but
+    a regular file are skipped without waiting, and no file is read past `stop`.
     """
     for folder, _, names in os.walk(app):  # does not enter linked folders, so each file is read once
         for name in names:
-            path = Path(folder, name)
+            if stop.is_set():
+                return
             try:
-                if path.is_symlink() or not path.is_file():
-                    continue
-                with open(path, "rb", buffering=0) as handle:
-                    while handle.read(1 << 20):
+                handle = os.open(Path(folder, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except OSError:
+                continue
+            try:
+                if stat.S_ISREG(os.fstat(handle).st_mode):
+                    while not stop.is_set() and os.read(handle, 1 << 20):
                         pass
             except OSError:
                 continue
+            finally:
+                os.close(handle)
 
 
 def verify_google(executable: str) -> None:
@@ -114,15 +121,17 @@ def verify_google(executable: str) -> None:
         app = next((parent for parent in path.parents if parent.suffix == ".app"), None)
         if platform.system() != "Darwin" or app is None:
             raise identity.BrowserIdentityError("Chrome has no verifiable Google application signature")
-        started = time.monotonic()
-        _read_ahead(app)
-        read = time.monotonic()
-        result = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", f"-R={GOOGLE_REQUIREMENT}", str(app)],
-                                capture_output=True, text=True, timeout=30)
+        started, checked = time.monotonic(), threading.Event()
+        # Never waited for: the check takes as long as codesign does, within its own limit.
+        threading.Thread(target=_read_ahead, args=(app, checked), name="chrome-read-ahead", daemon=True).start()
+        try:
+            result = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", f"-R={GOOGLE_REQUIREMENT}", str(app)],
+                                    capture_output=True, text=True, timeout=30)
+        finally:
+            checked.set()
     except (OSError, subprocess.SubprocessError) as exc:
         raise identity.BrowserIdentityError("Chrome's Google application signature could not be checked; try browser setup again") from exc
-    logger.info("Chrome signature check: files read in %.1f s, checked in %.1f s",
-                read - started, time.monotonic() - read)
+    logger.info("Chrome signature check took %.1f s", time.monotonic() - started)
     if result.returncode:
         raise identity.BrowserIdentityError("Chrome's Google application signature could not be verified")
 
