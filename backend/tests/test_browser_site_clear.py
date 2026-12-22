@@ -2,6 +2,7 @@
 import pytest
 
 from host_access import browser_site_clear
+from host_access.browser_session_state import CdpCallError
 
 
 class FakeCdp:
@@ -41,9 +42,14 @@ class FakeCdp:
         if method == "Page.getFrameTree":
             url = next(page["url"] for page in self.pages if page["targetId"] == session)
             return {"frameTree": {"frame": {"url": url}}}
+        if method == "Storage.getStorageKeyForFrame":  # a blank page no site opened
+            raise CdpCallError("This page couldn't be checked", browser_site_clear.NO_STORAGE)
         if method == "Target.closeTarget":
+            if self.close_success:
+                self.pages = [page for page in self.pages if page["targetId"] != params["targetId"]]
             return {"success": self.close_success}
         if method == "Target.createTarget":
+            self.pages.append({"type": "page", "targetId": "blank", "url": params["url"]})
             return {"targetId": "blank"}
         if method == "Storage.clearDataForOrigin" and params.get("storageTypes") == "all":
             self.workers.discard(params.get("origin"))

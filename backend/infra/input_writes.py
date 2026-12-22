@@ -15,6 +15,7 @@ from infra.db_async import run_in_db
 from infra.input_sequencing import sequence_attempt
 from infra.queries import thread_unavailable_reason
 from infra.send_types import SendRejected
+from infra.shutdown_claims import shutdown_before_write
 from infra.thread_inputs import ClaimedBatch
 from infra.vendor_login import without_login_sql
 
@@ -380,21 +381,18 @@ async def dispatch_fenced_batch(
     try:
         result = await dispatcher(evidence)
     except BaseException as error:
-        if evidence.turn_owned:
+        if evidence.turn_owned or isinstance(error, GeneratorExit):  # discarded: startup recovery settles it
             raise
-        await _settle_evidence(
-            attempt_id, evidence, error, db=db,
-        )
+        if shutdown_before_write(error, evidence):
+            await _write(lift_batch_fence, batch, attempt_id=attempt_id, db=db)
+            raise
+        await _settle_evidence(attempt_id, evidence, error, db=db)
         raise
     if evidence.turn_owned:
         return result
     if not evidence.accepted and not evidence.ambiguous:
         error = RuntimeError("provider adapter returned with no provider-write evidence")
-        await _settle_evidence(
-            attempt_id, evidence, error, db=db,
-        )
+        await _settle_evidence(attempt_id, evidence, error, db=db)
         raise error
-    await _settle_evidence(
-        attempt_id, evidence, None, db=db,
-    )
+    await _settle_evidence(attempt_id, evidence, None, db=db)
     return result

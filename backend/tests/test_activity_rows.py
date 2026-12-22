@@ -3,7 +3,7 @@ from plans import activity_rows as projection
 from infra.database import get_db, write_transaction
 from doc_feedback_helpers import seed_thread, seed_document, add_comment
 from plans import service, person_comment_task, public
-from api.attention import _authorized_raised
+from api.attention import _authorized_raised, _review_bar
 from test_person_comment_attention import _ask_node, _raise
 
 
@@ -200,5 +200,32 @@ def test_shared_instructions_document_opens_only_from_the_step_its_bar_settles(i
         assert {n: rows[n]['open'] for n in (older.id, newer.id)} == {
             n: ({'artifact_id': doc} if n == bar_node else None) for n in (older.id, newer.id)}
         assert sum(rows[n]['open'] is not None for n in (older.id, newer.id)) == 1
+    finally:
+        db.close()
+
+
+def test_a_comment_task_leaves_a_steps_document_and_done_with_the_step(isolated_db):
+    """An agent's reply opens the document's comment task; the step given that document still opens it."""
+    db = get_db()
+    try:
+        seed_thread(db, 'owner')
+        doc = seed_document(db, 'owner', name='runner-steps.md')
+        with write_transaction(db, scope='step_before_reply') as conn:
+            step = _step_with_doc(conn, service.ensure_plan('thread', 'owner', db=conn), 'Start the runner', doc)
+
+        def opened():
+            return {r['detail']['node_id']: r['open'] for r in projection.rows(db, 'owner-token', []) if r['kind'] == 'task'}
+
+        assert opened() == {step.id: {'artifact_id': doc}}
+        root, _ = add_comment(db, doc, author_kind='user', author_id=None)
+        add_comment(db, doc, author_id='owner', parent_id=root['id'])
+        with write_transaction(db, scope='reply_opens_comment_task') as conn:
+            comments = person_comment_task.reconcile(conn, doc)
+        assert comments and comments != step.id
+        assert opened() == {step.id: {'artifact_id': doc}, comments: {'artifact_id': doc}}
+        bar = _review_bar(doc, 'owner-token', db=db)
+        assert bar['person_step']['node_id'] == step.id and 'comment_attention' not in bar['person_step']
+        assert bar['comment_task']['node_id'] == comments
+        assert bar['comment_task']['comment_attention']['comments'] == 1
     finally:
         db.close()
