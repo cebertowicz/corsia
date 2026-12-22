@@ -8,17 +8,21 @@ from typing import Any
 
 from loguru import logger
 
+from infra.background_tasks import track_background_task
+
+_RESUME_THREAD = "restart_resumption:resume_thread"
+
 
 def resume_threads_detached(
     thread_ids: Iterable[str],
     drive_thread: Callable[[str], Coroutine[Any, Any, object]],
-    tasks: set[asyncio.Task],
 ) -> None:
     """Resume continued threads without holding the release caller open."""
     for thread_id in thread_ids:
-        task: asyncio.Task[object] = asyncio.create_task(drive_thread(thread_id))
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
+        task: asyncio.Task[object] = asyncio.create_task(
+            drive_thread(thread_id), name=_RESUME_THREAD
+        )
+        track_background_task(task)
         task.add_done_callback(_log_resume_failure)
 
 
