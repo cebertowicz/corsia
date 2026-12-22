@@ -36,6 +36,24 @@ _FLAG = "CORSIA_AGENT_RESTART_ALLOWED"
 _SYNC_TIMEOUT = 5
 
 
+def _release_detached_tasks() -> list[asyncio.Task]:
+    """The keeper's release-detached tasks on this loop, by exact name.
+
+    The release hands both the resumed threads and the failed-update notice to
+    the keeper, so the old private set's readers waited on both names.
+    """
+    from infra.background_tasks import background_tasks
+
+    loop = asyncio.get_running_loop()
+    return [
+        task for task in background_tasks.copy()
+        if task.get_name() in {
+            "restart_resumption:resume_thread", "update_failure_notice:failed_update_notice",
+        }
+        and task.get_loop() is loop
+    ]
+
+
 @pytest.fixture(autouse=True)
 def _isolated_drain_projection(monkeypatch, tmp_path):
     """Keep the drain signal file and client broadcast out of the real host."""
@@ -831,8 +849,9 @@ async def test_allowed_abort_releases_and_wakes_exact_registration_once(
     assert not drain.SIGNAL_FILE.exists()
     # The resume is detached so releasing the hold answers inside the caller's
     # deadline; it still has to happen exactly once, for exactly this thread.
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = _release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
     drive.assert_awaited_once_with(thread_id)
 
 
@@ -918,7 +937,7 @@ async def test_interrupted_update_startup_proves_the_previous_version_is_running
     isolated_db, monkeypatch, tmp_path
 ):
     """A proven rollback waits for the harness before it schedules its notice."""
-    from automation import restart, restart_startup, update_failure_notice
+    from automation import restart_startup, update_failure_notice
     from automation import self_restart as sr
     from loguru import logger
     from plans import public as plans
@@ -926,7 +945,7 @@ async def test_interrupted_update_startup_proves_the_previous_version_is_running
     events: list[str] = []
     monkeypatch.setattr(
         update_failure_notice, "tell_conductor_detached",
-        lambda operation_id, tasks: events.append(f"notice:{operation_id}"),
+        lambda operation_id: events.append(f"notice:{operation_id}"),
     )
     monkeypatch.setattr(restart_startup, "drive_startup_continuity", AsyncMock())
     monkeypatch.setattr("infra.build_info.app_version", lambda: "0.4.1")
@@ -966,7 +985,6 @@ async def test_interrupted_update_startup_proves_the_previous_version_is_running
     )
 
     assert events == ["harness", f"notice:{rid}"]
-    assert restart._RESUME_TASKS == set()
 
 
 async def test_packaged_update_startup_waits_for_shell_even_when_target_is_running(
@@ -1334,8 +1352,9 @@ async def test_abort_conserves_the_wake_when_the_detached_resume_fails(
     monkeypatch.setattr(thread_execution, "drive_thread", failing_drive)
 
     assert await restart.abort_restart_control(operation_id, error="owned failure")
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS), return_exceptions=True)
+    release_tasks = _release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks, return_exceptions=True)
 
     effects = _restart_abort_rows(operation_id)
     assert effects["operation"] == [{

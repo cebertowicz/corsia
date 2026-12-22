@@ -10,6 +10,24 @@ from types import SimpleNamespace
 import pytest
 
 
+def _release_detached_tasks() -> list[asyncio.Task]:
+    """The keeper's release-detached tasks on this loop, by exact name.
+
+    The release hands both the resumed threads and the failed-update notice to
+    the keeper, so the old private set's readers waited on both names.
+    """
+    from infra.background_tasks import background_tasks
+
+    loop = asyncio.get_running_loop()
+    return [
+        task for task in background_tasks.copy()
+        if task.get_name() in {
+            "restart_resumption:resume_thread", "update_failure_notice:failed_update_notice",
+        }
+        and task.get_loop() is loop
+    ]
+
+
 def _active_turn(model: str = "oMLX/qwen") -> tuple[str, str]:
     from infra.database import get_db
     from infra.input_writes import begin_batch_write, settle_batch_write
@@ -995,8 +1013,9 @@ async def test_abort_releases_the_hold_without_awaiting_resumed_turns(
     assert aborted is True
     assert not released.is_set()
     released.set()
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = _release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
     assert started_drive.is_set()
 
 
@@ -1058,8 +1077,9 @@ async def test_abort_cancelled_mid_release_still_clears_and_resumes(
         await caller
 
     assert cleared == [True]
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = _release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
     assert driven == [thread_id]
     terminal = self_restart.operation_by_id(started["operation_id"])
     assert terminal["status"] == "cancelled"

@@ -15,6 +15,24 @@ from infra.account_validation import AccountError
 pytestmark = pytest.mark.usefixtures("newer_build_available")
 
 
+def _release_detached_tasks() -> list[asyncio.Task]:
+    """The keeper's release-detached tasks on this loop, by exact name.
+
+    The release hands both the resumed threads and the failed-update notice to
+    the keeper, so the old private set's readers waited on both names.
+    """
+    from infra.background_tasks import background_tasks
+
+    loop = asyncio.get_running_loop()
+    return [
+        task for task in background_tasks.copy()
+        if task.get_name() in {
+            "restart_resumption:resume_thread", "update_failure_notice:failed_update_notice",
+        }
+        and task.get_loop() is loop
+    ]
+
+
 @pytest.mark.asyncio
 async def test_update_disk_refusal_persists_numbers_before_any_drain(isolated_db, monkeypatch):
     """A prepared update with no backup room releases its hold before steering."""
@@ -450,7 +468,7 @@ async def test_release_returns_while_the_conductor_notice_is_pending(isolated_db
     assert order == ["clear", "resume", "notice"]
     assert not finish_notice.is_set()
     finish_notice.set()
-    await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    await asyncio.gather(*_release_detached_tasks())
 
 
 @pytest.mark.asyncio
@@ -477,7 +495,7 @@ async def test_conductor_notice_failure_never_skips_resume(isolated_db, monkeypa
     released = await restart.abort_restart_control(
         operation_id, error="build summary", failure_code="build_failed"
     )
-    await asyncio.gather(*tuple(restart._RESUME_TASKS), return_exceptions=True)
+    await asyncio.gather(*_release_detached_tasks(), return_exceptions=True)
 
     assert released is True
     assert cleared == [True]
