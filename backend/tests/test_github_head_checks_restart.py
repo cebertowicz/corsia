@@ -111,6 +111,57 @@ async def test_head_settled_before_restart_emits_nothing_new():
     assert len(sink.events) == 1 and await pending.pending() == []
 
 
+def _suites_by_turn(monkeypatch, *turns):
+    """Answer each read with the next list of suites."""
+    replies = list(turns)
+
+    async def read(*_args):
+        return GhResponse(200, {}, {"check_suites": replies.pop(0)}), None
+
+    monkeypatch.setattr(poller, "gated_read", read)
+    return replies
+
+
+RUNNING = {**SUITE, "id": 2, "status": "in_progress", "conclusion": None}
+FINISHED = {**SUITE, "id": 2, "updated_at": "2026-01-01T00:20:00Z"}
+
+
+@pytest.mark.asyncio
+async def test_last_suite_finishing_while_the_backend_is_down_still_emits_once(monkeypatch):
+    replies = _suites_by_turn(monkeypatch, [SUITE, RUNNING], [SUITE, FINISHED])
+    sink = Sink()
+    old = aggregator(sink)
+    old.observe(payload(), {"number": 7})
+    await asyncio.gather(*old._tasks.values())
+    assert sink.events == [] and old._tasks == {}
+
+    new = aggregator(sink)  # the last suite's delivery reached no listener: only the kept head is left
+    assert await _rearm(new) == 1
+    await asyncio.gather(*new._tasks.values())
+    assert len(sink.events) == 1 and replies == []
+    facts = sink.events[0]["facts"]
+    assert (facts["head_branch"], facts["pr_number"]) == ("feat", 7)
+    assert await pending.pending() == []
+
+
+@pytest.mark.asyncio
+async def test_suite_still_running_after_the_restart_settles_on_its_own_delivery(monkeypatch):
+    replies = _suites_by_turn(monkeypatch, [SUITE, RUNNING], [SUITE, RUNNING], [SUITE, FINISHED])
+    sink = Sink()
+    old = aggregator(sink)
+    old.observe(payload(), {"number": 7})
+    await asyncio.gather(*old._tasks.values())
+
+    new = aggregator(sink)
+    assert await _rearm(new) == 1
+    await asyncio.gather(*new._tasks.values())
+    assert sink.events == [] and [e["head_sha"] for e in await pending.pending()] == ["abc"]
+    new.observe(payload(), {"number": 7})
+    await asyncio.gather(*new._tasks.values())
+    assert len(sink.events) == 1 and replies == []
+    assert await pending.pending() == []
+
+
 @pytest.mark.asyncio
 async def test_dropped_head_is_cleared(monkeypatch):
     async def refused(*_args):
