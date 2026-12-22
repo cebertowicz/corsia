@@ -80,6 +80,14 @@ describe('Menu', () => {
 		expect(entries()[2].classList.contains('danger')).toBe(true);
 	});
 
+	it('reads a detail after its label with a pause, and an item without one by its label alone', () => {
+		render({ items: [{ id: 'tomorrow', label: 'Tomorrow', detail: 'Fri, Dec 19' }, ITEMS[0]] });
+		// Without a name of its own the button would read its text as one run, 'TomorrowFri, Dec 19'.
+		expect(entries().map((item) => item.getAttribute('aria-label'))).toEqual(['Tomorrow, Fri, Dec 19', null]);
+		expect(entries().map((item) => item.textContent)).toEqual(['TomorrowFri, Dec 19', 'Pin']);
+		expect(entries()[0].querySelector('.detail')!.textContent).toBe('Fri, Dec 19');
+	});
+
 	it('holds every item while an action is in flight', () => {
 		render({ busy: true });
 		expect(entries().every((item) => item.getAttribute('aria-disabled') === 'true')).toBe(true);
