@@ -47,7 +47,18 @@ async def _park(*_args, **_kwargs):
     await asyncio.get_running_loop().create_future()
 
 
-async def _suspend(coroutine, parked: asyncio.Event):
+@pytest.fixture(params=[False, True], ids=["waiting", "cancelled-in-a-job"])
+def job(request):
+    """None, or the database job the driver is still joining after a cancel when it is discarded."""
+    if not request.param:
+        yield None
+        return
+    release = threading.Event()
+    yield release
+    release.set()
+
+
+async def _suspend(coroutine, parked: asyncio.Event, job: threading.Event | None = None):
     """Run ``coroutine`` by hand until it waits on the parked step, as an abandoned task would."""
     loop = asyncio.get_running_loop()
     waiting = coroutine.send(None)
@@ -57,6 +68,8 @@ async def _suspend(coroutine, parked: asyncio.Event):
         waiting.add_done_callback(lambda _: done.set_result(None))
         await done
         waiting = coroutine.send(None)
+    if job is not None:
+        coroutine.throw(asyncio.CancelledError())
 
 
 def _discard_while_submitting(coroutine, monkeypatch) -> None:
@@ -88,15 +101,16 @@ def _discard_while_submitting(coroutine, monkeypatch) -> None:
     assert raised == []
 
 
-def _driver(site: str, admission, row, monkeypatch, parked: asyncio.Event):
-    """The coroutine under test, set to park at ``site``."""
+def _driver(site: str, admission, row, monkeypatch, parked: asyncio.Event, job: threading.Event | None = None):
+    """The coroutine under test, set to park at ``site``, inside ``job`` when there is one."""
     from infra import (
         failed_child_admission, send_post_admission, thread_execution, unavailable_model_recovery,
     )
+    from infra.db_async import run_in_db
 
     async def park(*_args, **_kwargs):
         parked.set()
-        await _park()
+        await (_park() if job is None else run_in_db(job.wait))
 
     if site == "resolve":
         monkeypatch.setattr(unavailable_model_recovery, "resolve_or_hold", park)
@@ -122,12 +136,12 @@ def _driver(site: str, admission, row, monkeypatch, parked: asyncio.Event):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("site", ["resolve", "sender", "prepare", "settle", "dispatch"])
-async def test_a_driver_discarded_inside_submit_does_not_wait_for_the_pool(seeded, monkeypatch, site):
+async def test_a_driver_discarded_inside_submit_does_not_wait_for_the_pool(seeded, monkeypatch, site, job):
     admission = _admit(seeded, "first", "turn-1")
     row = dict(seeded.execute("SELECT * FROM threads WHERE id='solo'").fetchone())
     parked = asyncio.Event()
-    driver = _driver(site, admission, row, monkeypatch, parked)
-    await _suspend(driver, parked)
+    driver = _driver(site, admission, row, monkeypatch, parked, job)
+    await _suspend(driver, parked, job)
 
     _discard_while_submitting(driver, monkeypatch)
 
@@ -136,14 +150,14 @@ async def test_a_driver_discarded_inside_submit_does_not_wait_for_the_pool(seede
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("site", ["resolve", "sender", "prepare", "settle", "dispatch"])
-async def test_a_discarded_driver_submits_no_database_job(seeded, monkeypatch, site):
+async def test_a_discarded_driver_submits_no_database_job(seeded, monkeypatch, site, job):
     from infra import db_async
 
     admission = _admit(seeded, "first", "turn-1")
     row = dict(seeded.execute("SELECT * FROM threads WHERE id='solo'").fetchone())
     parked = asyncio.Event()
-    driver = _driver(site, admission, row, monkeypatch, parked)
-    await _suspend(driver, parked)
+    driver = _driver(site, admission, row, monkeypatch, parked, job)
+    await _suspend(driver, parked, job)
     jobs = []
     submit = db_async._pool.submit
     monkeypatch.setattr(db_async._pool, "submit", lambda fn, *a, **k: jobs.append(a) or submit(fn, *a, **k))
