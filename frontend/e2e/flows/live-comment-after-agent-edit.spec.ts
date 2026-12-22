@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
 import { openLiveDocument, serverText, type LiveDocument } from '../support/liveDocument';
 import { agentComment, holdRequest, markTexts, reviewerThread } from '../support/liveConcurrency';
 import { observeCreates, selectLine, storedComments, submitButton } from '../support/liveCommentProof';
@@ -39,7 +39,7 @@ test.afterEach(async ({ request }) => {
 async function open(browser: Browser, request: APIRequestContext, stamp: string, quote: string) {
 	const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
 	const viewer = await context.newPage();
-	const id = await createSession(request, `Writer ${stamp}`);
+	const id = await createThread(request, `Writer ${stamp}`);
 	promoted.push(id);
 	const page = await context.newPage();
 	await loginByUrl(page);

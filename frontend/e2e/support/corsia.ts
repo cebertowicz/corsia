@@ -143,7 +143,7 @@ export function e2eModel(): string {
 	return model;
 }
 
-export async function createSession(request: APIRequestContext, title: string) {
+export async function createThread(request: APIRequestContext, title: string) {
 	const response = await request.post(`/api/threads?token=${encodeURIComponent(TEST_TOKEN)}`, {
 		data: { title, model: e2eModel() },
 	});
@@ -215,7 +215,7 @@ export async function waitForModelListLoaded(page: Page) {
 }
 
 export interface ThreadSubscribeWatcher {
-	waitForSubscribed(sessionId: string, timeoutMs?: number): Promise<void>;
+	waitForSubscribed(threadId: string, timeoutMs?: number): Promise<void>;
 }
 
 // The backend delivers a session's live events (e.g. injected test messages)
@@ -232,7 +232,7 @@ export interface ThreadSubscribeWatcher {
 // round-trips back through CDP — by then the early frames are already gone.
 export function watchThreadSubscriptions(page: Page): ThreadSubscribeWatcher {
 	const subscribed = new Set<string>();
-	const waiters: Array<{ sessionId: string; resolve: () => void }> = [];
+	const waiters: Array<{ threadId: string; resolve: () => void }> = [];
 
 	page.on('websocket', (ws) => {
 		ws.on('framereceived', (frame) => {
@@ -244,18 +244,18 @@ export function watchThreadSubscriptions(page: Page): ThreadSubscribeWatcher {
 			}
 			if (data.type !== 'thread_snapshot' || !data.thread_id) return;
 			subscribed.add(data.thread_id);
-			for (const waiter of waiters.filter((w) => w.sessionId === data.thread_id)) {
+			for (const waiter of waiters.filter((w) => w.threadId === data.thread_id)) {
 				waiter.resolve();
 			}
 		});
 	});
 
 	return {
-		waitForSubscribed(sessionId: string, timeoutMs = 10_000): Promise<void> {
-			if (subscribed.has(sessionId)) return Promise.resolve();
+		waitForSubscribed(threadId: string, timeoutMs = 10_000): Promise<void> {
+			if (subscribed.has(threadId)) return Promise.resolve();
 			return new Promise<void>((resolve, reject) => {
 				const entry = {
-					sessionId,
+					threadId,
 					resolve: () => {
 						clearTimeout(timer);
 						resolve();
@@ -263,7 +263,7 @@ export function watchThreadSubscriptions(page: Page): ThreadSubscribeWatcher {
 				};
 				const timer = setTimeout(() => {
 					waiters.splice(waiters.indexOf(entry), 1);
-					reject(new Error(`Timed out waiting for thread_snapshot for session ${sessionId}`));
+					reject(new Error(`Timed out waiting for thread_snapshot for thread ${threadId}`));
 				}, timeoutMs);
 				waiters.push(entry);
 			});

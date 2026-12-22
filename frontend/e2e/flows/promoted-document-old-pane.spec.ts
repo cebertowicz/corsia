@@ -5,7 +5,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN } from '../support/corsia';
 
 const repo = path.resolve(process.cwd(), '..');
 const PANE_BODY = 'Launch plan details for review.';
@@ -26,7 +26,7 @@ test('a reply sent from a pane open before a promote lands on the promoted docum
 		return line ? JSON.parse(line.slice('FIXTURE_RESULT='.length)) : null;
 	};
 	const title = `Old pane ${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const root = seed('working-root', '-', threadId).root as string;
 	mkdirSync(root, { recursive: true });
 	const name = 'Old pane plan.md';

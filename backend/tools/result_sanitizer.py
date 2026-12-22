@@ -9,7 +9,7 @@ from tools.mcp_stamp import restamp
 def sanitize_result(result: Any) -> Any:
     """Apply the text/media boundary; read_file's CredentialSafeText is pre-redacted."""
     if isinstance(result, CredentialSafeText):
-        return str(result)
+        return carry_failure(result, str(result))
     if not isinstance(result, str):
         return result
     # Redaction rebuilds the text; the tool's own failure verdict rides along.

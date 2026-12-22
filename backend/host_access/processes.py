@@ -21,7 +21,7 @@ import time
 from typing import Any, Callable, Literal, Mapping, Sequence
 
 import psutil
-from host_access.group_probe import current_control_plane_pids as _current_control_plane_pids, group_pids as _group_pids, is_zombie as _is_zombie
+from host_access.group_probe import current_control_plane_pids as _current_control_plane_pids, group_member_births as _group_member_births, group_pids as _group_pids, holds_recorded_member as _holds_recorded_member, is_zombie as _is_zombie
 from host_access.browser_sessions import BROWSER_NAMESPACE, BrowserSessionOwner
 from host_access.browser_process_mixin import BrowserProcessMixin
 from host_access.managed_lifecycle import (
@@ -216,19 +216,19 @@ def _process_creation_fingerprint(pid: int) -> str:
 def stop_orphan_group(pgid: int, still_ours: Callable[[], bool | None], *,
                       on_signal: Callable[[], None] | None = None,
                       ignore_zombie_leader: bool = False) -> Literal["stopped", "already_gone", "unverified"]:
-    """Stop a verified orphan group, preserving the durable recovery contract."""
+    """Stop a verified orphan group; ``holds_recorded_member`` says when each signal is allowed."""
     if pgid <= 1:
         return "unverified"
     signalled = False
-    def present() -> tuple[int, ...]:
-        return _group_pids(pgid, ignore_zombie_leader=True) if ignore_zombie_leader else _group_pids(pgid)
     for selected in (signal.SIGTERM, signal.SIGKILL):
-        if not present():
+        if not _group_pids(pgid, ignore_zombie_leader=ignore_zombie_leader):
             return "stopped" if signalled else "already_gone"
+        if not signalled:  # read before still_ours proves the leader, so these were its group
+            members = _group_member_births(pgid)
         ours = still_ours()
         if ours is False:
             return "already_gone"
-        if ours is not True:
+        if ours is not True and not (signalled and _holds_recorded_member(pgid, members)):
             return "unverified"
         try:
             os.killpg(pgid, selected)
@@ -241,7 +241,7 @@ def stop_orphan_group(pgid: int, still_ours: Callable[[], bool | None], *,
             return "unverified"
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
-            if not present():
+            if not _group_pids(pgid, ignore_zombie_leader=ignore_zombie_leader):
                 return "stopped"
             time.sleep(0.05)
     return "unverified"

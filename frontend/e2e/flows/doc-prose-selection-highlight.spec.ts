@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
-import { createSession, e2eModel, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, e2eModel, loginByUrl, TEST_TOKEN } from '../support/corsia';
 
 const PROSE = 'A visible prose selection must remain painted before a comment starts.';
 const PICKED = 'visible prose selection';
@@ -46,7 +46,7 @@ async function openDocument(page: Page, theme: 'light' | 'dark', accent?: string
 	const request = page.request, params = { token: TEST_TOKEN };
 	const title = `prose-selection-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 	const project = accent ? await createProjectThread(request, title, accent) : null;
-	const threadId = project ? project.threadId : await createSession(request, title);
+	const threadId = project ? project.threadId : await createThread(request, title);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
 	// A project thread may write only inside its project, and not at the project root, which its conductor owns.
 	const workspace = project ? path.join(project.scopeRoot, 'docs') : roots.find((root) => root.kind === 'workspace')?.path;

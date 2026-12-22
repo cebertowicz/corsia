@@ -211,4 +211,4 @@ def send_held_text(name: str, what: str, alternative: str) -> str:
 def _emit(action: str, thread_id: str | None, properties: dict) -> None:
     from infra.product_events import emit_product_event
 
-    emit_product_event("session", action, thread_id=thread_id, properties=properties)
+    emit_product_event("thread", action, thread_id=thread_id, properties=properties)

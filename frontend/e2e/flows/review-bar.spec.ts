@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { closeComments, expectCommentsShown, openComments } from '../support/commentDrawer';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { raiseAsk } from '../support/reviewAsk';
 import { expectSenders, headerSend, labelLines, leaveUnsent, shownHeaderSend } from '../support/heldComments';
 import { closeDetails, expectTouchTargets, openDetails } from '../support/documentBar';
@@ -524,7 +524,7 @@ test.describe('375px review sheet', () => {
 	test('@surface:review-bar suggestion actions fit the bar at 375px and the sheet holds none of them', async ({ page, request }) => {
 		const doc = await seed(request, 'Review sheet suggestion actions');
 		raiseAsk(doc.threadId, doc.artifactId, 'Check the rollout.');
-		const reviewer = await createSession(request, 'Sheet suggester');
+		const reviewer = await createThread(request, 'Sheet suggester');
 		for (const step of [1, 2]) {
 			const result = await request.post('/api/delegation/docs/comments', { params: { token: TEST_TOKEN }, data: { artifact_id: doc.artifactId, quote: `Step ${step}: the rollout`, replacement: `Phase ${step}: the rollout`, body: 'Use phase.', as_session_id: reviewer } });
 			expect(result.ok()).toBeTruthy();

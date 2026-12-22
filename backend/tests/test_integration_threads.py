@@ -340,7 +340,7 @@ class TestThreadArchiveLifecycle:
         integration_client.patch(
             f"/api/threads/{sid}?token={_TOKEN}", json={"archived": False}
         )
-        ended = [event for event in events if event[0][:2] == ("session", "ended")]
+        ended = [event for event in events if event[0][:2] == ("thread", "ended")]
         assert len(ended) == 1
 
 

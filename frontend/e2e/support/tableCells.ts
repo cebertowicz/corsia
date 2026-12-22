@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from './corsia';
 import { inContentEditorView, inEditorView } from './liveDocument';
 import { enterDocumentEdit } from './documentReading';
 import { settled } from './reviewFixtures';
@@ -49,7 +49,7 @@ export type Seeded = { title: string; docPath: string; params: { token: string }
 async function seed(page: Page, text: string, readOnly: boolean) {
 	const request = page.request, params = { token: TEST_TOKEN };
 	const title = `cell-editing-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
 	const workspace = roots.find((root) => root.kind === 'workspace')?.path;
 	expect(workspace).toEqual(expect.any(String));

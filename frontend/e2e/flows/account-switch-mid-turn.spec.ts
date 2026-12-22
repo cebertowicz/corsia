@@ -3,7 +3,7 @@ import { expect, type APIRequestContext, type Page, type TestInfo } from '@playw
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSession, openAppByUrl, waitForModelListLoaded } from '../support/corsia';
+import { createThread, openAppByUrl, waitForModelListLoaded } from '../support/corsia';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const provider = 'codex';
@@ -145,7 +145,7 @@ test('@flow:chat @surface:picker account choice during a running turn moves on t
 	test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state.');
 
 	const title = `e2e account switch ${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const { first, second } = seedRunningHarnessTurn(threadId);
 	try {
 		await page.setViewportSize({ width: 1280, height: 900 });

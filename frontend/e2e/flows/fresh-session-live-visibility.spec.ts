@@ -2,7 +2,7 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	waitForWsConnected,
@@ -18,7 +18,7 @@ test.describe('@flow:sidebar @surface:websocket fresh session live visibility', 
 		}
 
 		const title = `live-created ${Date.now()}`;
-		await createSession(request, title);
+		await createThread(request, title);
 
 		await expect(page.getByText(title).first()).toBeVisible({ timeout: 10_000 });
 		await saveEvidenceScreenshot(page, testInfo, 'fresh-session-live-visibility');

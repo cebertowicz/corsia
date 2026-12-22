@@ -2,12 +2,12 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import { openResolved, replyField, showAllThreads, expectCommentsShown } from '../support/commentDrawer';
-import { createSession, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 
 test('@flow:document-second-canvas a reply and a resolve made in one canvas appear in a second open canvas', async ({ page, request }, testInfo) => {
 	test.skip((page.viewportSize()?.width ?? 0) <= 1024, 'Uses the existing desktop Comments pane.');
 	const title = `second-canvas-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const params = { token: TEST_TOKEN };
 	const tree = await request.get('/api/files/tree', { params });
 	expect(tree.ok()).toBeTruthy();

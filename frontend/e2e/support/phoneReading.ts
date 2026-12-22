@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type Page } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from './corsia';
 import { inEditorView } from './liveDocument';
 import { openFilesButton } from './documentBar';
 import { settled } from './tableCells';
@@ -15,7 +15,7 @@ export async function openReadingDocument(page: Page, width: number, theme: 'lig
 	await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
 	const params = { token: TEST_TOKEN };
 	const title = `reading-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-	const threadId = await createSession(page.request, title);
+	const threadId = await createThread(page.request, title);
 	const roots: Array<{ kind: string; path: string }> = (await (await page.request.get('/api/files/tree', { params })).json()).roots;
 	const root = roots.find(row => row.kind === 'workspace')!.path;
 	fs.writeFileSync(path.join(root, 'reading-preview.png'), syntheticPng(160, 80));

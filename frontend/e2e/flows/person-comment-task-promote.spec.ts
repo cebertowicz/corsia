@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN } from '../support/corsia';
 import { openDetails, closeDetails } from '../support/documentBar';
 
 const repo = path.resolve(process.cwd(), '..');
@@ -27,7 +27,7 @@ for (const editedOnDisk of [false, true]) test(`comment task after promote, edit
 		return line ? JSON.parse(line.slice('FIXTURE_RESULT='.length)) : null;
 	};
 	const title = `Promote ${editedOnDisk ? 'fallback' : 'move'} ${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const root = seed('working-root', '-', threadId).root as string;
 	mkdirSync(root, { recursive: true });
 	const name = `Launch plan ${editedOnDisk ? 'b' : 'a'}.md`;

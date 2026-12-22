@@ -3,7 +3,7 @@ import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import {
 	loginByUrl,
-	createSession,
+	createThread,
 	waitForWsConnected,
 	saveEvidenceScreenshot,
 	TEST_SESSION_TOKEN,
@@ -29,7 +29,7 @@ test.describe('@flow:conductor-nav @surface:navigation conductor nav opens the h
 			.find((p: any) => p.name === projName);
 		expect(proj, 'seeded project present').toBeTruthy();
 
-		const condId = await createSession(request, condTitle);
+		const condId = await createThread(request, condTitle);
 		expect((await request.post(`/api/threads/${condId}/system-message?token=${tok}`, { data: { content: marker } })).ok()).toBeTruthy();
 
 		expect((await request.put(`/api/conductor?token=${sessionTok}&scope=${proj.id}`, { data: { thread_id: condId } })).ok()).toBeTruthy();

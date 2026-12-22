@@ -3,7 +3,7 @@ import { expect, type Page, type TestInfo } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TEST_TOKEN, createSession, openAppByUrl, waitForModelListLoaded } from '../support/corsia';
+import { TEST_TOKEN, createThread, openAppByUrl, waitForModelListLoaded } from '../support/corsia';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const codexModel = 'codex/e2e-cross-vendor';
@@ -202,7 +202,7 @@ for (const bindClaude of [false, true]) {
 
 		const suffix = `${testInfo.project.name}-${label}-${Date.now()}`;
 		const title = `e2e cross vendor ${suffix}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const { codex, first, second } = seedCodexThread(threadId, suffix, bindClaude);
 		try {
 			const before = snapshot(threadId);
