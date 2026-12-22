@@ -1,5 +1,5 @@
 import { test, expect } from '../support/test';
-import { openAppPastLanding } from '../support/corsia';
+import { openAppPastLanding, TEST_TOKEN } from '../support/corsia';
 import { openDetails } from '../support/documentBar';
 import { addPersonStep, agentReplies } from '../support/personStep';
 import { comment, seed, settled, shot } from '../support/reviewFixtures';
@@ -29,9 +29,10 @@ for (const width of [1440, 393]) test(`resolving comments keeps the task's docum
 	await shot(page, `step-${width}-before`, info);
 
 	agentReplies(doc.threadId, doc.artifactId);
-	// The replies are written straight to the store, so the page is told to look, and they are on it before any card opens.
-	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-	await expect(page.getByRole('button', { name: /^3 comments, 3 unread/ }).first()).toBeVisible();
+	// The replies are written straight to the store, which tells no page. The person's own next comment sends the change a real reply sends.
+	const own = await request.post(`/api/artifacts/${doc.artifactId}/comments`, { params: { token: TEST_TOKEN }, data: { body: 'A note on the whole document', delivery_policy: 'immediate' } });
+	expect(own.ok(), await own.text()).toBeTruthy();
+	await expect(page.getByRole('button', { name: /^4 comments, 3 unread/ }).first()).toBeVisible();
 	await shot(page, `step-${width}-replied`, info);
 	await expect(editor, 'the document stays open when the agent replies').toContainText('Step 1:');
 	await expect(done).toBeVisible();
