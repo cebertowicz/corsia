@@ -86,6 +86,10 @@ def _assert_verified_worktree_grant_keeps_controls_denied(
         "git branch new-branch",
         "git branch -m renamed",
         "git branch -D old-branch",
+        "git branch --unset-up",
+        "git branch --set-upstream-t=main",
+        "git branch --edit-desc",
+        "git branch -a -m x y",
         "git symbolic-ref HEAD refs/heads/renamed",
         "git symbolic-ref --delete HEAD",
         "git -C {repo} switch feature",
@@ -114,6 +118,7 @@ def test_pinned_base_rejects_direct_branch_mutation_with_recovery(
         "git branch",
         "git branch --show-current",
         "git branch --list feature",
+        "git branch --cont abc",
         "git symbolic-ref HEAD",
     ],
 )
