@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import json
 import sqlite3
 import threading
+import time
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -179,9 +180,9 @@ async def test_recorded_git_resolution_runs_after_snapshot_closes(report_target,
     snapshot_closed = False
 
     @contextmanager
-    def observed_snapshot():
+    def observed_snapshot(*, cancellation_event=None):
         nonlocal snapshot_closed
-        with report_snapshot() as snapshot:
+        with report_snapshot(cancellation_event=cancellation_event) as snapshot:
             yield snapshot
         # This runs on the DB worker that created the snapshot; a closed error
         # cannot be confused with SQLite's cross-thread affinity protection.
@@ -218,8 +219,8 @@ async def test_report_render_uses_real_off_db_executor_after_closed_collection(r
     original_blob_opener = lesson_report_access.recorded_blob_reader
 
     @contextmanager
-    def observed_snapshot():
-        with original_snapshot() as snapshot:
+    def observed_snapshot(*, cancellation_event=None):
+        with original_snapshot(cancellation_event=cancellation_event) as snapshot:
             facts["snapshot_thread"] = threading.current_thread().name
             yield snapshot
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
@@ -674,6 +675,63 @@ def test_private_snapshot_interrupts_early_collection_and_closes_connection(repo
     assert not worker.is_alive()
     assert isinstance(facts["error"], lesson_report_offers.LessonReportCollectionCancelled)
     assert "closed" in facts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ("pool-off", "pool-fallback"))
+async def test_cancelled_tool_report_stops_its_query_and_frees_the_bulk_lane(
+        report_target, monkeypatch, route):
+    """A cancelled server-route call must interrupt its running query at the moment of cancellation.
+
+    ``db_async._run_shielded`` waits for the DB worker before propagating the caller's
+    cancellation, so setting the event after a plain ``await`` runs only once the slow
+    query has already ended.
+    """
+    from loguru import logger
+
+    from core import lesson_report_access, lesson_report_pool
+    from core.lesson_report_db import report_snapshot
+    from infra import agent_pool_route, db_async
+
+    _db, _app, tool = report_target
+    started, query_done = threading.Event(), threading.Event()
+    slow = ("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60000000) "
+            "SELECT count(*) FROM n")
+
+    def slow_collect(*, cancellation_event=None, **_kwargs):
+        started.set()
+        with report_snapshot(cancellation_event=cancellation_event) as db:
+            db.execute(slow).fetchone()
+            query_done.set()
+        raise ValueError("query finished")  # Reaching here means the query was not interrupted.
+
+    monkeypatch.setattr(lesson_report_access, "collect_for_identity", slow_collect)
+    monkeypatch.setattr(agent_pool_route, "enabled", lambda: route == "pool-fallback")
+    if route == "pool-fallback":
+        async def busy_pool(*_args, **_kwargs):
+            return agent_pool_route.FALLBACK
+        monkeypatch.setattr(agent_pool_route, "call", busy_pool)
+
+    lines = []
+    sink = logger.add(lines.append, format="{message}")
+    call = asyncio.create_task(lesson_report_pool.report_for_tool(
+        workspace=tool.workspace, caller_thread_id="owner", scope="all", range="all"))
+    try:
+        assert await asyncio.to_thread(started.wait, 10), "the stand-in query never started"
+        await asyncio.sleep(0.3)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            # A generous safety stop only: the interruption must end the call well before this.
+            await asyncio.wait_for(call, 30)
+        assert not query_done.is_set(), "the query ran to the end instead of being interrupted"
+        assert await asyncio.wait_for(db_async.run_bulk(lambda: "lane-free"), 10) == "lane-free"
+        logged = [line for line in lines if line.startswith("lesson_report_call ")]
+        assert len(logged) == 1
+        assert json.loads(logged[0][len("lesson_report_call "):])["outcome"] == "cancelled"
+    finally:
+        logger.remove(sink)
+        if not call.done():
+            call.cancel()
 
 
 def test_private_snapshot_allows_unset_or_absent_cancellation_event(report_target, tmp_path):
