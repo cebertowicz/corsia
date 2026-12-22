@@ -15,7 +15,7 @@ test.describe('@flow:history @surface:chat history persists across reload', () =
 
 	test.setTimeout(15 * 60_000);
 
-	test('reloading a long session re-renders the seeded message history', async ({ page, request }, testInfo) => {
+	test('reloading a long thread re-renders the seeded message history', async ({ page, request }, testInfo) => {
 		await loginByUrl(page);
 
 		const threadTitle = `e2e history-persists ${Date.now()}`;

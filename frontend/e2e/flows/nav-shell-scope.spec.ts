@@ -48,8 +48,8 @@ test.describe('@flow:nav-shell @surface:navigation v2 shell — project scope + 
 		await expect(page.getByRole('heading', { name: 'Activity', level: 1 })).toBeVisible();
 		await expect(page.locator('main').first()).toContainText(projName);
 
-		// Session creation is Send/Queue-only (#611/#612 removed create-on-keystroke);
-		// actually send so a scoped session is created (a bare fill no longer does).
+		// Thread creation is Send/Queue-only (#611/#612 removed create-on-keystroke);
+		// actually send so a scoped thread is created (a bare fill no longer does).
 		// A project opens on its Activity, so start the chat from New chat.
 		await page.getByRole('button', { name: 'New chat' }).first().click();
 		await sendChatMessage(page, `scoped hello ${stamp}`);

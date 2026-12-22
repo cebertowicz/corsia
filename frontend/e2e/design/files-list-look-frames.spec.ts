@@ -99,7 +99,7 @@ function payload(keptInstead = false) {
 				],
 			},
 			row('k2', 'q4-budget.csv', { changedDaysAgo: 2, kept: true, leavesInDays: null }),
-			// Deliberately out of product range: no real entry of this session's waits a year, and
+			// Deliberately out of product range: no real entry of this thread's waits a year, and
 			// an unkept entry leaves 7 days after it last changed. It is here because the leave day
 			// falls in the next calendar year, so the list is ordered across a year boundary in
 			// front of the camera and the assertion below compares the drawn order against parsed
@@ -138,7 +138,7 @@ async function openRowMenu(page: Page, target: Locator): Promise<void> {
 }
 
 /**
- * This session's Files list, opened the way a person opens it: sign in, find the chat in
+ * This thread's Files list, opened the way a person opens it: sign in, find the chat in
  * the rail, open the pane. On a phone the rail is closed at first and the pane starts shut.
  * Re-run after a reload, which lands back on the landing rather than on this chat.
  */

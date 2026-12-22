@@ -25,20 +25,20 @@ router = APIRouter()
 
 
 def _seed_pressure_rows(thread_id: str, user_id: str) -> tuple[int, str]:
-    """Select the pressure model and insert completed, session-unique turns."""
+    """Select the pressure model and insert completed, thread-unique turns."""
     from infra.database import get_db
     from infra.time import utc_now_iso
 
     db = get_db()
     try:
-        session = db.execute(
+        thread_row = db.execute(
             "SELECT model FROM threads WHERE id = ? AND user_id = ?",
             (thread_id, user_id),
         ).fetchone()
-        if session is None:
+        if thread_row is None:
             raise LookupError("thread not found")
         now = utc_now_iso()
-        current_model = str(session["model"])
+        current_model = str(thread_row["model"])
         from llm.resolution import resolve_execution_target
 
         harness = resolve_execution_target(current_model, db=db).harness

@@ -66,9 +66,9 @@ test.afterEach(async ({ page }) => {
 const READER = 'Jordan Lee';
 const REPLIER = 'Maya Chen';
 const THREAD_TITLE = 'Launch plan review';
-// One backend serves every test in the run, so a fixed session title leaves several sidebar rows with the same
+// One backend serves every test in the run, so a fixed thread title leaves several sidebar rows with the same
 // words by the later tests, and opening a thread by title can land on another test's document. Each test titles
-// its own session, so a collision fails visibly instead of reading somebody else's state.
+// its own thread, so a collision fails visibly instead of reading somebody else's state.
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 let titleSeq = 0;
 let threadTitle = '';

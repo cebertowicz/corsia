@@ -48,7 +48,7 @@ function writeFile(file: string, changed: Date): string {
 	return file;
 }
 
-/** A file in the session's own working folder — an agent work area, so it is temporary. */
+/** A file in the thread's own working folder — an agent work area, so it is temporary. */
 function workingFile(threadId: string, name: string, changedDaysAgo: number): string {
 	return writeFile(path.join(workspaceRoot(), '.threads', threadId, 'working', name), daysAgo(changedDaysAgo));
 }

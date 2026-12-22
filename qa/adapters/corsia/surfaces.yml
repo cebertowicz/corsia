@@ -34,22 +34,22 @@ surfaces:
       - settings and project views preserve common shell controls
     tests:
       - frontend/e2e/corsia-smoke.spec.ts
-  - id: chat.empty_and_session
-    title: Chat Empty State, Session List, and Session API
+  - id: chat.empty_and_thread
+    title: Chat Empty State, Thread List, and Thread API
     routes:
       - /
     owner_paths:
       - frontend/src/lib/components/ChatPanel.svelte
       - frontend/src/lib/components/InputBar.svelte
       - frontend/src/lib/components/MessageList.svelte
-      - frontend/src/lib/stores/sessions.ts
+      - frontend/src/lib/stores/threads.ts
       - backend/api/threads.py
       - backend/api/thread_messages.py
     behaviors:
       - empty chat has a visible composer
-      - session creation persists in the backend
-      - selecting a session hydrates paginated message history
-      - active streaming buffers survive session switches
+      - thread creation persists in the backend
+      - selecting a thread hydrates paginated message history
+      - active streaming buffers survive thread switches
     tests:
       - frontend/e2e/corsia-smoke.spec.ts
       - backend/tests/test_ws_thread_snapshot.py
@@ -66,7 +66,7 @@ surfaces:
       - backend/core/turns.py
     behaviors:
       - streamed assistant text appears in order
-      - reasoning and tool-call blocks remain attached to the correct session
+      - reasoning and tool-call blocks remain attached to the correct thread
       - active-turn snapshots recover after page reload
       - failed or empty responses surface visible errors
     tests:

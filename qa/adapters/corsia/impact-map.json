@@ -70,7 +70,7 @@
         "frontend/src/lib/components/InputBar.svelte",
         "frontend/src/lib/components/MessageList.svelte",
         "frontend/src/lib/components/*Message*.svelte",
-        "frontend/src/lib/stores/sessions.ts",
+        "frontend/src/lib/stores/threads.ts",
         "backend/api/threads.py",
         "backend/api/thread_messages.py",
         "backend/core/turns.py",

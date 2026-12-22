@@ -82,7 +82,7 @@ finally:
 `, threadId, suffix, bindClaude ? '1' : '0')) as Seed;
 }
 
-// Everything the Codex side owns: its binding, the thread's epoch/session fields and its active turns.
+// Everything the Codex side owns: its binding, the thread's epoch fields and its active turns.
 function snapshot(threadId: string): Snapshot {
 	return JSON.parse(runFixture(`
 import json
@@ -94,7 +94,7 @@ db = get_db()
 try:
     codex = db.execute('SELECT * FROM thread_vendor_accounts WHERE thread_id=? AND provider=?', (thread_id, 'codex')).fetchone()
     thread = db.execute('SELECT * FROM threads WHERE id=?', (thread_id,)).fetchone()
-    keep = [k for k in thread.keys() if 'epoch' in k or 'session' in k or k in ('model', 'lifecycle_state')]
+    keep = [k for k in thread.keys() if 'epoch' in k or k in ('model', 'lifecycle_state')]
     turns = db.execute("SELECT COUNT(*) FROM active_turns WHERE thread_id=? AND status='running'", (thread_id,)).fetchone()[0]
     print(json.dumps({'codex': dict(codex) if codex else None, 'thread': {k: thread[k] for k in keep}, 'turns': turns}, default=str))
 finally:

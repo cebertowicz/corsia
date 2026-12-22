@@ -1,20 +1,20 @@
-id: session-history-long-agent-loop
-name: "Session-history rebuild — long agent-loop session anchored at most-recent user"
+id: thread-history-long-agent-loop
+name: "Thread-history rebuild — long agent-loop thread anchored at most-recent user"
 description: >
   Regression scenario for the 2026-05-08 production bug: long
-  tool-heavy work-stream sessions collapsing to empty history because
+  tool-heavy work-stream threads collapsing to empty history because
   the naive `messages[-window:]` slice contained zero user-role
   messages. `_trim_to_window` MUST backward-anchor to the most-recent
   user-role message and return a non-empty list rooted at a user
   message.
 
   Failure mode this scenario locks down: returning `[]` for a
-  non-empty session (with user messages somewhere in history) is the
+  non-empty thread (with user messages somewhere in history) is the
   bug. `agent_singleton` / `rebuild_messages_from_db` cannot lose the
   entire conversation just because the agent has been chewing on tools
   for many iterations.
 
-  Synthesizes a 1008-message session: 8 alternating user+assistant
+  Synthesizes a 1008-message thread: 8 alternating user+assistant
   messages, then 1000 consecutive assistant + tool-result messages
   simulating a tool-heavy agent loop. The naive last-100 slice would
   contain zero user messages → naive `[-100:]` returns the slice as-is
@@ -23,17 +23,17 @@ description: >
   shape) and returns `messages[6:]`.
 
   Mode: pytest-style direct invocation against the orchestration
-  function; the DB is seeded with the synthetic session.
+  function; the DB is seeded with the synthetic thread.
 
 category: functional
 tags:
-  - core-session-history
+  - core-thread-history
   - regression
-  - long-session
+  - long-thread
   - production-bug-fix
   - regression-sentinel
 subsystems:
-  - core-session-history
+  - core-thread-history
   - core-message-format
 mode: functional_behavior
 
@@ -44,7 +44,7 @@ pre_conditions:
       thread_id: sess_long_agent_loop
   - fixture: seed_synthetic_messages
     args:
-      session_id: sess_long_agent_loop
+      thread_id: sess_long_agent_loop
       shape:
         - role: user
           content: "I want to refactor the kill-tasks subsystem."
@@ -82,14 +82,14 @@ pre_conditions:
 steps:
   - action: rebuild_messages_from_db
     args:
-      session_id: sess_long_agent_loop
+      thread_id: sess_long_agent_loop
       memory_window: 100
 
 expected_outcomes:
   - assertion: result_is_non_empty
     detail: >
       `rebuild_messages_from_db` MUST return a non-empty list for this
-      1008-message session. Returning `[]` is the production bug being
+      1008-message thread. Returning `[]` is the production bug being
       regression-tested.
   - assertion: first_message_is_user
     detail: >
@@ -140,7 +140,7 @@ notes: |
   `backend/core/thread_history.py` — the fix landed at
   178c687 ("fix(core): `_trim_to_window` returning [] on user-less
   message tail (Slice 5 item 3)") on 2026-05-08, verified against
-  the 350-msg and 1008-msg production sessions cited in the
+  the 350-msg and 1008-msg production threads cited in the
   docstring.
 
   This scenario locks the regression: if a future refactor removes the
