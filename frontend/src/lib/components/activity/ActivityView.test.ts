@@ -1717,7 +1717,11 @@ describe('Activity’s bottom band at rest', () => {
 		expect(shellSource).toContain(
 			'.rb-dock.asker:not(.open) .rb-dock-q { display: inline-block; min-width: min(max-content, 100%); }',
 		);
-		// The pane adds no rule of its own for the band's controls.
+		// In that narrow pane the band's controls wrap inside it instead of running past its edge; the rule is the
+		// shell's, for Activity's band only, and the pane adds none of its own.
+		expect(shellSource).toContain(
+			'.rb-dock.asker :global(.rb-actions) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%; row-gap: var(--space-2); }',
+		);
 		expect(paneSource).not.toContain('rb-actions {');
 	});
 
