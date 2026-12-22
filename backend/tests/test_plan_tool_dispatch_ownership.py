@@ -11,6 +11,7 @@ tool or right after the row was committed.
 from __future__ import annotations
 
 import asyncio
+import threading
 from contextlib import contextmanager
 
 import pytest
@@ -30,6 +31,7 @@ from tests.plan_execution_helpers import (
     registry_of,
     selected_plan,
 )
+from tools.dispatch_ownership import _record_and_report
 from tools.host_access_gate import HostAccessBlocked, HostActionAuthorization
 
 _DRAINING = RESTART_DRAIN_REFUSAL
@@ -230,7 +232,11 @@ class _CancelAfterDispatchCommit:
 
     It wraps the real executor-job boundary, so the database work finishes
     exactly as in production; only the awaiting task's cancellation is timed
-    to land right after the job that first leaves an unsettled dispatch row.
+    to land right after the recording job commits its unsettled dispatch row.
+
+    Every executor job in the process passes through here, one an earlier test
+    left running included, so only the recording job may cancel. It returns
+    once the loop has run the cancel, so the cancel can't land in a later job.
     """
 
     def __init__(self, db_path, loop: asyncio.AbstractEventLoop) -> None:
@@ -244,10 +250,17 @@ class _CancelAfterDispatchCommit:
     def __call__(self, scope: str):
         with self._real(scope):
             yield
-        if self.fired or self.task is None or not self._open_dispatch():
+        if scope != _record_and_report.__qualname__ or self.fired or not self._open_dispatch():
             return
         self.fired = True
-        self._loop.call_soon_threadsafe(self.task.cancel)
+        landed = threading.Event()
+        self._loop.call_soon_threadsafe(self._cancel, landed)
+        assert landed.wait(30), "the event loop never ran the cancel"
+
+    def _cancel(self, landed: threading.Event) -> None:
+        assert self.task is not None
+        self.task.cancel()
+        landed.set()
 
     def _open_dispatch(self) -> bool:
         import sqlite3
