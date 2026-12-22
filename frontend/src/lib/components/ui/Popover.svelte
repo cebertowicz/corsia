@@ -157,7 +157,7 @@
 			const beside = rememberedPointer.right ? rect.right + reach : rect.left - reach - width;
 			const down = rememberedPointer.below ? rect.bottom + drop : rect.top - drop - height;
 			const top = Math.max(area.top + gap, Math.min(down, area.bottom - height - gap));
-			style = `left: ${Math.max(area.left + gap, Math.min(beside, area.right - width - gap))}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${Math.max(0, area.bottom - top - gap)}px);`;
+			style = `left: ${Math.max(area.left + gap, Math.min(beside, area.right - width - gap))}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${Math.max(0, area.bottom - area.top - 2 * gap)}px);`;
 			if (onPlace) void tick().then(() => requestAnimationFrame(() => { if (surface) onPlace(surface); }));
 			return;
 		}
@@ -186,7 +186,7 @@
 		let [left, top] = spots[rememberedSide];
 		top = Math.max(area.top + gap, Math.min(top, area.bottom - height - gap));
 		left = Math.max(area.left + gap, Math.min(left, area.right - width - gap));
-		style = `left: ${left}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${Math.max(0, area.bottom - top - gap)}px);`;
+		style = `left: ${left}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${Math.max(0, area.bottom - area.top - 2 * gap)}px);`;
 		// The style lands on the card in the frame after it is set: the owner measures it then.
 		if (onPlace) void tick().then(() => requestAnimationFrame(() => { if (surface) onPlace(surface); }));
 	}

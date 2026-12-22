@@ -15,7 +15,8 @@ it('keeps its opening side while it grows, then chooses again for a new anchor o
 	try {
 		const surface = () => document.body.querySelector<HTMLElement>('.popover')!;
 		await vi.waitFor(() => expect(surface().style.top).toBe('428px'));
-		expect(surface().style.maxHeight).toContain(`${window.innerHeight - 428 - 8}px`);
+		// It may grow to all the room there is and then move up. Capped at the room below its top, a card at the foot could never grow.
+		expect(surface().style.maxHeight).toContain(`${window.innerHeight - 16}px`);
 		height = 350; window.dispatchEvent(new Event(ANCHOR_MOVED)); flushSync();
 		expect(surface().style.top).toBe(`${window.innerHeight - height - 8}px`);
 		flushSync(() => fixture.setKey('second'));
@@ -129,11 +130,11 @@ it('repositions and limits the card when the visual viewport changes', async () 
  try {
   const surface = () => document.body.querySelector<HTMLElement>('.popover')!;
   await vi.waitFor(() => expect(surface().style.top).toBe('428px'));
-  expect(surface().style.maxHeight).toContain('264px');
+  expect(surface().style.maxHeight).toContain('684px');
   viewport.height = 400; viewport.offsetTop = 100;
   viewport.dispatchEvent(new Event('scroll')); flushSync();
   expect(surface().style.top).toBe('392px');
-  expect(surface().style.maxHeight).toContain('100px');
+  expect(surface().style.maxHeight).toContain('384px');
  } finally {
   await unmount(fixture); host.remove(); width.mockRestore(); tall.mockRestore();
   if (original) Object.defineProperty(window, 'visualViewport', original);
