@@ -7,10 +7,17 @@ and every thread's stack (faulthandler) to stderr, which every launch mode sends
 The loop's own cost is one attribute write a tick: it never starts, stops or waits on a thread.
 When the loop resumes, one WARNING line gives the stall's length and says whether this stall's dump was
 written and, if not, why (resumed before the watcher's check, dumps used up, or the write failed).
-No database, no lock, no new process.
+Right after each dump the same watcher writes a second block on the same fd: the ``TOP_MEMORY_LINES``
+programs holding the most resident memory, largest first, each with its memory in MB, its process id and
+its base name (never a command line, path, environment or user), and a header saying how many processes
+were read and how many could not be read. A reading that fails costs that block alone: its error type
+goes on one line and the recorder keeps running. Every dump is bounded, the block being at most
+``TOP_MEMORY_LINES`` lines plus one header, so ``MAX_DUMPS`` dumps add at most that much per launch and the
+service log rotates on top of it (infra.service_log_rotation). No database, no lock, no new process.
 
 Remove this module, its start line, its RUNTIME_LOOP_TASKS entry, its conftest suspension and the
-shutdown-scope count bump once the stall cause is named: cebertowicz/corsia#3953.
+shutdown-scope count bump once the stall cause is named; the memory block goes with the module, since it
+is only lines on the same fd: cebertowicz/corsia#3953.
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ import sys
 import threading
 import time
 
+import psutil
 from loguru import logger
 
 # Basis: the slow-request line flags any request over 5 s, and the freezes this is meant to explain
@@ -37,6 +45,9 @@ TICK_SECONDS = 1.0
 # measured (9). The service log rotates at a size cap (infra.service_log_rotation), so this is a
 # per-launch budget rather than the only bound on what the log holds.
 MAX_DUMPS = 50
+# Basis: this is a shortlist to read next to the stacks, not a limit on what is measured; every process
+# is still read and counted, and 10 lines is what one can hold in mind while reading a freeze dump.
+TOP_MEMORY_LINES = 10
 
 
 class _Beat:
@@ -51,6 +62,29 @@ class _Beat:
         self.dumps = 0
         self.dumped_for = -1.0
         self.error: str | None = None
+
+
+def _memory_block() -> bytes:
+    """One block naming the programs holding the most resident memory, for the fd the dump went to.
+
+    Read on the caller's thread, so it must be the watcher's: a process that ends or refuses while being
+    read counts as not readable, and a failure of the whole reading costs only this block.
+    """
+    rows: list[tuple[int, int, str]] = []
+    unreadable = 0
+    try:
+        for process in psutil.process_iter():
+            try:
+                rows.append((process.memory_info().rss, process.pid, os.path.basename(process.name())))
+            except (psutil.Error, OSError):
+                unreadable += 1
+    except Exception as exc:
+        # Only the type, never its message: a message can carry a path or a command line.
+        return f"memory by program at this stall could not be read ({type(exc).__name__})\n".encode()
+    rows.sort(key=lambda row: row[0], reverse=True)
+    lines = [f"memory by program at this stall ({len(rows)} read, {unreadable} not readable):\n"]
+    lines += [f"  {rss / 1024 / 1024:.1f} MB  pid {pid}  {name}\n" for rss, pid, name in rows[:TOP_MEMORY_LINES]]
+    return "".join(lines).encode()
 
 
 def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None:
@@ -68,6 +102,8 @@ def _watch(beat: _Beat, stop: threading.Event, fd: int, main_ident: int) -> None
         try:
             os.write(fd, header.encode())
             faulthandler.dump_traceback(file=fd, all_threads=True)
+            # After the stacks and on this thread, so the memory reading can never delay them.
+            os.write(fd, _memory_block())
         except OSError as exc:
             beat.error = f"{type(exc).__name__}: {exc}"
             return

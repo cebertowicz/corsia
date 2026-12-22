@@ -1,14 +1,18 @@
-"""The stall recorder writes every thread's stack while the loop is stuck, once per stall, logs it, and honors its cap."""
+"""The stall recorder writes each stall's stacks and the programs holding the most memory, logs it, and honors its cap."""
 
 import asyncio
 import io
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from infra import loop_stall_stacks as stall
+
+MB = 1024 * 1024
 
 
 def _block_the_loop_marker(seconds: float) -> None:
@@ -40,6 +44,108 @@ async def _run_with_blocks(monkeypatch, path, blocks: list[float], max_dumps: in
                 await task
             stall.logger.remove(handler)
     return lines
+
+
+class _FakeProc:
+    """A process the memory reading can read: only the three things it asks for."""
+
+    def __init__(self, pid: int, name: str, rss: int) -> None:
+        self.pid = pid
+        self._name = name
+        self._rss = rss
+
+    def name(self) -> str:
+        return self._name
+
+    def memory_info(self):
+        return SimpleNamespace(rss=self._rss)
+
+
+class _RefusingProc:
+    """A process that ends or refuses while being read."""
+
+    def __init__(self, pid: int, error: Exception) -> None:
+        self.pid = pid
+        self._error = error
+
+    def name(self):
+        raise self._error
+
+    def memory_info(self):
+        raise self._error
+
+
+class _FakePsutil:
+    """psutil replaced by a fixed process list; ``fail`` raises from the whole reading instead."""
+
+    Error = psutil.Error
+
+    def __init__(self, processes=(), fail: Exception | None = None) -> None:
+        self._processes = list(processes)
+        self._fail = fail
+        self.iter_idents: list[int] = []
+
+    def process_iter(self):
+        self.iter_idents.append(threading.get_ident())
+        if self._fail is not None:
+            raise self._fail
+        return iter(self._processes)
+
+
+@pytest.mark.asyncio
+async def test_a_stall_writes_the_most_memory_holding_programs_after_the_stacks(tmp_path, monkeypatch):
+    fake = _FakePsutil(
+        [
+            _FakeProc(3, "/Applications/Safari.app/Contents/MacOS/Safari", 300 * MB),
+            _FakeProc(1, "kernel_task", 900 * MB),
+            _FakeProc(2, "node", 500 * MB),
+        ]
+    )
+    monkeypatch.setattr(stall, "psutil", fake)
+    path = tmp_path / "stderr.txt"
+    await _run_with_blocks(monkeypatch, path, [0.9], max_dumps=50)
+    text = path.read_text()
+    assert text.count("memory by program at this stall (3 read, 0 not readable):") == 1
+    # Largest first, base name only, memory in MB.
+    ordered = [text.index(name) for name in ("kernel_task", "node", "Safari")]
+    assert ordered == sorted(ordered)
+    assert text.index("900.0 MB") < text.index("500.0 MB") < text.index("300.0 MB")
+    assert "pid 1  kernel_task" in text
+    # After the stacks, so it cannot delay them.
+    assert text.index("memory by program at this stall") > text.index("_block_the_loop_marker")
+    # Read on the watcher's thread, never on the loop's.
+    assert fake.iter_idents and threading.get_ident() not in fake.iter_idents
+
+
+@pytest.mark.asyncio
+async def test_a_process_that_refuses_counts_as_not_readable_and_the_rest_still_print(tmp_path, monkeypatch):
+    fake = _FakePsutil(
+        [
+            _RefusingProc(4, psutil.AccessDenied(pid=4)),
+            _RefusingProc(5, psutil.NoSuchProcess(pid=5)),
+            _FakeProc(6, "node", 120 * MB),
+        ]
+    )
+    monkeypatch.setattr(stall, "psutil", fake)
+    path = tmp_path / "stderr.txt"
+    await _run_with_blocks(monkeypatch, path, [0.9], max_dumps=50)
+    text = path.read_text()
+    assert text.count("memory by program at this stall (1 read, 2 not readable):") == 1
+    assert "pid 6  node" in text
+
+
+@pytest.mark.asyncio
+async def test_a_memory_reading_that_fails_loses_only_that_block(tmp_path, monkeypatch):
+    fake = _FakePsutil(fail=RuntimeError("boom"))
+    monkeypatch.setattr(stall, "psutil", fake)
+    path = tmp_path / "stderr.txt"
+    lines = await _run_with_blocks(monkeypatch, path, [0.6, 0.6], max_dumps=50)
+    text = path.read_text()
+    assert text.count("memory by program at this stall could not be read (RuntimeError)") == 2
+    # The recorder kept running: the second stall still has its own dump.
+    assert text.count("event loop stuck") == 2
+    stalls = [line for line in lines if "event loop stalled" in line]
+    assert "dump 2 of 50 above" in stalls[1]
 
 
 @pytest.mark.asyncio
