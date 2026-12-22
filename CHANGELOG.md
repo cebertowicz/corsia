@@ -166,6 +166,7 @@ Released 2026-12-22.
 - CORSIA’s service log no longer grows without limit: it now starts a new file at 64 MB and keeps one older one. At the first start, a larger old log is cut to its last 64 MB.
 - Failure messages the app writes itself now say “Couldn’t” everywhere, instead of a mix of “Couldn’t” and “Could not”.
 - Updates are no longer refused for lack of disk space when the safety backup would fit. On a disk where that backup can share space with your data, as on a Mac, it needs little room of its own; before, the check asked for room for a full second copy. When there really isn't enough room, the free space shown is now what the disk has; before, it also counted older backups that the update would delete.
+- An update that runs after an earlier one failed because the page and CORSIA were on different versions no longer shows that earlier failure as its own. Before, if you hadn't reloaded the page in between, it could say Update failed while it was still running, or as soon as it finished.
 
 ### Measurement
 
