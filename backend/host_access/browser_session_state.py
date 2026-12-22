@@ -61,6 +61,15 @@ class BrowserSessionError(RuntimeError):
     """A browser session could not be admitted or safely used."""
 
 
+class CdpCallError(BrowserSessionError):
+    """Chrome refused one command. ``reason`` is its own text, for the caller to compare; it can quote the
+    request's params, so never log or show it."""
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
 class BrowserSetupError(BrowserSessionError):
     """Installation, version or mode refusal before any session effect."""
 

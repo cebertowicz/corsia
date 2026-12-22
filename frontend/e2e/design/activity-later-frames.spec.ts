@@ -11,7 +11,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { createSession, openAppByUrl, openAppPastLanding, loadPastFirstRunLanding, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppByUrl, openAppPastLanding, loadPastFirstRunLanding, TEST_TOKEN } from '../support/corsia';
 import { raiseAsk } from '../support/reviewAsk';
 import { injectMessage } from '../support/mock';
 import { setDebugVersionOverlay } from '../support/heldComments';
@@ -42,7 +42,7 @@ interface World { now: number; rankedAt: string; threads: Record<string, string>
 
 async function seedWorld(request: APIRequestContext): Promise<World> {
 	const threads: Record<string, string> = {};
-	for (const label of AGENTS) threads[label] = await createSession(request, label);
+	for (const label of AGENTS) threads[label] = await createThread(request, label);
 	const tree = await request.get(`/api/files/tree?token=${tok()}`);
 	const root = ((await tree.json()).roots as Array<{ kind: string; path: string }>).find((r) => r.kind === 'workspace')!.path;
 	const created = await request.put(`/api/files/content?token=${tok()}`, {
@@ -475,7 +475,7 @@ test('Plan view neighbour: Later group open', async ({ page, request }) => {
 	test.setTimeout(240_000);
 	if (OUT) fs.mkdirSync(OUT, { recursive: true });
 	const title = 'Release plan';
-	const owner = await createSession(request, title);
+	const owner = await createThread(request, title);
 	const options = { cwd: path.resolve('..', 'backend'), env: { ...process.env, PYTHONPATH: path.resolve('..', 'backend'), CORSIA_TEST_MODE: '1', CORSIA_WORKSPACE: process.env.CORSIA_E2E_WORKSPACE!, CORSIA_STATE_DIR: process.env.CORSIA_E2E_STATE_DIR! }, encoding: 'utf8' as const };
 	execFileSync(process.env.CORSIA_E2E_BACKEND_PYTHON!, ['-c', seedPlan, owner, JSON.stringify(PLAN_TASKS)], options);
 	for (const width of [1440, 393]) {
