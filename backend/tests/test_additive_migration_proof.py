@@ -10,6 +10,7 @@ import pytest
 
 from infra.database import initialize_schema
 from infra.database_migrations import ADDITIVE_STEPS, MIGRATIONS, migrate_to_current
+from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
 from tests.plan_writer_authorizer import _original_connect
 
 
@@ -130,6 +131,13 @@ _PINNED_BODIES = {
             return
         db.execute(CREATE_INDEX)
     ''',
+    227: '''
+    def step(db):
+        columns = {row[1] for row in db.execute("PRAGMA table_info(artifact_registrations)")}
+        if "origin_plan_node_id" not in columns:
+            return
+        db.execute(CREATE_INDEX)
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -145,7 +153,7 @@ _CLASSIFICATION_FLOOR = 208
 #: prove it writes nothing existing, here when it cannot. Nothing reads this set
 #: at runtime -- the runner still reads only ``ADDITIVE_STEPS`` -- so an
 #: unclassified step is caught by the guard test below rather than by behaviour.
-FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220, 221, 222, 223})
+FULL_CHECK_STEPS: frozenset[int] = frozenset({219, 220, 221, 222, 223, ASK_PLACES_FROM_VERSION})
 
 _NAMED_READ_PRAGMAS = {"table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list"}
 _READ_PRAGMAS = _NAMED_READ_PRAGMAS | {"database_list", "table_list", "compile_options", "data_version", "page_count", "page_size", "freelist_count", "schema_version", "user_version"}
@@ -350,6 +358,11 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "context_manifest_id,prompt_tokens,completion_tokens,cache_creation_tokens,plan_id,thread_id) "
         "WHERE plan_node_id IS NOT NULL"
     )
+    from infra.migration_227_to_228_registration_origin_index import CREATE_INDEX as ORIGIN_NODE_INDEX
+    assert ' '.join(ORIGIN_NODE_INDEX.split()) == (
+        "CREATE INDEX IF NOT EXISTS idx_artifact_registrations_origin_node "
+        "ON artifact_registrations(origin_plan_node_id) WHERE origin_plan_node_id IS NOT NULL"
+    )
 
 
 def test_metadata_guarded_steps_only_issue_safe_actions():
@@ -368,6 +381,7 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE TABLE llm_usage (plan_node_id TEXT, model TEXT, context_manifest_id TEXT,
                 prompt_tokens INTEGER, completion_tokens INTEGER, cache_creation_tokens INTEGER,
                 plan_id TEXT, thread_id TEXT);
+            CREATE TABLE artifact_registrations (origin_plan_node_id TEXT);
             -- An older trigger for step 225 to replace, so its drop really runs.
             CREATE TRIGGER bump_plan_revision_node_update AFTER UPDATE OF state ON plan_nodes
             BEGIN UPDATE plans SET id=id WHERE 0; END;

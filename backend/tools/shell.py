@@ -19,7 +19,7 @@ from infra.project_repo_policy import (
     list_registered_repo_policies,
 )
 from infra.repo_flock import fast_forward_repo_locked
-from infra.tool_result_errors import ToolResultText, reports_own_failure
+from infra.tool_result_errors import ToolResultText
 from tools.shared_write_detection import collect_shell_shared_write_notices
 from registry.tool_result_observation import observe_with_warning
 from registry.registration_origin import origin_from_tool_context
@@ -216,7 +216,6 @@ class BashTool(Tool):
             "required": ["command"]
         }
 
-    @reports_own_failure
     async def execute(
         self,
         command: str,

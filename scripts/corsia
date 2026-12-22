@@ -339,11 +339,21 @@ status() {
     echo "CORSIA Status"
     echo ""
 
-    if is_backend_running; then
-        ok "CORSIA backend :$BACKEND_PORT"
-    else
-        fail "CORSIA backend not running"
-    fi
+    case "$(backend_listener_state)" in
+        healthy) ok "CORSIA backend :$BACKEND_PORT" ;;
+        unhealthy)
+            local pid
+            pid="$(backend_pids | head -1)"
+            if [ -n "$pid" ] && backend_pid_serves_this_checkout "$pid"; then
+                warn "CORSIA is running on :$BACKEND_PORT but not answering its health check"
+            elif [ -n "$pid" ]; then
+                warn "Port :$BACKEND_PORT is in use by a process that is not answering CORSIA's health check"
+            else
+                warn "The health check on :$BACKEND_PORT timed out"
+            fi
+            ;;
+        down) fail "CORSIA backend not running" ;;
+    esac
 
     echo ""
     print_endpoints

@@ -7,6 +7,8 @@
 		disabled?: boolean;
 		/** What the verb does here, when its label alone can't say (a pointer's tooltip). */
 		title?: string;
+		/** What the verb resolves to, read at the item's end in secondary text (the day 'Tomorrow' means); its name is 'label, detail'. */
+		detail?: string;
 	}
 </script>
 
@@ -129,8 +131,9 @@
 			data-menu-id={item.id}
 			aria-disabled={busy || item.disabled ? 'true' : undefined}
 			title={item.title}
+			aria-label={item.detail ? `${item.label}, ${item.detail}` : undefined}
 			onclick={() => choose(item)}
-		><span class="label">{item.label}</span></button>
+		><span class="label">{item.label}</span>{#if item.detail}<span class="detail">{item.detail}</span>{/if}</button>
 	{/each}
 	{#if note}<p class="note">{note}</p>{/if}
 	{#if error}<p class="menu-error" role="alert">{error}</p>{/if}
@@ -161,9 +164,10 @@
 	.menu-item:focus-visible { background: var(--bg-hover); outline: 2px solid var(--accent); outline-offset: -2px; }
 	/* A link that lands on one verb marks it: focus moved by script after a click does not match :focus-visible. */
 	.menu-item.landed { background: var(--bg-hover); outline: 2px solid var(--accent); outline-offset: -2px; }
-	/* Only the label dims: an unavailable item can hold keyboard focus, and its ring stays at full strength. */
+	/* Only the text dims: an unavailable item can hold keyboard focus, and its ring stays at full strength. */
 	.menu-item[aria-disabled='true'] { cursor: default; }
-	.menu-item[aria-disabled='true'] .label { opacity: 0.6; }
+	.menu-item[aria-disabled='true'] :is(.label, .detail) { opacity: 0.6; }
+	.detail { margin-left: auto; padding-left: var(--space-3); color: var(--text-secondary); font-size: var(--text-footnote); white-space: nowrap; }
 	.menu-item.danger { color: var(--red-text); }
 	.note { margin: 0; padding: 2px 10px 4px; color: var(--text-secondary); font-size: var(--text-caption); }
 	.menu-error { margin: 0; padding: 6px 10px; color: var(--red-text); font-size: var(--text-caption); }

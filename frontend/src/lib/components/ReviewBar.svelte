@@ -4,7 +4,6 @@
 	import { Button } from '$lib/components/ui';
 	import { on } from '$lib/ws';
 	import PersonStepReviewBar from './PersonStepReviewBar.svelte';
-	import { isCommentTask } from './comments/commentTask';
 	import ReviewBarShell from './ReviewBarShell.svelte';
 	import { createReviewBarState, DRAFT_OPEN, REVIEW_ANSWERED, REVIEW_REPLIES, type ReviewBarState } from '$lib/reviewBarState.svelte';
 	import { answerSubmissionFailed, answerSubmitted } from '$lib/stores/cardAnswers';
@@ -51,8 +50,10 @@
 	const pending = $derived(`${round} comment${round === 1 ? '' : 's'}`);
 	const busy = $derived(bar.phase === 'sending' || bar.accepting);
 	const personStep = $derived(bar.read?.person_step ?? null);
-	$effect(() => { if (isCommentTask(personStep)) capsuleClearance = 0; });
 	let personReceipt = $state<'done' | 'wont_do' | null>(null);
+	/** The document's comment task shows no card here (CommentTaskDismiss carries it); with no step or its receipt up, nothing floats. */
+	const commentTaskAlone = $derived(!personStep && !personReceipt && !!bar.read?.comment_task);
+	$effect(() => { if (commentTaskAlone) capsuleClearance = 0; });
 	/** A send keeps the layout it came from: the note stays mounted while its own send is in flight. */
 	const noting = $derived(bar.phase === 'noting' || (busy && bar.sendingFrom === 'noting'));
 	const placeholder = $derived(bar.noteRequired ? `What should ${asker} change?` : `Add a note for ${asker} (optional)`);
@@ -176,9 +177,9 @@
 	}
 </script>
 
-{#if (personStep && !isCommentTask(personStep)) || personReceipt}
+{#if personStep || personReceipt}
 	<PersonStepReviewBar {personStep} bind:receipt={personReceipt} {suppressed} {docked} bind:capsuleClearance onAnswered={answered} onConflict={() => void bar.load()} />
-{:else if !isCommentTask(personStep) && bar.visible}
+{:else if !commentTaskAlone && bar.visible}
 	<ReviewBarShell
 		{view} who={{ name: asker, id: read?.asker?.id ?? asker }} plus={others.length} {ask} full={ask} lineLabel={label}
 		others={read?.other_asks ?? []} askLabel="Review request" {noting} {busy} status={busy ? 'Sending your review…' : bar.failure}

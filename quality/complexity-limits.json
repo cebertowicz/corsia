@@ -694,7 +694,6 @@
     "backend/tools/search_fence.py::SearchFence.ripgrep_globs": 15,
     "backend/tools/shell.py::BashTool.execute": 37,
     "backend/tools/shell_control_plane.py::_segments": 28,
-    "backend/tools/shell_guard.py::_branch_mutates": 15,
     "backend/tools/shell_guard.py::_nonliteral_git_error": 15,
     "backend/tools/shell_guard.py::_segment_is_base_grantable_git": 19,
     "backend/tools/shell_guard.py::check_worktree_targets": 37,

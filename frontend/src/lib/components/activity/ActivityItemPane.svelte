@@ -34,7 +34,7 @@
 	 * through the call its own surface already uses; the list then re-reads, and the item leaves only when the server
 	 * stops returning it. Every outcome of a press is reported here; nothing here writes the attention queue's state.
 	 */
-	let { item, workspaceKey, phone = false, showBrowser = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, onActed, onKeep, onOpenChat }: {
+	let { item, workspaceKey, phone = false, showBrowser = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, surface = 'activity', onActed, onKeep, onOpenChat }: {
 		item: ActivityQueueItem;
 		workspaceKey: string;
 		phone?: boolean;
@@ -46,6 +46,8 @@
 		stale?: boolean;
 		/** The open document's replies were all read while it stayed open (elsewhere, or by Mark all read). */
 		allRead?: boolean;
+		/** Where this pane is shown, so an act beside a chat (`lane`) is counted apart from one in Activity. */
+		surface?: 'activity' | 'lane';
 		/** Re-read the queue after an act landed. */
 		onActed: () => Promise<void> | void;
 		/** The server let the item go without doing what was pressed: keep it open, with the reason, until the person moves on. */
@@ -123,7 +125,7 @@
 			pressed = { outcome: 'failed', text: `Couldn’t ${verb}. Try again.` };
 		}
 		emitProductEvent('activity', 'acted', {
-			kind: item.kind, action, outcome: pressed.outcome, ...(pressed.outcome === 'refused' ? { reason: pressed.reason } : {}),
+			surface, kind: item.kind, action, outcome: pressed.outcome, ...(pressed.outcome === 'refused' ? { reason: pressed.reason } : {}),
 		});
 		try {
 			if (pressed.outcome === 'failed') {
