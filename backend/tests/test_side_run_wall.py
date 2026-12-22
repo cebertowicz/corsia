@@ -62,15 +62,32 @@ def wall(monkeypatch):
 
 
 def _run_to_the_wall(monkeypatch, fork_id: str, adapter) -> None:
-    """Run the side run's own task body with ``adapter`` as its provider; it must end within the bound."""
+    """Run the side run's own task body with ``adapter`` as its provider; it must end within the bound.
+
+    The wall's clock starts when the adapter calls ``hanging``, once the call that never ends has started.
+    Counted from the run's start, a busy machine could pass the wall before there was anything to stop.
+    """
     from core import comment_side_run_runtime as runtime
 
-    async def invoke(_fork_id, request, cancel_event):
-        return await adapter(request, cancel_event)
-
-    monkeypatch.setattr(runtime, "_invoke", invoke)
-
     async def run():
+        loop = asyncio.get_running_loop()
+        call_later, held = loop.call_later, []
+
+        def hold_the_wall(delay, callback, *args):
+            if held or delay != WALL:
+                return call_later(delay, callback, *args)
+            held.append(callback)
+            return SimpleNamespace(cancel=held.clear)
+
+        def hanging():
+            (expire,) = held
+            call_later(WALL, expire)
+
+        async def invoke(_fork_id, request, cancel_event):
+            return await adapter(request, cancel_event, hanging)
+
+        monkeypatch.setattr(loop, "call_later", hold_the_wall)
+        monkeypatch.setattr(runtime, "_invoke", invoke)
         cancel_event = asyncio.Event()
         await asyncio.wait_for(runtime._run(fork_id, SimpleNamespace(fork_id=fork_id), cancel_event), timeout=15)
         assert cancel_event.is_set()
@@ -81,12 +98,13 @@ def _run_to_the_wall(monkeypatch, fork_id: str, adapter) -> None:
 # --- the three adapters, each with a provider call that never answers -----------------------------------------
 
 
-async def _native_hangs(cancel_event, *, seen: dict, patch) -> Any:
+async def _native_hangs(cancel_event, hanging, *, seen: dict, patch) -> Any:
     from core import fork_native as native
     from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
 
     async def completion(**_kwargs):
         seen["called"] = True
+        hanging()
         try:
             await asyncio.Future()
         except asyncio.CancelledError:
@@ -102,7 +120,7 @@ async def _native_hangs(cancel_event, *, seen: dict, patch) -> Any:
     return await native.invoke_fork(_request(_source(native)), cancel_event, kind=COMMENT_SIDE_RUN_KIND)
 
 
-async def _cc_hangs(cancel_event, *, seen: dict, patch) -> Any:
+async def _cc_hangs(cancel_event, hanging, *, seen: dict, patch) -> Any:
     """The Claude Code process takes its input and never writes or exits until it is stopped."""
     from core import fork_cc as cc
     from core import fork_cc_cold, fork_cc_commands
@@ -117,6 +135,7 @@ async def _cc_hangs(cancel_event, *, seen: dict, patch) -> Any:
 
     async def spawn(*_args, **_kwargs):
         seen["called"] = True
+        hanging()
         return process
 
     patch.setattr(fork_cc_cold, "prepare_cold_payload", prepare)
@@ -128,7 +147,7 @@ async def _cc_hangs(cancel_event, *, seen: dict, patch) -> Any:
     return await cc._invoke_fork(request, cancel_event, kind=COMMENT_SIDE_RUN_KIND)
 
 
-async def _codex_hangs(cancel_event, *, seen: dict, home: Path, patch) -> Any:
+async def _codex_hangs(cancel_event, hanging, *, seen: dict, home: Path, patch) -> Any:
     """The Codex app-server session starts and never finishes its turn until it is stopped."""
     from connections.account_operation import prepare_operation_home
     from core import fork_codex as codex
@@ -142,6 +161,7 @@ async def _codex_hangs(cancel_event, *, seen: dict, home: Path, patch) -> Any:
 
         async def start(self):
             seen["called"] = True
+            hanging()
             await asyncio.Future()
 
         async def terminate(self):
@@ -159,10 +179,10 @@ async def _codex_hangs(cancel_event, *, seen: dict, home: Path, patch) -> Any:
 
 def _adapter(harness: str, seen: dict, tmp_path: Path, patch):
     if harness == "native":
-        return lambda _given, cancel: _native_hangs(cancel, seen=seen, patch=patch)
+        return lambda _given, cancel, hanging: _native_hangs(cancel, hanging, seen=seen, patch=patch)
     if harness == "claude-code":
-        return lambda _given, cancel: _cc_hangs(cancel, seen=seen, patch=patch)
-    return lambda _given, cancel: _codex_hangs(cancel, seen=seen, home=tmp_path, patch=patch)
+        return lambda _given, cancel, hanging: _cc_hangs(cancel, hanging, seen=seen, patch=patch)
+    return lambda _given, cancel, hanging: _codex_hangs(cancel, hanging, seen=seen, home=tmp_path, patch=patch)
 
 
 @pytest.fixture
@@ -254,9 +274,10 @@ def test_a_provider_call_that_never_answers_ends_at_the_wall_and_the_page_routes
 class _Shell(SchemaProbeTool):
     """``bash`` through the process owner's foreground path, the one the shell tool's commands run on."""
 
-    def __init__(self, owner) -> None:
+    def __init__(self, owner, hanging) -> None:
         super().__init__("bash", {"command": {"type": "string"}}, required=("command",))
         self.owner = owner
+        self.hanging = hanging
         self.pids: list[int] = []
 
     async def execute(self, **kwargs: Any) -> str:
@@ -267,6 +288,7 @@ class _Shell(SchemaProbeTool):
         while not self.owner.running_records():
             await asyncio.sleep(0.01)
         self.pids.append(self.owner.running_records()[0].pid)
+        self.hanging()
         result = await task
         return str(result.stdout)
 
@@ -297,10 +319,10 @@ def test_a_shell_command_that_never_exits_ends_at_the_wall_and_its_process_is_de
         db.close()
     holder: dict = {}
 
-    async def adapter(_given, cancel_event):
+    async def adapter(_given, cancel_event, hanging):
         owner = ProcessOwner(runtime_dir=tmp_path, term_grace_seconds=0.1, kill_grace_seconds=1.0)
-        shell = _Shell(owner)
-        holder["shell"], holder["owner"] = shell, owner
+        shell = _Shell(owner, hanging)
+        holder["shell"] = shell
         calls = []
 
         async def completion(**_kwargs):
@@ -324,14 +346,16 @@ def test_a_shell_command_that_never_exits_ends_at_the_wall_and_its_process_is_de
         try:
             return await native.invoke_fork(request, cancel_event, kind=COMMENT_SIDE_RUN_KIND)
         finally:
+            # Read before the test's own cleanup, which would end a process the wall had left running.
+            holder["alive"] = [pid for pid in shell.pids if not _pid_absent(pid)]
+            holder["live_count"] = owner.live_count()
             await owner.shutdown()
 
     with caplog.at_level(logging.INFO, logger=runtime.__name__):
         _run_to_the_wall(monkeypatch, fork_id, adapter)
 
-    shell = holder["shell"]
-    assert len(shell.pids) == 1 and _pid_absent(shell.pids[0])
-    assert holder["owner"].live_count() == 0
+    assert len(holder["shell"].pids) == 1
+    assert holder["alive"] == [] and holder["live_count"] == 0
     assert f"comment side run end fork_id={fork_id} outcome=wall " in caplog.text
     db = get_db()
     try:

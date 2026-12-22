@@ -41,6 +41,8 @@ loaded = state / "loaded"
 
 
 def start(plist):
+    (state / "stalled").unlink(missing_ok=True)
+    (state / "health_stalled").unlink(missing_ok=True)
     bundle = Path(plist).parents[3]
     info = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
     (state / "generation").write_text(
@@ -108,6 +110,9 @@ if "POST" in sys.argv:
     with open(state / "curl_post", "a") as log:
         log.write(url.split("?")[0] + "\\n")
 serving = (state / "loaded").exists()
+if serving and ((state / "stalled").exists() or
+                ((state / "health_stalled").exists() and url.endswith("/api/health"))):
+    sys.exit(28)
 # A drain the shell already owns: quiet at once, ready on request, and its
 # release recorded with the operation id the cancel names.
 base = url.split("?")[0]
@@ -160,6 +165,8 @@ if url.endswith("/api/version") and serving:
         "frontend": {"full_hash": "abc"},
     }))
     sys.exit(0)
+if not serving:
+    sys.exit(7)
 sys.exit(22)
 """
 
@@ -406,6 +413,26 @@ class App:
         lines.insert(1, f'echo "lifecycle from {short}+{build}"')
         script.write_text("\n".join(lines))
         return staged
+
+
+@pytest.mark.parametrize("verb,effect", [("restart", "kickstart -k"), ("stop", "bootout")])
+def test_stalled_owned_service_can_be_recovered(app, verb, effect):
+    app.load()
+    (app.launchd / "stalled").touch()
+    result = app.run(verb, CORSIA_DRAIN_MAX_WAIT="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(call.startswith(effect) for call in app.launchd_calls())
+
+
+@pytest.mark.parametrize("verb", ["restart", "stop"])
+def test_stalled_service_with_other_generation_is_refused(app, verb):
+    app.load()
+    (app.launchd / "health_stalled").touch()
+    (app.launchd / "generation").write_text("other")
+    result = app.run(verb, CORSIA_DRAIN_MAX_WAIT="1")
+    assert result.returncode != 0
+    assert "version other" in result.stdout + result.stderr
+    assert not app.launchd_calls()
 
 
 @pytest.mark.parametrize("args", [(), ("help",), ("--help",), ("-h",)])
