@@ -1095,7 +1095,7 @@ def _backup_room_state(source: Path) -> tuple[int, int, list[Path]]:
     return required, shutil.disk_usage(source.parent).free, pre_migration_backups(source)[:-1]
 
 
-def backup_room(source: Path) -> tuple[int, int]:
+def _copy_room(source: Path) -> tuple[int, int]:
     """Free space a page copy needs and what the disk has; no backup is touched.
 
     Superseded backups the migration will prune come off the need, not onto the
@@ -1106,6 +1106,14 @@ def backup_room(source: Path) -> tuple[int, int]:
     """
     required, free, stale = _backup_room_state(source)
     return required - sum(bytes_freed_by_deleting(path) for path in stale), free
+
+
+def backup_room(source: Path) -> tuple[int, int]:
+    """Free space the smaller backup the migration can take needs, and what the disk has."""
+    required, free = _copy_room(source)
+    if can_clone_beside(source):
+        required = min(required, _clone_room(source))
+    return required, free
 
 
 def _backup_room_error(
@@ -1137,7 +1145,7 @@ def require_backup_room(source: Path, from_version: int) -> None:
     and a refusal then names the clone's smaller need. A pass is not leave to
     copy pages: ``_ensure_backup_room`` checks the copy's own room.
     """
-    required, free = backup_room(source)
+    required, free = _copy_room(source)
     if free >= required:
         return
     if can_clone_beside(source):
@@ -1198,7 +1206,7 @@ def _prune_backups(source: Path, keep_path: Path | None) -> None:
 
 def _require_copy_room(source: Path, from_version: int) -> None:
     """Refuse when a page copy cannot fit, whatever room a clone would need."""
-    required, free = backup_room(source)
+    required, free = _copy_room(source)
     if free < required:
         raise _backup_room_error(source, from_version, required, free)
 
@@ -1206,7 +1214,7 @@ def _require_copy_room(source: Path, from_version: int) -> None:
 def _ensure_backup_room(source: Path, from_version: int) -> None:
     """Prune oldest superseded backups, never the newest, before copying pages.
 
-    Only backups credited by ``backup_room`` are removed, and only until the
+    Only backups whose deletion frees something are removed, and only until the
     copy plus reserve fits. The reserve is required after the copy: a
     crash-restart attempt is a fresh, uncontested lock winner, so nothing else
     limits how many copies it can write. If pruning cannot make room, refusing
@@ -1219,8 +1227,10 @@ def _ensure_backup_room(source: Path, from_version: int) -> None:
     removed: list[Path] = []
     reclaimed = 0
     for path in stale:
-        # Read before the unlink: after it, the real private size is gone with the file.
-        reclaimed += bytes_freed_by_deleting(path)
+        freed = bytes_freed_by_deleting(path)  # read while the file is still there
+        if not freed:
+            continue
+        reclaimed += freed
         path.unlink()
         removed.append(path)
         if shutil.disk_usage(source.parent).free >= required:
@@ -1260,9 +1270,7 @@ def _write_backup(conn: sqlite3.Connection, from_version: int) -> Path | None:
     # A copy-on-write clone takes milliseconds where the page copy below takes about a minute on a
     # 25 GB database, all of it inside this write hold before the app can start. It writes at most
     # the WAL's pages, so it needs that plus the reserve, not room for a full copy; and it runs
-    # before the copy's room check, which credits a backup only with the bytes its deletion really
-    # frees: a clone backup that frees almost nothing must be taken here, or the check could
-    # prune it for room a clone never needed.
+    # before the copy's room check, which would delete older full copies for room a clone never needs.
     if shutil.disk_usage(source.parent).free >= _clone_room(source):
         try:
             clone_database(source, target, expected_user_version=from_version)
