@@ -417,11 +417,13 @@ def test_a_skill_write_the_loader_refuses_goes_back_to_the_fork(
     assert f"for entry {lesson} with another destination" in refused
 
 
-def _ignored_repo_setup(tmp_path, monkeypatch):
+def _ignored_repo_setup(tmp_path, monkeypatch, *extra_ignores: str):
     """A review setup whose workspace is a real Git repo ignoring one skill folder."""
     path, db, lesson, fact = _review_setup(tmp_path, monkeypatch)
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    (tmp_path / ".gitignore").write_text(".threads/thread-1/skills/quarantine/\n")
+    (tmp_path / ".gitignore").write_text(
+        "".join(line + "\n" for line in (".threads/thread-1/skills/quarantine/", *extra_ignores))
+    )
     return path, db, lesson, fact
 
 
@@ -518,6 +520,83 @@ def test_the_git_check_never_runs_inside_the_write_transaction(
     assert refused.startswith(
         "Error: .threads/thread-1/skills/quarantine/SKILL.md is ignored by Git"
     )
+
+
+def test_a_duplicate_already_at_an_ignored_destination_is_staged(
+    tmp_path, monkeypatch
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(
+        tmp_path, monkeypatch, ".threads/thread-1/context/"
+    )
+    context = tmp_path / ".threads" / "thread-1" / "context"
+    context.mkdir(parents=True)
+    (context / "LESSONS.md").write_text("- run the smallest affected tests\n")
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    staged = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select",
+         "placement": _raw(duplicate_of="run the smallest affected tests")},
+        "cp-1",
+    )
+
+    # The file already says the lesson: the worker settles it already with no
+    # save, so the ignored path is never written and the answer stands.
+    assert staged == f"Staged entry {lesson} verdict select."
+
+
+def test_a_held_trial_at_an_ignored_skill_path_is_staged(
+    tmp_path, monkeypatch
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch)
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    staged = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select",
+         "placement": _raw(
+             q2="task_start", skill_name="quarantine",
+             skill_description="Use when reporting a check result.",
+             trial={"kind": "hypothesis", "review_after": "2027-01-01",
+                    "boundary": None},
+         )},
+        "cp-1",
+    )
+
+    # A held trial is captured to its own file, never to the ignored skill
+    # path, so the refusal must not fire on a path it never writes.
+    assert staged.startswith(f"Staged entry {lesson} verdict select")
+
+
+def test_an_activated_trial_at_an_ignored_skill_path_is_refused(
+    tmp_path, monkeypatch
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch)
+    entry = _add(db, "decisions", {
+        "statement": "citing the head avoids rework", "rationale": "r",
+        "source_refs": [{"kind": "turn", "reference": "turn-1"}],
+    })
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    refused = continuity._run(
+        "thread-1", "review",
+        {"entry_id": entry, "verdict": "select",
+         "placement": _raw(
+             q2="task_start", skill_name="quarantine",
+             skill_description="Use when reporting a check result on a pull request.",
+             trial={"kind": "hypothesis", "review_after": "2027-01-01",
+                    "boundary": "A one-line typo fix."},
+         )},
+        "cp-1",
+    )
+
+    assert refused.startswith(
+        "Error: .threads/thread-1/skills/quarantine/SKILL.md is ignored by Git"
+    )
+    assert f"Call review again for entry {entry} with another destination." in refused
 
 
 def _answered() -> str:
