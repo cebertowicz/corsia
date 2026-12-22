@@ -100,7 +100,7 @@ async def test_a_partial_echoing_the_marker_is_still_replaced_whole(isolated_db,
 @pytest.mark.asyncio
 async def test_a_partial_ending_on_an_echoed_marker_line_is_still_replaced_whole(isolated_db, monkeypatch):
     # The likeliest echo: the fold model copies the marker line, then the error cuts the next line,
-    # so the copy is the partial's last complete line and has lost its line break.
+    # so the copy is the partial's last complete line.
     _install_prior("echo-end", through=1)
     await _fold(monkeypatch, "echo-end", "first",
                 "First line.\n" + INCOMPLETE_UPDATE + "Cut sec", "prior", through=2)
@@ -159,7 +159,43 @@ async def test_a_truncated_partial_echoing_the_marker_does_not_move_the_split(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("body", ["Started the migr", "\n"])
+@pytest.mark.parametrize("diagnostic", [FORK_CONTEXT_TRUNCATED, partial_provider_error(ERROR)])
+@pytest.mark.parametrize("label", [INCOMPLETE_UPDATE, INCOMPLETE_UPDATE + INCOMPLETE_UPDATE + "  \n"])
+async def test_a_cut_off_update_with_only_the_echoed_marker_fails_and_keeps_the_carried_partial(
+    isolated_db, monkeypatch, diagnostic, label,
+):
+    from infra import checkpoint_queries
+
+    _install_prior("label", through=1)
+    carried = await _fold(monkeypatch, "label", "first", "Real work done.\n", "prior", through=2,
+                          diagnostic=FORK_CONTEXT_TRUNCATED)
+
+    record = await _fold(monkeypatch, "label", "second", label, "first", diagnostic=diagnostic)
+
+    assert record.status == "failed"
+    current = checkpoint_queries.current_installed("label")
+    assert (current.id, current.raw_result) == ("first", carried.raw_result)
+    assert "Real work done." in current.raw_result
+
+
+@pytest.mark.asyncio
+async def test_a_first_truncated_update_with_only_the_echoed_marker_installs_nothing(
+    isolated_db, monkeypatch,
+):
+    from infra import checkpoint_queries
+    from test_checkpoint_runtime import _seed
+
+    _seed("label-first")
+
+    record = await _fold(monkeypatch, "label-first", "first", INCOMPLETE_UPDATE, None,
+                         diagnostic=FORK_CONTEXT_TRUNCATED)
+
+    assert record.status == "failed"
+    assert checkpoint_queries.current_installed("label-first") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["Started the migr", "\n", "  \nStarted the migr"])
 async def test_no_complete_line_fails_the_attempt_and_keeps_the_prior_checkpoint(
     isolated_db, monkeypatch, body,
 ):

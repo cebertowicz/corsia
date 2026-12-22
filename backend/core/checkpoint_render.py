@@ -53,13 +53,9 @@ PRIOR_PROVIDER_ERROR_WARNING = (
 
 def carry_partial_narrative(previous: str, partial: str) -> str:
     """Keep prior narrative when a cut-off update cannot replace it completely."""
-    # An output that is nothing but the label is left as it is, never stored blank.
-    unmarked = _without_marker_label(partial)
     if not previous:
-        return unmarked if unmarked.strip() else partial
-    partial = unmarked
-    suffix = "\n\n" + INCOMPLETE_UPDATE + partial if partial.strip() else ""
-    return previous + suffix
+        return partial
+    return previous + "\n\n" + INCOMPLETE_UPDATE + partial
 
 
 def complete_narrative(previous: CheckpointRecord | None) -> str:
@@ -81,21 +77,19 @@ def complete_lines(partial: str) -> str:
     return partial[:partial.rfind("\n") + 1].strip("\n")
 
 
-def _without_marker_label(partial: str) -> str:
-    """Drop copies of the marker from a partial before it is carried.
+def without_marker_label(output: str) -> str:
+    """Drop copies of the marker from a cut-off update's output before it is carried.
 
     The fold model sees the marker in its input; a copy in its output would
     move ``complete_narrative``'s split into the partial. The label is removed
-    with or without its line break, because ``complete_lines`` strips the break
-    from a copy on a partial's last line.
+    with or without its line break, because the cut can fall right after a copy.
     """
-    return partial.replace(INCOMPLETE_UPDATE.rstrip("\n"), "")
+    return output.replace(INCOMPLETE_UPDATE.rstrip("\n"), "")
 
 
 def carry_provider_error_partial(previous: str, partial: str) -> str:
     """Append assistant output cut short by a provider error after the last complete narrative."""
     head = previous + "\n\n" if previous else ""
-    partial = _without_marker_label(partial)
     return head + INCOMPLETE_UPDATE + partial + "\n" + PARTIAL_UPDATE_END
 
 

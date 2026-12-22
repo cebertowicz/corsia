@@ -11,6 +11,7 @@ from core.checkpoint_render import (
     complete_lines,
     complete_narrative,
     usable_result,
+    without_marker_label,
 )
 from core.fork_types import (
     FORK_CONTEXT_TRUNCATED,
@@ -53,13 +54,17 @@ async def terminal_failure(checkpoint_id: str, error: BaseException) -> Checkpoi
 
 
 async def capture_and_install(checkpoint_id: str, result: ProviderForkResult) -> CheckpointRecord:
+    truncated = result.diagnostic == FORK_CONTEXT_TRUNCATED
+    provider_error = is_partial_provider_error(result.diagnostic)
+    if truncated or provider_error:
+        result = replace(result, raw_body=without_marker_label(result.raw_body))
     # Gate on the provider's own output, before any carry-forward: a call
     # that produced no narrative text is a failed attempt, whether or not a
     # previous generation or staged edits exist. Staged edits alone no longer
     # earn an install, and a call that made no progress must not silently
-    # re-stamp the previous narrative under a new generation (#1767). Whenever
-    # this passes, carry_partial_narrative below can only extend a nonblank
-    # body, so the body it captures is never blank either.
+    # re-stamp the previous narrative under a new generation (#1767). A cut-off
+    # update that only echoed the marker label made no progress either, so the
+    # label is dropped above, before this check.
     if not usable_result(result.raw_body):
         from loguru import logger
 
@@ -70,8 +75,6 @@ async def capture_and_install(checkpoint_id: str, result: ProviderForkResult) ->
         return await terminal_failure(
             checkpoint_id, ProviderForkRejected("checkpoint provider produced no content"),
         )
-    truncated = result.diagnostic == FORK_CONTEXT_TRUNCATED
-    provider_error = is_partial_provider_error(result.diagnostic)
     if truncated or provider_error:
         current = await read_checkpoint(checkpoint_id)
         previous = (
@@ -82,7 +85,7 @@ async def capture_and_install(checkpoint_id: str, result: ProviderForkResult) ->
             # Never replaces the last complete narrative: only whole lines of the
             # assistant's output before the error are carried after it.
             partial = complete_lines(result.raw_body)
-            if not partial:
+            if not usable_result(partial):
                 return await terminal_failure(checkpoint_id, ProviderForkRejected(
                     "checkpoint provider error left no complete line"))
             body = carry_provider_error_partial(complete_narrative(previous), partial)
