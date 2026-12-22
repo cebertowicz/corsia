@@ -76,11 +76,10 @@ _LINE_PIECE_RE = re.compile(
     """,
     re.VERBOSE,
 )
-# Programs that write no file, run no other program and set no shell variable
-# (cd sets only PWD and OLDPWD), whatever their arguments. bash's printf can
-# set any variable, so it is not one of them.
+# Programs that change nothing a later command depends on: no file, no shell
+# variable, not the current directory. So cd and bash's printf are not listed.
 _READING_PROGRAMS: frozenset[str] = frozenset({
-    "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "pwd",
+    "cat", "cut", "echo", "false", "grep", "head", "ls", "pwd",
     "tail", "tr", "true", "wc",
 })
 
@@ -205,7 +204,9 @@ def only_reads_branch(command: str) -> bool:
 
     ``changes_branch`` on the whole line counts ``&& true`` or ``| cat`` as
     Git arguments. This clears such a line only when all of it is listed
-    above; anything unfamiliar is not a read.
+    above; anything unfamiliar is not a read. No listed command changes what
+    a later one finds, so the line does what its commands do one at a time,
+    and each of those is allowed alone.
     """
     commands: list[list[str]] = [[]]
     position = 0
