@@ -1,4 +1,4 @@
-"""A worker's own accountable blocker, and its drafted decision (B4, E1).
+"""A worker's own accountable blocker, and its drafted or withdrawn decision (B4, E1).
 
 Split out of ``plans.delegation_notice`` to keep both files under the size
 ratchet, matching ``plans.delegation_friction``'s precedent: the parent-notice
@@ -6,9 +6,13 @@ table and its digest/wake decision still live there; this module reaches back
 into it for the one shared wake/digest primitives (``_wake_parent``,
 ``_append``) rather than keeping a second copy of either.
 
-Both rows share one shape neither of the plain digests does: the worker
-raised something only the parent can act on, so it wakes the parent instead
-of a digest, and the worker itself is told, passively, to move on.
+The blocker and the draft share one shape neither of the plain digests does:
+the worker raised something only the parent can act on, so it wakes the parent
+instead of a digest, and the worker itself is told, passively, to move on.
+
+A raised decision withdrawn with its closed task is the other way round: it
+leaves the parent nothing to act on, so it is a digest row (``withdrawn``),
+written here because the close that withdrew it holds the facts the row names.
 """
 
 from __future__ import annotations
