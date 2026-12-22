@@ -8,10 +8,8 @@ reads them in the same order.
 
 from __future__ import annotations
 
-from pathlib import Path
 import re
-
-from tools.shell_control_plane import simple_commands
+import shlex
 
 # Every long option git branch accepts, as git 2.53.1 lists them.
 BRANCH_LONG_OPTIONS: frozenset[str] = frozenset({
@@ -67,8 +65,26 @@ ANSWERED_AT_ONCE: frozenset[str] = frozenset({
     "--git-completion-helper-all",
 })
 
-# A quoted word holding a Git command: a script or a substitution.
-_GIT_TEXT_RE = re.compile(r"\bgit\s")
+# ``only_reads_branch`` clears a line only when it is made of these pieces.
+# Whatever else means something to a shell (expansion, substitution, escapes,
+# comments, groups, other redirections) does not match.
+_LINE_PIECE_RE = re.compile(
+    r"""(?P<blank>[ \t]+)
+    |(?P<quiet>(?<![^ \t])(?:(?:[12]?|&)>[ \t]*/dev/null|2>&1)(?=[ \t\n;&|]|\Z))
+    |(?P<end>&&|\|\||[;&|\n])
+    |(?P<word>(?:[A-Za-z0-9_./:=,@%+^-]|'[^'\n]*'|"[^"$`\\!\n]*")+(?=[ \t\n;&|]|\Z))
+    """,
+    re.VERBOSE,
+)
+# Git commands that never change a branch or ``HEAD``.
+_READING_GIT_COMMANDS: frozenset[str] = frozenset({
+    "diff", "log", "rev-parse", "show", "status",
+})
+# Programs that neither write a file nor run another program.
+_READING_PROGRAMS: frozenset[str] = frozenset({
+    "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "printf",
+    "pwd", "tail", "tr", "true", "wc",
+})
 
 
 def resolve_long_option(arg: str) -> str | None:
@@ -163,17 +179,42 @@ def changes_branch(args: list[str]) -> bool:
     )
 
 
+def _is_known_read(words: list[str]) -> bool:
+    """Whether one simple command is a form listed here as a read."""
+    program, *args = words
+    if program != "git":
+        return program in _READING_PROGRAMS
+    if not args:
+        return False
+    subcommand, *rest = args
+    if subcommand == "branch":
+        return not branch_mutates(rest)
+    if subcommand == "symbolic-ref":
+        # One name is read; a second would be written to it.
+        names = [arg for arg in rest if arg not in {"-q", "--quiet", "--short"}]
+        return len(names) == 1 and not names[0].startswith("-")
+    # ``--output`` makes ``diff``, ``log`` and ``show`` write a file.
+    return subcommand in _READING_GIT_COMMANDS and not any(
+        arg.startswith("--ou") for arg in rest
+    )
+
+
 def only_reads_branch(command: str) -> bool:
-    """Whether every Git command in a composed line is known to be a read.
+    """Whether every command in a composed line is known to be a read.
 
     ``changes_branch`` on the whole line counts ``&& true`` or ``| cat`` as
-    Git arguments. This clears such a read, and nothing it can't split or
-    that hands Git text to another program (``bash -c 'git switch x'``).
+    Git arguments. This clears such a line only when all of it is listed
+    above; anything unfamiliar is not a read.
     """
-    commands = simple_commands(command)
-    return bool(commands) and not any(
-        _GIT_TEXT_RE.search(word)
-        or (Path(word).name == "git" and changes_branch(words[index + 1:]))
-        for words in commands
-        for index, word in enumerate(words)
-    )
+    commands: list[list[str]] = [[]]
+    position = 0
+    while position < len(command):
+        piece = _LINE_PIECE_RE.match(command, position)
+        if piece is None:
+            return False
+        if piece.lastgroup == "word":
+            commands[-1].extend(shlex.split(piece.group()))
+        elif piece.lastgroup == "end":
+            commands.append([])
+        position = piece.end()
+    return all(_is_known_read(words) for words in commands if words)

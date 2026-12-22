@@ -257,6 +257,24 @@ def test_unterminated_quote_gets_no_guidance(monkeypatch, tmp_path):
         "git branch ';'",
         "git branch \\;",
         "git branch {",
+        # Digits a shell does not read as a file descriptor.
+        "git branch \u0665>/dev/null",
+        "git branch \u0665 2>/dev/null",
+        # A change whose Git command is not in the usual position or spelling.
+        "git branch && git -C . switch x",
+        "git branch && git -c a.b=c switch x",
+        "git branch && git --no-pager checkout x",
+        "git symbolic-ref HEAD && git --git-dir=.git symbolic-ref HEAD refs/heads/x",
+        "git symbolic-ref -dq HEAD && true",
+        "git symbolic-ref -mnote HEAD refs/heads/x && true",
+        "git branch && g=switch && git $g x",
+        "git branch && git sw\\itch x",
+        "git branch && git log --output=.git/HEAD",
+        "git branch && if true; then git switch x; fi",
+        "git branch && echo ref >.git/HEAD",
+        # Not known to be a read, so the guidance stays.
+        "git branch && git some-alias",
+        "git branch && make",
     ],
 )
 def test_composed_branch_mutation_on_pinned_base_gets_branch_pinned_guidance(
@@ -277,6 +295,8 @@ def test_composed_branch_mutation_on_pinned_base_gets_branch_pinned_guidance(
         "git status && true",
         "git branch --show-current && git status",
         "git symbolic-ref HEAD && git branch --list",
+        "git symbolic-ref -q --short HEAD || echo 'no branch'",
+        'git branch --list "gov/*" && git log -1 --format=%H',
         "git branch 2>/dev/null | grep -v '2>x' | head -n 5 2>/dev/null",
         *(
             f"{read}{rest}"
