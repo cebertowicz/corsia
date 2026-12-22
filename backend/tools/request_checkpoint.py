@@ -59,7 +59,10 @@ def _refusal_message(reason_key: str, details: dict[str, object]) -> str:
     if reason_key == "coalesced":
         return "A checkpoint is already in progress for this thread."
     if reason_key in {"target_unavailable", "model_unavailable"}:
-        return "This thread's model is unavailable, so a checkpoint cannot run now."
+        return (
+            "This thread's model is unavailable, so a checkpoint cannot run now. "
+            "Continue working and try after your next turn."
+        )
     if reason_key == "project_cloud_off":
         return (
             "This project uses local models only, so a checkpoint cannot run on this "
