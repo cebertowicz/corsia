@@ -80,12 +80,12 @@ async def _cookies(cdp, domain: str) -> list[dict]:
     return [cookie for cookie in cookies if cookie_matches(cookie, domain)]
 
 
-async def _targets(cdp) -> dict[str, dict]:
-    """The open pages, and the frames that run in a process of their own, which no page's frame tree lists."""
+async def _targets(cdp, kinds: tuple[str, ...] = ("page", "iframe")) -> dict[str, dict]:
+    """By default the open pages, and the frames that run in a process of their own, which no page's frame tree lists."""
     targets = (await _call(cdp, "Target.getTargets")).get("targetInfos")
     if not isinstance(targets, list):
         raise RuntimeError("target read did not return a list")
-    rows = [row for row in targets if isinstance(row, dict) and row.get("type") in ("page", "iframe")]
+    rows = [row for row in targets if isinstance(row, dict) and row.get("type") in kinds]
     if not all(isinstance(row.get("targetId"), str) for row in rows):
         raise RuntimeError("page has no target id")
     return {row["targetId"]: row for row in rows}
@@ -120,6 +120,8 @@ class _Shown:
     # The pages that show it, each with its frames of the site that run in a process of their own.
     pages: dict[str, set[str]] = field(default_factory=dict)
     session: str | None = None  # a page that doesn't show it; for one page, that page's session
+    # Each page or frame with a document of the site in it, and the session on it, which stays open until it is gone.
+    sessions: dict[str, str] = field(default_factory=dict)
 
 
 async def _read(cdp, target: dict, domain: str) -> _Shown:
@@ -161,6 +163,8 @@ async def _look(cdp, domain: str) -> _Shown:
         if shown.origins:
             found.origins |= shown.origins
             found.storage_keys |= shown.storage_keys
+            if shown.session:
+                found.sessions[target_id] = shown.session
             row: dict | None = target
             frames: set[str] = set()
             while row is not None and row["type"] == "iframe":  # up through the frames around it to its page
@@ -172,6 +176,73 @@ async def _look(cdp, domain: str) -> _Shown:
             others[target_id] = shown.session  # getBrowserContexts lists only created contexts; this is the default's
     found.session = next((session for target_id, session in others.items() if target_id not in found.pages), None)
     return found
+
+
+async def _went_away(cdp, target_id: str, exc: Exception) -> bool:
+    """Whether a call failed because its page, frame or worker went away. One still listed didn't."""
+    if isinstance(exc, CdpCallError) and exc.reason not in GONE:
+        return False
+    return target_id not in await _targets(cdp, ("page", "iframe", "shared_worker", "service_worker"))
+
+
+async def _end_worker(cdp, session: str) -> None:
+    """End a worker and the ones it started. Chrome can't turn a worker's scripts off, so the worker closes itself."""
+    try:
+        await _end_workers_of(cdp, session)
+        await _call(cdp, "Runtime.terminateExecution", session=session)
+        await _call(cdp, "Runtime.evaluate", session=session, expression="self.close()")
+    except CdpCallError as exc:
+        if exc.reason not in GONE:
+            raise
+
+
+async def _end_workers_of(cdp, session: str) -> None:
+    """End the workers of one page, frame or worker. Chrome answers for them only on a session made through that one."""
+    seen = len(cdp.attached)
+    await _call(cdp, "Target.setAutoAttach", session=session, autoAttach=True, waitForDebuggerOnStart=False,
+                flatten=True, filter=[{"type": "worker"}])
+    for worker in [row["sessionId"] for row in cdp.attached[seen:] if row["parentSessionId"] == session]:
+        await _end_worker(cdp, worker)
+
+
+async def _stop_scripts(cdp, sessions: dict[str, str]) -> None:
+    """Stop the scripts of the site's pages and frames, and end their workers, before the pages close."""
+    for target_id, session in sessions.items():
+        try:
+            await _call(cdp, "Emulation.setScriptExecutionDisabled", session=session, value=True)  # no script starts
+            await _call(cdp, "Runtime.terminateExecution", session=session)  # and one already running ends
+            await _end_workers_of(cdp, session)
+        except (CdpCallError, TimeoutError) as exc:
+            if not await _went_away(cdp, target_id, exc):
+                raise
+
+
+async def _workers(cdp, kind: str, domain: str) -> set[str]:
+    """The site's running workers of a kind that belongs to no single page."""
+    return {target_id for target_id, row in (await _targets(cdp, (kind,))).items() if _origin(row.get("url"), domain)}
+
+
+async def _end_shared_workers(cdp, domain: str) -> None:
+    for target_id in await _workers(cdp, "shared_worker", domain):
+        try:
+            await _end_worker(cdp, await _attach(cdp, target_id))
+        except (CdpCallError, TimeoutError) as exc:
+            if not await _went_away(cdp, target_id, exc):
+                raise
+
+
+async def _end_service_workers(cdp, domain: str) -> None:
+    """End them and wait: Chrome lists one until its last task is over, and stops one that never ends by itself."""
+    ended: set[str] = set()
+    while running := await _workers(cdp, "service_worker", domain):
+        for target_id in running - ended:
+            try:
+                await _call(cdp, "Target.closeTarget", targetId=target_id)
+            except (CdpCallError, TimeoutError) as exc:
+                if not await _went_away(cdp, target_id, exc):
+                    raise
+        ended |= running
+        await asyncio.sleep(0.02)
 
 
 async def _close(cdp, page: str, frames: set[str]) -> None:
@@ -211,8 +282,12 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
             if not isinstance(target_id, str):
                 raise RuntimeError("clear target could not be created")
             session = await _attach(cdp, target_id)
+        await _stop_scripts(cdp, found.sessions)
+        await _end_shared_workers(cdp, domain)
         for page, frames in found.pages.items():
             await asyncio.wait_for(_close(cdp, page, frames), browser_cdp.BROWSER_CALL_TIMEOUT)
+        # After the pages, whose requests could start one again.
+        await asyncio.wait_for(_end_service_workers(cdp, domain), browser_cdp.BROWSER_CALL_TIMEOUT)
         cookies = await _cookies(cdp, domain)
         origins |= found.origins | _cookie_origins(cookies)
         await _call(cdp, "Network.enable", session=session)
@@ -225,7 +300,8 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
             await _call(cdp, "Storage.clearDataForOrigin", session=session, origin=origin, storageTypes="all")
         for key in sorted(found.storage_keys):
             await _call(cdp, "Storage.clearDataForStorageKey", session=session, storageKey=key, storageTypes="all")
-        if (await _look(cdp, domain)).origins:
+        # Ending a service worker leaves it registered until the deletes, so something could have started it again.
+        if (await _look(cdp, domain)).origins or await _workers(cdp, "service_worker", domain):
             raise RuntimeError("the site is still open after clearing")
         if await _cookies(cdp, domain):  # last, so a cookie set during that look is caught too
             raise RuntimeError("site cookies remain after clearing")

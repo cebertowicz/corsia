@@ -6,6 +6,7 @@ stands in for a sign-in: the site saves it, and each of its documents copies it 
 import asyncio
 import contextlib
 import os
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from uuid import uuid4
@@ -23,13 +24,42 @@ SITE_FRAMES = {
     "/to-blob": "location = URL.createObjectURL(new Blob(['<script>mark = localStorage.getItem(\"mark\")</' + 'script>'], {type: 'text/html'}))",
     "/to-blank": "setTimeout(() => { location = 'about:blank' }, 100)",
 }
+# Pages that are busy for a while, then save and ask for "/cookie". The two with a worker do so in it, over and over.
+SITE_FRAMES["/busy-leaving"] = (
+    "addEventListener('pagehide', () => { const start = Date.now(); while (Date.now() - start < 2000) {} "
+    "localStorage.setItem('leaving', 'yes'); fetch('/cookie', {keepalive: true}) })")
+SITE_FRAMES["/busy-worker"] = "new Worker('/worker.js')"
+SITE_FRAMES["/busy-service-worker"] = (
+    "navigator.serviceWorker.register('/service.js').then(() => navigator.serviceWorker.ready)"
+    ".then(found => found.active.postMessage('start'))")
+SCRIPTS = {
+    "/worker.js": "setInterval(() => { const start = Date.now(); while (Date.now() - start < 2000) {} "
+                  "fetch('/cookie') }, 5)",
+    "/service.js": "oninstall = () => skipWaiting(); onactivate = event => event.waitUntil(clients.claim()); "
+                   "onmessage = event => { setInterval(() => { const start = Date.now(); while (Date.now() - start < 2000) {} "
+                   "fetch('/cookie') }, 5); event.waitUntil(new Promise(done => setTimeout(done, 20000))) }",
+    "/ticks.js": "let ticks = 0; setInterval(() => postMessage(++ticks), 20)",
+    "/shared-ticks.js": "let ticks = 0; onconnect = event => setInterval(() => event.ports[0].postMessage(++ticks), 20)",
+}
 READ_MARK = "(() => { let saved = null; try { saved = localStorage.getItem('mark') } catch {} return String(window.mark || saved) })()"
+
+
+COOKIES_ASKED = []  # when each request for "/cookie" came
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         port = self.server.server_port
         path, _, query = self.path.partition("?")
+        if path in SCRIPTS or path == "/cookie":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript")
+            if path == "/cookie":
+                COOKIES_ASKED.append(time.monotonic())
+                self.send_header("Set-Cookie", "asked=yes; Path=/; SameSite=None; Secure")
+            self.end_headers()
+            self.wfile.write(SCRIPTS.get(path, "").encode())
+            return
         site = f"http://127.0.0.1:{port}"
         if path in SITE_FRAMES:
             save = "localStorage.setItem('mark', 'yes');" if query.startswith("in") else ""
@@ -45,6 +75,10 @@ class Handler(BaseHTTPRequestHandler):
             }.get(name, f"<iframe style='border:0' src='{site}/{name}?in'></iframe>") for name in query.split("&"))
         elif path == "/second":
             body = f"<input id=typed><iframe src='http://second.site.localhost:{port}/account'></iframe>"
+        elif path == "/ticking":  # a page of another site whose script and workers keep running
+            body = ("<script>ticks = worked = shared = 0; setInterval(() => ticks++, 20); "
+                    "new Worker('/ticks.js').onmessage = event => { worked = event.data }; "
+                    "new SharedWorker('/shared-ticks.js').port.onmessage = event => { shared = event.data }</script>")
         elif path == "/later":
             body = f"<input id=typed><iframe src='{site}/account'></iframe>"  # does not sign itself in
         else:
@@ -168,6 +202,51 @@ async def test_a_clear_closes_every_page_with_a_frame_of_the_site_and_keeps_the_
         await asyncio.sleep(2)  # Chrome ends the hung process just after; a frame of the site opened before then hangs in it
         later = await open_page(browser, f"http://localhost:{port}/later", 1)
         assert [await evaluate(browser, frame, READ_MARK) for frame in await frames_in(browser, later)] == ["null"]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["page", "frame"])
+@pytest.mark.parametrize("busy", ["busy-leaving", "busy-worker", "busy-service-worker"])
+async def test_a_clear_stops_the_sites_scripts_and_no_other(where, busy, monkeypatch):
+    async with site_and_browser() as (port, endpoint, browser):
+        site = f"http://127.0.0.1:{port}"
+        # Chrome keeps the site's process ready after this page, as it does for a person who used the site just before.
+        before = (await browser.call("Target.createTarget", url=f"{site}/account"))["targetId"]
+        await until(lambda: evaluate(browser, before, "document.readyState"), "complete")
+        ticking = (await browser.call("Target.createTarget", url=f"http://localhost:{port}/ticking"))["targetId"]
+        if where == "page":
+            page = (await browser.call("Target.createTarget", url=f"{site}/{busy}?in"))["targetId"]
+            await until(lambda: evaluate(browser, page, "document.readyState"), "complete")
+        else:
+            page = await open_page(browser, f"http://localhost:{port}/around?{busy}", 1)
+        await browser.call("Target.closeTarget", targetId=before)
+        await asyncio.sleep(1)  # the worker is inside one of its busy spells
+        deletes, call_in = [], browser_cdp.CdpClient.call_in
+
+        async def noting(self, session, method, **params):
+            if method in ("Network.deleteCookies", "Storage.clearDataForOrigin"):
+                deletes.append(time.monotonic())
+            return await call_in(self, session, method, **params)
+        monkeypatch.setattr(browser_cdp.CdpClient, "call_in", noting)
+
+        await browser_site_clear.clear(endpoint, site)
+
+        assert page not in await open_pages(browser)
+        seen = await evaluate(browser, ticking, "[ticks, worked, shared]")
+        await asyncio.sleep(2.5)  # longer than the page or the worker is busy
+        # The site's scripts have ended before the first delete, however long Chrome's deletes take.
+        assert [asked for asked in COOKIES_ASKED if asked > deletes[0]] == []
+        now = await evaluate(browser, ticking, "[ticks, worked, shared]")
+        assert all(later > earlier > 0 for later, earlier in zip(now, seen, strict=True)), (seen, now)
+        cookies = (await browser.call("Storage.getCookies"))["cookies"]
+        assert [row["name"] for row in cookies if row["domain"] == "127.0.0.1"] == []
+        if where == "page":
+            later = (await browser.call("Target.createTarget", url=f"{site}/account"))["targetId"]
+            await until(lambda: evaluate(browser, later, "document.readyState"), "complete")
+        else:
+            [later] = await frames_in(browser, await open_page(browser, f"http://localhost:{port}/later", 1))
+        assert await evaluate(browser, later, "[localStorage.getItem('mark'), localStorage.getItem('leaving')]") == [None, None]
 
 
 @pytest.mark.integration

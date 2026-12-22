@@ -13,6 +13,7 @@ class FakeCdp:
         ]
         self.calls = []
         self.sessions = []
+        self.attached = []
         self.reappear = False
         self.fail_method = None
         self.close_success = True
