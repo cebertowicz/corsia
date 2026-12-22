@@ -266,6 +266,25 @@ async def test_a_batch_that_fails_stays_with_the_relay_and_the_next_arrives(worl
     assert relay.acks == [(2, 0), (1, 0)] and rows() == 3
 
 
+async def test_failed_batches_counts_the_ones_stuck_on_this_connection(world, monkeypatch) -> None:
+    relay, client, connection = world
+    real = otlp_batch.take
+
+    async def take(agent, body, *args, **kwargs):
+        if b"stuck" in body:
+            raise KeyError("a bug")
+        return await real(agent, body, *args, **kwargs)
+
+    monkeypatch.setattr(otlp_batch, "take", take)
+    relay.lose_acks = 1
+    relay.put(batch(rec("stuck")))
+    relay.put(batch(rec("good")))
+    await client.start(connection)
+    await until(lambda: relay.acks)
+    assert relay.signed_in == 2 and list(relay.waiting) == [1]
+    assert client.status()["failed_batches"] == 1
+
+
 async def test_each_batch_taken_is_one_product_event(world, monkeypatch) -> None:
     relay, client, connection = world
     seen: list[tuple] = []
@@ -290,6 +309,26 @@ async def test_a_redirect_is_refused_with_nothing_signed(world, monkeypatch) -> 
         await until(lambda: client.state == "waiting")
         await client.stop()
     assert relay.reached == 0
+
+
+async def test_proxy_settings_on_the_machine_are_not_used(world, monkeypatch) -> None:
+    relay, client, connection = world
+    seen: list[bytes] = []
+
+    async def proxy(reader, writer):
+        seen.append(await reader.read(64))
+        writer.close()
+
+    async with await asyncio.start_server(proxy, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        for name in ("no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{port}")
+        await client.start(connection)
+        await until(lambda: client.state in ("connected", "waiting"))
+        await client.stop()
+    assert seen == [] and relay.signed_in == 1
 
 
 async def test_a_signature_names_the_configured_host(world) -> None:

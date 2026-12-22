@@ -179,7 +179,10 @@ class RelayClient:
             self.state, self.detail, self.since = state, detail, time.time()
 
     def status(self) -> dict[str, Any]:
-        """What the connection is doing and has done since CORSIA started."""
+        """What the connection is doing and has done since it was started.
+
+        failed_batches is only this sign-in's: how many batches are stuck with the relay now.
+        """
         return {name: getattr(self, name) for name in (
             "state", "detail", "since", "batches", "records", "refused", "dropped_batches", "failed_batches",
             "last_batch_at")}
@@ -247,6 +250,7 @@ class RelayClient:
         ) as ws:
             await self._sign_in(ws, key, urlsplit(connection.address).hostname or "")
             self._now("connected")
+            self.failed_batches = 0  # the relay sends every one of them again now
             log.info("relay connected")
             async for raw in ws:
                 event = _frame(raw, "ev")
