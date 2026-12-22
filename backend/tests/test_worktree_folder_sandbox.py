@@ -18,6 +18,7 @@ import pytest
 
 from infra.project_repo_policy import RepoPolicy
 from tools import shell_guard
+from tools import git_command_shape
 from tools.base_git_paths import base_git_control_paths, base_git_identity_paths
 
 
@@ -135,6 +136,7 @@ def repository_sandbox(monkeypatch, repo_name, protect_base):
             sandbox.setup_git("worktree", "add", "-b", "own", str(sandbox.own))
             sandbox.setup_git("worktree", "add", "-b", "peer", str(sandbox.peer))
             monkeypatch.setattr(shell_guard, "list_registered_repo_policies", lambda: [policy])
+            monkeypatch.setattr(git_command_shape, "list_registered_repo_policies", lambda: [policy])
             monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _: [])
             # Fail on a broken launch instead of mistaking it for confinement.
             sandbox.allowed("printf launched > launch-check && cat launch-check")
