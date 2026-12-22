@@ -110,8 +110,10 @@ _NEXT_INSTALL_SQL = (
 #: and last indexed generation_order. The orders are a global AUTOINCREMENT
 #: across threads (checkpoints.generation_order), so their difference counts
 #: every thread's checkpoints between the two; ``_entry_lives`` counts inside
-#: the thread instead. It reads each thread's installed orders once, from the
-#: checkpoints_current index alone, and finds each entry's range by bisection.
+#: the thread instead. It reads the installed orders of each thread that has
+#: indexed entries once, from the checkpoints_current index alone, and finds each
+#: entry's range by bisection. SQLite does the ordering, inside the statement the
+#: read's deadline can interrupt.
 #: Counting in SQL per entry costs entries times checkpoints per life, which
 #: passes the deadline where a few threads hold most of the history (#4470).
 #: Both statements read the scope's whole history -- all time, not the window.
@@ -119,7 +121,8 @@ _INSTALLED_ORDERS_SQL = (
     "SELECT c.thread_id, c.generation_order "
     "FROM threads t CROSS JOIN checkpoints c ON c.thread_id=t.id "
     "WHERE t.user_id=? AND t.project_id=? AND " + thread_available_sql("t") + " "
-    "AND c.status='installed'"
+    "AND EXISTS (SELECT 1 FROM checkpoint_entry_search s WHERE s.thread_id=t.id) "
+    "AND c.status='installed' ORDER BY c.generation_order"
 )
 _ENTRY_SPANS_SQL = (
     "SELECT s.thread_id, s.first_generation_order, s.last_generation_order "
@@ -161,8 +164,6 @@ def _entry_lives(db: sqlite3.Connection, scope: tuple, kinds: dict[str, str]) ->
     installed: dict[str, list[int]] = {}
     for thread_id, order in db.execute(_INSTALLED_ORDERS_SQL, scope):
         installed.setdefault(thread_id, []).append(order)
-    for orders in installed.values():
-        orders.sort()  # the index groups a thread's orders by epoch, newest first
     lives: dict[str, list[int]] = {}
     for thread_id, first, last in db.execute(_ENTRY_SPANS_SQL, scope):
         orders = installed.get(thread_id, [])
