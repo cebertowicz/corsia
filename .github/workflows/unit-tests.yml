@@ -4,9 +4,19 @@ on:
   pull_request:
     branches: [main, dev]
   workflow_dispatch:
+  # Also on a dev commit that can change the source-built wheels, to save them under dev.
+  # A PR reads caches from its own ref and its base branch only, so without a copy on dev
+  # each new PR compiles the same wheels again (about 14 minutes on macOS).
+  push:
+    branches: [dev]
+    paths:
+      - backend/requirements.lock
+      - backend/requirements_314t.py
+      - .github/workflows/unit-tests.yml
 
 concurrency:
-  group: unit-${{ github.ref }}
+  # One group per dev commit, so a later merge never cancels an earlier one's cache save.
+  group: unit-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 # The relevance pattern names every path the unit tests read or import, not
