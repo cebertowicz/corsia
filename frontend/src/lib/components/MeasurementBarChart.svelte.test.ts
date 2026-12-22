@@ -85,11 +85,10 @@ describe('MeasurementBarChart', () => {
 		expect(chart.querySelector('.dsk svg text.vl')?.getAttribute('transform')).toBeNull();
 	});
 
-	it('draws a bar under the minimum n hollow, labelled low n, and cuts a taller one at the axis', () => {
+	it('draws a bar under the minimum n hollow, explained in the legend, and cuts a taller one at the axis', () => {
 		const chart = render([point(0, 40, 90), point(1, 41, 90), point(2, 200, 5)]);
 		const phone = chart.querySelector('.mob svg')!;
 		expect(phone.querySelectorAll('rect.bar.low')).toHaveLength(1);
-		expect(texts(phone, 'lo')).toEqual(['low n']);
 		expect(texts(phone, 'vl')).toEqual(['40', '41', '200']);
 		expect(phone.querySelector('path.brk')).not.toBeNull();
 		expect(chart.querySelector('.lg')?.textContent).toContain('Hollow bar: fewer than 20 outcomes (low n); a bar taller than the axis is cut at the top and keeps its value');
@@ -97,27 +96,82 @@ describe('MeasurementBarChart', () => {
 		expect(texts(phone, 'tk').at(-1)).toBe('60');
 	});
 
-	it('labels a withheld period that has n above 0 as too few, under its own n on one line, never as no data', () => {
-		const chart = render([point(0, 30, 40), point(1, null, 5), point(2, null, 0), point(3, 50, 12)]);
+	it('marks a withheld period that has n above 0 with a cross over its own date and n, and writes no word under any bar', () => {
+		const chart = render([point(0, 30, 40), point(1, null, 5), point(2, null, 0), { ...point(3, 50, 12), partial: true }]);
 		for (const g of ['.mob svg', '.dsk svg']) {
 			const svg = chart.querySelector(g)!;
 			expect(svg.querySelectorAll('rect.bar')).toHaveLength(2);
-			expect(texts(svg, 'lo')).toEqual(['too few', 'low n']);
 			expect(texts(svg, 'nn')).toEqual(['n', '40', '5', '0', '12']);
-			expect(new Set([...svg.querySelectorAll('text.nn')].map((n) => n.getAttribute('y'))).size).toBe(1);
+			const crosses = [...svg.querySelectorAll('path.none')];
+			expect(crosses).toHaveLength(1);
+			// The cross is centred over the withheld period and stands above the baseline, where a bar of 0 would lie.
+			const [x, y] = crosses[0].getAttribute('d')!.match(/^M([\d.]+) ([\d.]+)/)!.slice(1).map(Number);
+			expect(Math.abs(x + 3 - Number(svg.querySelectorAll('text.xl')[1].getAttribute('x')))).toBeLessThanOrEqual(0.1);
+			expect(y + 6).toBeLessThan(Number(svg.querySelector('line.zero')!.getAttribute('y1')));
+			expect([...svg.querySelectorAll('text')].filter((n) => /too few|low n|today|recorded/i.test(n.textContent ?? ''))).toEqual([]);
 		}
-		expect(chart.querySelector('.lg')?.textContent).toContain('too few');
-		// Each state label starts at its own bar's x and reads downward on the phone.
-		const phone = chart.querySelector('.mob svg')!;
-		const xs = [...phone.querySelectorAll('text.nn')].slice(1).map((n) => Number(n.getAttribute('x')));
-		const states = [...phone.querySelectorAll('text.lo')];
-		expect(states.map((n) => n.getAttribute('transform'))).toEqual([expect.stringMatching(/^rotate\(90 /), expect.stringMatching(/^rotate\(90 /)]);
-		expect(states.map((n) => Number(n.getAttribute('x')))).toEqual([xs[1] - 3.5, xs[3] - 3.5]);
+		const legend = chart.querySelector('.lg')!;
+		expect(legend.querySelectorAll('i.m')).toHaveLength(1);
+		// With no reason passed, the legend claims none.
+		expect(legend.textContent).toContain('No value for that week');
+		expect(legend.textContent).toContain('Today so far: the day is still running');
 	});
 
-	it('distinguishes unrecorded workflow values from values withheld for small samples', () => {
-		const geometry = phoneGeometry({ ...props([point(0, null, 1)]), missingText: 'not recorded' });
-		expect(geometry.items.some((item) => item.kind === 'text' && item.text === 'not recorded')).toBe(true);
+	it('names a workflow value that was not recorded once, in the legend', () => {
+		host = document.createElement('div');
+		document.body.appendChild(host);
+		component = mount(MeasurementBarChart, { target: host, props: { ...props([point(0, null, 1), point(1, null, 2), point(2, null, 3)]), missingText: 'Not recorded' } });
+		expect(host.querySelectorAll('.dsk svg path.none')).toHaveLength(3);
+		expect(host.querySelector('.lg')!.textContent!.trim()).toBe('Not recorded');
+		expect([...host.querySelectorAll('svg text')].filter((n) => /recorded/i.test(n.textContent ?? ''))).toEqual([]);
+		// A screen reader hears the reason with the period it belongs to.
+		expect([...host.querySelectorAll('tbody td:nth-child(2)')].map((cell) => cell.textContent)).toEqual(Array(3).fill('no value (Not recorded)'));
+	});
+
+	it('names a bar colour in the legend only where a bar uses it', () => {
+		const legend = (points: BarPoint[]) => {
+			const names = [...render(points).querySelectorAll('.lg span')].map((n) => n.textContent);
+			unmount(component!);
+			component = null;
+			host.remove();
+			return names.filter((name) => /^(One|Latest) week$/.test(name ?? ''));
+		};
+		expect(legend([point(0, 8), point(1, 12)])).toEqual(['One week', 'Latest week']);
+		expect(legend([point(0, 8), point(1, null, 3)])).toEqual(['One week']);
+		expect(legend([point(0, 8, 3), point(1, 12, 3)])).toEqual(['Latest week']);
+		expect(legend([point(0, null, 3), point(1, null, 3)])).toEqual([]);
+	});
+
+	it('ends a version line above a cross, and still runs it to the baseline over a bar', () => {
+		host = document.createElement('div');
+		document.body.appendChild(host);
+		component = mount(MeasurementBarChart, { target: host, props: { ...props([point(0, null, 3), point(1, 12)]), marks: [{ index: 0, label: 'v1' }, { index: 1, label: 'v2' }] } });
+		for (const layout of ['.mob', '.dsk']) {
+			const svg = host.querySelector(`${layout} svg`)!;
+			const shift = Number(svg.querySelector('path.none')!.getAttribute('transform')!.match(/translate\(0 (\d+)\)/)![1]);
+			const crossTop = Number(svg.querySelector('path.none')!.getAttribute('d')!.match(/^M[\d.]+ ([\d.]+)/)![1]) + shift;
+			const [overCross, overBar] = [...svg.querySelectorAll('line.version-mark')].map((line) => Number(line.getAttribute('y2')));
+			expect(overCross).toBeLessThan(crossTop);
+			expect(overBar).toBe(Number(svg.querySelector('line.zero')!.getAttribute('y1')) + shift);
+		}
+	});
+
+	it('keeps neighbouring crosses apart on a year of weeks', () => {
+		const spec = props(Array.from({ length: 52 }, (_, i) => point(i, null, 3)));
+		for (const geometry of [phoneGeometry(spec), desktopGeometry(spec)]) {
+			const spans = geometry.items.flatMap((item) => (item.kind === 'path' && item.cls === 'none' ? [item.d.match(/^M([\d.]+) [\d.]+ l([\d.]+)/)!.slice(1).map(Number)] : []));
+			expect(spans).toHaveLength(52);
+			for (let i = 1; i < spans.length; i++) expect(spans[i][0] - (spans[i - 1][0] + spans[i - 1][1])).toBeGreaterThan(1.5);
+		}
+	});
+
+	it('keeps a hollow and a dashed bar visible at 0, and a solid one flat', () => {
+		const spec = props([point(0, 40), point(1, 0), point(2, 0, 3), { ...point(3, 0, 3), partial: true }]);
+		for (const geometry of [phoneGeometry(spec), desktopGeometry(spec)]) {
+			const bars = geometry.items.flatMap((item) => (item.kind === 'rect' ? [item] : []));
+			expect(bars.slice(1).map((bar) => [bar.cls, bar.height])).toEqual([['bar', 0.8], ['bar low cur', 4], ['bar part', 4]]);
+			expect(geometry.items.filter((item) => item.kind === 'text' && item.cls === 'vl').map((item) => item.kind === 'text' && item.text)).toEqual(['40', '0', '0', '0']);
+		}
 	});
 
 	it('draws the moving average only for periods whose window is inside the data, and haloes the labels', () => {
@@ -159,8 +213,8 @@ describe('MeasurementBarChart', () => {
 		const chart = render([point(0, 30, 40), point(1, null, 0), point(2, null, 0), point(3, 50, 60)]);
 		const phone = chart.querySelector('.mob svg')!;
 		expect(phone.querySelectorAll('rect.bar')).toHaveLength(2);
-		expect(texts(phone, 'lo')).toEqual([]);
-		expect(chart.querySelector('.lg')?.textContent).not.toContain('too few');
+		expect(phone.querySelector('path.none')).toBeNull();
+		expect(chart.querySelector('.lg i.m')).toBeNull();
 		expect(texts(phone, 'vl')).toEqual(['30', '50']);
 		expect(texts(phone, 'nn')).toEqual(['n', '40', '0', '0', '60']);
 	});
@@ -168,10 +222,10 @@ describe('MeasurementBarChart', () => {
 	it('sizes the 393 px chart as the render does', () => {
 		const spec = { points: [point(0, 30), point(1, 92)], axisTitle: 'x', tickFormat: (v: number) => String(v), valueFormat: (v: number) => String(v), minN: 20 };
 		expect(phoneGeometry(spec).width).toBe(335);
-		expect(Math.trunc(phoneGeometry(spec).height)).toBe(343);
+		expect(Math.trunc(phoneGeometry(spec).height)).toBe(300);
 		expect(desktopGeometry(spec).width).toBe(760);
 		expect(desktopGeometry(spec, 1180).width).toBe(1180);
-		expect(Math.trunc(desktopGeometry(spec).height)).toBe(249);
+		expect(Math.trunc(desktopGeometry(spec).height)).toBe(224);
 		expect(niceAxis(92)).toEqual({ step: 25, count: 4 });
 	});
 

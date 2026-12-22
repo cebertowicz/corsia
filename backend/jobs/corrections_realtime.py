@@ -89,7 +89,6 @@ class CorrectionsWorker:
         self.failed_versions: dict[str, str] = {}
         # A present version was already noticed; a positive value is its active retry deadline.
         self.load_crash_retry_at: dict[str, float] = {}
-        self.failure_notice_tasks: set[asyncio.Task] = set()
         self.scan = "idle"
         self.held_reason: str | None = None
         self.dropped_arrivals = 0
@@ -170,14 +169,12 @@ class CorrectionsWorker:
         version = failure_version or "unknown"
         reason = self.reason or "classifier asset failed"
         reader = self.reader_reason or reason
-        tell_corrections_classifier_failure_detached(
-            str(version), reason, reader, tasks=self.failure_notice_tasks,
-        )
+        tell_corrections_classifier_failure_detached(str(version), reason, reader)
 
     def _notice_load_crash(self, version: str) -> None:
         from automation.update_failure_notice import tell_corrections_classifier_load_crash_detached
 
-        tell_corrections_classifier_load_crash_detached(version, tasks=self.failure_notice_tasks)
+        tell_corrections_classifier_load_crash_detached(version)
 
     def _record_only_version_load_crash(self, version: str, reason: str, now: float) -> None:
         if version not in self.load_crash_retry_at:
