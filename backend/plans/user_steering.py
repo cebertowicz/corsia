@@ -84,17 +84,18 @@ def offered(
     whatever holds it (``plans.user_settle``). A task adds Pause, or Resume
     when a pause holds it; a task handed to a live worker offers Pause while the
     worker's plan is active and Resume while it is paused and this plan is not.
-    The user's own task offers no Pause while it waits on them: the same menu sets it
-    aside, which keeps it in Activity and places no hold on the plan. One that isn't
-    waiting on them yet has nothing to set aside, so it keeps Pause; a paused one offers Resume.
-    A question put to the user offers Pause (or Resume) and Won't do, never
-    Done: answering it, in the attention queue, is what finishes it.
+    The user's own task, or a question put to them, offers no Pause while it waits on
+    them: the same menu sets it aside, which keeps it in Activity and places no hold on
+    the plan. One that isn't waiting on them yet has nothing to set aside, so it keeps
+    Pause; a paused one offers Resume.
+    A question never offers Done: answering it, in the attention queue, is what finishes it.
     """
     if node["state"] not in _OPEN_STATES:
         return []
     if review is not None and review["kind"] == "human_decision":
-        pause = "resume_node" if placed_pause(causes) is not None else "pause_node"
-        return ["reorder", pause, "close_node"]
+        if placed_pause(causes) is not None:
+            return ["reorder", "resume_node", "close_node"]
+        return ["reorder", *([] if waits_on_person else ["pause_node"]), "close_node"]
     actions = ["reorder", "mark_done"]
     control = (
         _pause_control(causes, worker_plan_state, plan_state)

@@ -111,6 +111,13 @@
 		onChoose({ day });
 		keepFocus();
 	}
+	/** The row reads as pressed while its own menu or day picker is open, as a plan row does (`ui/rowMenu`). */
+	const pressed = $derived(whole && (menu !== null || picking) ? anchor : null);
+	$effect(() => {
+		const row = pressed;
+		row?.setAttribute('data-menu-open', '');
+		return () => row?.removeAttribute('data-menu-open');
+	});
 	onDestroy(() => cancelAnimationFrame(frame));
 </script>
 

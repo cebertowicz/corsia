@@ -3,7 +3,7 @@ import { dismissCommentAttention } from '$lib/api/docs';
 import { emitProductEvent } from '$lib/product_events';
 import { toasts } from '$lib/stores/toast';
 import { decisionOf, taskOf } from './activityItems';
-import { markTaskDonePress, wontDoTaskPress, type Pressed } from './activityPress';
+import { CLOSED_FAILED, DONE_FAILED, markTaskDonePress, wontDoTaskPress, type Pressed } from './activityPress';
 import type { FinishAction } from './askMenu';
 
 export type { FinishAction };
@@ -18,12 +18,15 @@ export function finishOf(item: ActivityQueueItem): readonly FinishAction[] {
 	return decisionOf(item) ? ['close_node'] : [];
 }
 
+const DECISION_FAILED = 'Couldn’t close this decision. Try again.';
+
 /** Won't do on a question. Its row carries the question's revision, so its plan row's is read first. */
 async function wontDoDecisionPress(decision: { plan_id: string; node_id: string }): Promise<Pressed> {
 	const { nodeRevision } = await readNodeAsk(decision.node_id);
 	// No longer waiting on the person: the re-read takes the row away.
 	if (nodeRevision === null) return { outcome: 'refused', reason: 'gone', text: 'This decision isn’t waiting on you anymore.', final: true };
 	const pressed = await wontDoTaskPress({ plan_id: decision.plan_id, node_id: decision.node_id, revision: nodeRevision });
+	if (pressed.outcome === 'failed') return { ...pressed, text: DECISION_FAILED };
 	return pressed.outcome === 'refused' && pressed.reason === 'changed'
 		? { ...pressed, text: 'This decision changed. Showing the latest.' }
 		: pressed;
@@ -45,7 +48,7 @@ async function finishPress(item: ActivityQueueItem, action: FinishAction): Promi
 		if (action === 'dismiss_comments') return { outcome: 'failed', text: 'Couldn’t dismiss comments. Try again.' };
 		// Never reached the server: the line below.
 	}
-	return { outcome: 'failed', text: 'Couldn’t save that. Try again.' };
+	return { outcome: 'failed', text: decision ? DECISION_FAILED : action === 'mark_done' ? DONE_FAILED : CLOSED_FAILED };
 }
 
 /**

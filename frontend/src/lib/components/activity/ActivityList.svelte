@@ -317,9 +317,7 @@
 	.tab[aria-selected='true'] { color: var(--text-primary); border-bottom-color: var(--accent); }
 	.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 	.count { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
-	.link {
-		padding: 0; border: 0; background: none; font: inherit; color: var(--accent-text); cursor: pointer;
-	}
+	.link { padding: 0; border: 0; background: none; font: inherit; color: var(--accent-text); cursor: pointer; }
 	.link:disabled { color: var(--text-tertiary); cursor: default; }
 	.by {
 		display: flex; align-items: baseline; gap: var(--space-2); padding: var(--space-3) var(--edge) var(--space-2);
@@ -338,6 +336,7 @@
 	.notes .item { padding-right: calc(var(--space-6) + var(--space-2)); }
 	.item.sel { background: var(--accent-wash); }
 	@media (hover: hover) { .item:not(.sel):not(.ghost):hover { background: var(--bg-hover); } }
+	.item:global([data-menu-open]):not(.sel) { background: var(--bg-hover); }
 	.item:focus-visible, .link:focus-visible, .dismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.itemtop { display: flex; gap: var(--space-2); align-items: baseline; min-width: 0; }
 	.rank {

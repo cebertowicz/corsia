@@ -70,7 +70,16 @@
 		Math.max(8, Math.min(y, window.innerHeight - (menuH ? menuH + 8 : items.length * ITEM_H + 16)))
 	);
 
-	onMount(() => (entries().find((entry) => focusId && entry.dataset.menuId === focusId) ?? entries()[0])?.focus({ preventScroll: true }));
+	/** Focus never scrolls the pane under the menu; in a menu taller than the window, the menu itself scrolls to it. */
+	function focusEntry(entry: HTMLButtonElement | undefined) {
+		if (!entry || !menuEl) return;
+		entry.focus({ preventScroll: true });
+		const past = entry.offsetTop + entry.offsetHeight - menuEl.clientHeight;
+		if (entry.offsetTop < menuEl.scrollTop) menuEl.scrollTop = entry.offsetTop;
+		else if (past > menuEl.scrollTop) menuEl.scrollTop = past;
+	}
+
+	onMount(() => focusEntry(entries().find((entry) => focusId && entry.dataset.menuId === focusId) ?? entries()[0]));
 
 	// An unavailable item stays focusable and is marked aria-disabled, not disabled: the arrows reach
 	// it, so a screen reader announces it (the WAI-ARIA APG menu pattern). Choosing it does nothing.
@@ -97,7 +106,7 @@
 		const at = all.indexOf(document.activeElement as HTMLButtonElement);
 		const step = event.key === 'ArrowDown' ? 1 : -1;
 		const next = at < 0 ? (step > 0 ? 0 : all.length - 1) : (at + step + all.length) % all.length;
-		all[next].focus({ preventScroll: true });
+		focusEntry(all[next]);
 	}
 </script>
 
@@ -146,6 +155,8 @@
 	.menu-backdrop { position: fixed; inset: 0; z-index: 200; }
 	.menu {
 		position: fixed; z-index: 201; box-sizing: border-box; width: 220px;
+		/* The same 8px it keeps from every edge; a short window scrolls the rest. */
+		max-height: calc(100dvh - 2 * var(--space-2)); overflow-y: auto; overscroll-behavior: contain;
 		background: var(--bg-elevated);
 		border: 1px solid var(--border-subtle);
 		border-radius: var(--radius-sm);
@@ -170,7 +181,7 @@
 	/* Only the text dims: an unavailable item can hold keyboard focus, and its ring stays at full strength. */
 	.menu-item[aria-disabled='true'] { cursor: default; }
 	.menu-item[aria-disabled='true'] :is(.label, .detail) { opacity: 0.6; }
-	.group-line { height: 1px; margin: var(--space-1) 0; background: var(--border-subtle); }
+	.group-line { height: 1px; margin: var(--space-1) 0; background: var(--border); }
 	.detail { margin-left: auto; padding-left: var(--space-3); color: var(--text-secondary); font-size: var(--text-footnote); white-space: nowrap; }
 	.menu-item.danger { color: var(--red-text); }
 	.note { margin: 0; padding: 2px 10px 4px; color: var(--text-secondary); font-size: var(--text-caption); }

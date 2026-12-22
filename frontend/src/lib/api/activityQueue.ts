@@ -189,7 +189,7 @@ export async function fetchActivityQueue(projectId: string | null, signal?: Abor
 	};
 }
 
-/** A move the server refused: its own message, for the line the person sees. */
+/** A move the server refused: its own message, for the line the person sees; empty when it gave none. */
 export class ActivityMoveError extends Error {
 	constructor(readonly status: number, message: string) {
 		super(message);
@@ -200,7 +200,7 @@ async function refusal(res: Response): Promise<ActivityMoveError> {
 	const body: unknown = await res.json().catch(() => null);
 	const detail = isObject(body) ? body.detail : null;
 	const message = isString(detail) ? detail : isObject(detail) && isString(detail.message) ? detail.message : null;
-	return new ActivityMoveError(res.status, message ?? 'Couldn’t move it. Try again.');
+	return new ActivityMoveError(res.status, message ?? '');
 }
 
 async function post(url: string, body: unknown): Promise<Response> {

@@ -356,7 +356,10 @@ describe('A row’s own menu', () => {
 		settleAnswer = () => { throw new TypeError('offline'); };
 		await openMenu(ofKind('task').title);
 		await choose('close_node');
-		expect(lastToast()!.message).toBe('Couldn’t mark this task won’t do. Try again.');
+		expect(lastToast()!.message).toBe('Couldn’t close this task. Try again.');
+		await openMenu(ofKind('decision').title);
+		await choose('close_node');
+		expect(lastToast()!.message).toBe('Couldn’t close this decision. Try again.');
 
 		writes = [];
 		nodeRevision = null;
@@ -379,6 +382,17 @@ describe('A row’s own menu', () => {
 		expect(settled()).toHaveLength(0);
 		expect(writes.map((write) => write.url)).toEqual([expect.stringContaining('/api/artifacts/doc-7/comments/dismiss-all')]);
 		expect(queueReads).toBeGreaterThan(reads);
+	});
+
+	it('marks the row its menu was opened from until the menu closes', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		render();
+		await settle();
+		await openMenu(ofKind('task').title);
+		expect(document.querySelector('[data-menu-open]')?.textContent).toContain(ofKind('task').title);
+		document.body.querySelector('[role="menu"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(document.querySelector('[data-menu-open]')).toBeNull();
 	});
 
 	it('offers the clock button’s menu no way to finish', async () => {

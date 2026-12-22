@@ -2,7 +2,10 @@ import { ActivityMoveError, moveAsk, putTimeZone, restoreAsk, type ActivityQueue
 import { toasts } from '$lib/stores/toast';
 import { isLater, moveFor, nextChangeDelay, setAsideToast, todayIn, type PlaceClock, type PlaceMove, type SetAsideChoice } from './activityPlace';
 
-const refused = (error: unknown) => (error instanceof ActivityMoveError ? error.message : 'Couldn’t move it. Try again.');
+/** What a set-aside choice that didn't go through says, when the server gave no reason of its own. */
+export const moveFailed = (choice: SetAsideChoice) =>
+	choice === 'today' ? 'Couldn’t move this back to Today. Try again.' : 'Couldn’t set this aside. Try again.';
+const refused = (error: unknown, failed: string) => (error instanceof ActivityMoveError && error.message) || failed;
 
 /**
  * Sends one set-aside choice and says where the ask went, with Undo; a refusal says why instead. Returns the move, or
@@ -16,7 +19,7 @@ export async function placeAsk(
 	try {
 		replaced = await moveAsk(key, move.place, move.until);
 	} catch (error) {
-		toasts.show(refused(error), 'error');
+		toasts.show(refused(error, moveFailed(choice)), 'error');
 		return null;
 	}
 	toasts.showAction(setAsideToast(choice, day), {
@@ -25,7 +28,7 @@ export async function placeAsk(
 			try {
 				await restoreAsk(key, replaced);
 			} catch (error) {
-				toasts.show(refused(error), 'error');
+				toasts.show(refused(error, 'Couldn’t undo that. Try again.'), 'error');
 			}
 			await reload();
 		},

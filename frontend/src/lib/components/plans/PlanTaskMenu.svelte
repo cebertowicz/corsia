@@ -28,7 +28,7 @@
 		node: OperatorNode;
 		x: number;
 		y: number;
-		/** The row the menu opened from: the day picker opens beside it. */
+		/** The control in the row that takes focus back when the menu or the day picker closes. */
 		trigger: HTMLElement | null;
 		/** Resolves to the server's refusal text, or null once the action landed. */
 		onAction: (action: OperatorUserAction) => Promise<string | null> | void;
@@ -40,6 +40,8 @@
 	} = $props();
 
 	const ask = untrack(() => createPlanRowAsk(node));
+	/** The day picker opens beside the whole row, as it does in Activity. */
+	const row = $derived(trigger?.closest<HTMLElement>('.tree-row') ?? trigger);
 	let picking = $state(false);
 	let busy = $state(false);
 	let error = $state<string | null>(null);
@@ -99,7 +101,7 @@
 </script>
 
 {#if picking}
-	<SetAsideDay anchor={trigger} onDay={(day) => setAside({ day })} restoreFocus={() => trigger?.focus()} {onClose} />
+	<SetAsideDay anchor={row} onDay={(day) => setAside({ day })} restoreFocus={() => trigger?.focus()} {onClose} />
 {:else if ask.ready}
 	<Menu
 		ariaLabel={`Actions for ${node.title}`}

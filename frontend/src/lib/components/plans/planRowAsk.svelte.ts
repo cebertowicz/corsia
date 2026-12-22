@@ -1,6 +1,6 @@
 import { readNodeAsk, type NodeAsk } from '$lib/api/activityQueue';
 import type { OperatorNode } from '$lib/api/plans';
-import { placeAsk } from '$lib/components/activity/activityPlacing.svelte';
+import { moveFailed, placeAsk } from '$lib/components/activity/activityPlacing.svelte';
 import { todayIn, type SetAsideChoice } from '$lib/components/activity/activityPlace';
 import { setAsideItems } from '$lib/components/activity/askMenu';
 import { isCommentTask } from '$lib/components/comments/commentTask';
@@ -13,8 +13,8 @@ const NOTHING: NodeAsk = { ask: null, nodeRevision: null, serverNow: null, timeZ
 
 /**
  * The set-aside part of a plan row's menu: the choices its ask's row in Activity offers. The ask is read as the menu
- * opens. A slow read never adds an item under the pointer: the menu opens without Back to Today, and a choice waits
- * for the read. A row that asks the person nothing reads nothing, nor does a
+ * opens. A slow or failed read never adds an item under the pointer: the menu opens without Back to Today, and a
+ * choice waits for the read, or reads again after a failure. A row that asks the person nothing reads nothing, nor does a
  * document's comment task: while its replies show in Notifications, Your tasks doesn't list it.
  */
 export function createPlanRowAsk(node: OperatorNode) {
@@ -34,15 +34,15 @@ export function createPlanRowAsk(node: OperatorNode) {
 		ready = true;
 	}
 	const timer = asks ? setTimeout(() => draw(null), PLACE_WAIT_MS) : undefined;
-	void read.then(draw, () => draw(NOTHING)).finally(() => clearTimeout(timer));
+	void read.then(draw, () => draw(null)).finally(() => clearTimeout(timer));
 
 	return {
 		/** The menu can open: what it offers no longer changes. */
 		get ready() { return ready; },
 		get items() { return items; },
 		async place(choice: SetAsideChoice): Promise<void> {
-			const found = await read.catch(() => null);
-			if (!found) toasts.show('Couldn’t move it. Try again.', 'error');
+			const found = await read.catch(() => readNodeAsk(node.id)).catch(() => null);
+			if (!found) toasts.show(moveFailed(choice), 'error');
 			else if (!found.ask) toasts.show('This isn’t waiting on you anymore.', 'error');
 			else await placeAsk(found.ask.key, choice, day, () => {});
 		},

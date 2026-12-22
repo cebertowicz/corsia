@@ -11,8 +11,8 @@ import { clearExpiredSession } from '$lib/stores/auth';
 export type PressAction = 'answer' | 'send' | 'dont_send' | 'done' | 'wont_do' | 'approve' | 'reject';
 
 /** Why a press could not go: the words its own button's Try again replaces. */
-const DONE_FAILED = 'Couldn’t mark this task done. Try again.';
-const CLOSED_FAILED = 'Couldn’t mark this task won’t do. Try again.';
+export const DONE_FAILED = 'Couldn’t mark this task done. Try again.';
+export const CLOSED_FAILED = 'Couldn’t close this task. Try again.';
 
 /**
  * What a press came to, in Activity's terms. `refused`: the server answered and pressing again can't change it, so it

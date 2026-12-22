@@ -430,12 +430,52 @@ describe('A plan row that waits on the person', () => {
 		expect(ids()).toEqual(before);
 	});
 
-	it('still offers the rest when the read fails, and when the row is no ask of the person’s', async () => {
+	it('still offers set aside when the read fails, and reads again on the choice', async () => {
 		readNodeAsk.mockRejectedValueOnce(new Error('offline'));
-		const row = mountTree(own(), vi.fn());
-		rightClick(row);
+		rightClick(mountTree(own(), vi.fn()));
+		await drain();
+		expect(groups()[0]).toEqual(['later', 'tomorrow', 'next-week', 'pick']);
+		readNodeAsk.mockResolvedValueOnce(found('today'));
+		await pick('later');
+		expect(moveAsk).toHaveBeenCalledWith('task:task', 'later', undefined);
+	});
+
+	it('says set aside failed when the second read fails too, and sends nothing', async () => {
+		readNodeAsk.mockRejectedValue(new Error('offline'));
+		rightClick(mountTree(own(), vi.fn()));
+		await drain();
+		await pick('later');
+		expect(moveAsk).not.toHaveBeenCalled();
+		expect(get(toasts).at(-1)!.message).toBe('Couldn’t set this aside. Try again.');
+	});
+
+	it('offers no set aside when the row is no ask of the person’s', async () => {
+		readNodeAsk.mockResolvedValue({ ask: null, nodeRevision: null, serverNow: null, timeZone: null });
+		rightClick(mountTree(own(), vi.fn()));
 		await drain();
 		expect(groups()).toEqual([['move_up', 'move_down', 'move_top'], ['mark_done', 'close_node']]);
+	});
+
+	it('marks the row from the press, before the read answers, until the menu closes', async () => {
+		readNodeAsk.mockReturnValue(new Promise(() => {}));
+		vi.useFakeTimers();
+		const row = mountTree(own(), vi.fn());
+		rightClick(row);
+		expect(menu()).toBeNull();
+		expect(row.closest('.tree-row')!.hasAttribute('data-menu-open')).toBe(true);
+		await vi.advanceTimersByTimeAsync(400);
+		await drain();
+		menu()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		expect(document.querySelector('[data-menu-open]')).toBeNull();
+	});
+
+	it('hands focus back to the row’s own control after a right-click on its words', async () => {
+		readNodeAsk.mockResolvedValue(found('today'));
+		const row = mountTree(own(), vi.fn()).closest('.tree-row')!;
+		row.querySelector('.row-body span')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+		await drain();
+		menu()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		expect(document.activeElement).toBe(row.querySelector('.row-body'));
 	});
 
 	it('reads nothing for an agent’s task', async () => {
