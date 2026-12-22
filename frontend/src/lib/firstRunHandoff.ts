@@ -7,6 +7,7 @@ type CurrentFirstRunState = {
 	scope: UiScope | null;
 	selectionIntent: number;
 	activeThread: string | null;
+	composingNewChat: boolean;
 };
 
 type FirstRunOpen = (id: string, ownsSelection: () => boolean) => Promise<boolean>;
@@ -32,7 +33,7 @@ export function createFirstRunHandoff() {
 		return () => {
 			const state = current();
 			return isActive() && state.authenticated && state.token === initialToken && state.scope === initialScope
-				&& state.selectionIntent === firstRunIntent;
+				&& state.selectionIntent === firstRunIntent && !state.composingNewChat;
 		};
 	}
 
@@ -66,9 +67,9 @@ export function createFirstRunHandoff() {
 		startLookup,
 		// One retry per failed landing, offered by any thread-list update (a reload or a
 		// changed row: either shows the server is answering). A workspace landing only:
-		// it retries when signed in, on the same token and scope, with no thread active
-		// and the same selection intent the failure began with, so any deliberate choice
-		// since then wins and retires the failure.
+		// it retries when signed in, on the same token and scope, with no thread active,
+		// nothing typed, and the same selection intent the failure began with, so any
+		// deliberate choice since then wins and retires the failure.
 		retryAfterListUpdate({
 			isActive, current, onLookup, open,
 		}: {
@@ -83,7 +84,7 @@ export function createFirstRunHandoff() {
 			failedFirstRun = null;
 			if (!state.authenticated || failed.scope !== null || state.scope !== failed.scope
 				|| state.token !== failed.token || state.activeThread !== null
-				|| state.selectionIntent !== failed.selectionIntent) return;
+				|| state.selectionIntent !== failed.selectionIntent || state.composingNewChat) return;
 			startLookup({
 				token: state.token, scope: state.scope, selectionIntent: state.selectionIntent,
 				isActive, current, onLookup, open,

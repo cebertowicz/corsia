@@ -9,7 +9,7 @@
 	import { createFirstRunHandoff } from '$lib/firstRunHandoff';
 
 	let {
-		authenticated, token, scope, selectionIntent, setupFinishedHandoff, setupFinishedIntent, chatPanelReady, activeThread, activeView, selectThread,
+		authenticated, token, scope, selectionIntent, setupFinishedHandoff, setupFinishedIntent, chatPanelReady, hasUnsentDraft, activeThread, activeView, selectThread,
 		conductorLookup = $bindable<CoordinationLookup>({ kind: 'unknown' }),
 	}: {
 		authenticated: boolean;
@@ -19,6 +19,7 @@
 		setupFinishedHandoff: number;
 		setupFinishedIntent: number | null;
 		chatPanelReady: boolean;
+		hasUnsentDraft: () => boolean;
 		activeThread: string | null;
 		activeView: View;
 		selectThread: (id: string, source?: ThreadOpenSource, firstRunOwner?: FirstRunSelectionOwner) => Promise<void>;
@@ -32,7 +33,12 @@
 	// The live lookup's own lifetime: a retry captured here stops when this lookup's
 	// context ends (cleanup, sign-out, scope change), not when a later one starts.
 	let lookupRun: { active: boolean } | null = null;
-	const current = () => ({ authenticated, token, scope, selectionIntent, activeThread });
+	// Text typed with no chat open is the person's own start on a new chat: a landing would carry it into CORSIA's.
+	// Read untracked, so a key press never re-runs the setup-time landing.
+	const current = () => ({
+		authenticated, token, scope, selectionIntent, activeThread,
+		composingNewChat: activeThread === null && untrack(hasUnsentDraft),
+	});
 	async function open(id: string, owner: () => boolean) {
 		if (!mounted || activeView === 'measurement') return false;
 		await selectThread(id, 'other', () => mounted && owner());

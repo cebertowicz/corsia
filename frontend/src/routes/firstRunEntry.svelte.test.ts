@@ -626,6 +626,55 @@ describe('first-run landing retries after a failed load', () => {
 		expect(landSpy).toHaveBeenCalledTimes(1);
 	});
 
+	// Types into the real composer the way the editor reports it.
+	async function typeUnsent(text: string) {
+		const box = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message CORSIA"]');
+		expect(box, 'real composer').not.toBeNull();
+		box!.textContent = text;
+		box!.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+		await settle();
+	}
+
+	// The landing's list read fails, which leaves the person on an empty composer.
+	async function failLandingListRead() {
+		render();
+		authenticate();
+		await settle();
+		deferredThreadList = deferred<Response>();
+		const listReads = countReads('/api/threads');
+		resolveLookup();
+		await vi.waitFor(() => expect(countReads('/api/threads')).toBeGreaterThan(listReads));
+		deferredThreadList.resolve(json({ error: 'list failed' }, 500));
+		await settle();
+		deferredThreadList = null;
+		expect(get(activeThreadId)).toBeNull();
+	}
+
+	it('leaves a message being typed where it is when a list reload follows a failed landing', async () => {
+		await failLandingListRead();
+		await typeUnsent('a message for a new chat');
+		reconnect();
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		expect(historyReads('fixture-conductor')).toHaveLength(0);
+		expect(landSpy).toHaveBeenCalledTimes(1);
+		expect(host.querySelector('[role="textbox"][aria-label="Message CORSIA"]')?.textContent).toBe('a message for a new chat');
+	});
+
+	it('yields when typing starts while the retry is still looking CORSIA up', async () => {
+		await failLandingListRead();
+		const slow = deferred<Response>();
+		scopeLookups.set('workspace', slow.promise);
+		reconnect();
+		await settle();
+		await typeUnsent('typed during the retry');
+		slow.resolve(json({ target: { thread_id: 'fixture-conductor' }, first_run_pending: true }));
+		await settle();
+		expect(landSpy).toHaveBeenCalledTimes(2);
+		expect(get(activeThreadId)).toBeNull();
+		expect(historyReads('fixture-conductor')).toHaveLength(0);
+	});
+
 	it('keeps the opened chat when a list reload follows a failed landing', async () => {
 		const fail = failLookupOnce();
 		listedThreads = [row('fixture-choice')];
