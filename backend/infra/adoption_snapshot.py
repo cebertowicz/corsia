@@ -15,6 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from automation.restart_rule import parse, row_is_active
+from infra.database import write_transaction
 from infra.database_migrations import backup_room, pre_migration_backups
 from infra.fs_durability import fsync_directory, fsync_file
 from infra.ignored_environment import IGNORED_VARIABLES
@@ -306,8 +307,8 @@ def _put_back_database(saved: Path, target: Path) -> None:
     try:
         with closing(sqlite3.connect(saved, isolation_level=None)) as held:
             version = int(held.execute("PRAGMA user_version").fetchone()[0])
-            held.execute("BEGIN IMMEDIATE")  # clone_database needs its source's write lock
-            clone_database(saved, target, expected_user_version=version)
+            with write_transaction(held, scope="adoption_restore"):  # the clone needs its source's write lock
+                clone_database(saved, target, expected_user_version=version)
         return
     except CloneUnsupported as unsupported:
         log.info("Adoption restore copies the database's pages: %s", unsupported)
