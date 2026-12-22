@@ -171,7 +171,9 @@ _BUCKET_COLUMNS = ", ".join(
 #: gap in minutes, the P term, the bin, whether an installed checkpoint fell
 #: inside the gap, and the hit-share bucket of target and control calls.
 #: Aggregated at the finest grain the report folds: kind, bin, checkpoint
-#: split and vendor account.
+#: split and vendor account. Calls at the same instant are ordered by the
+#: ledger's primary key, so the same rows always give the same previous call
+#: whatever order they were written or scanned in.
 #:
 #: The whole-turn exclusion is a ``NOT IN`` over the derived id set, not a join
 #: against it: the planner bloom-filters an ``IN``/``NOT IN`` subquery, so the
@@ -211,7 +213,7 @@ _MAIN_SQL = (
     "         LAG(s.prompt_tokens+s.cache_creation_tokens+s.cache_read_tokens) OVER w AS prev_prompt,\n"
     "         julianday(s.created_at) AS jd\n"
     "  FROM scanned s\n"
-    "  WINDOW w AS (PARTITION BY s.thread_id, s.is_review ORDER BY s.created_at)\n"
+    "  WINDOW w AS (PARTITION BY s.thread_id, s.is_review ORDER BY s.created_at, s.id)\n"
     "),\n"
     "gapped AS (\n"
     "  SELECT c.kind, c.thread_id, c.prompt_tokens, c.cache_creation_tokens,\n"

@@ -58,6 +58,8 @@ def test_current_subscription_identities_price_at_their_published_rates():
     # Each bucket at one million tokens, so the result is the sum of the four published rates.
     million = (1_000_000,) * 4
     assert api_equivalent("claude-code/claude-fable-5-2", *million) == pytest.approx(8 + 40 + 10 + 0.20)
+    assert api_equivalent("claude-code/claude-opus-5-6", *million) == pytest.approx(4 + 20 + 5 + 0.20)
+    assert api_equivalent("claude-code/claude-sonnet-5-6", *million) == pytest.approx(2 + 10 + 2.5 + 0.10)
     assert api_equivalent("claude-code/claude-sonnet-5-5", *million) == pytest.approx(2 + 10 + 2.5 + 0.10)
     assert api_equivalent("codex/gpt-6.1-terra", *million) == pytest.approx(1 + 5 + 1.25 + 0.05)
     assert api_equivalent("codex/gpt-6.1-terra", *million, long_context=True) == pytest.approx(2 + 7.5 + 2.5 + 0.10)

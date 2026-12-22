@@ -242,7 +242,8 @@ async def test_a_smaller_window_gets_a_smaller_batch_and_a_tiny_one_none(
     path, db = setup
     _many_facts(db, 12)
     db.close()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(path)))
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
 
     sizes = {}
     for window in (1_000_000, 200_000, 100_000, 32_000):
@@ -450,7 +451,8 @@ async def test_a_window_that_is_not_known_skips_the_review_and_says_so(
     _add(db, "facts", _lesson("a fact"))
     _open(db)
     db.close()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(path)))
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
     request = _checkpoint_request(None)  # type: ignore[arg-type]
     messages, sink = _logs()
     try:
