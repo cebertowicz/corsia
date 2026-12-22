@@ -693,6 +693,8 @@ async def test_native_cross_origin_clipboard_and_page_read_denial(native_owner, 
                         clipboardEvents.push(e.data); messageTimes[e.data] ??= performance.now();
                         if (e.data === 'ready') resolve(true); });
                     const frame = document.createElement('iframe'); frame.src = %s;
+                    // On its own line: this page prints each message beside the button, which would move an inline frame.
+                    frame.style.display = 'block';
                     frame.onload = () => frame.contentWindow.postMessage('focus', '*'); document.body.append(frame);
                     setTimeout(() => reject(Error('frame not ready')), 5000);
                 })""" % json.dumps(child)
