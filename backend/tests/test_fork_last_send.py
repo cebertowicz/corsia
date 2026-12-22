@@ -243,6 +243,90 @@ def test_a_codex_copy_is_the_rollout_through_the_last_send(codex, rows, written,
     assert source.prefix == b"".join(parts[part] for part in shapes[copied])
 
 
+def _said(role: str, text: str) -> dict:
+    kind = "input_text" if role == "user" else "output_text"
+    return {"type": "response_item", "payload": {
+        "type": "message", "role": role, "content": [{"type": kind, "text": text}]}}
+
+
+# A memory save moves the agent to a new Codex session: its earlier history goes in as plain text that names
+# no CORSIA row, and the message that carries the turn on has no row id either.
+CODEX_SAVED = _rollout_bytes(
+    {"type": "session_meta", "payload": {"id": "after-the-save"}},
+    _said("user", "The saved memory."), _said("assistant", "hi there"), _said("user", "read ok"),
+    {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "carried-on"}},
+    *_codex_live_turn(None)[:2],
+)
+CODEX_ROWS = (CODEX_USER, CODEX_ANSWER, CODEX_STEP, CODEX_RESULT)
+
+
+@pytest.mark.parametrize("reply_so_far", [
+    b"",
+    _rollout_bytes(*_codex_tool_step("exec-2", "call-2")[:3]),
+    _rollout_bytes(_codex_live_turn(None)[2]) + b'{"type":"response_item","pay',
+], ids=["nothing", "a_call", "a_half_written_answer"])
+def test_a_codex_copy_right_after_a_memory_save_is_the_send_that_opened_the_new_session(codex, reply_so_far):
+    codex.history.rows[:] = CODEX_ROWS
+    codex.rollout.write_bytes(CODEX_SAVED + reply_so_far)
+
+    source = _copy("codex")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == CODEX_SAVED
+
+
+def test_a_message_sent_after_an_open_call_never_moves_the_copy_past_the_opening_send(codex):
+    """A copy through the later message would hold a call without its result."""
+    codex.history.rows[:] = CODEX_ROWS
+    codex.rollout.write_bytes(CODEX_SAVED + _rollout_bytes(
+        *_codex_tool_step("exec-2", "call-2")[:3], *_codex_live_turn(None)[:2]))
+
+    source = _copy("codex")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == CODEX_SAVED
+
+
+def test_an_answered_opening_send_is_not_copied(codex):
+    """Its reply is complete, so it is no longer the last send: the copy waits for the answer's own row."""
+    answer = _rollout_bytes(*_codex_live_turn(None)[2:]).replace(b"codex-agent-1", b"codex-agent-2")
+    codex.history.rows[:] = CODEX_ROWS
+    codex.rollout.write_bytes(CODEX_SAVED + answer + CODEX_END)
+
+    assert str(_copy("codex")).startswith("boundary_not_found:")
+
+
+def test_a_codex_opening_message_not_written_yet_gives_no_copy(codex):
+    """The turn's user item is written just before its message, so until the message is there the file
+    doesn't hold the whole send."""
+    codex.history.rows[:] = CODEX_ROWS
+    codex.rollout.write_bytes(CODEX_SAVED[:-len(_rollout_bytes(_codex_live_turn(None)[1]))])
+
+    assert str(_copy("codex")).startswith("boundary_not_found:")
+
+
+# Codex marks each call of a step done as it finishes, and writes their outputs once every call is done.
+CODEX_CALL_DONE = _rollout_bytes(
+    *_codex_tool_step("exec-2", "call-2")[:3],
+    {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "DynamicToolCall", "id": "exec-2"}}},
+)
+
+
+@pytest.mark.parametrize("before", ["earlier_steps", "a_memory_save"])
+def test_a_codex_call_done_before_its_output_is_written_is_passed_over(codex, before):
+    """The output wasn't sent yet, so the copy ends at the send before it instead of being refused."""
+    earlier = CODEX_SAVED if before == "a_memory_save" else _rollout_bytes(
+        *_codex_live_turn("anchor-row"), *_codex_tool_step("exec-1", "call-1"))
+    done = _row(6, "row-d", "tool", "", call_id="exec-2", step="row-o")
+    codex.history.rows[:] = [*CODEX_ROWS, _row(5, "row-o", "assistant", "", calls=("exec-2",)), done]
+    codex.rollout.write_bytes(earlier + CODEX_CALL_DONE)
+
+    source = _copy("codex")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == earlier
+
+
 # ---- Native: the loop holds what it sent ----
 
 def _response(*, tools: bool, content: str):

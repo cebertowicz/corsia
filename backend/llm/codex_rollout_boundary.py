@@ -261,6 +261,59 @@ def codex_rollout_boundary_cut(
     return f"boundary_not_found:{boundary.role}"
 
 
+def _is_user_item(record: object) -> bool:
+    payload = _payload(record)
+    item = payload.get("item") if payload is not None else None
+    return (
+        payload is not None
+        and payload.get("type") == "item_completed"
+        and isinstance(item, dict)
+        and item.get("type") in _ITEM_TYPES["user"]
+    )
+
+
+def codex_rollout_opening_send_cut(stream: BinaryIO) -> int | str:
+    """Cut after the message that opened a session with no finished reply yet, or say why not.
+
+    What Codex sent then is everything through that message. A session opened from a memory save starts
+    this way, holding the earlier history as injected text that names no CORSIA row. Injected items have
+    no ``item_completed`` record, so only a message a turn really sent matches. A message sent after a
+    tool call is not the opening one, and a copy ending there could hold a call without its result.
+    Reasons: ``opening_send_not_found``, ``opening_send_answered``, ``boundary_outside_tail:opening``,
+    ``rollout_tail_invalid``, ``rollout_unreadable``.
+    """
+    cut: int | None = None
+    following: tuple[dict[str, Any], int] | None = None
+    try:
+        stream.seek(0, 2)
+        if stream.tell() > _ROLLOUT_TAIL_SCAN_BYTES:
+            return "boundary_outside_tail:opening"
+        for record, offset in _reverse_tail_records(stream):
+            if _token_count(record):
+                return "opening_send_answered"
+            if _response_call_id(record) is not None:
+                cut = None  # Every message found so far came after this call.
+            elif _is_user_item(record):
+                # Codex writes the message itself directly after its item.
+                cut = _message_end(stream, following)
+            following = (record, offset)
+    except OSError:
+        return "rollout_unreadable"
+    except ValueError:
+        return "rollout_tail_invalid"
+    return "opening_send_not_found" if cut is None else cut
+
+
+def _message_end(stream: BinaryIO, following: tuple[dict[str, Any], int] | None) -> int | None:
+    if following is None or not _response_item(following[0], "message"):
+        return None
+    payload = _payload(following[0])
+    if payload is None or payload.get("role") != "user":
+        return None
+    stream.seek(following[1])
+    return following[1] + len(stream.readline())
+
+
 def codex_rollout_boundary_prefix_bytes(
     stream: BinaryIO,
     boundary: CodexRolloutBoundary,

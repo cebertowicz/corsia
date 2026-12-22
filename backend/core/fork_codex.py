@@ -44,7 +44,7 @@ def warm_tool_boundary_prefix_bytes(
     thread_id: str,
     boundary: Any,
 ) -> int | str:
-    """Cut the registered rollout through its CORSIA boundary, or say why not."""
+    """Cut the registered rollout through its CORSIA boundary (``None``: its opening send), or say why not."""
     registered = _registered_rollout(thread_id)
     if registered is None:
         return "rollout_unregistered"
@@ -52,9 +52,10 @@ def warm_tool_boundary_prefix_bytes(
         return registered
     rollout = registered.rollout
     try:
-        from llm.codex_rollout_boundary import codex_rollout_boundary_cut
-
+        from llm.codex_rollout_boundary import codex_rollout_boundary_cut, codex_rollout_opening_send_cut
         with Path(rollout).open("rb") as stream:
+            if boundary is None:
+                return codex_rollout_opening_send_cut(stream)
             return codex_rollout_boundary_cut(stream, boundary)
     except OSError:
         return "rollout_unreadable"

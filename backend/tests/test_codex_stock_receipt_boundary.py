@@ -10,6 +10,7 @@ import pytest
 from codex_receipt_stock_fixtures import ResponsesPeer
 from codex_runtime_fixtures import declare_codex_tool_step
 from contract.matrix_environment import guarded_command, isolated_environment
+from llm.codex_rollout_boundary import codex_rollout_opening_send_cut
 from subagents.codex_app_server import CodexAppServerSession
 
 
@@ -106,14 +107,35 @@ async def test_ci_budget_tolerates_controlled_process_exit_delay(monkeypatch):
     assert process_group.observed_budgets == [1, CI_STARTUP_TIMEOUT_SECONDS]
 
 
+# A memory save opens a new session with the earlier history injected as plain messages.
+SAVED_HISTORY = [
+    {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Synthetic saved memory"}]},
+    {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Synthetic answer"}]},
+]
+
+
+async def opening_send(rollout: Path) -> int:
+    """Where a copy taken before the first reply completes ends, once Codex has written what it sent."""
+    cut, deadline = "rollout_not_written", time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if rollout.exists():
+            with rollout.open("rb") as stream:
+                cut = codex_rollout_opening_send_cut(stream)
+            if isinstance(cut, int):
+                return cut
+        await asyncio.sleep(0.05)
+    written = rollout.read_text()[-4000:] if rollout.exists() else ""
+    raise AssertionError(f"no copy of the opening send: {cut}; rollout tail:\n{written}")
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["fresh", "warm", "resume", "fork", "code_mode"])
+@pytest.mark.parametrize("scenario", ["fresh", "warm", "resume", "fork", "code_mode", "memory_save"])
 async def test_stock_direct_barrier_and_code_mode_bypass(tmp_path, monkeypatch, isolated_db, scenario):
     code_mode = scenario == "code_mode"
     binary = shutil.which("codex")
     assert binary, "stock Codex CLI is required for this explicitly selected integration test"
-    fixture = ResponsesPeer(code_mode=code_mode, tool_number=1 if scenario in {"fresh", "code_mode"} else 2)
+    fixture = ResponsesPeer(code_mode=code_mode, tool_number=1 if scenario in {"fresh", "code_mode", "memory_save"} else 2)
     server = await asyncio.start_server(fixture.respond, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     env = isolated_environment(tmp_path, tmp_path / "workspace", tmp_path / "state")
@@ -216,7 +238,11 @@ async def test_stock_direct_barrier_and_code_mode_bypass(tmp_path, monkeypatch, 
                 session = StockSession(**session_options, codex_thread_id=provider_id)
                 await start_with_ci_budget(session)
             events.clear()
-        await asyncio.wait_for(session.start_turn("Use the synthetic tool"), 10)
+        saved = scenario == "memory_save"
+        await asyncio.wait_for(
+            session.start_turn("Use the synthetic tool", history_items=SAVED_HISTORY if saved else None), 10)
+        if saved:  # The first reply is still held open here.
+            opening = await opening_send(Path(session._tool_requests.rollout_path))
         fixture.release.set()
         if code_mode:
             # A background exec can request another generation while the inner
@@ -239,6 +265,28 @@ async def test_stock_direct_barrier_and_code_mode_bypass(tmp_path, monkeypatch, 
             calls = [event for event in events if event["kind"] == "call_usage"]
             assert len(calls) == 2  # Early durable + late stdout still bill one first call.
             assert sum(event["usage"]["total_tokens"] for event in calls) == 19400
+        if saved:
+            # A session started from that copy sends exactly what the opening send sent, then its own message.
+            from llm.codex_rollout_files import copy_codex_rollout_to_isolated_home
+            provider_id, source = session.thread_id, Path(session._tool_requests.rollout_path)
+            await session.terminate(timeout=CI_STARTUP_TIMEOUT_SECONDS)
+            fork_home = tmp_path / "fork-home"
+            copy_codex_rollout_to_isolated_home(
+                source, source_thread_id=provider_id,
+                source_sessions_root=Path(env["CODEX_HOME"]) / "sessions",
+                isolated_home=fork_home, source_prefix_bytes=opening,
+            )
+            env["CODEX_HOME"] = session_options["codex_home"] = str(fork_home)
+            stage_runtime_home(str(fork_home))
+            session = StockSession(**session_options, codex_thread_id=provider_id)
+            await start_with_ci_budget(session)
+            await asyncio.wait_for(session.start_turn("Answer the synthetic comment"), 10)
+            await asyncio.wait_for(asyncio.shield(session._completed_turns[session.active_turn_id]), 10)
+            first, copied = fixture.requests[0]["input"], fixture.requests[-1]["input"]
+            assert "Synthetic saved memory" in str(first) and "Use the synthetic tool" in str(first)
+            assert copied[:len(first)] == first
+            assert "Answer the synthetic comment" in str(copied[len(first):])
+            assert "direct-one" not in str(copied)  # Nothing of the reply the copy was taken before.
         assert fixture.errors == []
     finally:
         callback_release.set()
