@@ -162,6 +162,6 @@ async def test_a_failed_usage_read_is_logged_and_discovery_goes_on_without_it(ac
     assert staged.usage_report is None
     assert staged.payload['data'] == [{'id': 'Own'}]
     assert [r.getMessage() for r in caplog.records if r.name == codex_discovery.__name__] == [
-        "Codex usage read failed during discovery: RuntimeError('synthetic usage refusal')",
+        f"Codex usage read failed during discovery for account {custom['id']}: RuntimeError('synthetic usage refusal')",
     ]
     staged.close()

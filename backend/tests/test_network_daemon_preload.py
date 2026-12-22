@@ -19,7 +19,7 @@ STATUS = {"models": [
 
 
 def _list(monkeypatch, health: httpx.Response | Exception, host: str = "127.0.0.1",
-          status: dict = STATUS, health_calls: list[str] | None = None, *,
+          status: dict | Exception = STATUS, health_calls: list[str] | None = None, *,
           own: bool = True, failed: dict[str, str] | None = None) -> dict:
     """List a server's models: CORSIA's own oMLX by default, else a person's legacy managed-kind oMLX."""
     from llm import local_keep_loaded
@@ -27,6 +27,8 @@ def _list(monkeypatch, health: httpx.Response | Exception, host: str = "127.0.0.
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/models/status":
+            if isinstance(status, Exception):
+                raise status
             return httpx.Response(200, json=status, request=request)
         if request.url.path == "/health":
             if health_calls is not None:
@@ -130,6 +132,19 @@ def test_a_list_read_that_fails_before_the_request_leaves_a_warning(isolated_db,
         listing = _list(monkeypatch, httpx.Response(200, json={"status": "healthy"}))
 
     assert listing["loaded"] == [] and listing["available"] == []
+    server_id = nd.get_servers()[0]["id"]
     assert [r.getMessage() for r in caplog.records if r.name == "api.network_daemon_models"] == [
-        "list_models canonical fetch failed: oMLX endpoint changed before public request",
+        f"list_models canonical fetch failed for server {server_id}: "
+        "OmlxPublicAuthError('oMLX endpoint changed before public request')",
     ]
+
+
+def test_a_list_read_that_times_out_says_so(isolated_db, monkeypatch, caplog) -> None:
+    """A timeout has no message of its own, so a line that prints only the message names no cause."""
+    with caplog.at_level(logging.WARNING):
+        _list(monkeypatch, httpx.Response(200, json={"status": "healthy"}), status=httpx.ReadTimeout(""))
+
+    server_id = nd.get_servers()[0]["id"]
+    lines = [r.getMessage() for r in caplog.records]
+    assert f"list_models canonical fetch failed for server {server_id}: ReadTimeout('')" in lines
+    assert "oMLX /v1/models/status fetch failed: ReadTimeout('')" in lines
