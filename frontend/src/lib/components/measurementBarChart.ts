@@ -127,8 +127,8 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 	const needsCompact = rot && pts.length > 0 && Math.max(...pts.map((p) => full(p.n).length)) * 0.6 * 8.5 > slot - 3;
 	const nText = (n: number) => (n >= 10000 || (needsCompact && n >= 1000) ? compact(n) : full(n));
 	const nSize = nrow && pts.length ? Math.max(8.5, Math.min(fs, (slot - 3) / (Math.max(...pts.map((p) => nText(p.n).length)) * 0.6))) : fs;
-	// The state of a period is spelled under its own n.
-	const stateOf = (p: BarPoint) => (p.empty ? '' : p.partial ? 'today so far' : p.value === null ? (isWithheld(p) ? (spec.missingText ?? 'too few') : '') : isLow(p, minN) ? 'low n' : '');
+	// The state of a period is spelled under its own n. The running day is just "today": the legend says the rest, and a longer word would turn every label beside it.
+	const stateOf = (p: BarPoint) => (p.empty ? '' : p.partial ? 'today' : p.value === null ? (isWithheld(p) ? (spec.missingText ?? 'too few') : '') : isLow(p, minN) ? 'low n' : '');
 	// The latest highlight is the last completed period; a running one is outlined instead.
 	let latest = N - 1;
 	while (latest > 0 && pts[latest].partial) latest--;

@@ -123,7 +123,7 @@ describe('kept charts on Days', () => {
 		expect(card('alignment').querySelector('.lg')?.textContent).toContain('too few');
 	});
 
-	it('outlines the running day on Alignment, labels it today so far and never reads it as a finished day', () => {
+	it('outlines the running day on Alignment, labels it today and never reads it as a finished day', () => {
 		const rows = allDays();
 		rows.took_recommendation_pct = dayRows('took_recommendation_pct', [row('took_recommendation_pct', day(10), 0.5, 12, true)]);
 		render(rows);
@@ -131,7 +131,7 @@ describe('kept charts on Days', () => {
 		const svg = section.querySelector('.dsk svg')!;
 		expect(svg.querySelectorAll('rect.stack')).toHaveLength((LAST_DONE + 2) * 3);
 		expect(svg.querySelectorAll('rect.stack.part')).toHaveLength(3);
-		expect([...svg.querySelectorAll('text.lo')].map((n) => n.textContent)).toEqual(['today so far']);
+		expect([...svg.querySelectorAll('text.lo')].map((n) => n.textContent)).toEqual(['today']);
 		expect(section.querySelector('.lg')?.textContent).toContain('Today so far: the day is still running');
 		const rowsText = [...section.querySelectorAll('table.sr-only tbody tr')].map((n) => n.textContent);
 		expect(rowsText.at(-1)).toContain('today so far');
@@ -189,7 +189,7 @@ describe('kept charts on Days', () => {
 		}
 	});
 
-	it('draws today as a partial bar for Outcomes and Fresh tokens: outlined, labelled today so far, not the latest, and out of the headline', () => {
+	it('draws today as a partial bar for Outcomes and Fresh tokens: outlined, labelled today, not the latest, and out of the headline', () => {
 		const rows = allDays();
 		rows.outcomes = dayRows('outcomes', [row('outcomes', day(10), 7, 7, true)]);
 		rows.fresh_tokens_per_outcome = dayRows('fresh_tokens_per_outcome', [row('fresh_tokens_per_outcome', day(10), 50_000, 7, true)]);
@@ -201,7 +201,7 @@ describe('kept charts on Days', () => {
 			expect(bars[bars.length - 1].classList.contains('part')).toBe(true);
 			expect(bars[bars.length - 1].classList.contains('cur')).toBe(false);
 			expect(bars[bars.length - 2].classList.contains('cur')).toBe(true);
-			expect([...svg.querySelectorAll('text.lo')].map((n) => n.textContent)).toEqual(['today so far']);
+			expect([...svg.querySelectorAll('text.lo')].map((n) => n.textContent)).toEqual(['today']);
 			expect(card(id).querySelector('.lg')?.textContent).toContain('Today so far');
 			expect(card(id).querySelector('table.sr-only tbody tr:last-child')?.textContent).toContain('today so far');
 		}

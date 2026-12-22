@@ -135,8 +135,8 @@ describe('MeasurementBarChart', () => {
 		// The alignment chart on the same page follows the same rule: 14 days too few, and today.
 		const alignment = (width: number) => drawn(alignmentDesktop(Array.from({ length: 15 }, (_, i) => ({ start: period(i), n: 3, shares: null, issue: TOO_FEW, partial: i === 14 })), 'Share of answered decisions', width));
 
-		// Touching, overlapping, and only a word space apart.
-		for (const tight of [states(lowDaysAndToday, 600), states(withheld(12), 560, 'not recorded'), states(withheld(15), 560), alignment(560)]) {
+		// Overlapping, touching, and only a word space apart.
+		for (const tight of [states(withheld(12), 560, 'not recorded'), states(withheld(15), 560), alignment(560)]) {
 			expect(tight.labels.length).toBeGreaterThan(1);
 			expect(tight.labels.every((label) => label.rotate?.deg === 90)).toBe(true);
 			expect(smallestGap(tight.labels)).toBeGreaterThanOrEqual(6);
@@ -144,9 +144,9 @@ describe('MeasurementBarChart', () => {
 			expect(Math.max(...tight.labels.map((label) => label.y + label.text.length * 0.53 * 8.5))).toBeLessThanOrEqual(tight.height);
 		}
 
-		// With room between them the labels stay horizontal and the chart keeps its height.
+		// With room between them the labels stay horizontal and the chart keeps its height; today's own label is short enough not to turn its neighbours.
 		const plain = states(row(15, (i) => point(i, 5)), 560).height;
-		for (const roomy of [states(lowDays, 560), states(lowDaysAndToday, 1100), states(withheld(12), 1100, 'not recorded'), states(withheld(15), 1100), alignment(1100)]) {
+		for (const roomy of [states(lowDays, 560), states(lowDaysAndToday, 560), states(withheld(12), 1100, 'not recorded'), states(withheld(15), 1100), alignment(1100)]) {
 			expect(roomy.labels.every((label) => !label.rotate && label.anchor === 'middle')).toBe(true);
 			expect(smallestGap(roomy.labels)).toBeGreaterThanOrEqual(6);
 			expect(roomy.height).toBe(plain);

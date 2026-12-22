@@ -20,7 +20,7 @@ export interface AlignmentPeriod {
 	issue: string | null;
 	/** The measure had not started: the period holds its place on the shared axis and draws nothing, not even an n. */
 	empty?: boolean;
-	/** The running day: drawn outlined and labelled today so far, as on the page's bar charts. */
+	/** The running day: drawn outlined and labelled today, as on the page's bar charts. */
 	partial?: boolean;
 }
 
@@ -89,7 +89,7 @@ export function alignmentGeometry(periods: AlignmentPeriod[], axisTitle: string,
 	});
 	items.push(...labels);
 	// The running day says so; a period withheld for too few answers says too few; every other issue is told in the table only.
-	const states = stateRow(periods.map((p) => (p.empty ? '' : p.partial ? 'today so far' : p.issue === TOO_FEW && p.n > 0 ? 'too few' : '')), ML, slot, y0, fs, rot);
+	const states = stateRow(periods.map((p) => (p.empty ? '' : p.partial ? 'today' : p.issue === TOO_FEW && p.n > 0 ? 'too few' : '')), ML, slot, y0, fs, rot);
 	items.push(...states.items);
 	return { width: W, height: Number(f1(states.height)), items };
 }
