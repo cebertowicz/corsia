@@ -1,0 +1,154 @@
+"""Every backend program that can log through loguru formats tracebacks the way the server does.
+
+A program is any backend file with an ``if __name__ == "__main__"`` block or named
+``__main__.py``. One that can load loguru, directly or through any import it can reach, calls
+``drop_traceback_locals()`` as it starts. The list is derived from the code, so a new program,
+or a new import in an old one, is covered without anyone remembering this file.
+"""
+
+from __future__ import annotations
+
+import ast
+import os
+import re
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+MARKER = "synthetic-held-value-9c1d"
+CALL = "drop_traceback_locals()"
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+# Programs that can load loguru and do not call it, each with the reason that holds instead.
+EXEMPT = {
+    "infra/agent_pool_child.py": "its stderr is a pipe; infra.agent_pool_diagnostics keeps only its 'worker error:' lines",
+    "core/onnx_subprocess.py": "it logs nothing through loguru and answers in frames; its interpreter may lack infra.log_format's uvicorn",
+}
+
+
+def _main_block(tree: ast.Module) -> ast.If | None:
+    for node in tree.body:
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'":
+            return node
+    return None
+
+
+def _programs() -> Iterator[str]:
+    for path in sorted(BACKEND.rglob("*.py")):
+        relative = path.relative_to(BACKEND)
+        if relative.parts[0] == "tests" or any(part.startswith(".") for part in relative.parts):
+            continue
+        source = path.read_text()
+        if path.name == "__main__.py" or ("__main__" in source and _main_block(ast.parse(source))):
+            yield relative.as_posix()
+
+
+def _imported_names(path: Path) -> set[str]:
+    package = path.relative_to(BACKEND).parent.parts
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Import):
+            names |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            parent = package[: len(package) - node.level + 1] if node.level else ()
+            base = ".".join((*parent, *([node.module] if node.module else [])))
+            names |= {base, *(f"{base}.{alias.name}" for alias in node.names)}
+    return names
+
+
+def _module_file(name: str, script_dir: Path) -> Path | None:
+    for root in (BACKEND, script_dir):
+        target = root.joinpath(*name.split("."))
+        for candidate in (target / "__init__.py", target.with_suffix(".py")):
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _can_load_loguru(program: Path, cache: dict[Path, set[str]]) -> bool:
+    seen, queue = {program}, [program]
+    while queue:
+        path = queue.pop()
+        names = cache.setdefault(path, _imported_names(path))
+        if any(name.split(".")[0] == "loguru" for name in names):
+            return True
+        found = {module for name in names if (module := _module_file(name, program.parent))}
+        queue += found - seen
+        seen |= found
+    return False
+
+
+def _start_statements(tree: ast.Module) -> list[ast.stmt]:
+    """What the program runs at the top level, with the main block's statements in place."""
+    block = _main_block(tree)
+    return [inner for node in tree.body for inner in (node.body if node is block else [node])]
+
+
+def _calls_as_it_starts(program: Path) -> bool:
+    return CALL in [ast.unparse(node) for node in _start_statements(ast.parse(program.read_text()))]
+
+
+PROGRAMS = tuple(_programs())
+
+
+def test_every_program_that_can_load_loguru_drops_frame_values() -> None:
+    cache: dict[Path, set[str]] = {}
+    can_log = {name for name in PROGRAMS if _can_load_loguru(BACKEND / name, cache)}
+    calling = {name for name in PROGRAMS if _calls_as_it_starts(BACKEND / name)}
+
+    assert can_log - calling == set(EXEMPT), (
+        "call infra.log_locals.drop_traceback_locals() first in the program's __main__ block"
+    )
+    assert {"main.py", "cli.py"} <= calling  # the walk found the programs people run
+
+
+# Runs the program's own file up to and including its call, then logs a planted value instead of
+# doing the program's work: some of them write to a database or start a server.
+_DRIVER = """
+import ast, sys
+path, value = sys.argv[1:]
+tree = ast.parse(open(path).read())
+start = []
+for node in tree.body:
+    main_block = isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'"
+    start += node.body if main_block else [node]
+calls = [ast.unparse(node) for node in start]
+tree.body = start[: calls.index("drop_traceback_locals()") + 1]
+sys.argv = [path]
+exec(compile(tree, path, "exec"), {"__name__": "__main__", "__file__": path})
+
+from loguru import logger
+
+def handle(held):
+    raise RuntimeError("failed with " + str(len([held])) + " value")
+
+try:
+    handle(value)
+except RuntimeError:
+    logger.exception("request failed")
+"""
+
+
+# main.py is left out: test_log_locals runs the real server app.
+@pytest.mark.parametrize("name", [name for name in PROGRAMS if name != "main.py" and _calls_as_it_starts(BACKEND / name)])
+def test_program_logs_a_traceback_without_frame_values(tmp_path: Path, name: str) -> None:
+    driver = tmp_path / "driver.py"  # a file: loguru annotates only lines it can read the source of
+    driver.write_text(_DRIVER)
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    workspace.mkdir()
+    state.mkdir()
+    env = {**os.environ, "HOME": str(tmp_path / "home"), "PYTHONPATH": str(BACKEND), "CORSIA_WORKSPACE": str(workspace),
+           "CORSIA_STATE_DIR": str(state), "CORSIA_TEST_MODE": "1", "CORSIA_ANALYTICS_DISABLE": "1"}
+
+    result = subprocess.run([sys.executable, str(driver), str(BACKEND / name), MARKER], cwd=BACKEND, env=env,
+                            capture_output=True, text=True, timeout=60)
+    stderr = _ANSI.sub("", result.stderr)
+
+    assert result.returncode == 0, stderr
+    assert "request failed" in stderr and "in handle" in stderr
+    assert "RuntimeError: failed with 1 value" in stderr
+    assert MARKER not in stderr

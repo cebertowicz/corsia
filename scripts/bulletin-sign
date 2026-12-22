@@ -14,7 +14,9 @@ def _load_validator():
     repository = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(repository / "backend"))
     from infra import bulletin_fetch, bulletins
+    from infra.log_locals import drop_traceback_locals
 
+    drop_traceback_locals()
     return bulletin_fetch, bulletins
 
 
