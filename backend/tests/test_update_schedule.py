@@ -312,13 +312,13 @@ def test_drain_cap_and_service_token_cover_the_full_authenticated_shell_span(mon
     shell_cap = int(re.search(r'\[ "\$max_wait" -gt (\d+) \]', shell_source).group(1))
     service_ttl = int(re.search(r"SERVICE_TTL = timedelta\(hours=(\d+)\)", accounts_source).group(1)) * 3600
     last_poll_timeout = int(re.search(
-        r'status=\$\(curl -sf --max-time (\d+) "\$drain_url"', shell_source
+        r'status=\$\(loopback_curl -sf --max-time (\d+) "\$drain_url"', shell_source
     ).group(1))
     hard_cap_timeout = int(re.search(
-        r'hard_cap_response=\$\(curl -sf --max-time (\d+)', shell_source
+        r'hard_cap_response=\$\(loopback_curl -sf --max-time (\d+)', shell_source
     ).group(1))
     terminal_cancel_timeout = int(re.search(
-        r'if curl -sf --max-time (\d+) -X DELETE', shell_source
+        r'if loopback_curl -sf --max-time (\d+) -X DELETE', shell_source
     ).group(1))
 
     monkeypatch.setenv("CORSIA_DRAIN_MAX_WAIT", str(backend_cap + 1))
