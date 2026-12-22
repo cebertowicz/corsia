@@ -49,7 +49,7 @@ def get_model_context_window(model: str) -> int:
 
 
 def get_model_max_output_tokens(model: str, fallback: int) -> int:
-    """Return the provider-published output limit for a model.
+    """Return the output limit the catalog lists for a model, else ``fallback``.
 
     Output limits are the provider's settings, so no CORSIA-stored value
     (such as a ``model_profiles.max_tokens`` row) changes the result.
