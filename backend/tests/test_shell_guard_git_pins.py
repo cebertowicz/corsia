@@ -272,6 +272,15 @@ def test_unterminated_quote_gets_no_guidance(monkeypatch, tmp_path):
         "git branch && git log --output=.git/HEAD",
         "git branch && if true; then git switch x; fi",
         "git branch && echo ref >.git/HEAD",
+        # Git can run a program the repository's configuration names.
+        "git branch && git diff",
+        "git branch && git log -1",
+        "git branch && git show",
+        "git branch && git status",
+        "git symbolic-ref HEAD && git rev-parse :a",
+        "git branch --format='%(signature)' && true",
+        "git branch --sort=signature && true",
+        "git branch --sor signature && true",
         # Not known to be a read, so the guidance stays.
         "git branch && git some-alias",
         "git branch && make",
@@ -296,7 +305,7 @@ def test_composed_branch_mutation_on_pinned_base_gets_branch_pinned_guidance(
         "git branch --show-current && git status",
         "git symbolic-ref HEAD && git branch --list",
         "git symbolic-ref -q --short HEAD || echo 'no branch'",
-        'git branch --list "gov/*" && git log -1 --format=%H',
+        'git branch --list "gov/*" && git branch -av',
         "git branch 2>/dev/null | grep -v '2>x' | head -n 5 2>/dev/null",
         *(
             f"{read}{rest}"

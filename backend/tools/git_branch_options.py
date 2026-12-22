@@ -76,9 +76,10 @@ _LINE_PIECE_RE = re.compile(
     """,
     re.VERBOSE,
 )
-# Git commands that never change a branch or ``HEAD``.
-_READING_GIT_COMMANDS: frozenset[str] = frozenset({
-    "diff", "log", "rev-parse", "show", "status",
+# Options that only choose which branches ``git branch`` prints. ``--format`` and
+# ``--sort`` can name a signature, which Git checks by running another program.
+_PLAIN_LISTING_OPTIONS: frozenset[str] = frozenset({
+    "--all", "--list", "--remotes", "--show-current", "--verbose",
 })
 # Programs that neither write a file nor run another program.
 _READING_PROGRAMS: frozenset[str] = frozenset({
@@ -180,7 +181,12 @@ def changes_branch(args: list[str]) -> bool:
 
 
 def _is_known_read(words: list[str]) -> bool:
-    """Whether one simple command is a form listed here as a read."""
+    """Whether one simple command is a form listed here as a read.
+
+    ``branch`` and ``symbolic-ref`` are the only Git commands listed. Others
+    that change no branch, such as ``diff``, ``log`` and ``status``, can run
+    programs the repository's configuration names.
+    """
     program, *args = words
     if program != "git":
         return program in _READING_PROGRAMS
@@ -188,15 +194,17 @@ def _is_known_read(words: list[str]) -> bool:
         return False
     subcommand, *rest = args
     if subcommand == "branch":
-        return not branch_mutates(rest)
+        options = {
+            option
+            for arg in rest if arg.startswith("-")
+            for option in _options_named_by(arg)
+        }
+        return options <= _PLAIN_LISTING_OPTIONS and not branch_mutates(rest)
     if subcommand == "symbolic-ref":
         # One name is read; a second would be written to it.
         names = [arg for arg in rest if arg not in {"-q", "--quiet", "--short"}]
         return len(names) == 1 and not names[0].startswith("-")
-    # ``--output`` makes ``diff``, ``log`` and ``show`` write a file.
-    return subcommand in _READING_GIT_COMMANDS and not any(
-        arg.startswith("--ou") for arg in rest
-    )
+    return False
 
 
 def only_reads_branch(command: str) -> bool:
