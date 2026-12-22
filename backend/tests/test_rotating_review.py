@@ -246,6 +246,40 @@ def test_no_history_search_runs_for_an_entry_too_long_on_its_own(
     assert searched == [small]
 
 
+def test_every_searched_entry_is_offered_with_the_history_that_fits(
+    setup, monkeypatch
+) -> None:
+    """A search whose entry was then left out would be paid again for each one behind it."""
+    from core.placement_review import _fill, _offer_tokens, _own_text
+
+    _, db = setup
+    hits = [{"field": "decisions", "statement": f"hit {n} " + "word " * 40} for n in range(3)]
+    searched: list[int] = []
+
+    def history(_db, _thread_id, offer) -> list[dict]:
+        searched.append(offer["entry_id"])
+        return hits
+
+    monkeypatch.setattr("core.placement_answer.history", history)
+    due = [
+        {"entry_id": n, "field": "active_constraints", "body": _lesson(f"rule {n}"),
+         "kept_reason": None}
+        for n in range(1, 21)
+    ]
+    own = _own_text(due[0])
+    two_hits = _offer_tokens({**own, "earlier_history": hits[:2]})
+
+    partly, partly_cut = _fill(db, "thread-1", due[:1], two_hits)
+    bare, bare_cut = _fill(db, "thread-1", due[:1], _offer_tokens(own))
+    searched.clear()
+    batch, _ = _fill(db, "thread-1", due, 2 * _offer_tokens({**own, "earlier_history": hits}))
+
+    assert partly[0]["earlier_history"] == hits[:2] and partly_cut == 1
+    assert "earlier_history" not in bare[0] and bare_cut == 1
+    assert batch and searched == [item["entry_id"] for item in batch]
+    assert len(searched) < len(due)
+
+
 def test_an_entry_passed_over_is_offered_first_at_the_next_checkpoint(
     setup, monkeypatch
 ) -> None:

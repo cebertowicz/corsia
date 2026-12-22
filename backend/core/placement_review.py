@@ -117,7 +117,7 @@ def review_block(
         writes = outstanding_count(connection) < OUTSTANDING_CAP
         fixed = _fixed_text(connection, thread_id, writes)
         budget = min(REVIEW_BATCH_TOKENS, room_tokens - _text_tokens(fixed, None))
-        entries, passed_over = _fill(connection, thread_id, due, budget)
+        entries, history_cut = _fill(connection, thread_id, due, budget)
     finally:
         if db is None:
             connection.close()
@@ -128,8 +128,8 @@ def review_block(
     offered = json.dumps(entries, ensure_ascii=False, sort_keys=True)
     logger.info(
         "placement.review_batch thread={} checkpoint={} entries={} passed_over={} "
-        "tokens={} room={} kinds={}",
-        thread_id, checkpoint_id, len(entries), passed_over,
+        "history_cut={} tokens={} room={} kinds={}",
+        thread_id, checkpoint_id, len(entries), len(due) - len(entries), history_cut,
         _text_tokens(fixed + offered, None), room_tokens,
         ",".join(f"{kind}={kinds[kind]}" for kind in sorted(kinds)),
     )
@@ -204,35 +204,54 @@ def _offer(
     return offer
 
 
+def _offer_tokens(offer: dict[str, Any]) -> int:
+    from core.token_estimation import _text_tokens
+
+    return _text_tokens(json.dumps(offer, ensure_ascii=False, sort_keys=True), None)
+
+
+def _fit_history(offer: dict[str, Any], left: int) -> dict[str, Any]:
+    """``offer`` with as many earlier hits, best first, as fit in ``left`` tokens.
+
+    When none fit the key is left out, as for a kind that is never searched: an
+    empty list would say that nothing earlier was found.
+    """
+    if _offer_tokens(offer) <= left:
+        return offer
+    own = {key: value for key, value in offer.items() if key != "earlier_history"}
+    hits = offer.get("earlier_history", [])
+    for count in range(len(hits) - 1, 0, -1):
+        cut = {**own, "earlier_history": hits[:count]}
+        if _offer_tokens(cut) <= left:
+            return cut
+    return own
+
+
 def _fill(
     connection: sqlite3.Connection,
     thread_id: str,
     due: list[dict[str, Any]],
     budget_tokens: int,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Every offer that fits, front of the queue first, and how many were passed over.
+    """Every entry that fits, front of the queue first, and how many lost history hits.
 
     An entry passed over gets no verdict, so it is nearer the front next time and
-    never holds back the ones behind it. One whose own text is already too long
-    is passed over before its history search, which costs two full-text queries.
+    never holds back the ones behind it. Only an entry whose own text fits is
+    searched for earlier history, and it is then always offered, so the batch
+    bounds the searches too: each one costs two full-text queries.
     """
-    from core.token_estimation import _text_tokens
-
-    def tokens(offer: dict[str, Any]) -> int:
-        return _text_tokens(json.dumps(offer, ensure_ascii=False, sort_keys=True), None)
-
     entries: list[dict[str, Any]] = []
+    history_cut = 0
     left = budget_tokens
     for entry in due:
-        if tokens(_own_text(entry)) > left:
+        if _offer_tokens(_own_text(entry)) > left:
             continue
-        offer = _offer(connection, thread_id, entry)
-        size = tokens(offer)
-        if size > left:
-            continue
+        found = _offer(connection, thread_id, entry)
+        offer = _fit_history(found, left)
+        history_cut += offer != found
         entries.append(offer)
-        left -= size
-    return entries, len(due) - len(entries)
+        left -= _offer_tokens(offer)
+    return entries, history_cut
 
 
 async def attach_review(request):
