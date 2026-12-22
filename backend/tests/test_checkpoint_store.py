@@ -124,10 +124,16 @@ def test_normal_install_preflights_presence_and_artifact_before_writer(monkeypat
         order.append("artifact")
         return '{"rows":[]}'
 
-    def snapshots(connection, thread_id, *, thread_row, artifact_snapshot_json=None):
+    def snapshots(
+        connection, thread_id, *, thread_row, artifact_snapshot_json=None,
+        prepared=None,
+    ):
         assert connection is db
         assert thread_id == "thread-1"
         assert artifact_snapshot_json == '{"rows":[]}'
+        # The thread has no plan, so the preflight prepared "null" with the
+        # no-plan stamp, and the writer keeps it without recomputing.
+        assert prepared == ("null", (None,))
         order.append("snapshot-consumed")
         return artifact_snapshot_json, "null"
 

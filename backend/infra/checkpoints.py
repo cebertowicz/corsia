@@ -292,6 +292,7 @@ def install(
                 capture_checkpoint_snapshots(
                     connection, record.thread_id, thread_row=thread_row,
                     artifact_snapshot_json=(preflight[1] if preflight else None),
+                    prepared=(preflight[2:] if preflight else None),
                 )
             )
             connection.execute(

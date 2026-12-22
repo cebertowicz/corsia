@@ -124,10 +124,10 @@ def _plan_with_task(task_title: str = "Working task", *, open_leaves: int = 1):
         db.close()
 
 
-def _install_checkpoint(checkpoint_id: str = "cp-1") -> None:
-    """Create, capture, and install one manual warm checkpoint for THREAD."""
+def _create_and_capture(checkpoint_id: str = "cp-1") -> None:
+    """Create and capture one manual warm checkpoint for THREAD."""
     from core.checkpoint_types import CheckpointRequest
-    from infra.checkpoints import capture, create_running, install
+    from infra.checkpoints import capture, create_running
 
     db = _db()
     try:
@@ -144,6 +144,18 @@ def _install_checkpoint(checkpoint_id: str = "cp-1") -> None:
             checkpoint_id, raw_result="Narrative body.", usage_json="{}",
             captured_at="t2", db=db,
         )
+        db.commit()
+    finally:
+        db.close()
+
+
+def _install_checkpoint(checkpoint_id: str = "cp-1") -> None:
+    """Create, capture, and install one manual warm checkpoint for THREAD."""
+    from infra.checkpoints import install
+
+    _create_and_capture(checkpoint_id)
+    db = _db()
+    try:
         install(checkpoint_id, installed_at="t3", db=db)
         db.commit()
     finally:
@@ -415,12 +427,16 @@ def test_capture_failure_stores_marker_and_renders_unavailable_without_blocking_
     snap, monkeypatch,
 ):
     from infra import checkpoint_snapshots
+    from plans import status_context
 
     def boom(*_args, **_kwargs):
         raise sqlite3.OperationalError("registry unavailable")
 
+    # The projection is the one read both the preflight and the writer go
+    # through, so refusing it fails the capture on either side.
+    _plan_with_task()
     monkeypatch.setattr(checkpoint_snapshots, "_artifact_snapshot", boom)
-    monkeypatch.setattr(checkpoint_snapshots, "_plan_status_snapshot", boom)
+    monkeypatch.setattr(status_context, "projection", boom)
     _install_checkpoint()
     record = _record()
 
@@ -441,6 +457,142 @@ def test_programming_error_in_a_capture_fails_the_install_loudly(snap, monkeypat
     monkeypatch.setattr(checkpoint_snapshots, "_artifact_snapshot", boom)
     with pytest.raises(KeyError):
         _install_checkpoint()
+
+
+# --- capture: before the writer, stamp-checked reuse -------------------------
+
+
+def test_normal_install_computes_plan_status_before_the_writer(snap, monkeypatch):
+    """The projection is built before the writer, never while it is open.
+
+    Before the preflight prepared the status, the only projection read ran
+    inside the writer, so every call here landed with the writer open and
+    this test failed.
+    """
+    from contextlib import contextmanager
+
+    import infra.checkpoints as checkpoints_module
+    from plans import status_context
+
+    _plan_with_task()
+    writer_open: list[bool] = []
+    computed: list[bool] = []
+    original_writer = checkpoints_module.write_transaction
+    original_projection = status_context.projection
+
+    @contextmanager
+    def writer(db, *, scope):
+        tracking = scope == "checkpoint_install"
+        if tracking:
+            writer_open.append(True)
+        try:
+            with original_writer(db, scope=scope) as connection:
+                yield connection
+        finally:
+            if tracking:
+                writer_open.pop()
+
+    def projection(db_, plan_row, *, actor, clock=None):
+        computed.append(bool(writer_open))
+        return original_projection(db_, plan_row, actor=actor, clock=clock)
+
+    monkeypatch.setattr(checkpoints_module, "write_transaction", writer)
+    monkeypatch.setattr(status_context, "projection", projection)
+    _install_checkpoint()
+
+    assert computed, "the plan status was never computed"
+    assert not any(computed), (
+        "the plan status was computed while the checkpoint writer was open"
+    )
+
+
+def test_plan_write_between_preflight_and_writer_replaces_the_prepared_status(
+    snap, monkeypatch,
+):
+    """A plan write that commits between the two reads wins over the prepared JSON."""
+    from contextlib import contextmanager
+
+    import infra.checkpoints as checkpoints_module
+
+    _plan, selected, _extras = _plan_with_task()
+    original_writer = checkpoints_module.write_transaction
+
+    @contextmanager
+    def writer(db, *, scope):
+        if scope == "checkpoint_install":
+            # A plan write lands after the preflight read and before the writer.
+            # The trigger moves the plan revision, so the stamp check inside
+            # the writer refuses the prepared JSON.
+            db.execute(
+                "UPDATE plan_nodes SET title='Renamed task', updated_at='t9' "
+                "WHERE id=?",
+                (selected.id,),
+            )
+            db.commit()
+        with original_writer(db, scope=scope) as connection:
+            yield connection
+
+    monkeypatch.setattr(checkpoints_module, "write_transaction", writer)
+    _install_checkpoint()
+
+    plan_status = json.loads(_record().plan_status_snapshot_json)
+    assert plan_status["current_task"]["title"] == "Renamed task"
+
+
+def test_install_inside_an_enclosing_transaction_still_stores_plan_status(snap):
+    """The caller's transaction is the snapshot boundary; nothing is preflighted."""
+    from infra.checkpoints import install
+    from infra.database import write_transaction
+
+    _plan_with_task()
+    _create_and_capture()
+    db = _db()
+    try:
+        with write_transaction(db, scope="outer_install"):
+            install("cp-1", installed_at="t3", db=db)
+            assert db.in_transaction
+        db.commit()
+    finally:
+        db.close()
+
+    plan_status = json.loads(_record().plan_status_snapshot_json)
+    assert plan_status["current_task"]["title"] == "Working task"
+
+
+def test_plan_read_failure_stores_the_marker_and_installs(snap, monkeypatch):
+    from plans import status_context
+    from plans.errors import PlanError
+
+    def refuse(*_args, **_kwargs):
+        raise PlanError("plan read refused")
+
+    _plan_with_task()
+    monkeypatch.setattr(status_context, "projection", refuse)
+    _install_checkpoint()
+
+    assert _record().plan_status_snapshot_json == CAPTURE_FAILED_JSON
+
+
+def test_preflight_plan_read_failure_does_not_fail_the_install(snap, monkeypatch):
+    """A refused preflight plan read degrades to the in-writer capture, not a failure."""
+    from plans import status_context
+    from plans.errors import PlanError
+
+    _plan_with_task()
+    original_projection = status_context.projection
+    calls: list[bool] = []
+
+    def refuse_first(db_, plan_row, *, actor, clock=None):
+        calls.append(True)
+        if len(calls) == 1:
+            raise PlanError("plan read refused")
+        return original_projection(db_, plan_row, actor=actor, clock=clock)
+
+    monkeypatch.setattr(status_context, "projection", refuse_first)
+    _install_checkpoint()
+
+    plan_status = json.loads(_record().plan_status_snapshot_json)
+    assert plan_status["current_task"]["title"] == "Working task"
 
 
 # --- render: pure, paused, off-contract, legacy ------------------------------
