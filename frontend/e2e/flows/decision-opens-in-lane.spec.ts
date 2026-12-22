@@ -11,7 +11,7 @@ import { execSync } from 'node:child_process';
 import path from 'node:path';
 import { expect, test } from '../support/test';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { chatComposer, createSession, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
+import { chatComposer, createThread, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
 
 process.env.TZ = 'America/Los_Angeles';
 
@@ -98,7 +98,7 @@ async function expectBuildStamp(page: Page) {
  */
 async function laneWithADecision(page: Page, request: APIRequestContext, answered: () => boolean = () => false) {
 	await view(page, 1440, 900, 'light');
-	const threadId = await createSession(request, LANE);
+	const threadId = await createThread(request, LANE);
 	const envelope = await planFor(request, threadId);
 	await page.route(new RegExp(`/api/plans/operator/threads/${threadId}(\\?.*)?$`), (route) => route.fulfill({ json: envelope }));
 	await page.route('**/api/attention/queue**', (route) => route.fulfill({ json: paneQueue(threadId, answered) }));

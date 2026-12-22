@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 
-import { createSession, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
 
 /**
  * A lane whose plan widget raises a decision, through every state that screen takes: the row and the count, a count
@@ -178,7 +178,7 @@ let otherLaneId: string | null = null;
 
 export async function seed(page: Page, request: APIRequestContext) {
 	async function open(target: Page, state: string = states[0]) {
-		threadId ??= await createSession(request, LANE);
+		threadId ??= await createThread(request, LANE);
 		const lane = threadId;
 		const long = state === 'tab-open-long';
 		// The decision this state holds: the lane's own, a child's, or one that is gone by the time it is read.
@@ -330,7 +330,7 @@ export async function seed(page: Page, request: APIRequestContext) {
 				await expect(target.getByText('That decision no longer needs you.')).toBeVisible({ timeout: 20_000 });
 				return;
 			}
-			otherLaneId ??= await createSession(request, OTHER_LANE);
+			otherLaneId ??= await createThread(request, OTHER_LANE);
 			await choose(sidebar.getByText(OTHER_LANE, { exact: true }).first());
 			await expect(target.locator('main.main').getByText(OTHER_LANE, { exact: true }).first()).toBeVisible({ timeout: 20_000 });
 			await choose(sidebar.getByText(LANE, { exact: true }).first());
