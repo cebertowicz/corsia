@@ -139,13 +139,15 @@ def commit_discovery_bundle(provider, staged, rows, *, context, harness_version,
 
         remove_legacy_fallback(provider, db=connection)
         now = utc_now_iso()
-        # The stored row only registers the model; readers project the rest from signed-in accounts.
+        # The stored row only registers the model; readers project the rest from signed-in accounts,
+        # whether it is offered included, until a person switches it.
         for key, row in models.items():
             connection.execute(
                 "INSERT INTO models (id,harness,provider,provider_model_id,litellm_model,display_name,backend,"
                 "source,enabled,available,metadata_json,default_temperature,default_max_tokens,discovered_at,"
                 "created_at,updated_at) VALUES (?,?,?,?,?,?,?,'account_discovery',1,0,'{}',NULL,NULL,?,?,?) "
-                "ON CONFLICT(id) DO UPDATE SET source=excluded.source,enabled=1 WHERE models.source='reference'",
+                "ON CONFLICT(id) DO UPDATE SET source=excluded.source,enabled=1 "
+                "WHERE models.source='reference'",
                 (key, provider, provider, key[len(provider) + 1:], key,
                  versioned_name({'display_name': row.get('display_name') or key[len(provider) + 1:]}, row),
                  'cc' if provider == 'claude-code' else 'codex', now, now, now))
