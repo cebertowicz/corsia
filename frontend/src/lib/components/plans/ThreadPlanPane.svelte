@@ -151,7 +151,7 @@
 			return;
 		}
 		// A person step opens its document or browser, as its row and its chat chip do.
-		if (openStep(threadId, doTarget(node), node.title, () => { void openDecisions(); })) return;
+		if (openStep(threadId, doTarget(node), node.title, () => { void openDecision(); })) return;
 		const forThread = threadId;
 		drillRootId = null;
 		await tick();
@@ -171,7 +171,7 @@
 	}
 
 	function openAsk(artifact: OperatorArtifactLink, nodeTitle: string): void {
-		openPlanAsk(threadId, artifact, nodeTitle, () => { void openDecisions(); });
+		openPlanAsk(threadId, artifact, nodeTitle, (externalId) => { void openDecision(externalId); });
 	}
 
 	function showDecisionOutcome(outcome: DecisionCheck, slot: string, index: number): void {
@@ -186,35 +186,29 @@
 		openPlanQueueRow(item, lane, from, (open) => { if (threadId === lane) beforeDecisionOpens(open); });
 
 	/** A decision is answered where it was raised: its own tab in this lane's pane, beside the chat it came from. */
-	async function openDecision(item: AttentionQueueItem): Promise<void> {
+	async function openDecision(pressed?: string): Promise<void> {
 		if (decisionBusy) return;
 		decisionBusy = true;
 		decisionNote.clear();
-		const index = activeDecisionItems.findIndex((row) => row.external_id === item.external_id);
+		// The note takes the pressed decision's place. From the count, it takes the count's place, or with no count
+		// shown, the top row's: the one that press opens.
+		const slot = pressed ?? (countShown ? COUNT_SLOT : activeDecisionItems[0]?.external_id ?? COUNT_SLOT);
+		const index = activeDecisionItems.findIndex((row) => row.external_id === pressed);
 		const lane = threadId;
-		const outcome = await checkDecision(item.external_id);
-		decisionBusy = false;
-		if (outcome === 'live') openRow(item, lane, 'row');
-		showDecisionOutcome(outcome, item.external_id, Math.max(0, index));
-	}
-
-	async function openDecisions(): Promise<void> {
-		if (decisionBusy) return;
-		decisionBusy = true;
-		decisionNote.clear();
-		// The note takes the count's place, or with no count shown, the top row's: the one this press opens.
-		const slot = countShown ? COUNT_SLOT : activeDecisionItems[0]?.external_id ?? COUNT_SLOT;
-		const lane = threadId;
-		const outcome = await checkDecision();
+		const outcome = await checkDecision(pressed);
 		decisionBusy = false;
 		if (outcome === 'live') {
-			// This plan's own top row, else a direct child's, raised from its work: a decision opens here. A row the
-			// client cannot tie to the plan (a deeper descendant's, say) has no lane here, so Activity opens.
-			const first = activeDecisionItems[0] ?? countedDecisions[0];
-			if (first) openRow(first, lane, 'count');
-			else openActivity();
+			// The pressed row; from the count, this plan's own top row, else a direct child's, raised from its work: a
+			// decision opens here. A row the client cannot tie to the plan (a deeper descendant's, say) has no lane
+			// here, so Activity opens, at the pressed row when there is one.
+			const row = pressed
+				? $visibleQueue.items.find((item) => item.external_id === pressed)
+				: activeDecisionItems[0] ?? countedDecisions[0];
+			if (!row) openActivity();
+			else if (pressed && threadId === lane && !countedDecisions.includes(row)) openActivity(pressed);
+			else openRow(row, lane, pressed ? 'row' : 'count');
 		}
-		showDecisionOutcome(outcome, slot, 0);
+		showDecisionOutcome(outcome, slot, Math.max(0, index));
 	}
 
 	/**
@@ -281,7 +275,7 @@
 			{@const note = decisionNote.at(slot.id)}
 			{#if slot.item}
 				{@const item = slot.item}
-				<button class="decision-row" type="button" data-decision-row={slot.id} disabled={decisionBusy} onclick={() => openDecision(item)}>
+				<button class="decision-row" type="button" data-decision-row={slot.id} disabled={decisionBusy} onclick={() => openDecision(item.external_id)}>
 					<span class="decision-mark" aria-hidden="true">!</span>
 					{#if note}<span class="decision-title decision-note" role="status">{note}</span>{:else}<span class="decision-title">{item.detail.title}</span>{/if}
 					<span class="decision-open">{decisionBusy ? 'Loading…' : 'Open'}</span>
@@ -291,7 +285,7 @@
 			{/if}
 		{/each}
 		{#if countShown}
-			<button class="decision-indicator" data-decision-count={threadId} disabled={decisionBusy} onclick={openDecisions}>
+			<button class="decision-indicator" data-decision-count={threadId} disabled={decisionBusy} onclick={() => openDecision()}>
 				{#if decisionNote.at(COUNT_SLOT) !== null}
 					<span class="decision-note" role="status">{decisionNote.at(COUNT_SLOT)}</span>
 				{:else}

@@ -189,6 +189,26 @@ function buttonNamed(label: string): HTMLButtonElement | undefined {
   );
 }
 
+/** One plan step per decision, each row carrying its ask's link, as the server projects a raised decision. */
+function withDecisionSteps(payload: OperatorEnvelope, ids: string[]): OperatorEnvelope {
+  const entry = payload.plans[0];
+  entry.nodes = ids.map((id) => operatorNode({
+    id: `step-${id}`,
+    title: `Step ${id}`,
+    state: "review_requested",
+    artifacts: [{
+      id: `artifact-${id}`, role: "attention", integration: "local", type: "plan-decision",
+      external_id: id, title: null, path: null, state: "active", attention_state: "raised",
+    }],
+  }));
+  entry.current_node_ids = [];
+  return payload;
+}
+
+function stepOpen(id: string): HTMLButtonElement {
+  return host.querySelector<HTMLButtonElement>(`button[aria-label="Open the review item for Step ${id}"]`)!;
+}
+
 beforeEach(() => {
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -582,6 +602,91 @@ describe("ThreadPlanPane", () => {
     expect(get(activityOpenRequest)).toBeNull();
     activityOpenRequest.set(null);
     __reset();
+  });
+
+  async function mountDecisionSteps(
+    rows: AttentionQueueItem[], ids: string[], read: AttentionQueueItem[] = rows,
+    shape: (payload: OperatorEnvelope) => OperatorEnvelope = (payload) => payload,
+  ) {
+    const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
+    const { activityOpenRequest } = await import("$lib/stores/activityOpen");
+    __reset();
+    activityOpenRequest.set(null);
+    activeThreadId.set("t1");
+    const payload = shape(withDecisionSteps(envelope("t1"), ids));
+    payload.attention = { awaiting_count: rows.length + 1 };
+    queue.set(queueBody(rows[0] ?? null, rows.length, rows));
+    routedFetch({
+      "/api/plans/operator": () => ok(payload, '"r1"'),
+      "/api/attention/queue": () => ok(queueBody(read[0] ?? null, read.length, read)),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+    return { activityOpenRequest };
+  }
+
+  const openTabs = () => (get(threadWorkspaces)["t1"]?.tabs ?? []).map((tab) => [tab.kind, tab.externalId]);
+  const own = { ...SOURCE, thread_id: "t1", thread_label: "This thread" };
+  const firstOwn = () => decisionItem({ id: "decision-first", title: "First decision", source: own });
+  const secondOwn = () => decisionItem({ id: "decision-second", title: "Second decision", source: own });
+
+  it.each(["decision-second", "decision-first"])("opens the decision whose step row was pressed: %s", async (id) => {
+    const { activityOpenRequest } = await mountDecisionSteps([firstOwn(), secondOwn()], ["decision-first", "decision-second"]);
+
+    stepOpen(id).click();
+    await settle();
+
+    expect(openTabs()).toEqual([["decision", id]]);
+    expect(get(activityOpenRequest)).toBeNull();
+    expect(emit.mock.calls.filter(([category]) => category === "plan")).toEqual([["plan", "decision_opened", { from: "row" }]]);
+  });
+
+  it("says a step row's decision left the queue, and opens nothing", async () => {
+    const { activityOpenRequest } = await mountDecisionSteps(
+      [firstOwn(), secondOwn()], ["decision-first", "decision-second"], [firstOwn()],
+    );
+
+    stepOpen("decision-second").click();
+    await settle();
+
+    expect(host.querySelector(".decision-gone")?.textContent?.trim()).toBe("That decision no longer needs you.");
+    expect(openTabs()).toEqual([]);
+    expect(get(activityOpenRequest)).toBeNull();
+  });
+
+  it("opens Activity at a step row's decision that a deeper helper raised", async () => {
+    const deeper = decisionItem({ id: "decision-deeper", title: "Deeper decision", source: { ...SOURCE, thread_id: "grandchild-worker" } });
+    const { activityOpenRequest } = await mountDecisionSteps([firstOwn(), deeper], ["decision-deeper"]);
+
+    stepOpen("decision-deeper").click();
+    await settle();
+
+    expect(get(activityOpenRequest)).toEqual({ externalId: "decision-deeper" });
+    expect(openTabs()).toEqual([]);
+    activityOpenRequest.set(null);
+  });
+
+  it("opens a direct child's decision from its step row as a tab beside this chat", async () => {
+    const child = decisionItem({ id: "decision-child", title: "Child decision", source: { ...SOURCE, thread_id: "child-worker" } });
+    const { activityOpenRequest } = await mountDecisionSteps(
+      [firstOwn(), child], ["decision-child"], [firstOwn(), child], withChildThread,
+    );
+
+    stepOpen("decision-child").click();
+    await settle();
+
+    expect(openTabs()).toEqual([["decision", "decision-child"]]);
+    expect(get(activityOpenRequest)).toBeNull();
+  });
+
+  it("still opens the top decision from the count, beside step rows", async () => {
+    const { activityOpenRequest } = await mountDecisionSteps([firstOwn(), secondOwn()], ["decision-second"]);
+
+    host.querySelector<HTMLButtonElement>(".decision-indicator")!.click();
+    await settle();
+
+    expect(openTabs()).toEqual([["decision", "decision-first"]]);
+    expect(get(activityOpenRequest)).toBeNull();
   });
 
   it("reports a stale decision row instead of swallowing the click", async () => {

@@ -83,11 +83,11 @@ export function openPlanAsk(
 	threadId: string | null,
 	artifact: OperatorArtifactLink,
 	nodeTitle: string,
-	openDecision: () => void,
+	openDecision: (externalId: string) => void,
 ): void {
 	if (!threadId) return;
 	if (artifact.type === 'plan-decision') {
-		openDecision();
+		openDecision(artifact.external_id);
 		return;
 	}
 	openArtifactTab(threadId, {
