@@ -372,6 +372,27 @@ describe('update store', () => {
 		expect(get(updateFailureVerdict)).toBeNull();
 	});
 
+	it('gives the next update its own ten seconds after one ended in a version mismatch', async () => {
+		const state: { status: unknown; versions?: unknown } = { status: completed(), versions: otherVersions };
+		const { fetchMock } = backend(state);
+		vi.stubGlobal('fetch', fetchMock);
+		await loadUpdateStatus();
+		await vi.advanceTimersByTimeAsync(12_000);
+		expect(get(updateFailureVerdict)?.kind).toBe('version_mismatch');
+
+		state.status = completed({ operation_id: 'update-2', status: 'in_flight', phase: 'restarting' });
+		await loadUpdateStatus();
+		expect(get(updateFailureVerdict)).toBeNull();
+		state.status = completed({ operation_id: 'update-2' });
+		await loadUpdateStatus();
+		await vi.advanceTimersByTimeAsync(8_000);
+		expect(get(updateFailureVerdict)).toBeNull();
+		state.versions = undefined;
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(get(updateConfirmed)).toEqual({ operationId: 'update-2', version: '2026.10.13' });
+		expect(get(updateFailureVerdict)).toBeNull();
+	});
+
 	it('judges the running versions of an unseen completed update once per page', async () => {
 		const { fetchMock, seen } = backend({ status: completed(), versions: otherVersions });
 		vi.stubGlobal('fetch', fetchMock);
