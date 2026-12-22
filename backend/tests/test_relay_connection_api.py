@@ -10,7 +10,8 @@ from fastapi import FastAPI
 
 from api.relay import router
 from auth_fixtures import OTHER_USER, OWNER_USER
-from infra import accounts, config, relay_client, relay_key
+import infra.relay_key as relay_key
+from infra import accounts, config, relay_client
 from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
 from infra.internal_principal import internal_request

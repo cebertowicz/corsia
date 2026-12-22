@@ -10,7 +10,8 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from infra import relay_client, relay_key
+import infra.relay_key as relay_key
+from infra import relay_client
 from infra.auth import is_person_session, owns_thread, require_user_header_only
 from infra.database import get_db
 from infra.db_async import run_off_db, run_in_db, run_read

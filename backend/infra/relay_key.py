@@ -8,8 +8,8 @@ from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from infra import config
 from infra.devices_identity import _secure_file, _write_private_file
+from infra.key_store_values import keys_dir
 
 
 class KeyUnusable(Exception):
@@ -17,7 +17,8 @@ class KeyUnusable(Exception):
 
 
 def _path() -> Path:
-    return Path(config.STATE_ROOT) / "relay" / "connection-key.pem"
+    """Beside the key store's file: every sandbox profile already closes that folder, leases included."""
+    return keys_dir() / "relay-connection.pem"
 
 
 def create() -> str:

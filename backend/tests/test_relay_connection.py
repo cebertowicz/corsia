@@ -18,7 +18,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from websockets.asyncio.server import serve
 
-from infra import config, otlp_batch, otlp_state, relay_client, relay_key
+import infra.relay_key as relay_key
+from infra import config, otlp_batch, otlp_state, relay_client
 from infra.database import get_db
 from infra.measure_registry import REGISTRY, sync
 from infra.measure_status import status
@@ -158,7 +159,7 @@ async def test_a_default_install_opens_nothing_and_makes_no_key(install, monkeyp
     client = relay_client.RelayClient()
     await client.restore()
     assert client.state == "off" and client._task is None
-    assert not (Path(config.STATE_ROOT) / "relay").exists()
+    assert not relay_key._path().exists()
 
 
 async def test_what_waited_while_the_install_was_off_arrives_once_each(world) -> None:
@@ -241,23 +242,36 @@ async def test_a_batch_is_held_while_it_cannot_be_stored_yet(world, monkeypatch)
     monkeypatch.setattr(relay_client, "RESTART_WAIT", 0.02)
     restarting = [True, True]
     monkeypatch.setattr(relay_client, "is_draining", lambda: bool(restarting and restarting.pop()))
-    left = _failing(monkeypatch, otlp_batch.OverCap(0), *[_busy() for _ in range(relay_client.TRIES + 3)])
+    left = _failing(monkeypatch, otlp_batch.OverCap(0), *[_busy() for _ in range(8)])
     relay.put(batch(rec("a")))
     await client.start(connection)
     await until(lambda: relay.acks)
     assert not restarting and not left and relay.acks == [(1, 0)] and rows() == 1 and relay.signed_in == 1
 
 
-async def test_a_batch_that_always_fails_is_given_up_visibly_and_the_next_arrives(world, monkeypatch) -> None:
+async def test_a_batch_that_fails_stays_with_the_relay_and_the_next_arrives(world, monkeypatch) -> None:
     relay, client, connection = world
-    monkeypatch.setattr(relay_client, "LONGEST_WAIT", 0.02)
-    _failing(monkeypatch, *[KeyError("secret-value") for _ in range(relay_client.TRIES)])
+    _failing(monkeypatch, KeyError("secret-value"))
     relay.put(batch(rec("a"), rec("b")))
     relay.put(batch(rec("good")))
     await client.start(connection)
-    await until(lambda: len(relay.acks) == 2)
-    assert relay.acks == [(1, 2), (2, 0)] and rows() == 1 and client.status()["dropped_batches"] == 1
-    assert "it failed 5 times (KeyError)" in notes() and "secret-value" not in notes()
+    await until(lambda: relay.acks)
+    assert relay.acks == [(2, 0)] and list(relay.waiting) == [1] and rows() == 1
+    assert client.status()["failed_batches"] == 1 and client.state == "connected"
+    assert "failed (KeyError)" in notes() and "secret-value" not in notes()
+    await client.start(connection)
+    await until(lambda: not relay.waiting)
+    assert relay.acks == [(2, 0), (1, 0)] and rows() == 3
+
+
+async def test_each_batch_taken_is_one_product_event(world, monkeypatch) -> None:
+    relay, client, connection = world
+    seen: list[tuple] = []
+    monkeypatch.setattr(relay_client, "emit_product_event", lambda *what, **how: seen.append((*what, how["properties"])))
+    relay.put(batch(rec("a"), rec("x", "qa.nope")))
+    await client.start(connection)
+    await until(lambda: relay.acks)
+    assert seen == [("otlp_intake", "relay_batch_taken", {"records": 2, "rejected": 1})]
 
 
 async def test_a_redirect_is_refused_with_nothing_signed(world, monkeypatch) -> None:
@@ -268,7 +282,7 @@ async def test_a_redirect_is_refused_with_nothing_signed(world, monkeypatch) -> 
         answer.headers["Location"] = relay.address
         return answer
 
-    async with serve(lambda _ws: None, "127.0.0.1", 0, process_request=redirect) as other:
+    async with serve(relay.handle, "127.0.0.1", 0, process_request=redirect) as other:
         port = other.sockets[0].getsockname()[1]
         await client.start(relay_client.Connection(f"ws://127.0.0.1:{port}/v1/connect", OWNER, PERSON))
         await until(lambda: client.state == "waiting")
@@ -289,6 +303,15 @@ async def test_a_missing_key_stops_the_connection_and_makes_no_new_one(world) ->
     await client.start(connection)
     await until(lambda: client.state == "stopped")
     assert "missing" in client.detail and not relay_key._path().exists() and relay.reached == 0
+
+
+def test_the_key_sits_where_every_sandbox_profile_is_closed(install) -> None:
+    from tools.host_sandbox_floor import stored_credential_roots
+
+    relay_key.create()
+    path = relay_key._path()
+    assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
+    assert path.parent in stored_credential_roots(Path(config.STATE_ROOT), Path.home())
 
 
 async def test_a_key_others_can_read_is_not_used(world) -> None:

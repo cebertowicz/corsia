@@ -2,7 +2,8 @@
 
 Off unless a connection was configured: without one, startup reads one setting and nothing else runs. The
 relay holds each batch until this side acknowledges it, so nothing here may acknowledge a batch
-before its records are stored or refused for good.
+before its records are stored or refused for good. One left unacknowledged comes again on the next
+connection, and the relay sends the ones behind it meanwhile.
 
 Protocol (JSON text frames): ``hello {nonce}`` in, ``auth {key, sig}`` out, ``ready {role}`` in, then
 ``ev {seq, id, body}`` in and ``ack {seq, refused}`` out. Frames and errors are never logged: they
@@ -13,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import contextlib
 import json
 import logging
 import random
@@ -27,26 +27,33 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
-from infra import otlp_batch, otlp_decode, relay_key
+import infra.relay_key as relay_key
+from infra import otlp_batch, otlp_decode
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_off_db, run_read
 from infra.drain import is_draining
 from infra.measure_admission import refuse_line
+from infra.measure_registry import REGISTRY
+from infra.product_events import emit_product_event
 from infra.settings import get_setting, set_setting
 
 SETTING = "relay_connection"
 CONTEXT = b"corsia-relay-v1\0"
+# The relay's own limit: a 64 KB batch, at worst about doubled by JSON escaping, and the frame around it.
 FRAME_LIMIT = 160 * 1024
 # The relay leaves at most 20 batches unacknowledged. Room for more than that keeps the socket reading while a
 # batch waits its turn, so pings are still answered.
 QUEUE_FRAMES = 32
+# The relay takes up to 5 seconds to find out whether an older connection with this key is still alive.
 REPLY_SECONDS = 15
+# The relay pings at the same pace. It is how a socket that died while the computer slept is noticed.
 PING_SECONDS = 30
+# Waits double up to this, so a relay that is down for days is still tried every few minutes.
 LONGEST_WAIT = 300
-TRIES = 5
+# The same wait the measure receiver gives its senders while CORSIA is restarting.
 RESTART_WAIT = 5.0
 # How a database says "not now": busy, locked, out of memory, read-only, interrupted, I/O error, damaged,
-# full, can't open, lock protocol. The batch is fine and is kept, however long it takes.
+# full, can't open, lock protocol. The batch is fine, and those behind it would meet the same, so it is held.
 _NOT_NOW = {5, 6, 7, 8, 9, 10, 11, 13, 14, 15}
 _CLOSED = {
     4401: "the relay doesn't know this key; enrol the public key there",
@@ -84,8 +91,9 @@ def address_problem(address: object) -> str | None:
     """Why ``address`` can't be a relay's, or None. Plain ``ws`` is for this machine only."""
     try:
         # urlsplit quietly drops line breaks and tabs, so what it approves could differ from what is saved.
-        plain = isinstance(address, str) and address.isascii() and address.isprintable() and " " not in address
-        parts = urlsplit(address) if plain else None
+        parts = urlsplit(address) if (
+            isinstance(address, str) and address.isascii() and address.isprintable() and " " not in address
+        ) else None
         port_ok = parts is not None and (parts.port is None or parts.port > 0)
     except ValueError:
         port_ok = False
@@ -158,12 +166,12 @@ class RelayClient:
 
     def __init__(self) -> None:
         self._task: asyncio.Task | None = None
-        self._tries: tuple[str, int] = ("", 0)  # the batch now failing, and how often
         self._reset("off")
 
     def _reset(self, state: str) -> None:
-        self.state, self.detail, self.since = state, None, time.time()
-        self.batches = self.records = self.refused = self.dropped_batches = 0
+        self.detail: str | None = None
+        self.state, self.since = state, time.time()
+        self.batches = self.records = self.refused = self.dropped_batches = self.failed_batches = 0
         self.last_batch_at: float | None = None
 
     def _now(self, state: str, detail: str | None = None) -> None:
@@ -173,7 +181,8 @@ class RelayClient:
     def status(self) -> dict[str, Any]:
         """What the connection is doing and has done since CORSIA started."""
         return {name: getattr(self, name) for name in (
-            "state", "detail", "since", "batches", "records", "refused", "dropped_batches", "last_batch_at")}
+            "state", "detail", "since", "batches", "records", "refused", "dropped_batches", "failed_batches",
+            "last_batch_at")}
 
     async def restore(self) -> None:
         """Start the saved connection, if there is one. A failure here never holds up CORSIA's own start."""
@@ -241,11 +250,11 @@ class RelayClient:
             log.info("relay connected")
             async for raw in ws:
                 event = _frame(raw, "ev")
-                seq, ident, body = event.get("seq"), event.get("id"), event.get("body")
-                if type(seq) is not int or not isinstance(ident, str) or not isinstance(body, str):
+                seq, body = event.get("seq"), event.get("body")
+                if type(seq) is not int or not isinstance(body, str):
                     raise _BadFrame("incomplete batch")
-                refused = await self._store(connection, ident, body)
-                await ws.send(json.dumps({"t": "ack", "seq": seq, "refused": refused}))
+                if (refused := await self._store(connection, body)) is not None:
+                    await ws.send(json.dumps({"t": "ack", "seq": seq, "refused": refused}))
 
     async def _sign_in(self, ws: ClientConnection, key: Ed25519PrivateKey, host: str) -> None:
         hello = _frame(await asyncio.wait_for(ws.recv(), REPLY_SECONDS), "hello")
@@ -262,8 +271,11 @@ class RelayClient:
         if ready.get("role") != "receive":
             raise Stopped("the relay enrolled this key to send, not to receive")
 
-    async def _store(self, connection: Connection, ident: str, body: str) -> int:
-        """Store one batch, holding it for as long as it can't be; returns how many records were refused."""
+    async def _store(self, connection: Connection, body: str) -> int | None:
+        """Store one batch, holding it while nothing can be stored; returns how many records were refused.
+
+        None when it failed for a reason of its own: it stays with the relay, and the next one gets its turn.
+        """
         agent, wait = connection.agent_thread_id, 1.0
         while True:
             if not await run_read(_owner_present, connection):
@@ -272,42 +284,37 @@ class RelayClient:
                 if await run_read(is_draining):
                     pause = RESTART_WAIT
                 else:
-                    taken = await otlp_batch.take(agent, body.encode(), otlp_decode.JSON, measurement_only=True)
-                    return self._done(taken.records, len(taken.refused))
+                    return await self._take(agent, body)
             except otlp_batch.OverCap as error:
                 pause = error.wait
-            except (otlp_decode.MalformedRequest, otlp_batch.TooManyRecords) as error:
-                return await self._drop(agent, body, str(error))
-            except Exception as error:  # noqa: BLE001 - sorted below into "later" and "never"
-                pause, wait = wait, min(wait * 2, LONGEST_WAIT)
-                log.warning("a relay batch could not be stored: %s", type(error).__name__)
+            except Exception as error:  # noqa: BLE001 - sorted here into "not now" and "not this one"
+                kind = type(error).__name__
                 if not _not_now(error):
-                    tries = self._tries[1] + 1 if self._tries[0] == ident else 1
-                    self._tries = (ident, tries)
-                    if tries >= TRIES:
-                        return await self._drop(agent, body, f"it failed {TRIES} times ({type(error).__name__})")
+                    self.failed_batches += 1
+                    log.error("a relay batch failed and stays with the relay: %s", kind)
+                    REGISTRY.note(agent, f"a batch from the relay failed ({kind}); it comes again on the next connection.")
+                    return None
+                log.warning("a relay batch could not be stored yet: %s", kind)
+                pause, wait = wait, min(wait * 2, LONGEST_WAIT)
             await asyncio.sleep(pause)
 
-    def _done(self, records: int, refused: int) -> int:
-        self._tries = ("", 0)
+    async def _take(self, agent: str, body: str) -> int:
+        """Store one batch, or refuse all of it when it can never be stored; returns how many records were refused."""
+        try:
+            taken = await otlp_batch.take(agent, body.encode(), otlp_decode.JSON, measurement_only=True)
+            records, refused = taken.records, len(taken.refused)
+        except (otlp_decode.MalformedRequest, otlp_batch.TooManyRecords) as error:
+            records = refused = await run_in_db(_give_up, agent, body, str(error))
+            self.dropped_batches += 1
+            log.error("a relay batch was dropped: %s", error)
         self.batches += 1
         self.records += records
         self.refused += refused
         self.last_batch_at = time.time()
+        emit_product_event(
+            "otlp_intake", "relay_batch_taken", thread_id=agent, properties={"records": records, "rejected": refused},
+        )
         return refused
-
-    async def _drop(self, agent: str, body: str, reason: str) -> int:
-        """Give a batch up for good, but only once that is written down where it can be seen."""
-        wait = 1.0
-        while True:
-            with contextlib.suppress(sqlite3.Error, OSError):
-                count = await run_in_db(_give_up, agent, body, reason)
-                break
-            await asyncio.sleep(wait)
-            wait = min(wait * 2, LONGEST_WAIT)
-        log.error("a relay batch was dropped: %s", reason)
-        self.dropped_batches += 1
-        return self._done(count, count)
 
 
 client = RelayClient()
