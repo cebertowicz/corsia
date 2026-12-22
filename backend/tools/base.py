@@ -64,8 +64,8 @@ class Tool(ABC):
     """
 
     #: Whether this tool's own errors already state what to do next. The
-    #: registry appends a generic "try a different approach" hint to every
-    #: error; on a tool whose refusal names the exact fix, that hint reads as
+    #: registry appends a generic "try a different approach" hint to a failure
+    #: that starts with "Error"; on a tool whose refusal names the exact fix, that hint reads as
     #: advice to abandon a request that only needed one field corrected. A
     #: tool sets this to True only when it authors that remedy itself.
     self_describing_errors: bool = False
