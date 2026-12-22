@@ -89,10 +89,24 @@
 		if (!main || actionsCovered) return;
 		const nextAction = root.querySelector<HTMLElement>('.notice:not(.leaving) .notice-action');
 		const composer = main.querySelector<HTMLElement>('[data-message-composer]:not([aria-disabled="true"])');
-		const target = nextAction ?? composer ?? focusableElements(main).find((control) => control.tabIndex >= 0
-			&& !control.closest('header, .status-notices, .main-close-tap, [inert], [hidden]')
-			&& control.checkVisibility?.({ visibilityProperty: true }) !== false);
+		const target = nextAction ?? composer ?? visibleFocusFallback(main, root.getBoundingClientRect().top);
 		target?.focus({ preventScroll: true });
+	}
+
+	function visibleFocusFallback(main: HTMLElement, readingTop: number) {
+		function isVisible(control: HTMLElement, topEdge: number) {
+			if (control.tabIndex < 0 || control.closest('[inert], [hidden]')) return false;
+			if (control.checkVisibility?.({ visibilityProperty: true }) === false) return false;
+			const { left, right, top, bottom, width, height } = control.getBoundingClientRect();
+			if (width <= 0 || height <= 0 || top < topEdge || bottom > window.innerHeight
+				|| left < 0 || right > window.innerWidth) return false;
+			return control.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+		}
+
+		const header = main.querySelector<HTMLElement>('.shell-header');
+		const viewControl = focusableElements(main).find((control) => !header?.contains(control)
+			&& !control.closest('.status-notices, .main-close-tap') && isVisible(control, readingTop));
+		return viewControl ?? (header && focusableElements(header).find((control) => isVisible(control, 0)));
 	}
 
 	function fitReport(detail: HTMLElement, _report: readonly (string | null)[]) {
