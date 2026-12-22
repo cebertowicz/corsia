@@ -210,67 +210,30 @@ fetch_verified "$OMLX_URL" "$BUILD_ROOT/downloads/$OMLX_WHEEL" "$OMLX_SHA256"
 # individually pinned in the lock and are installed with the rest below.
 "$PYTHON" "$ROOT/backend/requirements_314t.py" backend > "$BUILD_ROOT/backend-requirements.txt"
 "$PYTHON" "$ROOT/backend/requirements_314t.py" litellm > "$BUILD_ROOT/litellm-requirement.txt"
-# duckdb, fastuuid, pycrdt and zstandard ship no free-threaded binary wheel, so the build
-# compiles them from source: about 13 minutes of a 33-minute dev build, spent again on every
-# build. A dev build may name a folder in CORSIA_DEV_WHEELHOUSE holding its own copies of
-# exactly those four, compiled by an earlier dev build for these same pins and interpreter.
-# The copies are read only when pip accepts all four from the folder for this interpreter, so
-# none, a failed restore, a missing wheel or a wrong version empties the folder and compiles
-# into it instead. A stale or partial copy therefore never reaches a signed app. With the
-# variable unset, as for a stable release or a local build, the four compile exactly as before.
-"$PYTHON" "$ROOT/backend/requirements_314t.py" source-builds > "$BUILD_ROOT/source-build-requirements.txt"
-source_packages_start="$SECONDS"
+# duckdb, fastuuid, pycrdt and zstandard ship no free-threaded wheel, so they are compiled from
+# source. A dev build names a folder of its own earlier copies in CORSIA_DEV_WHEELHOUSE; when
+# that is unset, as for a stable release or a local build, the four are compiled every time.
+source_packages=(--no-binary "duckdb,fastuuid,pycrdt,zstandard")
 if [ -n "${CORSIA_DEV_WHEELHOUSE:-}" ]; then
-  # This folder is named from outside the script and the build empties it when the copies in
-  # it are not usable, so refuse the paths a typo could name.
-  case "$CORSIA_DEV_WHEELHOUSE" in
-    /*) ;;
-    *) fail "CORSIA_DEV_WHEELHOUSE must be an absolute path" ;;
-  esac
-  [ "$CORSIA_DEV_WHEELHOUSE" != / ] && [ "$CORSIA_DEV_WHEELHOUSE" != "$HOME" ] \
-    || fail "CORSIA_DEV_WHEELHOUSE must name a dedicated folder"
-  # The four install from the folder or from this build; every other package keeps the
-  # requirement file and the flags it uses when the variable is unset.
-  "$PYTHON" - "$BUILD_ROOT/backend-requirements.txt" "$BUILD_ROOT/source-build-requirements.txt" \
-      > "$BUILD_ROOT/backend-requirements-without-source-packages.txt" <<'PY'
-import sys
-from pathlib import Path
-
-backend, source = (Path(path).read_text().splitlines() for path in sys.argv[1:])
-source_names = {line.split("==", 1)[0] for line in source if line}
-rest = [line for line in backend if line and line.split("==", 1)[0] not in source_names]
-assert rest and not set(rest) & source_names
-print("\n".join(rest))
-PY
-  reused=false
-  if "$PYTHON" -m pip install --no-cache-dir --no-deps --no-index \
-      --find-links "$CORSIA_DEV_WHEELHOUSE" \
-      --target "$BUNDLE_ROOT/python314t/backend-packages" \
+  "$PYTHON" "$ROOT/backend/requirements_314t.py" source-builds > "$BUILD_ROOT/source-build-requirements.txt"
+  source_packages_start="$SECONDS"
+  source_packages_result="reused saved copies"
+  # The copies count only if all four pinned versions install from the folder alone. A missing,
+  # damaged or mismatched copy recompiles all four.
+  if ! "$PYTHON" -m pip install --no-cache-dir --no-deps --no-index --only-binary :all: \
+      --find-links "$CORSIA_DEV_WHEELHOUSE" --target "$BUILD_ROOT/source-packages-check" \
       --requirement "$BUILD_ROOT/source-build-requirements.txt"; then
-    reused=true
-  fi
-  if ! "$reused"; then
-    rm -rf "$CORSIA_DEV_WHEELHOUSE"
+    source_packages_result="compiled"
     mkdir -p "$CORSIA_DEV_WHEELHOUSE"
-    "$PYTHON" -m pip wheel --no-cache-dir --no-deps --wheel-dir "$CORSIA_DEV_WHEELHOUSE" \
-      --requirement "$BUILD_ROOT/source-build-requirements.txt"
-    "$PYTHON" -m pip install --no-cache-dir --no-deps --no-index \
-      --find-links "$CORSIA_DEV_WHEELHOUSE" \
-      --target "$BUNDLE_ROOT/python314t/backend-packages" \
-      --requirement "$BUILD_ROOT/source-build-requirements.txt"
+    rm -f "$CORSIA_DEV_WHEELHOUSE"/*.whl
+    "$PYTHON" -m pip wheel --no-cache-dir --no-deps --only-binary :all: "${source_packages[@]}" \
+      --wheel-dir "$CORSIA_DEV_WHEELHOUSE" --requirement "$BUILD_ROOT/source-build-requirements.txt"
   fi
-  "$PYTHON" -m pip install --no-cache-dir --only-binary :all: \
-    --target "$BUNDLE_ROOT/python314t/backend-packages" \
-    --requirement "$BUILD_ROOT/backend-requirements-without-source-packages.txt"
-  if "$reused"; then
-    echo "source packages: reused the saved copies in $(( SECONDS - source_packages_start ))s"
-  else
-    echo "source packages: compiled from source in $(( SECONDS - source_packages_start ))s"
-  fi
-else
-  "$PYTHON" -m pip install --no-cache-dir --only-binary :all: --no-binary duckdb,fastuuid,pycrdt,zstandard \
-    --target "$BUNDLE_ROOT/python314t/backend-packages" --requirement "$BUILD_ROOT/backend-requirements.txt"
+  echo "source packages: $source_packages_result in $((SECONDS - source_packages_start))s"
+  source_packages=(--find-links "$CORSIA_DEV_WHEELHOUSE")
 fi
+"$PYTHON" -m pip install --no-cache-dir --only-binary :all: "${source_packages[@]}" \
+  --target "$BUNDLE_ROOT/python314t/backend-packages" --requirement "$BUILD_ROOT/backend-requirements.txt"
 "$PYTHON" -m pip install --no-cache-dir --no-deps --ignore-requires-python \
   --target "$BUNDLE_ROOT/python314t/backend-packages" --requirement "$BUILD_ROOT/litellm-requirement.txt"
 "$HELPER_PYTHON" -m pip install --no-cache-dir --target "$BUNDLE_ROOT/python/omlx-packages" "$BUILD_ROOT/downloads/$OMLX_WHEEL"
