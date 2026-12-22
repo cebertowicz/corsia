@@ -402,7 +402,7 @@ def test_the_read_seeks_the_turns_rows_not_the_whole_thread(db):
         str(row[-1]) for row in db.execute("EXPLAIN QUERY PLAN " + sql, params)
     )
     assert "SEARCH messages USING INDEX idx_messages_turn_calls" in plan
-    assert "idx_messages_session_seq" not in plan
+    assert "idx_messages_thread_seq" not in plan
 
 
 @pytest.mark.asyncio
