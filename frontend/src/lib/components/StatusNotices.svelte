@@ -44,9 +44,10 @@
 	let visibleCount = 0;
 	let holdOnShrink = false;
 	let dismissed = false;
-	// Publish a complete clear alongside the outro. While a notice shows, use the strip's measured height.
+	// The header band leaves with the capsule. The room under it closes once the capsule has gone (closeRoom), so the
+	// text never rises through the fading words. While a notice shows, both use the strip's measured height.
 	$: publishLayout(lines.length ? stripHeight : 0, lines.length);
-	onDestroy(() => statusNoticeLayout.set({ height: 0, holdOnShrink: false }));
+	onDestroy(() => statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink: false }));
 
 	function publishLayout(height: number, count: number) {
 		if (count !== visibleCount) {
@@ -55,9 +56,12 @@
 			dismissed = false;
 		}
 		if (height === publishedHeight) return;
-		statusNoticeLayout.set({ height, holdOnShrink });
+		statusNoticeLayout.set({ height, readingHeight: height || $statusNoticeLayout.readingHeight, holdOnShrink });
 		publishedHeight = height;
-		holdOnShrink = false;
+	}
+
+	function closeRoom() {
+		if (!lines.length) statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink });
 	}
 
 	const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
@@ -69,6 +73,8 @@
 
 	function leaveNotice(node: HTMLElement) {
 		node.classList.add('leaving');
+		// Svelte fires outroend for a zero-length exit too, and not for one that a returning notice cancels.
+		node.addEventListener('outroend', closeRoom, { once: true });
 		if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return { duration: 0 };
 		const duration = parseFloat(getComputedStyle(node).animationDuration) * 1000;
 		return { duration };

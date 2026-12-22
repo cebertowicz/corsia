@@ -217,7 +217,7 @@
 		}
 	}}
 >
-	<div class="app-content" inert={$updateScreenVisible} style:--status-notices-height="{$statusNoticeLayout.height}px" use:preserveNoticeScroll={{ ...$statusNoticeLayout, view: readingView }}>
+	<div class="app-content" inert={$updateScreenVisible} style:--status-notices-height="{$statusNoticeLayout.height}px" use:preserveNoticeScroll={{ height: $statusNoticeLayout.readingHeight, holdOnShrink: $statusNoticeLayout.holdOnShrink, view: readingView }}>
 	<Sidebar
 		bind:open={sidebarOpen}
 		onNewChat={onNewChat}

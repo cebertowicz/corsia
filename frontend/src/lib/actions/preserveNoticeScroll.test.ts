@@ -10,7 +10,6 @@ const ROOM = 'data-notice-room';
 
 let shell: HTMLElement;
 let action: ReturnType<typeof preserveNoticeScroll> | undefined;
-let restoreScrollEnd: (() => void) | undefined;
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -22,15 +21,34 @@ afterEach(() => {
 	action?.destroy();
 	action = undefined;
 	shell.remove();
-	restoreScrollEnd?.();
-	restoreScrollEnd = undefined;
 	vi.useRealTimers();
 });
 
 const inset = () => parseFloat(shell.style.getPropertyValue(INSET));
 const fire = (reader: HTMLElement, type: string) => reader.dispatchEvent(new Event(type));
+const settle = () => {
+	vi.advanceTimersByTime(SCROLL_SETTLE_MS);
+	vi.advanceTimersToNextFrame();
+};
+const mouse = (target: EventTarget, type: string, buttons: number) =>
+	target.dispatchEvent(new MouseEvent(type, { bubbles: true, buttons }));
 
-function scroller(top: number, mark = '', native = true) {
+/** A touch event at the element the finger started on. `resting` counts fingers still down on that element. */
+function touch(target: HTMLElement, type: 'touchstart' | 'touchend' | 'touchcancel', resting = 0) {
+	const event = new Event(type, { bubbles: true });
+	Object.defineProperty(event, 'targetTouches', { value: Array.from({ length: resting }) });
+	target.dispatchEvent(event);
+}
+
+/** An unmarked box that scrolls inside a reader. Like a browser, it has no height once it leaves the page. */
+function nestedScroller(reader: HTMLElement) {
+	const nested = document.createElement('div');
+	Object.defineProperty(nested, 'clientHeight', { get: () => (nested.isConnected ? 200 : 0) });
+	reader.append(nested);
+	return nested;
+}
+
+function scroller(top: number, mark = '') {
 	const reader = document.createElement('div');
 	reader.setAttribute('data-notice-scroll', mark);
 	reader.style.overflowY = 'auto';
@@ -41,21 +59,8 @@ function scroller(top: number, mark = '', native = true) {
 			set: (next: number) => { top = Math.max(0, next); },
 		},
 	});
-	if (native) Object.defineProperty(reader, 'onscrollend', { value: null });
-	else disableScrollEnd(reader);
 	shell.append(reader);
 	return reader;
-}
-
-function disableScrollEnd(reader: HTMLElement) {
-	for (let owner = Object.getPrototypeOf(reader); owner; owner = Object.getPrototypeOf(owner)) {
-		const descriptor = Object.getOwnPropertyDescriptor(owner, 'onscrollend');
-		if (!descriptor) continue;
-		Reflect.deleteProperty(owner, 'onscrollend');
-		restoreScrollEnd = () => Object.defineProperty(owner, 'onscrollend', descriptor);
-		break;
-	}
-	expect('onscrollend' in reader).toBe(false);
 }
 
 function mount(layout: Layout = EMPTY) {
@@ -63,8 +68,8 @@ function mount(layout: Layout = EMPTY) {
 	return action;
 }
 
-function heldInset(native: boolean) {
-	const reader = scroller(15, '', native);
+function heldInset() {
+	const reader = scroller(15);
 	mount(NOTICE).update(AUTO_CLEAR);
 	return reader;
 }
@@ -102,7 +107,7 @@ describe('preserveNoticeScroll', () => {
 		expect(reader.scrollTop).toBe(0);
 	});
 
-	it('leaves a scrolling reader alone on arrival and applies the inset on scrollend', () => {
+	it('leaves a scrolling reader alone on arrival and applies the inset once it rests', () => {
 		const reader = scroller(240);
 		const update = mount().update;
 		reader.scrollTop = 265;
@@ -110,9 +115,10 @@ describe('preserveNoticeScroll', () => {
 		update(NOTICE);
 		expect(inset()).toBe(0);
 		expect(reader.scrollTop).toBe(265);
-		fire(reader, 'scrollend');
+		settle();
 		expect(inset()).toBe(70);
 		expect(reader.scrollTop).toBe(335);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	it.each([EMPTY, AUTO_CLEAR])('defers a clear during scrolling ($holdOnShrink)', (layout) => {
@@ -123,7 +129,7 @@ describe('preserveNoticeScroll', () => {
 		update(layout);
 		expect(inset()).toBe(70);
 		expect(reader.scrollTop).toBe(280);
-		fire(reader, 'scrollend');
+		settle();
 		expect(inset()).toBe(0);
 		expect(reader.scrollTop).toBe(210);
 	});
@@ -135,7 +141,7 @@ describe('preserveNoticeScroll', () => {
 		update(NOTICE);
 		expect(inset()).toBe(0);
 		update(AUTO_CLEAR);
-		fire(reader, 'scrollend');
+		settle();
 		expect(inset()).toBe(0);
 		expect(reader.scrollTop).toBe(240);
 		expect(reader.hasAttribute(ROOM)).toBe(false);
@@ -144,64 +150,138 @@ describe('preserveNoticeScroll', () => {
 	it('waits for the last resting finger to lift before applying arrival', () => {
 		const reader = scroller(240);
 		const update = mount().update;
-		fire(reader, 'touchstart');
+		touch(reader, 'touchstart', 1);
+		touch(reader, 'touchstart', 2);
 		update(NOTICE);
 		expect(inset()).toBe(0);
 		expect(reader.scrollTop).toBe(240);
-		reader.dispatchEvent(new TouchEvent('touchend', { touches: [{} as Touch] }));
+		touch(reader, 'touchend', 1);
 		expect(inset()).toBe(0);
-		reader.dispatchEvent(new TouchEvent('touchend'));
+		touch(reader, 'touchend');
 		expect(inset()).toBe(70);
 		expect(reader.scrollTop).toBe(310);
+	});
+
+	it('waits for fingers on different elements, and ignores one resting outside the readers', () => {
+		const reader = scroller(240);
+		const [first, second] = [nestedScroller(reader), nestedScroller(reader)];
+		const header = document.createElement('header');
+		shell.append(header);
+		const update = mount().update;
+		touch(header, 'touchstart', 1);
+		touch(first, 'touchstart', 1);
+		touch(second, 'touchstart', 1);
+		update(NOTICE);
+		touch(first, 'touchcancel');
+		expect(inset()).toBe(0);
+		touch(second, 'touchend');
+		expect(inset()).toBe(70);
 	});
 
 	it('waits for a nested editor scroller to settle after touch lifts', () => {
 		const wrapper = scroller(0);
 		wrapper.style.overflowY = 'hidden';
-		const reader = document.createElement('div');
-		Object.defineProperty(reader, 'onscrollend', { value: null });
-		wrapper.append(reader);
+		const reader = nestedScroller(wrapper);
 		const update = mount().update;
-		fire(reader, 'touchstart');
+		touch(reader, 'touchstart', 1);
 		fire(reader, 'scroll');
 		update(NOTICE);
-		reader.dispatchEvent(new TouchEvent('touchend'));
+		touch(reader, 'touchend');
 		expect(inset()).toBe(0);
-		fire(reader, 'scrollend');
+		settle();
 		expect(inset()).toBe(70);
 		expect(wrapper.scrollTop).toBe(0);
 	});
 
-	it('stops waiting for a nested scroller that is removed before its scrollend', () => {
+	it.each(['before', 'after'])('makes room when a scrolling box is removed %s the notice arrives', (order) => {
 		const reader = scroller(240);
-		const nested = document.createElement('div');
-		Object.defineProperty(nested, 'onscrollend', { value: null });
-		reader.append(nested);
+		const nested = nestedScroller(reader);
 		const update = mount().update;
 		fire(nested, 'scroll');
-		nested.remove();
+		if (order === 'before') nested.remove();
 		update(NOTICE);
+		expect(inset()).toBe(0);
+		// The removal is the last thing that happens: no update or scroll follows it.
+		if (order === 'after') nested.remove();
+		settle();
+		expect(inset()).toBe(70);
+		expect(reader.scrollTop).toBe(310);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('holds while a mouse button is down, as on a resting scrollbar thumb', () => {
+		const reader = scroller(240);
+		const update = mount().update;
+		mouse(reader, 'mousedown', 1);
+		fire(reader, 'scroll');
+		update(NOTICE);
+		settle();
+		mouse(window, 'mousemove', 1);
+		expect(inset()).toBe(0);
+		mouse(window, 'mouseup', 0);
 		expect(inset()).toBe(70);
 		expect(reader.scrollTop).toBe(310);
 	});
 
-	it('releases a held clear on native scrollend when the reader can absorb it', () => {
-		const reader = heldInset(true);
+	it('ends the hold when the release was missed, and ignores a press outside the readers', () => {
+		const reader = scroller(240);
+		const update = mount().update;
+		mouse(reader, 'mousedown', 1);
+		update(NOTICE);
+		expect(inset()).toBe(0);
+		mouse(window, 'mousemove', 0);
+		expect(inset()).toBe(70);
+		mouse(shell, 'mousedown', 1);
+		update(EMPTY);
+		expect(inset()).toBe(0);
+	});
+
+	it('makes room when the finger lifts from an element removed under it', () => {
+		const reader = scroller(240);
+		const nested = nestedScroller(reader);
+		const update = mount().update;
+		touch(nested, 'touchstart', 1);
+		update(NOTICE);
+		nested.remove();
+		settle();
+		expect(inset()).toBe(0);
+		// A removed element still gets its own touchend, which no longer reaches the shell.
+		touch(nested, 'touchend');
+		expect(inset()).toBe(70);
+		expect(reader.scrollTop).toBe(310);
+	});
+
+	it('releases a held clear once the reader rests where it can absorb it', () => {
+		const reader = heldInset();
 		reader.scrollTop = 30;
 		fire(reader, 'scroll');
-		fire(reader, 'scrollend');
+		settle();
 		expect(inset()).toBe(70);
 		reader.scrollTop = 140;
 		fire(reader, 'scroll');
-		vi.advanceTimersByTime(SCROLL_SETTLE_MS);
-		expect(inset()).toBe(70);
-		fire(reader, 'scrollend');
+		settle();
 		expect(inset()).toBe(0);
 		expect(reader.scrollTop).toBe(70);
 	});
 
-	it('restarts the fallback quiet period with each scroll', () => {
-		const reader = heldInset(false);
+	it('keeps waiting when a slow frame brings another scroll after the quiet period', () => {
+		const reader = scroller(240);
+		const update = mount().update;
+		fire(reader, 'scroll');
+		update(NOTICE);
+		vi.advanceTimersByTime(SCROLL_SETTLE_MS);
+		expect(inset()).toBe(0);
+		// The browser sends a frame's scroll events before its animation frame callbacks.
+		fire(reader, 'scroll');
+		vi.advanceTimersToNextFrame();
+		expect(inset()).toBe(0);
+		settle();
+		expect(inset()).toBe(70);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('restarts the quiet period with each scroll', () => {
+		const reader = heldInset();
 		reader.scrollTop = 100;
 		fire(reader, 'scroll');
 		vi.advanceTimersByTime(SCROLL_SETTLE_MS - 1);
@@ -211,12 +291,23 @@ describe('preserveNoticeScroll', () => {
 		expect(inset()).toBe(70);
 		expect(reader.scrollTop).toBe(140);
 		vi.advanceTimersByTime(1);
+		vi.advanceTimersToNextFrame();
 		expect(inset()).toBe(0);
 		expect(reader.scrollTop).toBe(70);
 	});
 
-	it('resets a held inset and cancels the fallback on view change without compensating an unvalued mark', () => {
-		const reader = scroller(15, '', false);
+	it('cancels the last frame of the wait on destroy', () => {
+		const reader = scroller(240);
+		mount();
+		fire(reader, 'scroll');
+		vi.advanceTimersByTime(SCROLL_SETTLE_MS);
+		expect(vi.getTimerCount()).toBe(1);
+		action?.destroy();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('resets a held inset and cancels the wait on view change without compensating an unvalued mark', () => {
+		const reader = scroller(15);
 		const update = mount(NOTICE).update;
 		update(AUTO_CLEAR);
 		reader.scrollTop = 140;
@@ -252,7 +343,7 @@ describe('preserveNoticeScroll', () => {
 	});
 
 	it('cleans up its timer, listeners, room marks and inset on destroy', () => {
-		const reader = scroller(15, '', false);
+		const reader = scroller(15);
 		const mounted = mount();
 		mounted.update(NOTICE);
 		fire(reader, 'scroll');
@@ -264,5 +355,19 @@ describe('preserveNoticeScroll', () => {
 		expect(shell.style.getPropertyValue(INSET)).toBe('');
 		fire(reader, 'scroll');
 		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('ignores a finger or button that lifts after destroy', () => {
+		const reader = scroller(240);
+		const mounted = mount();
+		touch(reader, 'touchstart', 1);
+		mouse(reader, 'mousedown', 1);
+		mounted.update(NOTICE);
+		mounted.destroy();
+		action = undefined;
+		touch(reader, 'touchend');
+		mouse(window, 'mouseup', 0);
+		expect(shell.style.getPropertyValue(INSET)).toBe('');
+		expect(reader.scrollTop).toBe(240);
 	});
 });

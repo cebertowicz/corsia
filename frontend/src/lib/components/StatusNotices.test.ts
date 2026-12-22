@@ -15,6 +15,7 @@ import type { DrainStatus } from '$lib/stores/connection';
 import { token } from '$lib/stores/auth';
 import { toasts } from '$lib/stores/toast';
 import { toastTop } from '$lib/stores/toastTop';
+import { statusNoticeLayout } from '$lib/stores/statusNotices';
 import { get } from 'svelte/store';
 import { resetUpdateStoreForTests, updateStatus } from '$lib/update/store';
 
@@ -419,6 +420,55 @@ describe('StatusNotices', () => {
 		} finally {
 			animate.mockRestore();
 		}
+	});
+
+	describe('the space under a leaving notice', () => {
+		const layout = () => { const { height, readingHeight } = get(statusNoticeLayout); return { height, readingHeight }; };
+		let finish: (() => void) | null;
+
+		function mountNotice(reducedMotion: boolean) {
+			vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: reducedMotion })));
+			vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(70);
+			// Svelte sets onfinish on each animation in turn. Run them by hand.
+			finish = null;
+			vi.spyOn(Element.prototype, 'animate').mockImplementation(() => ({
+				cancel() {},
+				set onfinish(next: (() => void) | null) { finish = next; },
+			}) as unknown as Animation);
+			securityAlert.set(alert);
+			component = mount(StatusNotices, { target: host });
+			flushSync();
+			host.querySelector<HTMLElement>('.notice.security')!.style.animationDuration = '0.12s';
+			expect(layout()).toEqual({ height: 70, readingHeight: 70 });
+		}
+		function runExit() {
+			while (finish) { const next = finish; finish = null; next(); }
+			flushSync();
+		}
+
+		it('closes only once the capsule has gone, while the header band leaves with it', async () => {
+			mountNotice(false);
+			flushSync(() => securityAlert.set(null));
+			await vi.waitFor(() => expect(finish).not.toBeNull());
+			expect(layout()).toEqual({ height: 0, readingHeight: 70 });
+			runExit();
+			expect(layout()).toEqual({ height: 0, readingHeight: 0 });
+		});
+
+		it('stays for a notice of another kind that takes over during the exit', async () => {
+			mountNotice(false);
+			flushSync(() => securityAlert.set(null));
+			await vi.waitFor(() => expect(finish).not.toBeNull());
+			flushSync(() => connectionInterrupted.set(true));
+			runExit();
+			expect(layout()).toEqual({ height: 70, readingHeight: 70 });
+		});
+
+		it('closes at once under reduced motion', async () => {
+			mountNotice(true);
+			flushSync(() => securityAlert.set(null));
+			await vi.waitFor(() => expect(layout()).toEqual({ height: 0, readingHeight: 0 }));
+		});
 	});
 
 	// A notice is a compact capsule on the elevated surface, never a full-width tinted bar. jsdom cannot paint,

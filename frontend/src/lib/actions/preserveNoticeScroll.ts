@@ -3,10 +3,12 @@ const INSET = '--status-reading-height';
 const ROOM = 'data-notice-room';
 const SHIFTING = 'data-notice-shifting';
 
-// Older WebKit lacks scrollend. CSSOM View dispatches scroll events in rendering updates; WebKit's
-// regular Low Power Mode rate is 30 Hz (~33 ms per update, bug 168837). Four missed updates fit inside
-// 150 ms, so use that quiet period to infer settling. An early release preserves the reading position
-// through compensation, but writing scrollTop can stop momentum.
+// The view is at rest once no scroll event has come for this long. scrollend can't say so: browsers send none when
+// they move the offset themselves (content above the reader or at the end changes height) or when a scrolling box
+// leaves the page. Scroll events come once per rendering update; WebKit's Low Power Mode rate is 30 Hz (~33 ms, bug
+// 168837), so 150 ms spans four missed updates. A page too busy to draw can miss more, so the wait ends in the next
+// frame: scroll events come first in a frame, and one there starts the wait again. An inset changed inside a frame also
+// lets the document editor lay its own reading place in that frame, before a later scroll event reads it.
 export const SCROLL_SETTLE_MS = 150;
 
 type Layout = { height: number; holdOnShrink: boolean; view: string };
@@ -16,15 +18,14 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 	let applied = wanted.height;
 	// A valued mark identifies content that can be replaced inside a surviving scroller.
 	const marks = new Map<HTMLElement, { name: string; initialInset: number }>();
-	const scrolling = new Set<HTMLElement>();
-	let touching = false;
+	const touched = new Set<EventTarget>();
+	let lifts = new AbortController();
+	let press: AbortController | undefined;
 	let lastReader: HTMLElement | null = null;
-	let settleTimer: ReturnType<typeof setTimeout> | undefined;
+	let stopWaiting: (() => void) | undefined;
 
 	function apply(viewChanged = false) {
-		// A scroller removed mid-scroll never delivers its scrollend here.
-		for (const reader of scrolling) if (!shell.contains(reader)) scrolling.delete(reader);
-		if (!viewChanged && (touching || scrolling.size || applied === wanted.height)) return;
+		if (!viewChanged && (touched.size || press || stopWaiting || applied === wanted.height)) return;
 		const scrollers = Array.from(shell.querySelectorAll<HTMLElement>(SCROLLERS));
 		const readers = scrollers.filter(node => node.clientHeight > 0 && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY));
 		const delta = wanted.height - applied;
@@ -60,45 +61,68 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 		}
 	}
 
-	function settle(reader: HTMLElement) {
-		scrolling.delete(reader);
-		apply();
-	}
-
 	function onScroll(event: Event) {
-		const reader = event.target;
-		if (!(reader instanceof HTMLElement)) return;
-		const mark = reader.closest<HTMLElement>(SCROLLERS);
+		const mark = event.target instanceof Element && event.target.closest<HTMLElement>(SCROLLERS);
 		if (!mark) return;
 		lastReader = mark;
-		scrolling.add(reader);
-		if ('onscrollend' in reader) return;
-		clearTimeout(settleTimer);
-		settleTimer = setTimeout(() => {
-			for (const scroller of scrolling) if (!('onscrollend' in scroller)) scrolling.delete(scroller);
-			apply();
+		stopWaiting?.();
+		const timer = setTimeout(() => {
+			const frame = requestAnimationFrame(() => {
+				stopWaiting = undefined;
+				apply();
+			});
+			stopWaiting = () => cancelAnimationFrame(frame);
 		}, SCROLL_SETTLE_MS);
-	}
-
-	function onScrollEnd(event: Event) {
-		const reader = event.target;
-		if (reader instanceof HTMLElement && 'onscrollend' in reader && scrolling.has(reader)) settle(reader);
+		stopWaiting = () => clearTimeout(timer);
 	}
 
 	function onTouchStart(event: TouchEvent) {
-		if (event.target instanceof Element && event.target.closest(SCROLLERS)) touching = true;
+		const target = event.target;
+		if (!(target instanceof Element) || !target.closest(SCROLLERS)) return;
+		touched.add(target);
+		// Listen on the element itself: if it leaves the page under the finger, its touchend no longer reaches the shell.
+		target.addEventListener('touchend', onTouchEnd, { passive: true, signal: lifts.signal });
+		target.addEventListener('touchcancel', onTouchEnd, { passive: true, signal: lifts.signal });
 	}
 
-	function onTouchEnd(event: TouchEvent) {
-		if (event.touches.length || !touching) return;
-		touching = false;
+	function onTouchEnd(event: Event) {
+		if ((event as TouchEvent).targetTouches.length || !event.currentTarget) return;
+		touched.delete(event.currentTarget);
+		if (touched.size) return;
+		forgetTouches();
+		apply();
+	}
+
+	function forgetTouches() {
+		lifts.abort();
+		lifts = new AbortController();
+		touched.clear();
+	}
+
+	// A held scrollbar thumb sends no scroll events while it rests, and moving the offset under it makes the text jump.
+	function onMouseDown(event: MouseEvent) {
+		if (!(event.target instanceof Element) || !event.target.closest(SCROLLERS)) return;
+		press?.abort();
+		press = new AbortController();
+		const until = { capture: true, passive: true, signal: press.signal };
+		window.addEventListener('mouseup', onMouseUp, until);
+		// A release the page never saw shows up as movement with no button down.
+		window.addEventListener('mousemove', onMouseUp, until);
+	}
+
+	function onMouseUp(event: MouseEvent) {
+		if (event.buttons) return;
+		press?.abort();
+		press = undefined;
 		apply();
 	}
 
 	function resetMovement() {
-		clearTimeout(settleTimer);
-		scrolling.clear();
-		touching = false;
+		stopWaiting?.();
+		stopWaiting = undefined;
+		press?.abort();
+		press = undefined;
+		forgetTouches();
 		lastReader = null;
 	}
 
@@ -106,10 +130,8 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 	const listeners = new AbortController();
 	const options = { capture: true, passive: true, signal: listeners.signal };
 	shell.addEventListener('scroll', onScroll, options);
-	shell.addEventListener('scrollend', onScrollEnd, options);
 	shell.addEventListener('touchstart', onTouchStart, options);
-	shell.addEventListener('touchend', onTouchEnd, options);
-	shell.addEventListener('touchcancel', onTouchEnd, options);
+	shell.addEventListener('mousedown', onMouseDown, options);
 
 	return {
 		update(next: Layout) {
