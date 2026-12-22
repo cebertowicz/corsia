@@ -8,6 +8,7 @@ def attributes(id_attr, enum_attr, numeric_attr, count_attr):
             "how": enum_attr("clean", "out_of_time", "usage_limit", "failed", "interrupted", "not_started",
                              "withdrawn"),
             "minutes_claimed": numeric_attr(),
+            "wrapped_up": enum_attr("true", "false"),
         },
         "document.comment.received": {
             "comment_id": id_attr(), "task_id": id_attr(), "from": enum_attr("person", "agent"),

@@ -88,6 +88,21 @@ OVER_ROOM_TEXT = (
     "answer what you can on the page now and end with your note for the agent."
 )
 
+# The two passive notes the main run reads before its next input while a side run has a page, and the
+# wrap-up line a side run near its wall hears once. Sections 1 and 2 of the side-runs follow-up design;
+# the wording is the design's. ``{why}`` is "commented there" or "asked you for a review"; ``{n}`` is
+# the whole minutes really left, at least 1, and ``{plural}`` is "" at one minute and "s" otherwise
+# (the design text's grammar at one, a fix recorded for the PR body).
+SIDE_RUN_STARTED = ("A side run of yours (you, copied from where you were) is working on {page}, because {who} "
+                    "{why}. Don't change that page or its comments until it ends.")
+SIDE_RUN_ENDED = "Your side run on {page} has ended."
+WRAP_UP_LINE = (
+    "This side run stops in about {n} minute{plural}. Finish the comment you're on if you can. If you can't, "
+    "first add what's left as a follow-up to this page's task, then reply with what's done and what's "
+    "left: once you reply, that comment counts as answered. Don't start another comment; your main run "
+    'takes the ones you leave. Then end with your "For the agent:" note.'
+)
+
 
 def instruction(*, page: str, key: str, value: str, task: str, node_id: str, plan_id: str, revision: int,
                 description: str, open_lines: str) -> str:
@@ -174,19 +189,30 @@ def follow_ups_added(page: str, added: list[tuple[str, str]]) -> str:
     return FOLLOW_UPS_ADDED.format(page=page, list=lines)
 
 
+def _wall_minutes() -> int:
+    """The side run's wall in whole minutes, derived from the wall the runtime enforces, so the text
+    never hardcodes a number the runtime owns."""
+    from core.comment_side_run_runtime import SIDE_RUN_WALL_SECONDS
+    return SIDE_RUN_WALL_SECONDS // 60
+
+
 def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, taken: bool = False,
-                     not_started: bool = False) -> str:
+                     not_started: bool = False, out_of_time: bool = False) -> str:
     """What a failed side run's end tells the main run.
 
     A stop at an account usage limit is told by the break that unblocks the page, where the main run
     takes the page itself if anything is owed there (``taken``). A run that couldn't start
     (``not_started``: no exact copy of the agent's last send) wrote nothing, so it doesn't say what stays;
-    it is told where the main run takes the page, or by the break that unblocks it.
+    it is told where the main run takes the page, or by the break that unblocks it. A run cut off at its
+    wall (``out_of_time``) is told it ran out of its 30 minutes; every other failure keeps the line
+    above.
     """
     if at_limit or not_started:
         text = (f"A side run of yours on {doc} couldn't start." if not_started else
                 f"A side run of yours on {doc} stopped at an account usage limit. What it wrote stays.")
         text += " The page is yours now." if taken else " The page isn't yours; carry on with your task."
+    elif out_of_time:
+        text = f"A side run of yours on {doc} ran out of its {_wall_minutes()} minutes. What it wrote stays."
     else:
         text = f"A side run of yours on {doc} stopped before it finished. What it wrote stays."
     if open_lines:
@@ -235,6 +261,8 @@ PROGRESS_FINISHED = "- finished. The page is yours now."
 SIDE_RUN_SETTLED = ("Your side run on {page} answered everything there and marked its task done. "
                     "A new comment there starts a new task.")
 PROGRESS_STOPPED = "- stopped before it finished. What it wrote stays, and the page is yours now."
+# A run cut off at its wall: the same close, naming the wall the design's hard-stop row gives.
+PROGRESS_OUT_OF_TIME = "- ran out of its {minutes} minutes. What it wrote stays, and the page is yours now."
 _TIMES_PREFIX = STEP_PAGE_CHANGED + " ("
 
 
@@ -253,9 +281,12 @@ def progress_note(previous: str | None, line: str, *, doc: str, first: bool) -> 
     return "\n".join(lines)
 
 
-def progress_end(*, finished: bool, open_lines: str, settled_page: str | None = None) -> str:
+def progress_end(*, finished: bool, open_lines: str, settled_page: str | None = None,
+                 out_of_time: bool = False) -> str:
     """The closing line(s) of the progress note: a clean end (one that settled the task on
-    ``settled_page`` says so), or a failure with what is still open."""
+    ``settled_page`` says so), or a failure with what is still open. A failure at the run's wall
+    (``out_of_time``) names the wall; every other failure keeps ``PROGRESS_STOPPED``."""
     if finished:
         return f"- finished.\n{SIDE_RUN_SETTLED.format(page=settled_page)}" if settled_page else PROGRESS_FINISHED
-    return PROGRESS_STOPPED + (f"\n{open_lines}" if open_lines else "")
+    closing = PROGRESS_OUT_OF_TIME.format(minutes=_wall_minutes()) if out_of_time else PROGRESS_STOPPED
+    return closing + (f"\n{open_lines}" if open_lines else "")
