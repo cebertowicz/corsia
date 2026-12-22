@@ -19,13 +19,14 @@ from connections.mailhost import caldav, imap, smtp, store
 from connections.mailhost.endpoints import Endpoints
 from connections.mailhost.errors import IMAP_OFF, PASSWORD_REFUSED, MailHostError
 from connections.mailhost.provider import PASSWORD
+from infra.background_tasks import background_tasks, track_background_task
 from infra.db_async import run_in_db
 from infra.state.ws import notify_connected_apps_updated
 
 log = logging.getLogger(__name__)
 
 _STATUS_OF_CAUSE = {PASSWORD_REFUSED: store.REFUSED, IMAP_OFF: store.IMAP_OFF}
-_pending: set[asyncio.Task[str]] = set()
+_CHECK_TASK = "mailhost.check:run_check"
 
 
 def _mail_login(account_id: str, endpoints: Endpoints, password: str) -> Endpoints:
@@ -103,9 +104,8 @@ async def start_check(account_id: str, replacement: Endpoints | None = None, *, 
         return False
     if not begun[1]:
         return True
-    task = asyncio.create_task(run_check(account_id, *begun))
-    _pending.add(task)
-    task.add_done_callback(_pending.discard)
+    task = asyncio.create_task(run_check(account_id, *begun), name=_CHECK_TASK)
+    track_background_task(task)
     return True
 
 
@@ -130,5 +130,7 @@ async def settle_after_restart() -> int:
 
 
 async def wait_for_checks() -> None:
-    """Wait for every check started in this process; for tests and the demo."""
-    await asyncio.gather(*list(_pending), return_exceptions=True)
+    """Wait for every check still running on this loop; for tests and the demo."""
+    loop = asyncio.get_running_loop()
+    checks = [task for task in background_tasks.copy() if task.get_name() == _CHECK_TASK and task.get_loop() is loop]
+    await asyncio.gather(*checks, return_exceptions=True)

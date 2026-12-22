@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Callable
 from doceditor.document_scope import MAX_TEXT_BYTES
 from doceditor.live_preview_args import ArgScanner
 from doceditor.live_preview_slots import Slot, project_slots
+from infra.background_tasks import track_background_task
 
 if TYPE_CHECKING:
     from doceditor.live_runtime import LiveEntry
@@ -116,7 +117,8 @@ class PreviewRoute:
         if call.entry is None and not call.resolving and target is not None:
             call.resolving = True
             resolve = self._resolve_comment(call, *target) if call.tool == COMMENT_TOOL else self._resolve(call, target[1])
-            asyncio.get_running_loop().create_task(resolve, name=f"preview-resolve:{call.call_id}")
+            track_background_task(asyncio.get_running_loop().create_task(
+                resolve, name=f"preview-resolve:{call.call_id}"))
         self._schedule(call)
 
     def _unwrap(self, call: _Call) -> bool:

@@ -309,6 +309,9 @@ def test_only_registered_events_are_the_test_seed_and_the_github_intake():
         "lesson.carry_in.result", "lesson.carry_in.retired", "lesson.carry_in.coverage",
         "measurement.machinery.thread_day",
         "document.side_run.ended", "document.comment.received", "document.comment.answered",
+        "document.writer_line.ended", "document.comment.reanchored", "document.save.refused",
+        "document.comment.posted",
+        "activity.ask.placed", "activity.ask.left",
     }
 
 

@@ -1,7 +1,7 @@
 """The nightly scheduler's day gate is the ONLY throttle on retention.
 
 ``run_lifecycle_retention`` is heavyweight and destructive — shutil.rmtree over
-working/ dirs, full directory walks, per-session DB writes — and has no internal
+working/ dirs, full directory walks, per-thread DB writes — and has no internal
 rate limit. Its once-per-day guarantee comes entirely from the terminal record
 these tests exercise. If the gate regresses, the sweep runs every
 CHECK_INTERVAL, forever, while the system is idle.

@@ -18,7 +18,6 @@ from infra.input_writes import settle_unwritten_turn_inputs
 from infra.retained_usage import UsageSettlement, usage_settlement
 from infra.thread_driver_types import (
     InputAdmission,
-    StartupRecovery,
     TerminalResult,
     TerminalSettlement,
 )

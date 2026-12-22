@@ -3,7 +3,7 @@ name: "Mode-B smoke — warm-pattern oMLX 3-turn cache-hit sanity check"
 description: >
   Mode B end-to-end smoke. Three back-to-back POSTs through
   /api/eval/turn against a loaded oMLX warm-pattern model. Each turn
-  starts a fresh eval session — the only shared prefix is the stable
+  starts a fresh eval thread — the only shared prefix is the stable
   system prompt block. After turn 1 (cold-cache baseline), turns 2 and
   3 should hit ≥ 90% of the prompt tokens from oMLX's strict-prefix
   cache.

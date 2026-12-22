@@ -201,13 +201,13 @@ describe('Keep from the list', () => {
 		flushSync();
 
 		openMenuOf('pricing-comparison.md');
-		expect(menuItem('Remove from pane')?.disabled).toBe(true);
+		expect(menuItem('Remove from pane')?.getAttribute('aria-disabled')).toBe('true');
 
 		settle();
 		await vi.waitFor(() => {
 			closeMenu();
 			openMenuOf('pricing-comparison.md');
-			expect(menuItem('Remove from pane')?.disabled).toBe(false);
+			expect(menuItem('Remove from pane')?.hasAttribute('aria-disabled')).toBe(false);
 		});
 	});
 });

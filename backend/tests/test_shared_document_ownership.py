@@ -10,7 +10,7 @@ import time
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -50,12 +50,12 @@ def ownership_scope(isolated_db, tmp_path, monkeypatch):
             "t",
         ),
     )
-    owner = make_session(db, project_id="project-alpha", title="Documents", prefix="owner")
-    other = make_session(db, project_id="project-alpha", title="Other Lane", prefix="other")
-    conductor = make_session(db, project_id="project-alpha", title="Conductor", prefix="conductor")
-    plain = make_session(db, project_id="project-alpha", title="Plain Chat", prefix="plain")
-    worker = make_session(db, project_id="project-alpha", title="Worker", prefix="worker")
-    nested = make_session(db, project_id="project-alpha", title="Nested", prefix="nested")
+    owner = make_thread(db, project_id="project-alpha", title="Documents", prefix="owner")
+    other = make_thread(db, project_id="project-alpha", title="Other Lane", prefix="other")
+    conductor = make_thread(db, project_id="project-alpha", title="Conductor", prefix="conductor")
+    plain = make_thread(db, project_id="project-alpha", title="Plain Chat", prefix="plain")
+    worker = make_thread(db, project_id="project-alpha", title="Worker", prefix="worker")
+    nested = make_thread(db, project_id="project-alpha", title="Nested", prefix="nested")
     db.execute(
         "UPDATE threads SET agent_enabled=1 WHERE id IN (?,?,?)",
         (owner, other, conductor),

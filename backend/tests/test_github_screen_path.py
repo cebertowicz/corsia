@@ -27,7 +27,7 @@ def screen(world, tmp_path, monkeypatch):
     from infra.conductor import set_project_conductor
     from infra.database import get_db
     from infra.project_repo_policy import register_repo_policy
-    from tests.event_routing_helpers import mk_session, register_pr
+    from tests.event_routing_helpers import mk_thread, register_pr
 
     repo = world['root'] / 'source' / 'repo'
     repo.mkdir(parents=True)
@@ -51,7 +51,7 @@ def screen(world, tmp_path, monkeypatch):
         spec.loader.exec_module(stage)
     finally:
         sys.path.remove(str(path.parent))
-    mk_session('pr-owner', project_id=world['project'])
+    mk_thread('pr-owner', project_id=world['project'])
     register_pr('o/r', 1, 'pr-owner')
     state = {'sha': 'a' * 40, 'calls': [], 'admitted': []}
     real_admit = intake.admit_event

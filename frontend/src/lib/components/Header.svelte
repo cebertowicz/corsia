@@ -11,6 +11,7 @@
 	import { measurementScopeTitle } from '$lib/stores/measurementScopeTitle';
 	import { canvasHeader } from '$lib/stores/canvasHeader';
 	import { documentBar } from '$lib/stores/documentBar';
+	import { headerAside } from '$lib/stores/headerAside';
 	import { paneOpen } from '$lib/stores/paneOpen';
 	import HeaderDocTitle from './HeaderDocTitle.svelte';
 	import { haptic } from '$lib/haptic';
@@ -157,6 +158,8 @@
 		</div>
 
 		<div use:inlineReach={{ shell: headerEl, report: onRightControlsWidth }} class="h-zone h-right" data-document-bar-tools>
+			<!-- A view's own control comes first in the item's tool group; the tab strip draws it before a document's tools when it holds them. -->
+			{#if $headerAside && !($documentBar && !docBar)}<span class="h-aside">{@render $headerAside()}</span>{/if}
 			{#if isTakeover && h?.actions?.length}
 				{#each h.actions as a (a.id)}
 					<button class="h-act" class:active={a.active} class:overflowable={!a.primary} class:wide-only={a.wideOnly} disabled={a.disabled} onclick={() => run(a.onClick)} title={a.title ?? a.label}>{a.label}</button>
@@ -242,6 +245,8 @@
 		flex: 0 1 calc(100% - var(--artifact-header-inset));
 		max-width: calc(100% - var(--artifact-header-inset));
 	}
+	/* A view's own control in the tool group keeps the design system's 14px from its neighbours (the zone's gap is 4px). */
+	.h-aside { display: inline-flex; margin-inline: calc(var(--space-2) + var(--space-px-2)); }
 	.h-zone { display: flex; align-items: center; gap: var(--space-1); flex-shrink: 0; }
 	.h-leading { display: flex; align-items: center; min-width: 0; flex: 1; gap: 8px; }
 	/* An overlaid drawer covers the inline end; PaneShell publishes how much, so the controls keep clear of it. */

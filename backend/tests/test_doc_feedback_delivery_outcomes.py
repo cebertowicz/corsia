@@ -10,11 +10,12 @@ from fastapi.testclient import TestClient
 from auth_fixtures import OWNER_TOKEN, OWNER_USER
 from doc_feedback_helpers import add_comment, add_person_comment, batches, seed_document, seed_thread
 from doceditor import feedback_batch_edits, feedback_batches, feedback_delivery
+from doceditor import feedback_batch_core
 from infra.database import get_db, write_transaction
 
 HEADERS = {"Authorization": f"Bearer {OWNER_TOKEN}"}
 AUTH_PARAMS = {"token": OWNER_TOKEN}
-LANE = {"document-held": feedback_batches.DOCUMENT_HELD, "image-held": feedback_batches.IMAGE_HELD}
+LANE = {"document-held": feedback_batches.DOCUMENT_HELD, "image-held": feedback_batch_core.IMAGE_HELD}
 
 
 @pytest.fixture

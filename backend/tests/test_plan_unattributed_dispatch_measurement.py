@@ -22,7 +22,7 @@ from tests.plan_execution_helpers import (
     open_turn,
     registry_of,
 )
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tools.catalog import TOOL_CATALOG
 
 WORKER = "unattributed-worker"
@@ -147,7 +147,7 @@ PLANS_CATALOG_TOOLS = tuple(
 async def test_plans_category_tools_are_not_counted(isolated_db):
     """A catalog ``plans`` tool never reaches ``record``, so it is never counted."""
     assert PLANS_CATALOG_TOOLS, "the catalog must classify at least one plans tool"
-    thread_id = mk_session("unattributed-plans-tool")
+    thread_id = mk_thread("unattributed-plans-tool")
     connection = get_db()
     identity = open_turn(connection, thread_id)
     name = PLANS_CATALOG_TOOLS[0]

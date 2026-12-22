@@ -1,0 +1,46 @@
+
+from __future__ import annotations
+
+import os
+import sys
+
+_BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+
+def test_thread_created_broadcasts_rich_thread_frame(monkeypatch):
+    from infra import state
+    from infra import fresh_threads
+
+    seen: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        state,
+        "broadcast_to_user",
+        lambda user_id, message: seen.append((user_id, message)),
+    )
+
+    thread = {
+        "id": "thread-1",
+        "user_id": "u-test",
+        "profile": "personal",
+        "title": "Fresh Worker",
+        "model": "codex/gpt-5-codex",
+        "project_id": "corsia-project",
+        "parent_thread_id": None,
+        "spawned_by": None,
+        "created_at": "2026-06-17T00:00:00",
+        "updated_at": "2026-06-17T00:00:00",
+    }
+
+    fresh_threads.emit_thread_created(thread)
+
+    assert seen == [
+        (
+            "u-test",
+            {
+                "type": "thread_created",
+                "thread": fresh_threads.thread_payload(thread),
+            },
+        )
+    ]

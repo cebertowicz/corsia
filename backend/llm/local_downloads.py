@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+from infra.fs_durability import write_atomic
 from llm.local_model import LocalModel, from_recommendation, to_record
 
 _RECORD_NAME = "local-downloads.json"
@@ -137,9 +138,4 @@ def write(download: Download) -> None:
 def _write_raw(values: dict[str, object]) -> None:
     target = _path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    staged = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    try:
-        staged.write_text(json.dumps(values, sort_keys=True), encoding="utf-8")
-        os.replace(staged, target)
-    finally:
-        staged.unlink(missing_ok=True)
+    write_atomic(target, json.dumps(values, sort_keys=True).encode("utf-8"))

@@ -21,7 +21,7 @@ import pytest
 from infra import thread_driver
 from infra.database import get_db
 from plans import tool_dispatches
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     BlockingProbe,
     ProbeTool,
@@ -64,7 +64,7 @@ def _under_foreign_write_lock(db_path, fn, *args, **kwargs):
 
 def _selected_executor(db, name: str):
     """Return a thread with one valid selection and that selection's attempt id."""
-    thread_id = mk_session(name)
+    thread_id = mk_thread(name)
     _plan, selected = selected_plan(db, thread_id)
     return thread_id, selected["admission"]["selection"]["attempt_id"]
 
@@ -74,7 +74,7 @@ def _refused_turn(db, case: str, thread_id: str) -> str | None:
     if case == "no_turn_identity":
         return None
     if case == "turn_of_another_thread":
-        other = mk_session(f"interface-other-{thread_id}")
+        other = mk_thread(f"interface-other-{thread_id}")
         return open_turn(db, other, "other-thread-turn").turn_id
     turn_id = open_turn(db, thread_id, "completed-turn").turn_id
     finish_turn(db, turn_id)
@@ -103,7 +103,7 @@ def test_record_refuses_a_turn_that_is_not_live_for_the_thread(isolated_db, case
 
 def test_record_refuses_a_thread_without_a_valid_selection(isolated_db):
     """A live Turn alone is not a selection; no write lock."""
-    thread_id = mk_session("interface-no-selection")
+    thread_id = mk_thread("interface-no-selection")
     db = get_db()
     identity = open_turn(db, thread_id)
 
@@ -187,7 +187,7 @@ async def test_a_call_returning_after_turn_terminal_keeps_the_terminal_settlemen
     closes the row as `unknown`. When the call later returns, its result is
     returned unchanged and the terminal's settlement is kept.
     """
-    thread_id = mk_session("interface-late-return")
+    thread_id = mk_thread("interface-late-return")
     db = get_db()
     identity = open_turn(db, thread_id, "late-turn")
     selected_plan(db, thread_id)

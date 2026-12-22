@@ -25,7 +25,6 @@ from infra.held_reply_messages import announce_hold, hold_response
 from infra.local_only import LocalityRefused, send_needs_hold
 from infra.product_events import emit_product_event
 from infra.queries import get_thread_for_user
-from infra.runtime_truth import read_runtime_truth
 from infra.send_service import SendRejected, send_thread_input
 from infra.send_types import InboxQueuedInput
 from llm.catalog import dispatch_form_error, is_dispatchable_model
@@ -242,7 +241,7 @@ async def create_thread(token: str, body: dict):
     thread_id = thread_row["id"]
 
     emit_product_event(
-        "session", "started",
+        "thread", "started",
         thread_id=thread_id, user_id=user["id"],
         properties={"source": "delegation", "project_id": project_id,
                     "thread_kind": thread_kind, "model": model,

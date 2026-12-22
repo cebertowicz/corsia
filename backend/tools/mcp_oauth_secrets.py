@@ -23,7 +23,9 @@ MARK = "[REDACTED]"
 _MIN_LENGTH = 8
 _MAX_VALUES = 256
 
-_lock = threading.Lock()
+# Re-entrant: garbage collection can finalize something that logs while a lock is
+# held, and the redacting filter calls redact() again on the same thread (#3963).
+_lock = threading.RLock()
 # Passing values (states, verifiers, codes, ended grants): the most recently used last, the oldest dropped.
 _recent: OrderedDict[str, None] = OrderedDict()
 # The secrets of each app's stored grant, kept for as long as the grant is: never dropped for newer values.

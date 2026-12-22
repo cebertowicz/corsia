@@ -466,10 +466,10 @@ class TestSelfRestartEndpoint:
         The Turn this steers is the requester's own, so steering inline would run
         while that Turn is still awaiting this very response.
         """
-        from tests.event_routing_helpers import mk_session
+        from tests.event_routing_helpers import mk_thread
 
         monkeypatch.setenv(_FLAG, "1")
-        requester = mk_session("self-agent-1")
+        requester = mk_thread("self-agent-1")
         client = _client(3001)
         with patch(_SPAWN) as spawn:
             resp = _post(client, body={"requester_thread_id": requester, "reason": "test"})
@@ -498,10 +498,10 @@ class TestSelfRestartEndpoint:
     def test_response_task_owns_one_finite_steering_pass(
         self, isolated_db, monkeypatch
     ):
-        from tests.event_routing_helpers import mk_session
+        from tests.event_routing_helpers import mk_thread
 
         monkeypatch.setenv(_FLAG, "1")
-        requester = mk_session("self-requester-order")
+        requester = mk_thread("self-requester-order")
         steer = AsyncMock(return_value={})
         client = _client(3001)
         with (
@@ -660,9 +660,9 @@ def _registered_restart_operation(name: str) -> tuple[str, str]:
     from automation import restart_wakes, self_restart as sr
     from core.turn_core import BOOT_EPOCH
     from infra.thread_driver import admit_input
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    thread_id = mk_session(f"abort-{name}")
+    thread_id = mk_thread(f"abort-{name}")
     admission = admit_input(
         thread_id,
         role="user",
@@ -1259,9 +1259,9 @@ async def test_startup_materializes_restart_wake_then_releases_ingress(
     from infra.database import get_db
     from infra.thread_driver import admit_input
     from infra import thread_execution
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    live = mk_session("resume-live")
+    live = mk_thread("resume-live")
     admission = admit_input(
         live,
         role="user",

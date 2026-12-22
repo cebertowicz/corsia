@@ -9,7 +9,7 @@ from loguru import logger
 from core.thread_identity import visible_root_or_none
 from infra.database import get_db
 from infra.db_async import run_in_db
-from infra.thread_inputs import TurnIdentity
+from infra.thread_input_types import TurnIdentity
 
 
 def _started_at_or_none(turn_id: str, db: sqlite3.Connection) -> str | None:

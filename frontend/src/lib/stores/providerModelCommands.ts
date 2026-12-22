@@ -24,7 +24,7 @@ async function _setCatalogModelEnabled(modelDbId: string, enable: boolean): Prom
 			ok: false,
 			message: plainErrorText(
 				data?.error ?? data?.detail,
-				enable ? 'Could not enable this model. Try again.' : 'Could not disable this model. Try again.',
+				enable ? 'Couldn’t enable this model. Try again.' : 'Couldn’t disable this model. Try again.',
 			),
 		};
 	} catch (e) {
@@ -88,7 +88,7 @@ export async function cancelJob(
 			ok: false,
 			message: plainErrorText(
 				data?.message ?? data?.detail,
-				'Could not cancel this download. Try again.',
+				'Couldn’t cancel this download. Try again.',
 			),
 		};
 	} catch (e) {

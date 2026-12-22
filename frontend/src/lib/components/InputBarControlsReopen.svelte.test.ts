@@ -19,8 +19,8 @@ let component: Record<string, unknown> | null = null;
 beforeEach(() => {
 	token.set('test-token');
 	connectionState.set('connected');
-	activeThreadId.set('session-ctx');
-	threads.set([{ id: 'session-ctx', title: 'CTX Thread' } as never]);
+	activeThreadId.set('thread-ctx');
+	threads.set([{ id: 'thread-ctx', title: 'CTX Thread' } as never]);
 	activeModelId.set('model-ready');
 	models.set([{
 		id: 'model-ready', name: 'Model-35B', size: '', backend: 'local', speed: '',
@@ -156,12 +156,12 @@ describe('context sheet reopen (#1953)', () => {
 
 		props.sheetView = null;
 		flushSync();
-		setContextUsage('session-ctx', {
+		setContextUsage('thread-ctx', {
 			model_context_window: 1000, system_tokens: 40, tool_def_tokens: 0,
 			history_tokens: 700, user_tokens: 0, total_used: 720,
 			utilization: 0.72, token_source: 'measured', token_usage_available: true,
 			snapshot_id: 'boundary-720', continuity_mode: 'full', was_trimmed: false,
-			history_messages: 4, thread_id: 'session-ctx',
+			history_messages: 4, thread_id: 'thread-ctx',
 		});
 		flushSync();
 
@@ -194,12 +194,12 @@ describe('context sheet reopen (#1953)', () => {
 		await vi.waitFor(() => expect(host.querySelector('.ctx-headline')?.textContent).toContain('60%'));
 		props.sheetView = null;
 		flushSync();
-		recordMeasuredUsage('session-ctx', {
+		recordMeasuredUsage('thread-ctx', {
 			model_context_window: 1000, system_tokens: 40, tool_def_tokens: 0,
 			history_tokens: 700, user_tokens: 0, total_used: 720,
 			utilization: 0.72, token_source: 'measured', token_usage_available: true,
 			snapshot_id: 'boundary-720', continuity_mode: 'full', was_trimmed: false,
-			history_messages: 4, thread_id: 'session-ctx',
+			history_messages: 4, thread_id: 'thread-ctx',
 		});
 		flushSync();
 		props.sheetView = 'context';
@@ -229,7 +229,7 @@ describe('context sheet reopen (#1953)', () => {
 			expect(host.querySelector('.ctx-headline')?.textContent).toContain('60%');
 		});
 
-		activeThreadId.set('another-session');
+		activeThreadId.set('another-thread');
 		flushSync();
 
 		await vi.waitFor(() => expect(previewCalls).toBe(2));

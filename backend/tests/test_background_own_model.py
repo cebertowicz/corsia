@@ -32,9 +32,10 @@ def _insert_message(thread_id: str, content: str, *, state: str = "delivered") -
     db = get_db()
     try:
         db.execute(
-            "INSERT INTO messages (id,thread_id,role,content,created_at,delivery_state) "
-            "VALUES (?,?,'user',?,'t',?)",
-            (f"m-{thread_id}-{state}", thread_id, content, state),
+            "INSERT INTO messages (id,thread_id,role,content,created_at,delivery_state,input_order) "
+            "VALUES (?,?,'user',?,'t',?,?)",
+            # Admission gives every queued input its FIFO position.
+            (f"m-{thread_id}-{state}", thread_id, content, state, 1 if state == "queued" else None),
         )
         db.commit()
     finally:
@@ -224,7 +225,8 @@ def test_first_model_adoption_moves_only_wholly_unstarted_held_input(isolated_db
     db = get_db()
     db.execute(
         "INSERT INTO messages (id,thread_id,role,content,created_at,delivery_state,"
-        "write_started_at) VALUES ('m-started','adopt','user','uncertain','t','queued','t')"
+        "write_started_at,input_order) "
+        "VALUES ('m-started','adopt','user','uncertain','t','queued','t',2)"
     )
     db.commit()
     db.close()

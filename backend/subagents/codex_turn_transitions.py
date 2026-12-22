@@ -268,6 +268,7 @@ async def _settle_stop_owner(
 ) -> tuple[bool, TerminalSettlement | None]:
     from infra.db_async import run_in_db
     from subagents import codex_runtime as runtime
+    from subagents import codex_runtime_support
 
     live, session, _wait_requests_idle = owner
     exact_live = runtime._exact_stop_live(thread_id, expected_turn_id, live)
@@ -290,7 +291,7 @@ async def _settle_stop_owner(
         raise
     if not stopped and runtime._LIVE.get(thread_id) is live:
         stopped = await run_in_db(
-            runtime._turn_has_durable_terminal, expected_turn_id,
+            codex_runtime_support.turn_has_durable_terminal, expected_turn_id,
         )
     if stopped:
         runtime._release_exact_live(thread_id, live)

@@ -41,6 +41,6 @@ export async function loadKeyFigures(scope = get(measurementScope), grain = get(
 	} catch (error) {
 		if ((error as DOMException).name === 'AbortError' || controller !== active) return;
 		// A failed load shows no values at all, never the previous scope's or an old response's.
-		keyFigures.set({ loading: false, kpi: null, error: "Couldn't load today's figures.", selection });
+		keyFigures.set({ loading: false, kpi: null, error: "Couldn’t load today's figures.", selection });
 	}
 }

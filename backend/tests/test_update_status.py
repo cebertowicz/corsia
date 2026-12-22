@@ -31,9 +31,9 @@ def _status(monkeypatch, replies, fetch_error=None):
 
 
 _ON_BRANCH = {
-    ("symbolic-ref", "--quiet", "--short", "HEAD"): "dev",
+    ("symbolic-ref", "--quiet", "HEAD"): "refs/heads/dev",
     ("rev-parse", "HEAD"): "a" * 40,
-    ("fetch", "--quiet", "origin", "dev"): "",
+    ("fetch", "--quiet", "origin", "refs/heads/dev"): "",
     ("rev-parse", "origin/dev"): "b" * 40,
     ("rev-list", "--left-right", "--count", "HEAD...origin/dev"): "0\t3",
 }
@@ -350,7 +350,7 @@ def test_source_checkout_still_uses_git(monkeypatch):
     monkeypatch.setattr(mod.platform_paths, "app_bundle_root", lambda: None)
     monkeypatch.setattr(mod, "_git", fake_git)
     assert mod.update_status(force=True).available is True
-    assert ("fetch", "--quiet", "origin", "dev") in calls
+    assert ("fetch", "--quiet", "origin", "refs/heads/dev") in calls
 
 
 def test_e2e_test_mode_never_contacts_git_or_updater_manifest(monkeypatch):

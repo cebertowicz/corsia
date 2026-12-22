@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type Page, type APIRequestContext } from '@playwright/test';
-import { createSession, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
 import { syntheticPng } from '../support/syntheticImages';
 import { isolatedDb } from '../support/heldComments';
 import { openResolved } from '../support/commentDrawer';
@@ -77,7 +77,7 @@ export const variants = {
 export async function seedDocument(page: Page, request: APIRequestContext, withComments: boolean, collapseSidebar = false) {
   // Each capture runs on a fresh database, so the title needs no id to be told apart.
   const title = 'Responsive Design Review and Accessibility Coordination Agent';
-  const thread = await createSession(request, title);
+  const thread = await createThread(request, title);
   const params = { token: TEST_TOKEN };
   const roots = (await (await request.get('/api/files/tree', { params })).json()).roots as Array<{ kind: string; path: string }>;
   const workspace = roots.find(root => root.kind === 'workspace')?.path;

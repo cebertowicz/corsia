@@ -6,7 +6,6 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 
-from automation.script_readings import wake_owner
 from infra.conductor import WORKSPACE_SCOPE as CONDUCTOR_WORKSPACE_SCOPE, get_scope_coordinator
 from infra.database import TransactionOwnershipError
 from infra.write_effects import after_commit_merged

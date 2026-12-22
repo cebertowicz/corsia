@@ -22,6 +22,7 @@ import pytest
 from plans import (
     aggregates_recount, current, node_order, node_states, open_tree, open_tree_many, service, status,
 )
+from plans import status_facts
 from plans.boundary import PlanActor
 from plans.errors import PlanError, UnknownPlan
 from tests.plan_writer_authorizer import raw_plan_seed
@@ -54,7 +55,7 @@ def _oracle(monkeypatch, db, plan_row, call):
     with monkeypatch.context() as scope:
         scope.setattr(
             status, "_facts",
-            lambda db, plan_row, actor, clock, *, detail_id=None: status._full_facts(
+            lambda db, plan_row, actor, clock, *, detail_id=None: status_facts.full_facts(
                 db, plan_row, actor, clock),
         )
         return call()

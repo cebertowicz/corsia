@@ -124,7 +124,7 @@ test.describe('@flow:document-comments an unsent comment outlives the page', () 
 
 		test(`image: a new comment being typed is there again after a ${way}`, async ({ page, request }) => {
 			const seeded = await seedImage(page, request, `drafts-${way}-image`);
-			await openThread(page, seeded.sessionTitle, page.viewportSize()!.width);
+			await openThread(page, seeded.threadTitle, page.viewportSize()!.width);
 			await drawBox(page);
 			await composer(page).fill('The header is too tall');
 			const region = await page.evaluate((prefix) => JSON.parse(localStorage.getItem(Object.keys(localStorage).find(key => key.startsWith(prefix))!)!).region, PREFIX);
@@ -133,7 +133,7 @@ test.describe('@flow:document-comments an unsent comment outlives the page', () 
 			await expect(composer(page)).toHaveCount(0);
 			page = await leave(page, way, async (next) => {
 				if (next !== page) await restoreImageTab(next, seeded);
-				await openThread(next, seeded.sessionTitle, next.viewportSize()!.width);
+				await openThread(next, seeded.threadTitle, next.viewportSize()!.width);
 			});
 			if (!phone(page)) await drawBox(page);
 			await expect(composer(page), 'the text typed before is there').toHaveValue('The header is too tall');
@@ -164,7 +164,7 @@ test.describe('@flow:document-comments an unsent comment outlives the page', () 
 				await beginComment(page, QUOTE);
 			} else {
 				const seeded = await seedImage(page, request, 'drafts-too-long-image');
-				await openThread(page, seeded.sessionTitle, page.viewportSize()!.width);
+				await openThread(page, seeded.threadTitle, page.viewportSize()!.width);
 				await drawBox(page);
 			}
 			await composer(page).fill(TOO_LONG);

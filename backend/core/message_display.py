@@ -7,7 +7,8 @@ from typing import Any
 
 from core.message_row import assistant_calls, call_id, parse_meta
 from core.tool_lineage import ToolLineageError, resolve_tool_lineage
-from infra.focus_rows import is_result_notice
+from infra.focus_rows import is_model_switch_receipt, is_result_notice
+from infra.model_switch_types import PERSON_SWITCH_REASON
 from loguru import logger
 from tools.tool_display import settled_display_call
 
@@ -68,6 +69,33 @@ def durable_row_text(content: str | None, metadata: Any) -> str:
     )
 
 
+def _one_line(value: object) -> str:
+    """Text collapsed to single spaces, so it can never fake another line; "" if not text."""
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def with_model_switch_actor(text: str, metadata: Any) -> str:
+    """A model-switch receipt's text saying who switched, or the text unchanged.
+
+    The receipt's metadata records an agent's thread and title. With no agent
+    recorded, only the reason the person's own route writes means the person
+    made the switch; otherwise the actor is stated as not recorded, never guessed.
+    """
+    meta = parse_meta(metadata)
+    if not is_model_switch_receipt(meta):
+        return text
+    thread, title, reason = (
+        _one_line(meta.get(key)) for key in ("actor_thread", "actor_title", "reason")
+    )
+    if thread:
+        who = f'by agent "{title}", thread {thread}' if title else f"by agent, thread {thread}"
+    elif reason == PERSON_SWITCH_REASON:
+        return f"{text} (by the person)"
+    else:
+        who = "actor not recorded"
+    return f"{text} ({who}; reason: {reason})" if reason else f"{text} ({who})"
+
+
 def llm_to_display(rows: list[dict]) -> list[dict]:
     """Project durable rows into display Assistant Steps.
 
@@ -83,7 +111,7 @@ def llm_to_display(rows: list[dict]) -> list[dict]:
         # anomaly (for example a duplicate Assistant Step id) must degrade to
         # assistants-without-results, never to an unopenable thread.
         logger.warning(
-            "display lineage disabled for session {}: {}",
+            "display lineage disabled for thread {}: {}",
             next((row.get("thread_id") for row in rows), None),
             error,
         )

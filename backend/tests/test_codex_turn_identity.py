@@ -1,7 +1,7 @@
 """Codex live-turn identity + preempt-confirmation regression net.
 
-2026-07-09 concurrent-turn cascades: finalization popped the per-session
-live slot by session id alone, so a late terminal from a superseded turn could
+2026-07-09 concurrent-turn cascades: finalization popped the per-thread
+live slot by thread id alone, so a late terminal from a superseded turn could
 deregister a still-streaming successor. The next mid-turn input could then
 find no live turn, skip steer, and spawn a parallel turn. Invariant under test:
 at most one live turn per thread; a new turn starts only after the previous
@@ -57,7 +57,7 @@ class TestFinalizeIdentityGuard:
         codex_runtime_state.finalize_live("s1", live)
         assert "s1" not in codex_runtime._LIVE
 
-    def test_session_teardown_pops_unconditionally(self):
+    def test_thread_teardown_pops_unconditionally(self):
         from subagents import codex_runtime, codex_runtime_state
 
         codex_runtime._LIVE.put("s1", _live_handle())
@@ -680,9 +680,7 @@ class TestStopSerialization:
             live.corsia_turn = identity
             codex_runtime._LIVE.put("s1", live)
 
-            with patch.object(codex_runtime, "_codex_connection",
-                              return_value={}), \
-                    patch.object(codex_runtime, "_restore_thread_id",
+            with patch.object(codex_runtime, "_restore_thread_id",
                                  new=AsyncMock(return_value=None)), \
                     patch.object(codex_runtime, "_working_dir_for_reconstruction",
                                  return_value="/tmp"), \

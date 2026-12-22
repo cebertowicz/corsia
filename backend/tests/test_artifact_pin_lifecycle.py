@@ -24,7 +24,7 @@ from plans import service
 from registry import models, pinning, view
 from registry.node_retirement import retire_registrations_for_node
 from registry.registration_writer import RegistrationOrigin
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture()
@@ -33,7 +33,7 @@ def db(isolated_db):
 
 
 def _thread_node_artifact(db, tag: str, path: str = ".threads/t1/working/out.md"):
-    thread_id = make_session(db, prefix=f"pin-life-{tag}")
+    thread_id = make_thread(db, prefix=f"pin-life-{tag}")
     plan = service.ensure_plan("thread", thread_id, db=db)
     node = service.add_node(
         plan.id,
@@ -296,7 +296,7 @@ def _register_durable(
 def test_pane_retirement_exempt_flag_matches_the_shared_sql_predicate(db):
     """registry.view's retirement_exempt equals membership in the same
     NOT-exempt set node settlement and unpin both use — one predicate."""
-    thread_id = make_session(db, prefix="view-exempt")
+    thread_id = make_thread(db, prefix="view-exempt")
     workspace = _register_durable(db, thread_id, "ws", "workspace")
     own_folder = _register_durable(db, thread_id, "own", "workspace", ".threads/t1")
     repo = _register_durable(db, thread_id, "repo", "repo")

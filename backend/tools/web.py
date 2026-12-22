@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.html_parse_lock import HTML_PARSE_LOCK as _HTML_PARSE_LOCK
 from tools.web_keyless_search import keyless_search
@@ -57,6 +58,9 @@ class WebSearchTool(Tool):
     """
 
     name = "web_search"
+    # Its failure lines are what agents' instructions key their next step on;
+    # the registry's generic "try a different approach" hint would contradict them.
+    self_describing_errors = True
     description = "Search the web. Returns titles, URLs, and snippets."
     parameters = {
         "type": "object",
@@ -84,22 +88,24 @@ class WebSearchTool(Tool):
         else:
             outcome = await keyless_search(query, n)
         if outcome.kind != WORKS:
-            return outcome_line(outcome)
+            return ToolResultText(outcome_line(outcome), failed=True)
         if not outcome.results:
-            return f"No results for: {query}"
+            return ToolResultText(f"No results for: {query}", failed=False)
 
         lines = [f"Results for: {query}\n"]
         for i, item in enumerate(outcome.results[:n], 1):
             lines.append(f"{i}. {item.get('title', '')}\n   {item.get('url', '')}")
             if desc := item.get("description"):
                 lines.append(f"   {desc}")
-        return "\n".join(lines)
+        return ToolResultText("\n".join(lines), failed=False)
 
 
 class WebFetchTool(Tool):
     """Fetch and extract content from a URL using Readability."""
 
     name = "web_fetch"
+    # Its error JSON names the failed address and cause; no generic hint after it.
+    self_describing_errors = True
     description = "Fetch URL and extract readable content (HTML -> markdown/text)."
     parameters = {
         "type": "object",
@@ -119,7 +125,9 @@ class WebFetchTool(Tool):
 
         is_valid, error_msg = _validate_url(url)
         if not is_valid:
-            return json.dumps({"error": f"URL validation failed: {error_msg}", "url": url}, ensure_ascii=False)
+            return ToolResultText(json.dumps(
+                {"error": f"URL validation failed: {error_msg}", "url": url}, ensure_ascii=False,
+            ), failed=True)
 
         try:
             async with httpx.AsyncClient(
@@ -144,10 +152,12 @@ class WebFetchTool(Tool):
             if truncated:
                 text = text[:max_chars]
 
-            return json.dumps({"url": url, "finalUrl": str(r.url), "status": r.status_code,
-                              "extractor": extractor, "truncated": truncated, "length": len(text), "text": text}, ensure_ascii=False)
+            return ToolResultText(json.dumps({
+                "url": url, "finalUrl": str(r.url), "status": r.status_code,
+                "extractor": extractor, "truncated": truncated, "length": len(text), "text": text,
+            }, ensure_ascii=False), failed=False)
         except Exception as e:
-            return json.dumps({"error": str(e), "url": url}, ensure_ascii=False)
+            return ToolResultText(json.dumps({"error": str(e), "url": url}, ensure_ascii=False), failed=True)
 
     def _extract_html(self, html_content: str, extract_mode: str) -> str:
         """Extract and release native parser objects under the shared lock."""

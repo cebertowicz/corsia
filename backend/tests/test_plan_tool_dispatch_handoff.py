@@ -21,7 +21,7 @@ import pytest
 
 from infra.database import get_db
 from plans import admission, service
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     BlockingProbe,
     ProbeTool,
@@ -129,7 +129,7 @@ async def test_settling_a_inside_plan_update_selects_queued_b_in_the_same_turn(
     released by the transition as 'review_requested' and B is selected before
     the call returns.
     """
-    thread_id = mk_session("handoff-queued-b")
+    thread_id = mk_thread("handoff-queued-b")
     db = get_db()
     identity, plan, task_a, task_b, attempt_a = _selected_a_with_turn(db, thread_id)
     _queue_b(db, task_b)
@@ -170,7 +170,7 @@ async def test_a_concurrent_non_plan_call_on_a_never_defers_the_handoff(
     dispatch of its own. The blocking call stays attributed to A and settles
     under A's attempt.
     """
-    thread_id = mk_session(f"handoff-concurrent-{settlement}")
+    thread_id = mk_thread(f"handoff-concurrent-{settlement}")
     db = get_db()
     identity, plan, task_a, task_b, attempt_a = _selected_a_with_turn(db, thread_id)
     _queue_b(db, task_b)
@@ -209,7 +209,7 @@ async def test_activating_pending_b_after_settling_a_runs_in_the_same_turn(
     isolated_db,
 ):
     """Activating pending B is never refused by Turn accounting."""
-    thread_id = mk_session("handoff-pending-b")
+    thread_id = mk_thread("handoff-pending-b")
     db = get_db()
     identity, plan, task_a, task_b, attempt_a = _selected_a_with_turn(db, thread_id)
     probe = ProbeTool()

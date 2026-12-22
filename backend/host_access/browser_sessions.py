@@ -13,6 +13,7 @@ from host_access import (
     browser_cli, browser_grant_effects, browser_identity as identity, browser_orphan,
     browser_session_commands, browser_session_launch as launch, browser_session_reap,
 )
+from host_access.browser_session_commands import close_thread
 from host_access.browser_session_io import BrowserSessionIO
 from host_access.browser_session_state import (
     COMMAND_TIMEOUT, BrowserRuntime, BrowserSessionCleanupError as BrowserSessionCleanupError,
@@ -260,7 +261,6 @@ class BrowserSessionOwner(BrowserSessionIO):
 
     async def close_thread(self, thread_id: str, *, agent_close: bool = False) -> str:
         """Only agent_close ends an open person step; other callers leave it in place."""
-        from host_access.browser_session_commands import close_thread
         return await close_thread(self, thread_id, agent_close=agent_close)
 
     async def _close_runtime(self, runtime: BrowserRuntime, *, agent_close: bool = False,

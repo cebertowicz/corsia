@@ -6,13 +6,13 @@ import json
 import os
 import shlex
 import sys
-import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 from infra.fs_durability import fsync_directory as _fsync_directory
+from infra.fs_durability import write_atomic
 
 # The packaged app's folder under Application Support. Held equal to the Rust
 # shell's APP_FOLDER and the launcher's CORSIA_APP_FOLDER by a parity test.
@@ -347,26 +347,7 @@ def write_bootstrap(
         **(exposure or {}),
     }
     encoded = json.dumps(payload, indent=2) + "\n"
-    descriptor, temporary_name = tempfile.mkstemp(
-        dir=bootstrap_path.parent,
-        prefix=f".{bootstrap_path.name}.",
-        suffix=".tmp",
-    )
-    temporary_path = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as temporary:
-            temporary.write(encoded)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-        os.replace(temporary_path, bootstrap_path)
-        _fsync_directory(bootstrap_path.parent)
-    except BaseException:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
-        temporary_path.unlink(missing_ok=True)
-        raise
+    write_atomic(bootstrap_path, encoded.encode("utf-8"), mode=0o600)
 
 
 def _legacy_workspace_id(root: Path) -> str:

@@ -86,7 +86,7 @@ describe('update store', () => {
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500 })));
 
 		expect(await saveUpdateSchedule({ automatic: true })).toBe(false);
-		const failure = get(toasts).find((toast) => toast.message === "Couldn't save the schedule");
+		const failure = get(toasts).find((toast) => toast.message === "Couldn’t save the schedule");
 		expect(failure?.action?.label).toBe('Retry');
 	});
 

@@ -149,11 +149,6 @@ def finalize_step(
     return buf.seq
 
 
-def active_session_ids() -> list[str]:
-    """Snapshot of which sessions currently have a turn buffer."""
-    return list(_buffers.keys())
-
-
 def _sweep_once() -> int:
     """Evict stale buffers that no active turn owns."""
     from infra import state as _state

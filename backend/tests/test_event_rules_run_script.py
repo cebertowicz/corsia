@@ -13,7 +13,7 @@ from automation import script_runner, script_schedules
 from automation.script_sandbox import ScriptRun
 from infra.database import get_db
 from infra.measure_registry import REGISTRY, sync
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.test_script_github_channel import spawned  # noqa: F401 - real sandbox path, process faked
 from tools.event_rules import EventRulesTool
 
@@ -46,8 +46,8 @@ events:
 def world(isolated_db, tmp_path: Path, monkeypatch):
     REGISTRY.reset()
     script_runner._in_flight.clear()
-    mk_session(OWNER, project_id="project-a")
-    mk_session(OTHER, project_id="project-a")
+    mk_thread(OWNER, project_id="project-a")
+    mk_thread(OTHER, project_id="project-a")
     folder = tmp_path / ".threads" / OWNER
     folder.mkdir(parents=True)
     path = folder / "measures.yaml"

@@ -321,7 +321,7 @@ def test_mark_f_with_rollover_off_the_pick_is_refused_and_no_model_is_saved(cond
 
 
 @pytest.mark.parametrize("how", ["signed_out", "removed", "turned_off"])
-def test_mark_f_at_the_claim_only_a_turned_off_binding_moves_and_a_signed_out_or_removed_one_is_held(conductor, how):
+def test_mark_f_at_the_claim_a_turned_off_or_signed_out_binding_moves_and_a_removed_one_is_held(conductor, how):
     from connections.account_rollover import commit_rollover, plan_rollover
     from infra.input_admission import accept_thread_input
     from infra.thread_inputs import _claimable_prefix
@@ -331,17 +331,18 @@ def test_mark_f_at_the_claim_only_a_turned_off_binding_moves_and_a_signed_out_or
     _pick()
     accept_thread_input(CONDUCTOR, role="user", content="hello", intent="apply_now", message_id="queued", db=db)
     _lose(db, personal, how)
-    # Only a project not permitting the account is a movable hold: the claim's prefix is offered to a move.
+    # A project not permitting the account, or a bound account signed out (no reset to wait for), is a
+    # movable hold: the claim's prefix is offered to a move. A removed account stays held.
     # The prefix is read inside the claim's writer transaction, as start_idle_turn reads it.
     with write_transaction(db, scope="test_claim_prefix"):
         head = _claimable_prefix(db, CONDUCTOR, movable=True)
 
-    if how == "turned_off":
+    if how != "removed":
         assert head
         with write_transaction(db, scope="test_claim_rollover"):
             assert commit_rollover(plan_rollover(CONDUCTOR, eligible_rows=head[2], db=db), db=db) is not None
         assert chosen_account_id(CONDUCTOR, "codex", db=db) == work["id"]
-        assert [switch["reason"] for switch in _switches(db)] == ["account_not_permitted"]
+        assert [switch["reason"] for switch in _switches(db)] == [_LOST[how]]
     else:
         assert head is None
         assert _bindings(db) == {"codex": personal["id"]} and _switches(db) == []

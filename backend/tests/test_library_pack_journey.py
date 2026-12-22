@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from library.pack_digest import pack_digest
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 @pytest.mark.parametrize("own", [False, True])
@@ -30,8 +30,8 @@ def test_blueprint_search_fetch_and_update_journey(isolated_db, monkeypatch, own
         db.commit()
     finally:
         db.close()
-    owner = mk_session("blueprint-conductor", project_id="blueprint-project")
-    worker = mk_session("blueprint-worker", project_id="blueprint-project")
+    owner = mk_thread("blueprint-conductor", project_id="blueprint-project")
+    worker = mk_thread("blueprint-worker", project_id="blueprint-project")
     db = get_db()
     try:
         db.execute("UPDATE projects SET conductor_thread_id=? WHERE id=?", (owner, "blueprint-project"))

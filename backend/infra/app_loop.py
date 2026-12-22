@@ -17,7 +17,11 @@ from typing import Any, TypeVar
 
 from loguru import logger
 
+from infra.background_tasks import track_background_task
+
 _LOOP: asyncio.AbstractEventLoop | None = None
+# The loop ``clear`` let go of. While it is still open, this process is shutting down.
+_ENDING: asyncio.AbstractEventLoop | None = None
 _LOCK = threading.RLock()
 _AWAITED: set[_Handoff] = set()
 T = TypeVar("T")
@@ -29,16 +33,22 @@ class AppLoopUnavailable(RuntimeError):
 
 def capture(loop: asyncio.AbstractEventLoop) -> None:
     """Record the application loop; called once by ``lifespan`` at startup."""
-    global _LOOP
+    global _LOOP, _ENDING
     with _LOCK:
-        _LOOP = loop
+        _LOOP, _ENDING = loop, None
+
+
+def shutting_down() -> bool:
+    """Whether the application's shutdown has begun and its loop is still finishing."""
+    loop = _ENDING
+    return loop is not None and not loop.is_closed()
 
 
 def clear() -> None:
     """Forget the loop at shutdown so a late submit raises instead of queueing."""
-    global _LOOP
+    global _LOOP, _ENDING
     with _LOCK:
-        _LOOP = None
+        _LOOP, _ENDING = None, _LOOP or _ENDING
         for receipt in tuple(_AWAITED):
             if receipt.task is None:
                 receipt.refuse("application event loop cleared before starting")
@@ -60,8 +70,6 @@ def submit(coroutine: Coroutine[Any, Any, Any]) -> None:
 
 
 def _start(coroutine: Coroutine[Any, Any, Any]) -> None:
-    from ws.ingress import track_background_task
-
     track_background_task(asyncio.get_running_loop().create_task(coroutine))
 
 

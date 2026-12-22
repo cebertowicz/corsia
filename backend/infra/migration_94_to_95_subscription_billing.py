@@ -4,7 +4,8 @@ from __future__ import annotations
 
 def migrate_94_to_95(conn) -> None:
     """Add billing state without inferring facts for existing accounts."""
-    conn.executescript("""
+    # One statement at a time: executescript would commit the ladder's transaction.
+    for statement in """
         CREATE TABLE IF NOT EXISTS vendor_account_billing_revisions (
             account_id TEXT PRIMARY KEY REFERENCES vendor_accounts(id) ON DELETE RESTRICT,
             revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0)
@@ -30,4 +31,6 @@ def migrate_94_to_95(conn) -> None:
             ON vendor_account_billing_facts(account_id,kind,start_date,end_date,created_at);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_vendor_account_billing_facts_supersedes
             ON vendor_account_billing_facts(supersedes_id) WHERE supersedes_id IS NOT NULL;
-    """)
+    """.split(";"):
+        if statement.strip():
+            conn.execute(statement)

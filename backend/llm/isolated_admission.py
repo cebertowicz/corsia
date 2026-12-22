@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 
 
 def validate_request(system_prompt, user_prompt, output_schema, max_output_tokens, timeout_seconds):

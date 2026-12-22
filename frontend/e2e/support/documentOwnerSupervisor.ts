@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { expect, type Page, type APIRequestContext, type Locator } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from './corsia';
 import { isolatedDb } from './heldComments';
 import { openDetails } from './documentBar';
 import { injectMessage } from './mock';
@@ -16,9 +16,9 @@ const AGENT_NAMES = ['Research coordinator', 'Community outreach', 'Garden volun
  * to move the document into another ownership state.
  */
 export async function seedOwnedDocument(page: Page, request: APIRequestContext, heading = 'Project planning') {
-	const owner = await createSession(request, 'Release planning');
+	const owner = await createThread(request, 'Release planning');
 	const agents: string[] = [];
-	for (const name of AGENT_NAMES) agents.push(await createSession(request, name));
+	for (const name of AGENT_NAMES) agents.push(await createThread(request, name));
 	isolatedDb([
 		"for agent in sys.argv[2:]: connection.execute(\"UPDATE threads SET agent_enabled=1, agent_status='active' WHERE id=?\", (agent,))",
 		"connection.execute(\"INSERT INTO plans(id,owner_kind,owner_id,state,created_at,updated_at) VALUES (?, 'thread', ?, 'paused', '2026-01-01', '2026-01-01')\", ('paused-' + sys.argv[4], sys.argv[4]))",

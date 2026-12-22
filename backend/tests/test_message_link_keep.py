@@ -125,7 +125,7 @@ def test_a_named_path_outside_the_roots_is_never_statted(db, workspace, monkeypa
 
     monkeypatch.setattr(path_cards, "lookup_file", record)
 
-    _post(db, f"Read plan.md, and /Volumes/archive/deep/plan.md too.", for_user=True)
+    _post(db, "Read plan.md, and /Volumes/archive/deep/plan.md too.", for_user=True)
 
     assert looked == [str(plan.resolve())]
     assert _keeps(db) == [(str(plan.resolve()), "shown", "message")]

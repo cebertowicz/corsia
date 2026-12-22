@@ -187,7 +187,7 @@ async def reconcile_startup_continuity(logger) -> tuple[object, tuple[str, ...],
     """
     from automation.managed_process_recovery import reconcile_managed_processes
     from core.turn_core import BOOT_EPOCH
-    from infra.llm_usage import reconcile_pending_turn_usage
+    from infra.turn_usage_receipts import reconcile_pending_turn_usage
     from infra.thread_recovery import recover_threads
     from automation.restart_wakes import materialize_pending_registrations
     from doceditor.agent_comment_writes import recover_line

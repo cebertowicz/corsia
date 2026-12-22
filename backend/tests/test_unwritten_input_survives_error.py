@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from tests.test_clean_turn_terminal import _db, _running_turn, _session
+from tests.test_clean_turn_terminal import _db, _running_turn, _insert_thread
 
 
 def _accept(db: sqlite3.Connection, message_id: str, intent: str) -> None:
@@ -50,7 +50,7 @@ def test_restart_returns_a_mid_turn_claim_to_the_successor() -> None:
 
     db = _db()
     try:
-        _session(db, "thread-1")
+        _insert_thread(db, "thread-1")
         db.commit()
         _running_turn(db, "thread-1", "turn-1")
         _accept(db, "digest", "queue_after_turn")
@@ -77,7 +77,7 @@ def test_restart_before_the_first_write_returns_the_input() -> None:
 
     db = _db()
     try:
-        _session(db, "thread-1")
+        _insert_thread(db, "thread-1")
         _accept(db, "hello", "apply_now")
         assert start_idle_turn(
             "thread-1", turn_id="turn-1", boot_epoch="boot-1", started_at="t1", db=db,
@@ -99,7 +99,7 @@ def test_provider_error_returns_a_persons_unwritten_steer_to_the_successor() -> 
 
     db = _db()
     try:
-        _session(db, "thread-1")
+        _insert_thread(db, "thread-1")
         db.commit()
         _running_turn(db, "thread-1", "turn-1")
         _accept(db, "steer", "apply_now")
@@ -124,7 +124,7 @@ def test_a_successor_that_fails_before_writing_ends_the_input_once() -> None:
 
     db = _db()
     try:
-        _session(db, "thread-1")
+        _insert_thread(db, "thread-1")
         db.commit()
         _running_turn(db, "thread-1", "turn-1")
         _accept(db, "steer", "apply_now")

@@ -8,7 +8,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal, TypeVar, cast
+from typing import Any, Awaitable, Callable, TypeVar, cast
 from uuid import UUID
 
 from loguru import logger
@@ -22,7 +22,6 @@ from llm.isolated_failure import (
 from llm.isolated_contract import (
     DEFAULT_ISOLATED_TIMEOUT_SECONDS,
     IsolatedStructuredRequest,
-    IsolatedStructuredTelemetry,
     TelemetrySink,
     _TelemetryAccumulator,
     prepare_isolated_structured_request,

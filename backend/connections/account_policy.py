@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from connections import fact_memo
-from connections.provider_policy import effective_policy, ordered_accounts, set_policy
+from connections.provider_policy import effective_policy, ordered_accounts
 from connections.vendor_accounts import VENDORS, AccountError, account_selection_facts, get_account, resolve_account_id
 from infra.database import get_db, write_transaction
 

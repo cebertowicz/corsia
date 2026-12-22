@@ -29,7 +29,7 @@ from infra.database import get_db
 from plans import admission
 from subagents import cc_runtime, codex_runtime
 from subagents import cc_runtime_quiescence as quiescence
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     BlockingProbe,
     abandon_blocking_call,
@@ -146,7 +146,7 @@ async def test_stop_during_a_recorded_call_settles_it_unknown_and_keeps_the_sele
     the Turn ends `cancelled`, no hold is created, and the still-valid
     selection stays running for the next Turn.
     """
-    thread_id = mk_session("runtime-stop", model="claude-code/sonnet")
+    thread_id = mk_thread("runtime-stop", model="claude-code/sonnet")
     db = get_db()
     identity = open_turn(db, thread_id, "stopped-turn")
     _plan, selected = selected_plan(db, thread_id)
