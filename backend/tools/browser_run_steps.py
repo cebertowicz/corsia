@@ -119,8 +119,6 @@ class BrowserRunStepsTool(Tool):
     """Run checked foreground setup steps through the guarded browser session."""
 
     name = "browser_run_steps"
-    # Each stop names its step, what the page showed or the person's answer; "try a different approach" would contradict "stop".
-    self_describing_errors = True
     description = "Run a browser setup file from a System or installed skill in the visible browser. Returns a safe miss or guard result so you can resume at that step."
     parameters = {
         "type": "object",
