@@ -80,7 +80,7 @@ describe('openPlanAsk', () => {
 		const openDecision = vi.fn();
 		openPlanAsk('t1', artifact({ type: 'plan-decision', path: null }), 'Choose model', openDecision);
 
-		expect(openDecision).toHaveBeenCalledOnce();
+		expect(openDecision.mock.calls).toEqual([['document-1']]);
 		expect(get(threadWorkspaces).t1).toBeUndefined();
 	});
 

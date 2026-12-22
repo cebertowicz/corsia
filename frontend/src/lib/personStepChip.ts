@@ -41,7 +41,7 @@ export function doTarget(node: OperatorNode | undefined): DoTarget {
  * Opens a step's document or browser in `threadId`'s pane; false for a step with neither, whose
  * details the plan shows instead. The chip, the plan row and a focus request all open through here.
  */
-export function openStep(threadId: string | null, target: DoTarget, title: string, openDecision: () => void = () => {}): boolean {
+export function openStep(threadId: string | null, target: DoTarget, title: string, openDecision: (externalId: string) => void = () => {}): boolean {
 	if (target.kind === 'document') openPlanAsk(threadId, target.artifact, title, openDecision);
 	else if (target.kind === 'browser') openPlanBrowser(target.threadId, threadId);
 	return target.kind !== 'details';

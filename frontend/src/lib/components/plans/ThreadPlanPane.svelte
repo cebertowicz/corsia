@@ -151,7 +151,7 @@
 			return;
 		}
 		// A person step opens its document or browser, as its row and its chat chip do.
-		if (openStep(threadId, doTarget(node), node.title, () => { void openDecision(); })) return;
+		if (openStep(threadId, doTarget(node), node.title, (externalId) => { void openDecision(externalId); })) return;
 		const forThread = threadId;
 		drillRootId = null;
 		await tick();
