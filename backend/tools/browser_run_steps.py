@@ -15,6 +15,7 @@ from host_access.browser_domain import registrable_domain
 from infra import config
 from infra.database import get_db
 from infra.system_package import SYSTEM_VERSION
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.browser_runtime import BrowserOwnerError, _execution_context, _run_owned, _run_owned_checked
 
@@ -22,10 +23,16 @@ _SAFE_NAME = re.compile(r"[a-z0-9-]+")
 _RETRY_PAUSE_S = 1.0  # between selector waits, so an instant error is not a tight loop of browser launches
 _GUARD_REFUSALS = (browser_control.PASSWORD_PAGE, browser_control.PERSON_STEP,
                    browser_control.PASSWORD_DECLINED, browser_control.PERSON_STEP_DECLINED)
+_DECLINED = (browser_control.PASSWORD_DECLINED, browser_control.PERSON_STEP_DECLINED)
 
 
 def _result(**value: object) -> str:
     return json.dumps(value, separators=(",", ":"))
+
+
+def _stopped(**value: object) -> ToolResultText:
+    """A run that stopped short: an error, a step it couldn't finish, or a step the person declined."""
+    return ToolResultText(_result(ok=False, **value), failed=True)
 
 
 async def _call(args: list[str], *, thread_id: str) -> str:
@@ -112,6 +119,8 @@ class BrowserRunStepsTool(Tool):
     """Run checked foreground setup steps through the guarded browser session."""
 
     name = "browser_run_steps"
+    # Each stop names its step, what the page showed or the person's answer; "try a different approach" would contradict "stop".
+    self_describing_errors = True
     description = "Run a browser setup file from a System or installed skill in the visible browser. Returns a safe miss or guard result so you can resume at that step."
     parameters = {
         "type": "object",
@@ -126,17 +135,17 @@ class BrowserRunStepsTool(Tool):
         try:
             return await self._execute(steps, start_at, **kwargs)
         except BrowserOwnerError as exc:
-            return _result(ok=False, error=exc.text.removeprefix("Error: "))
+            return _stopped(error=exc.text.removeprefix("Error: "))
 
     async def _execute(self, steps: str, start_at: str | None = None, **kwargs: Any) -> str:
         thread_id, project_id = _execution_context(kwargs)
         data, error = await asyncio.to_thread(_load, steps, thread_id, project_id) if isinstance(steps, str) else (None, "unknown steps file")
         if error or data is None:
-            return _result(ok=False, error=error or "unknown steps file")
+            return _stopped(error=error or "unknown steps file")
         sequence = data["steps"]
         identifiers = [step["id"] for step in sequence]
         if start_at is not None and start_at not in identifiers:
-            return _result(ok=False, error="start_at must name a step")
+            return _stopped(error="start_at must name a step")
         done, domains = [], set(data["domains"])
         begin = identifiers.index(start_at) if start_at else 0
         for index in range(begin, len(sequence)):
@@ -148,7 +157,7 @@ class BrowserRunStepsTool(Tool):
                 if refusal:
                     return _guard_result(identifier, says, refusal)
                 if not allowed:
-                    return _result(ok=False, step=identifier, says=says, saw=saw)
+                    return _stopped(step=identifier, says=says, saw=saw)
             deadline = time.monotonic() + step.get("timeout", 0)
             while True:
                 result = await _call(_command(step), thread_id=thread_id)
@@ -174,7 +183,7 @@ class BrowserRunStepsTool(Tool):
                 next_step = sequence[index + 1]
                 return _guard_result(next_step["id"], next_step["says"], refusal)
             if not allowed:
-                return _result(ok=False, step=identifier, says=says, saw=saw)
+                return _stopped(step=identifier, says=says, saw=saw)
             done.append(identifier)
         return _result(ok=True, steps=done)
 
@@ -191,6 +200,9 @@ def _command(step: dict[str, Any]) -> list[str]:
 
 
 def _guard_result(identifier: str, says: str, message: str) -> str:
+    """A step that is the person's: handed to them and resumed at ``start_at``, so done unless they declined it."""
+    if message.startswith(_DECLINED):
+        return _stopped(step=identifier, says=says, message=message, start_at=identifier)
     return _result(ok=False, step=identifier, says=says, message=message, start_at=identifier)
 
 
@@ -224,4 +236,4 @@ async def _miss(thread_id: str, identifier: str, says: str, expected: str, domai
     saw, _allowed_site, refusal = await _saw(thread_id, expected, domains)
     if refusal:
         return _guard_result(identifier, says, refusal)
-    return _result(ok=False, step=identifier, says=says, saw=saw)
+    return _stopped(step=identifier, says=says, saw=saw)
