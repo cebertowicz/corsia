@@ -61,6 +61,8 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 			reader.scrollTop = top;
 			reader.removeAttribute(SHIFTING);
 		}
+		// The document editor corrects its own offset, so nothing above may have laid the page out under the mark yet.
+		void shell.offsetHeight;
 		shell.removeAttribute(SHIFTING);
 	}
 

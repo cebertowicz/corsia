@@ -104,6 +104,18 @@ describe('preserveNoticeScroll', () => {
 		expect(shell.hasAttribute('data-notice-shifting')).toBe(false);
 	});
 
+	it('lays the new heights out under the mark when it writes no offset, as over the document editor', () => {
+		const laidOut: string[] = [];
+		const update = mount().update;
+		vi.spyOn(shell, 'offsetHeight', 'get').mockImplementation(() => {
+			if (shell.hasAttribute('data-notice-shifting')) laidOut.push(shell.style.getPropertyValue(INSET));
+			return 0;
+		});
+		update(NOTICE);
+		expect(laidOut).toEqual(['70px']);
+		expect(shell.hasAttribute('data-notice-shifting')).toBe(false);
+	});
+
 	it.each([EMPTY, AUTO_CLEAR])('compensates a resting reader that can absorb a clear ($holdOnShrink)', (layout) => {
 		const reader = scroller(250);
 		mount(NOTICE).update(layout);
