@@ -28,7 +28,7 @@ from tools.protected_path_rules import DENIED_EXECUTABLES
 from tools.host_sandbox_floor import PROCESS_INSPECTION_RULES
 from tools.repo_worktree_guidance import branch_pinned_worktree_guidance
 from tools.shell_argv import command_tokens, direct_argv
-from tools.shell_control_plane import first_simple_command, runs_control_plane_operation
+from tools.shell_control_plane import runs_control_plane_operation, simple_commands
 from tools.sandbox_config import (
     get_allowed_dirs_ro,
     get_allowed_dirs_rw,
@@ -78,6 +78,8 @@ _HOME_LITERAL_PATTERN = re.escape(
 )
 
 
+# A quoted word holding a Git command: a script or a substitution.
+_GIT_TEXT_RE = re.compile(r"\bgit\s")
 _PIPE_TO_SHELL_RE = re.compile(
     r"\b(curl|wget|fetch)\b[^|]*\|\s*(bash|sh|zsh|ksh|fish|tcsh|csh)\b",
     re.IGNORECASE,
@@ -293,11 +295,11 @@ def check_worktree_targets(command: str, cwd: str) -> str | None:
 
 
 def _nonliteral_git_error(command: str, cwd: str) -> str | None:
-    """Give direct-command guidance for an obvious ungrantable Git form.
-
-    Operators, redirections and later commands are not its arguments.
-    """
-    argv = first_simple_command(command)
+    """Give direct-command guidance for an obvious ungrantable Git form."""
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return None
     if len(argv) < 2 or Path(argv[0]).name != "git":
         return None
     if (
@@ -310,18 +312,38 @@ def _nonliteral_git_error(command: str, cwd: str) -> str | None:
     if (
         policy is not None
         and repo_worktree_root(Path(cwd), policy.path) is None
-        and (
-            argv[1] == "pull"
-            or argv[1] in {"checkout", "switch"}
-            or (argv[1] == "branch" and _branch_mutates(argv[2:]))
-            or (
-                argv[1] == "symbolic-ref"
-                and _symbolic_ref_mutates_head(argv[2:])
-            )
-        )
+        and _changes_branch(argv[1:])
+        and not _only_reads_branch(command)
     ):
         return f"Error: {branch_pinned_worktree_guidance(policy)}"
     return None
+
+
+def _changes_branch(args: list[str]) -> bool:
+    """Whether ``git`` with these arguments changes the checked-out branch."""
+    if not args:
+        return False
+    return (
+        args[0] in {"pull", "checkout", "switch"}
+        or (args[0] == "branch" and _branch_mutates(args[1:]))
+        or (args[0] == "symbolic-ref" and _symbolic_ref_mutates_head(args[1:]))
+    )
+
+
+def _only_reads_branch(command: str) -> bool:
+    """Whether every Git command in a composed line leaves the branch alone.
+
+    ``_changes_branch`` on the whole line counts ``&& true`` or ``| cat`` as
+    Git arguments. This clears such a read, and nothing it can't split or
+    that hands Git text to another program (``bash -c 'git switch x'``).
+    """
+    commands = simple_commands(command)
+    return bool(commands) and not any(
+        _GIT_TEXT_RE.search(word)
+        or (Path(word).name == "git" and _changes_branch(words[index + 1:]))
+        for words in commands
+        for index, word in enumerate(words)
+    )
 
 
 def _worktree_add_creates_branch(args: list[str]) -> bool:

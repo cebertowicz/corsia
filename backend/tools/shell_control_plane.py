@@ -44,6 +44,8 @@ _REDIRECTIONS = frozenset(
     {"<", "<<", "<<<", ">", ">>", ">|", "<>", "<&", ">&", "&>", "&>>"}
 )
 _OPERATOR_CHARS = frozenset(";&|<>")
+# A file descriptor touches its redirection: ``2>file``, not ``2 >file``.
+_DESCRIPTOR_RE = re.compile(r"(?<![^\s;&|()])\d+(?=[<>])")
 _SUBSTITUTION_RE = re.compile(r"\$\(|`")
 # Inside a plain word these start or end a command: ``$(``, a backquote,
 # a leading ``(`` (subshell, ``<(...)``) and ``)`` (also a case pattern).
@@ -80,17 +82,30 @@ def runs_control_plane_operation(command: str, depth: int = 0) -> bool:
     )
 
 
-def first_simple_command(command: str) -> list[str]:
-    """Words of the first simple command, without its redirections.
+def simple_commands(command: str) -> list[list[str]]:
+    """Words of each simple command, without redirections.
 
-    Empty when the command does not lex.
+    Empty when the split can't be trusted: the text does not lex, its
+    quoting is unknown, or ``_segments`` would read an argument as syntax:
+    a number (``5 >file``, not ``5>file``), a quoted operator (``';'``) or
+    a ``{`` after another word.
     """
     try:
         words = shell_words(command)
+        # Descriptors become ``x``, so a number left there is an argument.
+        marked = shell_words(_DESCRIPTOR_RE.sub("x", command))
     except ValueError:
         return []
-    plain = plain_word_indices(command, words) or frozenset(range(len(words)))
-    return next(iter(_segments(words, plain)), [])
+    plain = plain_word_indices(command, words)
+    operators = [bool(word) and set(word) <= _OPERATOR_CHARS for word in words]
+    for index, word in enumerate(words):
+        if operators[index] and index not in plain:
+            return []
+        if word == "{" and index and not operators[index - 1]:
+            return []
+        if word in _REDIRECTIONS and index and marked[index - 1].isdigit():
+            return []
+    return _segments(words, plain)
 
 
 def _segments(

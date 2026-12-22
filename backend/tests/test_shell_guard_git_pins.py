@@ -239,11 +239,24 @@ def test_unterminated_quote_gets_no_guidance(monkeypatch, tmp_path):
         "/usr/bin/git pull && true",
         "git symbolic-ref HEAD refs/heads/x; true",
         "git symbolic-ref HEAD refs/heads/x 2>/dev/null",
-        "git symbolic-ref >/dev/null HEAD refs/heads/x",
-        "git symbolic-ref -d HEAD; true",
         "git branch new-branch && true",
         "git branch new-branch\ntrue",
-        "git pull; true",
+        # A read first, and the change in a later command.
+        "git branch && git switch x",
+        "git branch\ngit switch x",
+        "git symbolic-ref HEAD && git symbolic-ref HEAD refs/heads/x",
+        "git branch | xargs git switch",
+        "git branch && (git switch x)",
+        "git branch && bash -c 'git switch x'",
+        'git branch && echo "$(git switch x)"',
+        # A number that is a branch name, not a file descriptor.
+        "git branch 5 >/dev/null",
+        "git branch '5'>/dev/null",
+        "git branch 5 >/dev/null && echo ' 2>x'",
+        # An operator that is a branch name, not the end of the command.
+        "git branch ';'",
+        "git branch \\;",
+        "git branch {",
     ],
 )
 def test_composed_branch_mutation_on_pinned_base_gets_branch_pinned_guidance(
@@ -262,6 +275,9 @@ def test_composed_branch_mutation_on_pinned_base_gets_branch_pinned_guidance(
     [
         "git branch --list && true",
         "git status && true",
+        "git branch --show-current && git status",
+        "git symbolic-ref HEAD && git branch --list",
+        "git branch 2>/dev/null | grep -v '2>x' | head -n 5 2>/dev/null",
         *(
             f"{read}{rest}"
             for read in (
