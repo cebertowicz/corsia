@@ -186,7 +186,7 @@
 		display: flex; flex: 1; min-height: 0;
 		background: var(--bg-primary);
 		overflow: hidden; position: relative;
-		padding-top: calc(var(--header-bottom) + var(--status-notices-height, 0px));
+		padding-top: calc(var(--header-bottom) + var(--status-reading-height, 0px));
 	}
 	.desktop-nav {
 		width: 200px; flex-shrink: 0;

@@ -86,7 +86,7 @@
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
-		padding-top: calc(var(--header-bottom) + var(--status-notices-height, 0px));
+		padding-top: calc(var(--header-bottom) + var(--status-reading-height, 0px));
 	}
 
 	.ts {

@@ -245,7 +245,7 @@
 	</button>
 {:else}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="leaf" class:compact={mode === 'compact'} class:expanded={mode === 'expanded'} bind:this={leafEl} onclick={onLeafClick} onkeydown={onLeafKeydown} oninput={onLeafInput}>
+	<div class="leaf" class:canvas={!!target || !!linkTab || !!imageTarget} class:compact={mode === 'compact'} class:expanded={mode === 'expanded'} bind:this={leafEl} onclick={onLeafClick} onkeydown={onLeafKeydown} oninput={onLeafInput}>
 		{#if mode === 'expanded'}
 			<div class="canvas-header-strip">
 				<ArtifactTabStrip
@@ -348,10 +348,11 @@
 	.leaf {
 		height: 100%; display: flex; flex: 1; flex-direction: column; min-width: 0;
 		min-height: 0; overflow: hidden; position: relative;
-		box-sizing: border-box; padding-top: calc(var(--header-bottom) + var(--status-notices-height, 0px));
+		box-sizing: border-box; padding-top: calc(var(--header-bottom) + var(--status-reading-height, 0px));
 		border-left: none;
 		background: var(--bg-primary);
 	}
+	.leaf.canvas { padding-top: calc(var(--header-bottom) + var(--status-notices-height, 0px)); }
 	.leaf.compact { flex: 1; border-left: none; }
 	/* Expanded tabs occupy the canvas segment of the shared header. They are out of
 	   leaf flow, so the document begins directly below the header with no second band. */

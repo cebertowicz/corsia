@@ -134,6 +134,26 @@ afterEach(() => {
 });
 
 describe('connection ownership lifecycle', () => {
+	it('reports the first failed socket for a user signed in during setup', () => {
+		user.set({ id: 'user-a', name: 'Maya' });
+		signIn('session-a');
+		const first = sockets()[0];
+		first.open();
+		expect(get(connectionInterrupted)).toBe(false);
+		first.nativeClose();
+		expect(get(connectionInterrupted)).toBe(true);
+		vi.advanceTimersByTime(1500);
+		const retry = sockets()[1];
+		retry.open();
+		expect(get(connectionInterrupted)).toBe(true);
+		retry.authOk('user-a');
+		expect(get(connectionInterrupted)).toBe(false);
+		retry.nativeClose();
+		expect(get(connectionInterrupted)).toBe(true);
+		token.set('session-b');
+		expect(get(connectionInterrupted)).toBe(false);
+	});
+
 	it('keeps an outage through manual Retry and three failed handshakes, clearing it on authentication', () => {
 		signIn('session-a');
 		let socket = sockets().at(-1)!;

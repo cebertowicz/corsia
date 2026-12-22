@@ -40,7 +40,7 @@
 <style>
 	.panel {
 		position: relative; height: 100%; display: flex; flex-direction: column; min-width: 0; min-height: 0;
-		box-sizing: border-box; padding-top: calc(var(--header-bottom) + var(--status-notices-height, 0px)); background: var(--bg-primary);
+		box-sizing: border-box; padding-top: calc(var(--header-bottom) + var(--status-reading-height, 0px)); background: var(--bg-primary);
 	}
 	/* The tab row sits in the header band, as the document pane's does. */
 	.panel-strip {

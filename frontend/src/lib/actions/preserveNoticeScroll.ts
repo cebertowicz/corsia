@@ -1,84 +1,175 @@
 // Markdown editors compensate through their document reading-place keeper.
 const SCROLLERS = '[data-reading-scroller], [data-notice-scroll]';
+const INSET = '--status-reading-height';
 
-type ReadingPosition = {
-	/** The last position written here and the portion still available to reverse. */
-	top: number;
-	advance: number;
-	remainder: number;
-};
+type Layout = { height: number; holdOnShrink: boolean; view: string };
+type Position = { top: number; remainder: number };
 
-/** Keep the visible reading line still as the shell's animated top inset changes. */
-export function preserveNoticeScroll(probe: HTMLElement, target: number) {
+/** Keep the reading line in place as the notice inset changes. An automatic clear can leave the inset until it is scrollable. */
+export function preserveNoticeScroll(probe: HTMLElement, layout: Layout) {
 	const shell = probe.parentElement;
 	if (!shell || typeof ResizeObserver === 'undefined') return;
-	const positions = new Map<HTMLElement, ReadingPosition>();
+	let target = layout.height;
+	let previousHeight = target;
+	let openedWithInset = target;
 	let scrollers: HTMLElement[] = [];
-	let previousHeight = probe.getBoundingClientRect().height;
+	const positions = new Map<HTMLElement, Position>();
+	const scrolling = new Set<HTMLElement>();
+	let touching: HTMLElement | null = null;
+	let lastReader: HTMLElement | null = null;
+	let settleTimer: ReturnType<typeof setTimeout> | undefined;
+	shell.style.setProperty(INSET, `${target}px`);
 
-	const onScroll = (event: Event) => {
-		const scroller = event.target;
-		if (!(scroller instanceof HTMLElement)) return;
-		const saved = positions.get(scroller);
-		if (!saved) return;
-		const limit = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-		if (Math.abs(scroller.scrollTop - Math.min(saved.top, limit)) > 1) positions.delete(scroller);
-	};
-	shell.addEventListener('scroll', onScroll, true);
+	function visibleScrollers() {
+		return Array.from(shell!.querySelectorAll<HTMLElement>(SCROLLERS)).filter((node) =>
+			node.clientHeight > 0 && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY));
+	}
+
+	function isScrolling(scroller: HTMLElement) {
+		return touching === scroller || scrolling.has(scroller);
+	}
 
 	function moveReadingLine(scroller: HTMLElement, delta: number) {
+		if (isScrolling(scroller)) { positions.delete(scroller); return; }
 		const top = scroller.scrollTop;
 		const limit = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
 		const saved = positions.get(scroller);
-		// The browser may already have clamped the offset at the new bottom during a collapse.
-		const expected = saved ? Math.min(saved.top, limit) : top;
-		const tracked = saved && Math.abs(expected - top) <= 1 ? saved : undefined;
-		const advance = tracked?.advance ?? 0;
-		const shift = delta > 0 ? delta : Math.max(delta, -advance);
-		if (delta < 0 && advance === 0) {
-			positions.delete(scroller);
-			return;
-		}
-		const from = tracked?.top ?? top;
-		const next = Math.min(limit, Math.max(0, from + shift + (tracked?.remainder ?? 0)));
+		// Layout may already have clamped the previous offset at the new bottom.
+		const tracked = saved && Math.abs(Math.min(saved.top, limit) - top) <= 1 ? saved : undefined;
+		const next = Math.min(limit, Math.max(0, (tracked?.top ?? top) + delta + (tracked?.remainder ?? 0)));
 		scroller.scrollTop = next;
-		positions.set(scroller, {
-			top: scroller.scrollTop,
-			advance: Math.max(0, advance + scroller.scrollTop - from),
-			remainder: next - scroller.scrollTop,
-		});
+		positions.set(scroller, { top: scroller.scrollTop, remainder: next - scroller.scrollTop });
 	}
 
-	const raiseOrLower = () => {
+	function finishShift() {
+		for (const scroller of scrollers) scroller.removeAttribute('data-notice-shifting');
+		scrollers = [];
+		positions.clear();
+		observer.unobserve(probe);
+	}
+
+	const observer = new ResizeObserver(() => {
 		const height = probe.getBoundingClientRect().height;
 		const delta = height - previousHeight;
 		previousHeight = height;
 		if (delta) for (const scroller of scrollers) moveReadingLine(scroller, delta);
-		if (Math.abs(height - target) <= 0.02) {
-			for (const scroller of scrollers) scroller.removeAttribute('data-notice-shifting');
-			scrollers = [];
-			observer.unobserve(probe);
-			if (target === 0) positions.clear();
+		if (Math.abs(height - target) <= 0.02) finishShift();
+	});
+
+	function shiftTo(height: number, compensate = true) {
+		finishShift();
+		target = height;
+		if (compensate && Math.abs(previousHeight - target) > 0.02) {
+			scrollers = visibleScrollers();
+			for (const scroller of scrollers) {
+				positions.set(scroller, { top: scroller.scrollTop, remainder: 0 });
+				scroller.setAttribute('data-notice-shifting', '');
+				if (height > previousHeight) scroller.setAttribute('data-notice-room', '');
+			}
+			observer.observe(probe);
+		} else {
+			previousHeight = height;
 		}
-	};
-	const observer = new ResizeObserver(raiseOrLower);
+		shell!.style.setProperty(INSET, `${height}px`);
+	}
+
+	function canRelease(reader: HTMLElement) {
+		return !isScrolling(reader) && reader.scrollTop + 0.5 >= target - layout.height;
+	}
+
+	function onScroll(event: Event) {
+		const reader = event.target;
+		if (!(reader instanceof HTMLElement) || !reader.matches(SCROLLERS)) return;
+		const saved = positions.get(reader);
+		if (saved && Math.min(saved.top, reader.scrollHeight - reader.clientHeight) === reader.scrollTop) return;
+		lastReader = reader;
+		scrolling.add(reader);
+		if (!('onscrollend' in reader)) {
+			clearTimeout(settleTimer);
+			// Older WebKit has no scrollend event. The scroll stream must go quiet before we move the inset.
+			settleTimer = setTimeout(() => {
+				for (const scroller of scrolling) settle(scroller);
+			}, 150);
+		}
+	}
+
+	function settle(reader: HTMLElement) {
+		scrolling.delete(reader);
+		if (target > layout.height && canRelease(reader)) shiftTo(layout.height);
+	}
+
+	function onScrollEnd(event: Event) {
+		const reader = event.target;
+		if (reader instanceof HTMLElement && reader.matches(SCROLLERS) && 'onscrollend' in reader) settle(reader);
+	}
+
+	function onTouchStart(event: TouchEvent) {
+		touching = event.target instanceof Element ? event.target.closest<HTMLElement>(SCROLLERS) : null;
+	}
+
+	function onTouchEnd(event: TouchEvent) {
+		if (event.touches.length || !touching) return;
+		const reader = touching;
+		touching = null;
+		if (!scrolling.has(reader)) settle(reader);
+	}
+
+	function clearRoom(changingSettings = false) {
+		const addedInset = Math.max(0, previousHeight - openedWithInset);
+		for (const scroller of shell!.querySelectorAll<HTMLElement>('[data-notice-room]')) {
+			// Settings replaces the section inside a shared scroller. The desktop list keeps its reading line.
+			if (changingSettings && scroller.matches('nav.desktop-nav')) continue;
+			if (changingSettings && scroller.matches('.settings-content[data-notice-scroll]') && addedInset) {
+				scroller.scrollTop = Math.max(0, scroller.scrollTop - addedInset);
+			}
+			scroller.removeAttribute('data-notice-room');
+		}
+		if (!changingSettings) return;
+		scrollers = scrollers.filter((scroller) => {
+			if (scroller.matches('nav.desktop-nav')) return true;
+			scroller.removeAttribute('data-notice-shifting');
+			positions.delete(scroller);
+			return false;
+		});
+	}
+
+	const listeners = new AbortController();
+	const options = { capture: true, passive: true, signal: listeners.signal };
+	shell.addEventListener('scroll', onScroll, options);
+	shell.addEventListener('scrollend', onScrollEnd, options);
+	shell.addEventListener('touchstart', onTouchStart, options);
+	shell.addEventListener('touchend', onTouchEnd, options);
+	shell.addEventListener('touchcancel', onTouchEnd, options);
 
 	return {
-		update(next: number) {
-			if (target === next) return;
-			target = next;
-			for (const scroller of scrollers) scroller.removeAttribute('data-notice-shifting');
-			scrollers = Array.from(shell.querySelectorAll<HTMLElement>(SCROLLERS)).filter((node) =>
-				node.clientHeight > 0 && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY));
-			for (const scroller of positions.keys()) if (!scrollers.includes(scroller)) positions.delete(scroller);
-			// Temporarily give this action sole ownership of the inset adjustment. Native anchoring resumes at rest.
-			for (const scroller of scrollers) scroller.setAttribute('data-notice-shifting', '');
-			observer.observe(probe);
+		update(next: Layout) {
+			const viewChanged = next.view !== layout.view;
+			const changingSettings = viewChanged && next.view.startsWith('settings:') && layout.view.startsWith('settings:');
+			const heightChanged = next.height !== layout.height;
+			layout = next;
+			if (viewChanged) {
+				lastReader = touching = null;
+				scrolling.clear();
+				clearTimeout(settleTimer);
+				clearRoom(changingSettings);
+				openedWithInset = layout.height;
+				if (!changingSettings || target !== layout.height) shiftTo(layout.height, false);
+			} else if (heightChanged) {
+				const readers = visibleScrollers();
+				const reader = lastReader && readers.includes(lastReader) ? lastReader : readers.find((node) => !canRelease(node)) ?? readers[0];
+				if (layout.holdOnShrink && target > layout.height && reader && !canRelease(reader)) {
+					shiftTo(previousHeight);
+				} else {
+					shiftTo(layout.height);
+				}
+			}
 		},
 		destroy() {
-			observer.disconnect();
-			shell.removeEventListener('scroll', onScroll, true);
-			for (const scroller of scrollers) scroller.removeAttribute('data-notice-shifting');
+			finishShift();
+			clearRoom();
+			listeners.abort();
+			clearTimeout(settleTimer);
+			shell.style.removeProperty(INSET);
 		},
 	};
 }

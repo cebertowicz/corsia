@@ -6,11 +6,13 @@
 	import { updateOperation } from '$lib/update/store';
 	import { holdsNewWork } from '$lib/update/model';
 	import { toastTopSurface } from '$lib/stores/toastTop';
-	import { statusNoticesHeight } from '$lib/stores/statusNotices';
+	import { statusNoticeLayout } from '$lib/stores/statusNotices';
 	import { focusableElements } from '$lib/actions/focusTrap';
 	import MiddleName from './MiddleName.svelte';
 	import { statusNoticeLines } from './statusNoticeLines';
 
+	export let actionsCovered = false;
+	let strip: HTMLDivElement;
 	$: updateOwnsDrain = holdsNewWork($updateOperation);
 	$: lines = statusNoticeLines({ connectionInterrupted: $connectionInterrupted, drain: $drainStatus, updateOwnsDrain, security: $securityAlert });
 
@@ -36,13 +38,26 @@
 	}
 	onDestroy(stopDrainRefresh);
 
-	// The strip's laid-out height: its gap under the header, the capsules and the same gap under the lowest one (0 with
-	// no notice). The header's band reaches down by it, and views add it to their top padding, so nothing sits under a
-	// notice at the top of a view; layout height ignores the entrance transform.
 	let stripHeight = 0;
-	// Start a clear in the same update as the outro, before the observer measures the emptied strip.
-	$: statusNoticesHeight.set(lines.length ? stripHeight : 0);
-	onDestroy(() => statusNoticesHeight.set(0));
+	let publishedHeight = 0;
+	let visibleCount = 0;
+	let holdOnShrink = false;
+	let dismissed = false;
+	// Publish a complete clear alongside the outro. A stacked strip changes height when its box is measured.
+	$: publishLayout(lines.length ? stripHeight : 0, lines.length);
+	onDestroy(() => statusNoticeLayout.set({ height: 0, holdOnShrink: false }));
+
+	function publishLayout(height: number, count: number) {
+		if (count !== visibleCount) {
+			holdOnShrink = count < visibleCount && !dismissed;
+			visibleCount = count;
+			dismissed = false;
+		}
+		if (height === publishedHeight) return;
+		statusNoticeLayout.set({ height, holdOnShrink });
+		publishedHeight = height;
+		holdOnShrink = false;
+	}
 
 	const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
@@ -58,26 +73,55 @@
 		return { duration };
 	}
 
-	async function dismiss(event: MouseEvent) {
-		const button = event.currentTarget as HTMLButtonElement;
-		const main = button.closest('main');
-		const keyboard = event.detail === 0 && document.activeElement === button;
-		if (!$token || !(await dismissSecurityAlert()) || !keyboard || !main) return;
+	function dismiss() {
+		void dismissSecurityAlert(() => { dismissed = lines.some((line) => line.kind === 'security'); });
+	}
+
+	// Read focus before Svelte makes the outgoing notice inert.
+	$: if (strip) void handoffLeavingFocus(strip, lines);
+	async function handoffLeavingFocus(root: HTMLElement, next: typeof lines) {
+		const button = document.activeElement;
+		const outgoing = button?.matches('.notice-action:focus-visible') && root.contains(button) ? button.closest('.notice') : null;
+		if (!outgoing || next.some(({ kind }) => outgoing.classList.contains(kind))) return;
 		await tick();
 		if (document.activeElement !== document.body && document.activeElement !== button) return;
+		const main = root.closest('main');
+		if (!main || actionsCovered) return;
+		const nextAction = root.querySelector<HTMLElement>('.notice:not(.leaving) .notice-action');
 		const composer = main.querySelector<HTMLElement>('[data-message-composer]:not([aria-disabled="true"])');
-		const nextAction = main.querySelector<HTMLElement>('.notice:not(.leaving) .notice-action');
-		const firstControl = focusableElements(main).find((control) => control.tabIndex >= 0
+		const target = nextAction ?? composer ?? focusableElements(main).find((control) => control.tabIndex >= 0
 			&& !control.closest('header, .status-notices, .main-close-tap, [inert], [hidden]')
 			&& control.checkVisibility?.({ visibilityProperty: true }) !== false);
-		(nextAction ?? composer ?? firstControl)?.focus({ preventScroll: true });
+		target?.focus({ preventScroll: true });
+	}
+
+	function fitReport(detail: HTMLElement, _report: readonly (string | null)[]) {
+		const headline = detail.previousElementSibling;
+		const capsule = detail.closest('.notice');
+		if (!headline || !capsule || typeof ResizeObserver === 'undefined') return;
+		const fit = () => {
+			const name = detail.querySelector('[data-name-minimum]');
+			const need = Array.from(detail.children, (part) =>
+				(part.matches('.notice-path') ? name ?? part : part).getBoundingClientRect().width,
+			).reduce((total, width) => total + width, 0);
+			const gap = parseFloat(getComputedStyle(detail).columnGap);
+			capsule.classList.toggle('wide-report', need + gap * (detail.childElementCount - 1) > headline.getBoundingClientRect().width);
+		};
+		const observer = new ResizeObserver(fit);
+		observer.observe(headline);
+		const watchParts = () => {
+			for (const part of detail.querySelectorAll(':scope > span, [data-name-minimum]')) observer.observe(part);
+			fit();
+		};
+		watchParts();
+		return { update: watchParts, destroy: () => observer.disconnect() };
 	}
 </script>
 
 <!-- Notices float over the top of the column, just under the header, whose band reaches down behind them. The stack
      registers as one toast-top surface: its box is laid out without the capsules' entrance transform and ends at the
      lowest capsule, so toasts land under the final position. -->
-<div class="status-notices" class:shown={lines.length > 0} bind:clientHeight={stripHeight}>
+<div class="status-notices" class:shown={lines.length > 0} bind:clientHeight={stripHeight} bind:this={strip}>
 <div class="notice-stack" use:toastTopSurface>
 {#each lines as line (line.kind)}
 	{#if line.kind === 'restart'}
@@ -97,16 +141,16 @@
 		<div class="notice connection" role="status" aria-live="polite" in:restoreNotice|global out:leaveNotice|global>
 			<svg class="notice-mark spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 11-6.219-8.56"/></svg>
 			<span class="notice-text">{line.text}</span>
-			<button class="notice-action press-tint" onclick={reconnectNow}>Retry</button>
+			<button class="notice-action press-tint" inert={actionsCovered} tabindex={actionsCovered ? -1 : 0} onclick={reconnectNow}>Retry</button>
 		</div>
 	{:else}
 		<div class="notice security" role="alert" in:restoreNotice|global out:leaveNotice|global>
 			<svg class="notice-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
 			<span class="notice-body">
 				<span class="notice-text">{line.text}</span>
-				{#if line.report}<span class="notice-detail">{#if line.date}<span>{line.date}</span><span aria-hidden="true">·</span>{/if}<span>Report:</span> <code class="notice-path"><MiddleName name={line.report} tail={fileName(line.report)} /></code></span>{/if}
+				{#if line.report}<span class="notice-detail" use:fitReport={[line.report, line.date]}>{#if line.date}<span>{line.date}</span><span aria-hidden="true">·</span>{/if}<span>Report:</span> <code class="notice-path"><MiddleName name={line.report} tail={fileName(line.report)} /></code></span>{/if}
 			</span>
-			<button class="notice-action press-tint" onclick={dismiss}>Dismiss</button>
+			<button class="notice-action press-tint" inert={actionsCovered} tabindex={actionsCovered ? -1 : 0} onclick={dismiss}>Dismiss</button>
 		</div>
 	{/if}
 {/each}
@@ -152,14 +196,11 @@
 	.restart .notice-mark { color: var(--accent); }
 	.security .notice-mark { color: var(--red-text); }
 	.notice-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-px-2); }
-	/* The standard capsule fits on one line at 393px. Narrower columns can wrap the headline. */
-	.notice-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.notice-text { flex: 1; min-width: 0; }
 	.notice-body .notice-text { flex: none; }
-	.notice-waits { display: flex; gap: var(--space-1); }
-	.notice-lead { flex: none; }
-	.notice-quote { display: flex; min-width: 0; }
-	/* One line at every width: the audit's day, then the report path shortened in the middle so its file name stays
-	   (MiddleName). */
+	.notice-waits { display: flex; flex-wrap: wrap; gap: 0 var(--space-1); }
+	.notice-quote { display: flex; flex: 1 1 var(--touch-target); min-width: 0; max-width: 100%; }
+	/* The date and shortened report share a row; it can extend under Dismiss. */
 	.notice-detail {
 		display: flex; gap: var(--space-1); min-width: 0; white-space: nowrap;
 		font-size: var(--text-caption); font-weight: var(--fw-regular); color: var(--text-secondary);
@@ -179,12 +220,10 @@
 		.status-notices { transform: translateY(var(--empty-parallax-offset, 0)); }
 		.notice { width: calc(100% - 2 * var(--space-3)); }
 	}
-	@media (max-width: 360px) {
-		.notice-text { white-space: normal; overflow: visible; }
-		.notice-waits { flex-wrap: wrap; row-gap: 0; }
-		.notice.security { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 0; }
-		.security .notice-body { display: contents; }
-		.security .notice-action { grid-column: 3; grid-row: 1; }
-		.notice-detail { grid-column: 2 / -1; grid-row: 2; padding-bottom: var(--space-1); padding-inline-end: var(--space-2); }
+	.security:global(.wide-report) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 0; }
+	.security:global(.wide-report) .notice-body { display: contents; }
+	.security:global(.wide-report) .notice-action { grid-column: 3; grid-row: 1; }
+	.security:global(.wide-report) .notice-detail {
+		grid-column: 2 / -1; grid-row: 2; padding-bottom: var(--space-1); padding-inline-end: var(--space-2);
 	}
 </style>

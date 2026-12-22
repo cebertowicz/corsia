@@ -1,7 +1,5 @@
-import { writable } from 'svelte/store';
+import { derived, writable } from 'svelte/store';
 
-/**
- * The status-notice strip's laid-out height under the header, in px (0 with no notice). The shell publishes it as
- * `--status-notices-height`; every view that starts below the header adds it to its top padding.
- */
-export const statusNoticesHeight = writable(0);
+/** The strip's live height and whether automatic removal can leave the reading inset behind. */
+export const statusNoticeLayout = writable({ height: 0, holdOnShrink: false });
+export const statusNoticesHeight = derived(statusNoticeLayout, ({ height }) => height);

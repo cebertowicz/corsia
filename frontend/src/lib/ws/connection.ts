@@ -32,7 +32,6 @@ let probeOwner: (() => void) | null = null;
 // arm timers or schedule a retry. The session never leaves this module.
 let ownerSession: string | null = null;
 let ownerEpoch = 0;
-let authenticatedSession: string | null = null;
 
 function clearReconnectTimer() {
 	if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -59,10 +58,7 @@ function retireOwner(): WebSocket | null {
 // one. Callers that sign in decide when to connect.
 token.subscribe((session) => {
 	if (ownerSession !== null && session !== ownerSession) retireOwner()?.close();
-	if (session !== authenticatedSession) {
-		authenticatedSession = null;
-		connectionInterrupted.set(false);
-	}
+	connectionInterrupted.set(false);
 });
 
 export function connect() {
@@ -93,12 +89,11 @@ function openOwner(session: string) {
 		ownerEpoch += 1;
 		setWs(null);
 		clearHeartbeat();
-		const wasAuthenticated = get(user) !== null;
-		if (!wasAuthenticated) {
+		if (!get(user)) {
 			ownerSession = null;
 			return;
 		}
-		if (authenticatedSession === session) connectionInterrupted.set(true);
+		connectionInterrupted.set(true);
 		connectionState.set('disconnected');
 		reconnectAttempts++;
 		const delay = Math.min(1000 * Math.pow(1.5, reconnectAttempts), MAX_RECONNECT_DELAY);
@@ -149,7 +144,6 @@ function openOwner(session: string) {
 		// A socket the server authenticated got through: the next drop starts the backoff over, not from where the last outage left it.
 		if (data.type === 'auth_ok') {
 			reconnectAttempts = 0;
-			authenticatedSession = session;
 			connectionInterrupted.set(false);
 		}
 		// Any frame on an authenticated socket shows it still carries frames.
@@ -164,7 +158,7 @@ function openOwner(session: string) {
 
 	socket.onerror = () => {
 		if (!owns()) return;
-		if (authenticatedSession === session) connectionInterrupted.set(true);
+		if (get(user)) connectionInterrupted.set(true);
 		connectionState.set('error');
 		connectionError.set('Connection lost');
 		socket.close();
@@ -179,7 +173,6 @@ if (typeof document !== 'undefined') {
 
 export function disconnect() {
 	retireOwner()?.close();
-	authenticatedSession = null;
 	connectionInterrupted.set(false);
 }
 

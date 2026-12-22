@@ -4,11 +4,12 @@
 	import { activeThread, activeThreadId } from '$lib/stores/threads';
 	import { uiScope } from '$lib/stores/uiScope';
 	import { updateScreenVisible } from '$lib/update/screenStore';
-	import { isMobile } from '$lib/stores/viewport';
+	import { isMainDrawerWidth, isMobile } from '$lib/stores/viewport';
 
 	import { paneOpen } from '$lib/stores/paneOpen';
 	import { paneDragging } from '$lib/stores/paneOpen';
 	import { threadSettingsOpen } from '$lib/stores/threadSettings';
+	import { settingsNavigation } from '$lib/stores/settingsNavigation';
 	import { createMainDrawerController } from '$lib/mainDrawerController';
 	import { closesPhoneNav, phoneNavOver } from '$lib/stores/phoneNav.svelte';
 	import { get } from 'svelte/store';
@@ -19,7 +20,7 @@
 	import { toasts } from '$lib/stores/toast';
 	import { toastAnchorSurface } from '$lib/stores/toastAnchor';
 	import { preserveNoticeScroll } from '$lib/actions/preserveNoticeScroll';
-	import { statusNoticesHeight } from '$lib/stores/statusNotices';
+	import { statusNoticeLayout } from '$lib/stores/statusNotices';
 
 	import Sidebar from './Sidebar.svelte';
 	import Header from './Header.svelte';
@@ -128,6 +129,16 @@
 	// Views without a pane (project Activity, Measurement, Settings) hide the toggle.
 	const viewHasPane = $derived(paneView === 'detail' || paneConfig != null);
 	const paneVisible = $derived($paneOpen && viewHasPane);
+	const readingView = $derived.by(() => {
+		if ($threadSettingsOpen) return `thread-settings:${$activeThreadId}`;
+		if (activeView === 'chat') return `chat:${$activeThreadId}`;
+		if (activeView === 'settings') {
+			const { section, project, drill } = $settingsNavigation;
+			return $isMobile && !drill ? 'settings:list' : `settings:${section}:${project ?? ''}`;
+		}
+		return activeView;
+	});
+	const drawerCoversMain = $derived($isMainDrawerWidth && (sidebarOpen || paneVisible));
 	// On phones an open rail covers the Settings content; the System Updates row is then not visible.
 	const settingsSurfaceVisible = $derived(!$isMobile || !sidebarOpen);
 
@@ -206,8 +217,8 @@
 		}
 	}}
 >
-	<div class="app-content" inert={$updateScreenVisible} style:--status-notices-height="{$statusNoticesHeight}px">
-	<div class="notice-height-probe" aria-hidden="true" use:preserveNoticeScroll={$statusNoticesHeight}></div>
+	<div class="app-content" inert={$updateScreenVisible} style:--status-notices-height="{$statusNoticeLayout.height}px">
+	<div class="notice-height-probe" aria-hidden="true" use:preserveNoticeScroll={{ ...$statusNoticeLayout, view: readingView }}></div>
 	<Sidebar
 		bind:open={sidebarOpen}
 		onNewChat={onNewChat}
@@ -240,7 +251,7 @@
 		ontouchcancel={mainDrawer.onTouchEnd}
 	>
 		<Header onToggleSidebar={onToggleSidebar} onTogglePane={onTogglePane} onRightControlsWidth={(width) => { headerRightControlsInset = width; }} {onMeasurement} {activeView} {conductorThreadId} hasPane={viewHasPane} {artifactHeaderInset} />
-		<StatusBanners />
+		<StatusBanners actionsCovered={drawerCoversMain} />
 		{#if $threadSettingsOpen && ($activeThread || (conductorThreadId != null && $activeThreadId === conductorThreadId))}
 			<ThreadSettingsView
 				conductor={conductorThreadId != null && $activeThreadId === conductorThreadId}
@@ -273,11 +284,11 @@
 		{/if}
 		<button
 			class="main-close-tap"
-			class:open={sidebarOpen || paneVisible}
+			class:open={drawerCoversMain}
 			onclick={() => { sidebarOpen = false; paneOpen.set(false); }}
 			aria-label="Close drawer"
-			aria-hidden={!(sidebarOpen || paneVisible)}
-			tabindex={sidebarOpen || paneVisible ? 0 : -1}
+			aria-hidden={!drawerCoversMain}
+			tabindex={drawerCoversMain ? 0 : -1}
 		></button>
 	</main>
 
@@ -298,17 +309,23 @@
 
 <style>
 	.app { position: fixed; inset: 0; display: flex; overflow: hidden; background: transparent; }
-	/* Views under the header ease their top padding with a status notice's entrance. */
-	.app-content { flex: 1; display: flex; min-width: 0; transition: --status-notices-height var(--dur-tight) var(--ease-entrance); }
-	.notice-height-probe { position: absolute; height: var(--status-notices-height); visibility: hidden; pointer-events: none; }
+	/* The reading inset can outlast the live strip during an automatic clear. */
+	@property --status-reading-height { syntax: '<length>'; inherits: true; initial-value: 0px; }
+	.app-content { flex: 1; display: flex; min-width: 0; transition-property: --status-notices-height, --status-reading-height; transition-duration: var(--dur-tight); transition-timing-function: var(--ease-entrance); }
+	.notice-height-probe { position: absolute; height: var(--status-reading-height); visibility: hidden; pointer-events: none; }
 	.app-content :global([data-notice-shifting]) { overflow-anchor: none; }
+	/* Short views need enough scroll room to absorb an arriving notice's inset. */
+	.app-content :global([data-notice-room]) { position: relative; }
+	.app-content :global([data-notice-room])::after {
+		content: ''; position: absolute; top: 0; left: 0; width: 1px;
+		height: calc(100% + var(--status-reading-height)); visibility: hidden; pointer-events: none;
+	}
 	@media (prefers-reduced-motion: reduce) {
 		.app-content { transition: none; }
 	}
 	@media (max-width: 1024px) {
 		.main { transition: transform var(--dur-spring) var(--ease-entrance); }
 		.main.pane-open { transform: translateX(calc(-1 * min(420px, 92vw))); }
-		.main-close-tap.open { display: block; pointer-events: auto; }
 	}
 	.main {
 		flex: 1; display: flex; flex-direction: column; min-width: 0;
@@ -322,14 +339,15 @@
 		opacity: 0; pointer-events: none;
 		-webkit-tap-highlight-color: transparent;
 	}
+	.main-close-tap.open { display: block; pointer-events: auto; }
 	.docs-scroller {
 		flex: 1; min-height: 0; overflow-y: auto;
-		padding: calc(var(--header-bottom) + var(--status-notices-height, 0px) + 8px) 20px 0;
+		padding: calc(var(--header-bottom) + var(--status-reading-height, 0px) + 8px) 20px 0;
 	}
 	/* The translucent header overlays scrollers; start Measurement below it so content cannot blur through. */
 	.measurement-scroller {
 		flex: 1; min-height: 0; overflow-y: auto;
-		margin-top: calc(var(--header-bottom) + var(--status-notices-height, 0px)); padding: 20px 20px 32px;
+		margin-top: calc(var(--header-bottom) + var(--status-reading-height, 0px)); padding: 20px 20px 32px;
 	}
 	@media (max-width: 768px) {
 		.measurement-scroller { padding: 14px 14px 24px; }
@@ -363,6 +381,5 @@
 			transition: transform var(--dur-spring) var(--ease-entrance);
 		}
 		.main.open { transform: translateX(min(320px, 85vw)); }
-		.main-close-tap.open { display: block; pointer-events: auto; }
 	}
 </style>

@@ -115,7 +115,7 @@ export async function checkSecurityAlert(): Promise<void> {
 	} catch {}
 }
 
-export async function dismissSecurityAlert(): Promise<boolean> {
+export async function dismissSecurityAlert(beforeClear?: () => void): Promise<boolean> {
 	const session = get(token);
 	const alert = get(securityAlert);
 	if (!session || !alert || dismissingSession === session) return false;
@@ -123,6 +123,7 @@ export async function dismissSecurityAlert(): Promise<boolean> {
 	try {
 		const response = await apiFetch('/api/security/alert', { sessionInAddress: true, method: 'DELETE' });
 		if (!response.ok || get(token) !== session || get(securityAlert) !== alert) return false;
+		beforeClear?.();
 		securityAlert.set(null);
 		return true;
 	} catch {

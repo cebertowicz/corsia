@@ -22,6 +22,8 @@ function createMatchMediaStore(query: string): Readable<boolean> {
 }
 
 export const isMobile = createMatchMediaStore(MOBILE_QUERY);
+// Match the inclusive close-layer breakpoint in HomeShell.
+export const isMainDrawerWidth = createMatchMediaStore('(width <= 1024px)');
 
 /** A touch screen too short to hold a comment card beside its text (a phone held sideways, 393px tall): it opens comments in the sheet a portrait phone uses, and its document header stays one row. One query for both, so a short desktop window gets neither. */
 export const SHORT_TOUCH_QUERY = '(any-pointer: coarse) and (max-height: 30em)';

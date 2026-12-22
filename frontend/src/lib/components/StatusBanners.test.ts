@@ -248,6 +248,10 @@ describe('StatusBanners', () => {
 		component = mount(StatusBanners, { target: host });
 		flushSync();
 		const button = host.querySelector<HTMLButtonElement>('.notice.security button')!;
+		const matches = button.matches.bind(button);
+		// jsdom has no native pointer/keyboard modality for :focus-visible.
+		vi.spyOn(button, 'matches').mockImplementation((selector) =>
+			selector === '.notice-action:focus-visible' || matches(selector));
 		button.focus();
 		button.click();
 		button.click();
@@ -282,7 +286,7 @@ describe('StatusBanners', () => {
 
 	// A notice is a compact capsule on the elevated surface, never a full-width tinted bar. jsdom cannot paint,
 	// so read the rule from the component's own style.
-	it('draws every notice as one capsule on the elevated surface, all the same height, one line each', () => {
+	it('draws each notice as an elevated capsule and lets the headline wrap when needed', () => {
 		const source = readFileSync(resolve(__dirname, 'StatusBanners.svelte'), 'utf8');
 		const rule = source.match(/\.notice \{([^}]*)\}/)?.[1] ?? '';
 		expect(rule).toMatch(/background:\s*var\(--bg-elevated\);/);
@@ -290,8 +294,8 @@ describe('StatusBanners', () => {
 		expect(rule).toMatch(/width:\s*min\(var\(--notice-max-width\)/);
 		expect(rule).toMatch(/min-height:\s*calc\(var\(--touch-target\) \+ 2 \* var\(--space-1\) \+ 2 \* var\(--hairline\)\);/);
 		const line = source.match(/\.notice-text \{([^}]*)\}/)?.[1] ?? '';
-		expect(line).toMatch(/white-space:\s*nowrap;/);
-		expect(line).toMatch(/text-overflow:\s*ellipsis;/);
+		expect(line).toMatch(/min-width:\s*0;/);
+		expect(line).not.toMatch(/white-space:\s*nowrap|text-overflow:\s*ellipsis/);
 	});
 
 	it('floats the notices over the column, above the header band that reaches down behind them', () => {
