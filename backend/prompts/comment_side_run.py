@@ -20,7 +20,14 @@ FOLLOW_UP_CALL = (
     "plan_read and use its revision."
 )
 
-INSTRUCTION = """You are a side run of yourself: the same agent, copied from where you were, to work only on {page}. Your main run carries on with what it was doing; don't continue that work here. You can use your tools to find an answer: look things up, run shell commands, ask other agents. You can change only this page and its comments. Comment tools name it as {key} "{value}". The one plan change you can make is adding a follow-up to this page's task; any other is refused.
+# How doc_comment_create takes a reply and a new comment, said the same way in the instruction and in the refusal
+# of a create that names no page. A reply that also names the page is refused (doceditor.comment_validation).
+COMMENT_CREATE_CALL = (
+    'To reply, send parent_id (the comment ID) and body. Omit doc_path and artifact_id. '
+    'For a new comment, name the page with {key} "{value}".'
+)
+
+INSTRUCTION = """You are a side run of yourself: the same agent, copied from where you were, to work only on {page}. Your main run carries on with what it was doing; don't continue that work here. You can use your tools to find an answer: look things up, run shell commands, ask other agents. You can change only this page and its comments. doc_comments_list names it as {key} "{value}". """ + COMMENT_CREATE_CALL + """ The one plan change you can make is adding a follow-up to this page's task; any other is refused.
 
 Your task for this page is "{task}" (task {node_id} in plan {plan_id}). Here is what it holds, as it arrived:
 {description}
@@ -60,6 +67,7 @@ TOOL_REFUSAL = (
 )
 SCOPE_REFUSAL = "This side run can change only {page} and its comments. It can still look things up."
 # A page tool call that names no page at all: ``{key}`` is doc_path, or artifact_id for a page with no stored path.
+# doc_comment_create gets COMMENT_CREATE_CALL instead, since its replies must not name the page.
 NO_PAGE_NAMED = 'Name this page in the call: {key} "{value}".'
 # Names the page's task by its ids, so a run that read none can still make the one plan call it's offered.
 PLAN_REFUSAL = (
