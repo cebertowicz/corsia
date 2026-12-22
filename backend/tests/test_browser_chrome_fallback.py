@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from host_access import browser_cli, browser_download, browser_executables, browser_grant_cleanup as cleanup
-from host_access import browser_grant_records as records, browser_identity as identity, browser_launch
+from host_access import browser_agent_verbs, browser_grant_records as records, browser_identity as identity, browser_launch
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
 
 MISSED = "Saved sign-in wasn't used this time"
@@ -97,6 +97,29 @@ async def test_while_the_check_keeps_failing_no_session_opens_the_saved_profile(
         assert MISSED in await fake.owner.run(thread, ["open", "about:blank"])
     assert len(fake.chrome_calls) == 2 and not any(map(_on_saved_profile, fake.chrome_calls))
     assert fake.owner._sessions["b"].record.copy_of is None  # Nothing to copy: the other holds no saved sign-in.
+    await fake.owner.shutdown()
+
+
+async def test_a_fallback_session_keeps_a_saved_sign_ins_limits_for_its_whole_life(synthetic_browser, chromes):
+    fake = synthetic_browser
+    chromes["failing"] = _timeout()
+    await fake.owner.run("a", ["open", "about:blank"])
+    # Another session finds the installed Chrome sound again; this one still runs the stand-in.
+    fake.owner._chrome_fallback = False
+    ran = len(fake.calls)
+    with pytest.raises(cleanup.BrowserSessionError) as refused:
+        await fake.owner.run("a", ["eval", "document.title"])
+    assert str(refused.value) == browser_agent_verbs.EVAL_REFUSAL and len(fake.calls) == ran
+    assert await fake.owner.run("a", ["press", "Enter"]) == browser_agent_verbs.ACKNOWLEDGED
+    await fake.owner.shutdown()
+
+
+async def test_a_fallback_for_a_thread_with_no_known_owner_stands_in_for_nothing(synthetic_browser, chromes, monkeypatch):
+    fake = synthetic_browser
+    chromes["failing"] = _timeout()
+    monkeypatch.setattr(browser_launch, "_owner_key", lambda _thread: None)
+    await fake.owner.run("a", ["open", "about:blank"])
+    assert await fake.owner.run("a", ["eval", "1+1"]) == "ok"  # As in any session with no saved profile.
     await fake.owner.shutdown()
 
 

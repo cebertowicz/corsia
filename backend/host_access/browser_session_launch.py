@@ -167,11 +167,13 @@ async def close_after_failure(runtime: Any, cause: BaseException | None = None) 
         return BrowserSessionCleanupError("managed Chrome cleanup could not be verified")
 
 
-async def session_profiles(owner: Any, thread_id: str) -> tuple[str | None, str | None, str | None]:
-    """The profile to launch on, its notice, and the owner's profile the session's grants are recorded under."""
-    fallback = owner._chrome_fallback  # Read once, so both answers describe the same browser.
+async def session_profiles(owner: Any, thread_id: str) -> tuple[str | None, str | None, str | None, bool]:
+    """The profile to launch on, its notice, the owner's profile the session's grants are recorded under, and
+    whether this browser stands in for one on that profile (never for a thread with no known owner)."""
+    fallback = owner._chrome_fallback  # Read once, so every answer describes the same browser.
     profile, notice = await resolve_profile(thread_id, fallback=fallback)
-    return profile, notice, await browser_grant_effects.session_profile(thread_id, profile, fallback=fallback)
+    site_profile = await browser_grant_effects.session_profile(thread_id, profile, fallback=fallback)
+    return profile, notice, site_profile, fallback and site_profile is not None
 
 
 async def resolve_profile(thread_id: str, *, fallback: bool = False) -> tuple[str | None, str | None]:
