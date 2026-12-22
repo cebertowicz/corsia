@@ -1262,9 +1262,10 @@ TableEntry = tuple[str, str | None, int]
 def _table_entries(conn: sqlite3.Connection) -> set[TableEntry]:
     """Return each table's name, definition and root page.
 
-    ``rootpage`` is part of the entry so a table rebuilt with byte-identical
-    DDL still counts as changed: its b-tree is new even when its definition
-    text is not.
+    ``rootpage`` is part of the entry so the usual rebuild (create new, copy,
+    drop, rename) counts as changed even when the DDL is byte-identical. A table
+    dropped and then recreated under its own name can get its old root page
+    back, and then it does not count.
     """
     return {
         (row[0], row[1], row[2])
