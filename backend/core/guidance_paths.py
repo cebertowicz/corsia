@@ -19,8 +19,8 @@ from core.context_source_paths import (
     _THREADS_DIR,
     _absolute,
     classify_context_source,
-    configured_source_paths,
 )
+from core.workspace_facts import WorkspaceFacts, configured_source_paths
 
 _TIERS = {"workspace_context": "workspace", "project_context": "project", "thread_context": "agent"}
 # Pathspecs that only bound the sweep's status walk; each candidate is still classified.
@@ -51,8 +51,11 @@ def _real_file(absolute: Path, root: Path) -> bool:
     return False
 
 
-def classify_guidance_path(path: str | Path, *, workspace: str | Path, db) -> str | None:
-    """The ``Scope`` trailer (e.g. ``skill, agent scope``) of a guidance path, or ``None``."""
+def classify_guidance_path(
+    path: str | Path, *, workspace: str | Path, db, facts: WorkspaceFacts | None = None,
+) -> str | None:
+    """The ``Scope`` trailer (e.g. ``skill, agent scope``) of a guidance path, or ``None``.
+    ``facts`` passes one sweep's already-read workspace facts; the answer is the same."""
     absolute, root = _absolute(path), _absolute(workspace)
     if absolute is None or root is None:
         return None
@@ -60,7 +63,7 @@ def classify_guidance_path(path: str | Path, *, workspace: str | Path, db) -> st
         return None
     if absolute.is_relative_to(root) and (tier := _skill_tier(absolute.relative_to(root).parts)):
         return f"skill, {tier} scope"
-    for change in classify_context_source(absolute, workspace=root, db=db):
+    for change in classify_context_source(absolute, workspace=root, db=db, facts=facts):
         if change.object_kind in _TIERS:
             return f"context, {_TIERS[change.object_kind]} scope"
     return None
@@ -76,11 +79,51 @@ def _guidance_shapes() -> tuple[str, ...]:
     )
 
 
-def sweep_pathspecs(workspace: Path, db) -> list[str]:
-    """Workspace-relative Git pathspecs that can hold guidance, for the sweep."""
-    specs = [f":(glob){shape}" for shape in _guidance_shapes()]
-    root = workspace.resolve(strict=False)
-    for path in sorted(configured_source_paths(workspace, db)):
-        if path.resolve(strict=False).is_relative_to(root):
-            specs.append(f":(literal){path.resolve(strict=False).relative_to(root).as_posix()}")
+def _subdirs(base: Path) -> list[Path]:
+    """The directories under ``base``, or none when it cannot be listed."""
+    try:
+        return sorted(path for path in base.iterdir() if path.is_dir())
+    except OSError:
+        return []
+
+
+def _folder_specs(root: Path) -> list[str]:
+    """``:(literal)`` specs for the ``skills`` and ``context`` folders that exist under the root
+    or any scope today's shapes reach: ``.threads/<id>``, each project, and each project's
+    threads. The untracked walk then only descends into folders that are there."""
+    scopes = [root]
+    threads = root / _THREADS_DIR
+    projects = root / _PROJECTS_DIR
+    if threads.is_dir():
+        scopes += _subdirs(threads)
+    if projects.is_dir():
+        for project in _subdirs(projects):
+            scopes.append(project)
+            inner = project / _THREADS_DIR
+            if inner.is_dir():
+                scopes += _subdirs(inner)
+    specs = []
+    for scope in scopes:
+        for folder in ("skills", "context"):
+            candidate = scope / folder
+            if candidate.is_dir():
+                specs.append(f":(literal){candidate.relative_to(root).as_posix()}")
     return specs
+
+
+def sweep_pathspecs(workspace: Path, db, facts: WorkspaceFacts | None = None) -> tuple[list[str], list[str]]:
+    """The sweep's two Git pathspec lists, workspace-relative.
+
+    The first bounds the search for *changed and deleted* files: today's glob shapes plus every
+    configured source path; the caller runs it with ``--untracked-files=no``. The second bounds
+    the search for *new* files: every configured source path plus each ``skills`` and ``context``
+    folder that exists under a scope the shapes reach. ``facts`` passes one sweep's already-read
+    configured paths."""
+    root = workspace.resolve(strict=False)
+    paths = facts.source_paths if facts is not None else configured_source_paths(workspace, db)
+    configured_specs = [
+        f":(literal){path.resolve(strict=False).relative_to(root).as_posix()}"
+        for path in sorted(paths) if path.resolve(strict=False).is_relative_to(root)
+    ]
+    globs = [f":(glob){shape}" for shape in _guidance_shapes()]
+    return [*globs, *configured_specs], [*configured_specs, *_folder_specs(root)]

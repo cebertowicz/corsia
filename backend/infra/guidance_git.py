@@ -24,11 +24,11 @@ from loguru import logger
 from core.document_history_paths import MAX_HISTORY_BYTES, is_history_text
 from infra.backend_git import GIT_CONFIG_ARGS
 from infra.guidance_cache_lock import cache_lock
-from infra.guidance_history_paths import digest as digest, file_version as file_version, find_commit as find_commit, is_empty_git_dir, read_regular, write_bytes as _write_bytes
+from infra.guidance_history_paths import digest as digest, file_version as file_version, find_commit as find_commit, is_empty_git_dir, write_bytes as _write_bytes
 from infra.guidance_index_sync import CORSIA_COMMITTER, consume_records, index_lock_fault, record_failure, seed_legacy_records
 from infra.guidance_messages import (
-    SAVE_COMMITTED, SAVE_FAILED, SAVE_HISTORY_OFF, SAVE_UNRECORDED, commit_message, is_person_author, recorded_reason,
-    unforgeable,
+    SAVE_COMMITTED, SAVE_FAILED, SAVE_HISTORY_OFF, SAVE_UNRECORDED, commit_message,
+    is_person_author, recorded_reason, unforgeable,
 )
 from infra.guidance_states import HistoryOff, GitFault, NoRepository, _LockBusy, history_is_off
 from infra.guidance_save_after import after_save
@@ -39,9 +39,12 @@ from infra.skill_save_validation import refused_save
 
 _LOCK_NAME, _LOCK_WAIT_SECONDS = "corsia-guidance.lock", 30.0
 _GIT_TIMEOUT_SECONDS = 30
+# A git call slower than this (or timed out) gets one warning line; the line names the call, its
+# milliseconds and the load average. No processor time: child totals mix every subprocess in the
+# server, so they say nothing about one call.
+_SLOW_GIT_SECONDS = 1.0
 _GIT_CONFIG = (*GIT_CONFIG_ARGS, "-c", "commit.gpgsign=false", "-c", "safe.bareRepository=explicit")
 _OUTSIDE = "Unknown editor <outside-edit@corsia.local>"
-_SWEEP_LIMIT = 100
 # A workspace's own repository and Git directory, by the ``.git`` entry they were read through: neither
 # changes per save or open, so each is read from Git once, and again only when ``.git`` is replaced.
 # A state history is off for is not kept: an enclosing repository can come or go with ``.git`` unchanged.
@@ -52,16 +55,31 @@ _GIT_DIRS: dict[tuple[Path, tuple[int, int] | None], Path] = {}
 def _git_bytes(repo: Path, *args: str, env: dict[str, str] | None = None,
                data: bytes | None = None, ok: tuple[int, ...] = (0,)) -> bytes:
     """Run the one configured Git subprocess path and retain raw object bytes."""
+    started = time.monotonic()
     try:
         done = subprocess.run(
             ["git", "-C", str(repo), *_GIT_CONFIG, *args], input=data, capture_output=True,
             timeout=_GIT_TIMEOUT_SECONDS, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})},
         )
+    except subprocess.TimeoutExpired as exc:
+        _log_slow_git(args[0], time.monotonic() - started, timed_out=True)
+        raise GitFault(f"git {args[0]}: {exc}") from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise GitFault(f"git {args[0]}: {exc}") from exc
+    if (elapsed := time.monotonic() - started) > _SLOW_GIT_SECONDS:
+        _log_slow_git(args[0], elapsed, timed_out=False)
     if done.returncode not in ok:
         raise GitFault(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()[:200] or done.returncode}")
     return done.stdout
+
+
+def _log_slow_git(name: str, elapsed: float, *, timed_out: bool) -> None:
+    """One warning for a git call over ``_SLOW_GIT_SECONDS`` or timed out: the call name, its
+    milliseconds and the load average. No file paths, no contents, no processor time."""
+    logger.warning(
+        "slow git call: git {} {} after {:.0f} ms (load {:.2f})",
+        name, "timed out" if timed_out else "ran", elapsed * 1000, os.getloadavg()[0],
+    )
 
 
 def _git(repo: Path, *args: str, env: dict[str, str] | None = None,
@@ -161,9 +179,13 @@ def _locked(handle: int) -> Iterator[Any]:
         _release(handle)
 
 
-def _changed(repo: Path, specs: list[str]) -> list[str]:
-    """Repo-relative paths under ``specs`` with uncommitted changes; a fault raises."""
-    out = _git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=all", "--", *specs) if specs else ""
+def _changed(repo: Path, specs: list[str], *, untracked: bool = True,
+             env: dict[str, str] | None = None) -> list[str]:
+    """Repo-relative paths under ``specs`` with uncommitted changes; a fault raises.
+    ``untracked=False`` still reports changed and deleted tracked files, and skips the untracked walk."""
+    out = _git(repo, "status", "--porcelain=v1", "-z",
+               "--untracked-files=all" if untracked else "--untracked-files=no",
+               "--no-renames", "--ignore-submodules=all", "--", *specs, env=env) if specs else ""
     return [record[3:] for record in out.split("\0") if record]
 
 
@@ -238,30 +260,6 @@ def _commit(
         logger.warning("guidance commit {} landed; index sync failed for {}: {}", sha, unsynced, fault)
     repaired, notes = _repair(repo, set(files), git_dir)
     return _Commit(sha, tuple(unsynced), fault, repaired=tuple(repaired), notes=tuple(notes))
-
-
-def _sweep_others(repo: Path, workspace: Path, db, exclude: set[str]) -> list[str]:
-    """Sweep up to ``_SWEEP_LIMIT`` other dirty guidance files; a fault becomes a line."""
-    from core.guidance_paths import classify_guidance_path, sweep_pathspecs
-    from infra.history_record import sweep
-
-    try:
-        found: list[str] = []
-        left = 0
-        for rel in _changed(repo, sweep_pathspecs(workspace, db)):
-            if len(found) == _SWEEP_LIMIT:
-                left += 1
-            elif rel not in exclude and classify_guidance_path(repo / rel, workspace=workspace, db=db) and is_history_text(read_regular(repo / rel)):
-                found.append(rel)
-        # The sweep passes the same gate as a save: a credential-shaped file in a skill's evals is never recorded.
-        if found:
-            skip = ignored(repo, found)
-            found = [rel for rel in found if rel not in skip]
-        lines = sweep(repo, found, "guidance") if found else []
-        return lines + ([f"{left} more changed guidance candidates wait for the next save."] if left else [])
-    except Exception as exc:  # the save stands; the sweep failure must still be visible
-        logger.opt(exception=True).warning("guidance sweep failed")
-        return [f"Guidance sweep failed: {exc}. Outside edits remain on disk and not in history. Report this."]
 
 
 def save_with_history(
@@ -367,18 +365,22 @@ def _save(
         landed = landed_all[0]
         if landed is not None:
             lines += ([done.format(sha=landed.sha[:7])] if done and landed.changed and not landed.unsynced else []) + landed.unsynced_line()
-        if not target.document:
-            lines += _sweep_others(repo, workspace, db, set(rels.values()))
-        if landed is None or not landed.changed:
-            return SaveResult("unchanged", line="\n".join(lines) or None)
-        return SaveResult(
-            "written", "index-unsynced" if landed.unsynced else "", sha=landed.sha,
-            line="\n".join(lines), unsynced=landed.unsynced,
-        )
+    if not target.document:
+        from infra.guidance_sweep import sweep_others
+
+        lines += sweep_others(repo, workspace, set(rels.values()))
+    if landed is None or not landed.changed:
+        return SaveResult("unchanged", line="\n".join(lines) or None)
+    return SaveResult(
+        "written", "index-unsynced" if landed.unsynced else "", sha=landed.sha,
+        line="\n".join(lines), unsynced=landed.unsynced,
+    )
 
 
 def startup_sweep(workspace: Path) -> None:
     """Commit outside guidance edits once at server start; without a repository, do nothing."""
+    from infra.guidance_sweep import sweep_others
+
     repo, _why = workspace_repository(workspace)
     if repo is None:
         return
@@ -390,7 +392,7 @@ def startup_sweep(workspace: Path) -> None:
                 logger.opt(exception=True).warning("guidance legacy index check failed")
             repaired, notes = _repair(repo)
             lines = ([f"Repaired guidance index: {', '.join(repaired)}."] if repaired else []) + notes
-            lines += _sweep_others(repo, workspace, db, set())
+        lines += sweep_others(repo, workspace, set())
         if lines:
             logger.info("startup guidance sweep: {}", "; ".join(lines))
     except Exception:  # startup must not fail on history
