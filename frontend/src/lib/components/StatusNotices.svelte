@@ -201,6 +201,8 @@
 		pointer-events: none;
 	}
 	.status-notices.shown { padding: var(--space-2) 0; }
+	/* app.css gives everything a 0.01ms transition here, which would measure the strip once without its padding. */
+	@media (prefers-reduced-motion: reduce) { .status-notices { transition: none; } }
 	.notice-stack { display: flex; flex-direction: column; align-items: center; }
 	/* One compact capsule per notice: a floating card on the elevated surface, never a tinted fill. Every capsule is
 	   as tall as an action's tap area plus its inset and border, with or without an action. */

@@ -201,25 +201,28 @@ test('a status notice arriving over an open decision leaves its words where they
 		await refreshDrainStatus();
 	});
 
-	for (const [width, height] of [[1440, 900], [393, 852]]) {
+	// Reduce Motion gives everything a near-zero transition, which can hold a height back for a frame, so both are read.
+	const cases = [[1440, 900], [393, 852]].flatMap(([width, height]) => (['reduce', 'no-preference'] as const).map((motion) => ({ width, height, motion })));
+	for (const { width, height, motion } of cases) {
 		await view(page, width, height, 'light');
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: motion });
 		const before = (await option.boundingBox())!.y;
 		restarting = true;
 		await readRestart();
 		await expect(notice).toBeVisible();
 		await page.waitForTimeout(400);
 		const box = (await notice.boundingBox())!;
-		expect(Math.abs((await option.boundingBox())!.y - before), `the option stays put at ${width}`).toBeLessThan(1);
+		expect(Math.abs((await option.boundingBox())!.y - before), `the option stays put at ${width}, motion ${motion}`).toBeLessThan(1);
 		// The pane makes room for the notice once: its own tab row starts right below, not a second notice's height down.
 		const strip = (await page.locator('.decision-leaf .panel-strip').boundingBox())!;
 		expect(strip.y).toBeGreaterThanOrEqual(box.y + box.height - 0.5);
 		const canvas = (await page.locator('.decision-leaf .canvas').boundingBox())!;
 		expect(canvas.y - strip.y, `one notice's room at ${width}`).toBeLessThan(box.height + strip.height);
-		await shot(page, `notice-${width}`);
+		if (motion === 'reduce') await shot(page, `notice-${width}`);
 		restarting = false;
 		await readRestart();
 		await expect(notice).toHaveCount(0);
 		await page.waitForTimeout(400);
-		expect(Math.abs((await option.boundingBox())!.y - before), `and after it leaves at ${width}`).toBeLessThan(1);
+		expect(Math.abs((await option.boundingBox())!.y - before), `and after it leaves at ${width}, motion ${motion}`).toBeLessThan(1);
 	}
 });

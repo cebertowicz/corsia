@@ -55,6 +55,7 @@ function scroller(top: number, mark = '') {
 	Object.defineProperties(reader, {
 		clientHeight: { value: 400 },
 		scrollTop: {
+			configurable: true,
 			get: () => top,
 			set: (next: number) => { top = Math.max(0, next); },
 		},
@@ -86,6 +87,21 @@ describe('preserveNoticeScroll', () => {
 		expect(inset()).toBe(95);
 		expect(reader.scrollTop).toBe(335);
 		expect(reader.hasAttribute('data-notice-shifting')).toBe(false);
+	});
+
+	it('marks the shell while an offset is written, so no transition holds back the new heights', () => {
+		const reader = scroller(240);
+		const marked: boolean[] = [];
+		const offset = Object.getOwnPropertyDescriptor(reader, 'scrollTop')!;
+		vi.spyOn(reader, 'scrollTop', 'set').mockImplementation((top) => {
+			marked.push(shell.hasAttribute('data-notice-shifting'));
+			offset.set!.call(reader, top);
+		});
+		mount().update(NOTICE);
+		expect(marked.length).toBeGreaterThan(0);
+		expect(marked.every(Boolean)).toBe(true);
+		expect(reader.scrollTop).toBe(310);
+		expect(shell.hasAttribute('data-notice-shifting')).toBe(false);
 	});
 
 	it.each([EMPTY, AUTO_CLEAR])('compensates a resting reader that can absorb a clear ($holdOnShrink)', (layout) => {

@@ -245,8 +245,7 @@
 		--band-mask: linear-gradient(180deg, var(--mask-solid) 0%, var(--mask-header) calc(var(--header-height) / 2), var(--mask-header) var(--band-step), var(--band-below) calc(var(--band-step) + var(--band-ramp, 0px)), var(--band-below) calc(100% - var(--band-fade)), var(--mask-half) calc(100% - 0.4 * var(--band-fade)), transparent 100%);
 		-webkit-mask-image: var(--band-mask); mask-image: var(--band-mask);
 	}
-	/* The band ramps to opaque across the top gap so content stays hidden beside the notice.
-	   The ramp starts higher while the band grows. */
+	/* The band ramps to opaque across the top gap, hiding content beside the notice, and starts higher while it grows. */
 	@media (min-width: 769px) {
 		.shell-header.with-notices::before { --band-step: min(var(--header-height), 100% - var(--band-fade)); --band-below: var(--mask-solid); --band-ramp: var(--space-2); }
 	}

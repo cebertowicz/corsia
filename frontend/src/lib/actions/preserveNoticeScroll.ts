@@ -45,7 +45,9 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 				offsets.set(reader, reader.scrollTop - Math.max(0, applied - mark.initialInset));
 			}
 		}
-		for (const reader of offsets.keys()) reader.setAttribute(SHIFTING, '');
+		// On the shell the mark also stops Reduce Motion's near-zero transitions, which would keep the old heights until the
+		// next frame and cut the new offsets short.
+		for (const node of [shell, ...offsets.keys()]) node.setAttribute(SHIFTING, '');
 		for (const reader of scrollers) {
 			const name = reader.getAttribute('data-notice-scroll');
 			const survives = name && marks.get(reader)?.name === name;
@@ -59,6 +61,7 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 			reader.scrollTop = top;
 			reader.removeAttribute(SHIFTING);
 		}
+		shell.removeAttribute(SHIFTING);
 	}
 
 	function onScroll(event: Event) {

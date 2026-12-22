@@ -318,6 +318,8 @@
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.app-content { transition: none; }
+		/* app.css gives everything a 0.01ms transition here; the inset and the offsets must land in one layout. */
+		:global(.app-content[data-notice-shifting] *), :global(.app-content[data-notice-shifting] *::before), :global(.app-content[data-notice-shifting] *::after) { transition-property: none !important; }
 	}
 	@media (max-width: 1024px) {
 		.main { transition: transform var(--dur-spring) var(--ease-entrance); }
