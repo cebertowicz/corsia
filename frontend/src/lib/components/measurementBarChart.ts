@@ -73,10 +73,13 @@ export function hasClippedBar(points: BarPoint[], minN: number): boolean {
 /** The least a hollow or dashed bar is drawn, so a value of 0 still shows which it is; its label keeps the value. */
 const OUTLINE_MIN = 4;
 
-/** A small cross just above the baseline, where a period has no bar to draw. The legend says once what it means. */
-export function noValueMark(cx: number, y0: number): ChartItem {
-	const y = y0 - 9;
-	return { kind: 'path', cls: 'none', d: `M${f1(cx - 3)} ${f1(y - 3)} l6 6 M${f1(cx - 3)} ${f1(y + 3)} l6 -6` };
+/** The height above the baseline a cross needs to itself; a version line over one stops here. */
+export const NO_VALUE_HEIGHT = 15;
+
+/** A small cross just above the baseline, where a period has no bar to draw; never wider than that bar, so neighbours stay apart. The legend says once what it means. */
+export function noValueMark(cx: number, y0: number, barWidth: number): ChartItem {
+	const y = y0 - 9, half = Math.min(3, barWidth / 2), side = f1(2 * half);
+	return { kind: 'path', cls: 'none', d: `M${f1(cx - half)} ${f1(y - half)} l${side} ${side} M${f1(cx - half)} ${f1(y + half)} l${side} -${side}` };
 }
 
 /** Chart height: the date, month and n rows under the bars. */
@@ -144,7 +147,7 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 				labels.push({ kind: 'text', cls: 'vl', x: Number(f1(cx)), y: Number(f1(yb)), anchor: 'middle', text: txt });
 			}
 		}
-		if (isWithheld(p)) items.push(noValueMark(cx, y0));
+		if (isWithheld(p)) items.push(noValueMark(cx, y0, bw));
 		if (p.ma !== null) runs[runs.length - 1].push([Number(f1(cx)), Number(f1(y(p.ma)))]);
 		else if (runs[runs.length - 1].length) runs.push([]);
 		const { day, month, monthName } = startParts(p.start);

@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { desktopGeometry, hasClippedBar, isLow, isWithheld, phoneGeometry, type BarPoint, type ChartGeometry, type ChartItem } from './measurementBarChart';
+	import { NO_VALUE_HEIGHT, desktopGeometry, hasClippedBar, isLow, isWithheld, phoneGeometry, type BarPoint, type ChartGeometry, type ChartItem } from './measurementBarChart';
 
-	let { points, axisTitle, unit = 'week', averageName, caption, minN, minNText, ariaLabel, tickFormat, valueFormat, percent100 = false, showN = true, marks = [], scaleMax, missingText = `Too little behind that ${unit} to show a value` }: {
+	let { points, axisTitle, unit = 'week', averageName, caption, minN, minNText, ariaLabel, tickFormat, valueFormat, percent100 = false, showN = true, marks = [], scaleMax, missingText }: {
 		points: BarPoint[];
 		/** Names the measure and its unit; it is the y-axis title. */
 		axisTitle: string;
@@ -20,7 +20,7 @@
 		percent100?: boolean;
 		showN?: boolean;
 		scaleMax?: number;
-		/** What the mark in place of a bar means. */
+		/** Why this chart has no bar where the mark stands; without it the legend claims no reason. */
 		missingText?: string;
 		marks?: { index: number; label: string }[];
 	} = $props();
@@ -37,6 +37,10 @@
 	}
 	const plotWidth = $derived(dskWidth > 0 ? Math.max(560, Math.round(dskWidth)) : undefined);
 	const desktop = $derived(desktopGeometry(spec, plotWidth));
+	// The legend names the two solid colours only where a bar uses them; a hollow latest bar keeps the latest colour.
+	const barClasses = $derived(desktop.items.flatMap((item) => (item.kind === 'rect' ? [item.cls] : [])));
+	const anySolid = $derived(barClasses.includes('bar'));
+	const anyLatest = $derived(barClasses.some((cls) => cls === 'bar cur' || cls === 'bar low cur'));
 	const anyLow = $derived(points.some((p) => isLow(p, minN)));
 	const anyClip = $derived(!percent100 && hasClippedBar(points, minN));
 	const anyWithheld = $derived(points.some(isWithheld));
@@ -70,7 +74,7 @@
 			{/if}
 		{/each}
 		{#each visibleMarks as mark, i}
-			<line class="version-mark" x1={axisLabels[mark.index].x} x2={axisLabels[mark.index].x} y1={plotTop + band} y2={zero.y + band} />
+			<line class="version-mark" x1={axisLabels[mark.index].x} x2={axisLabels[mark.index].x} y1={plotTop + band} y2={zero.y + band - (isWithheld(points[mark.index]) ? NO_VALUE_HEIGHT : 0)} />
 			<text class="version-label" x={axisLabels[mark.index].x} y={32 + i * 12} text-anchor={axisLabels[mark.index].x < g.width / 2 ? 'start' : 'end'}>{mark.label}</text>
 		{/each}
 		{#if visibleMarks.length}
@@ -83,10 +87,11 @@
 
 <figure class="chart">
 	<div class="lg">
-		<span><i class="b"></i>One {unit}</span><span><i class="c"></i>Latest {unit}</span>
+		{#if anySolid}<span><i class="b"></i>One {unit}</span>{/if}
+		{#if anyLatest}<span><i class="c"></i>Latest {unit}</span>{/if}
 		{#if anyPartial}<span><i class="p"></i>Today so far: the day is still running</span>{/if}
 		{#if anyLow}<span><i class="h"></i>Hollow bar: {minNText} (low n){anyClip ? '; a bar taller than the axis is cut at the top and keeps its value' : ''}</span>{/if}
-		{#if anyWithheld}<span><i class="m"></i>{missingText}</span>{/if}
+		{#if anyWithheld}<span><i class="m"></i>{missingText ?? `No value for that ${unit}`}</span>{/if}
 		{#if hasAverage}<span><i class="l"></i>{averageName}</span>{/if}
 	</div>
 	<div class="mob">{@render svg(phone)}</div>
@@ -96,7 +101,7 @@
 		<thead><tr><th scope="col">{unit === 'day' ? 'Day' : 'Week starting'}</th><th scope="col">{axisTitle}</th><th scope="col">n</th>{#if hasAverage}<th scope="col">{averageName}</th>{/if}</tr></thead>
 		<tbody>
 			{#each points.filter((p) => !p.empty) as point}
-				<tr><th scope="row">{point.start}</th><td>{point.value === null ? 'no value' : valueFormat(point.value)}{point.partial ? ', today so far' : isLow(point, minN) ? `, ${minNText}` : ''}</td><td>{point.n}</td>{#if hasAverage}<td>{point.ma === null ? 'none' : valueFormat(point.ma)}</td>{/if}</tr>
+				<tr><th scope="row">{point.start}</th><td>{point.value === null ? (missingText && isWithheld(point) ? `no value (${missingText})` : 'no value') : valueFormat(point.value)}{point.partial ? ', today so far' : isLow(point, minN) ? `, ${minNText}` : ''}</td><td>{point.n}</td>{#if hasAverage}<td>{point.ma === null ? 'none' : valueFormat(point.ma)}</td>{/if}</tr>
 			{/each}
 		</tbody>
 	</table>

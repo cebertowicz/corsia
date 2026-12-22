@@ -80,7 +80,7 @@ export function alignmentGeometry(periods: AlignmentPeriod[], axisTitle: string,
 				below += share;
 			});
 		}
-		if (isTooFew(p)) items.push(noValueMark(cx, y0));
+		if (isTooFew(p)) items.push(noValueMark(cx, y0, bw));
 		const { day, month, monthName } = startParts(p.start);
 		items.push({ kind: 'text', cls: 'xl', x: Number(f1(cx)), y: Number(f1(y0 + 1.5 * fs)), anchor: 'middle', text: String(day) });
 		if (month !== prevMonth) {

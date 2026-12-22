@@ -84,7 +84,7 @@ describe('MeasurementSizeHeadline', () => {
 		const el = mountRows([...Array.from({ length: 2 }, (_, i) => at(i, 40 + i)), lowPeriod(2), ...Array.from({ length: 5 }, (_, i) => at(i + 3, 42))]);
 		expect(el.querySelectorAll('.mob svg rect.bar.low')).toHaveLength(1);
 		expect([...el.querySelectorAll('.mob svg text.vl')].map((n) => n.textContent)).toHaveLength(8);
-		expect(el.querySelector('.lg')?.textContent).not.toContain('Too little');
+		expect(el.querySelector('.lg i.m')).toBeNull();
 		// The full bars top out at 42, so the axis stops at 60 and the hollow week, which reads 120, is cut with a break mark and keeps its value.
 		expect([...el.querySelectorAll('.mob svg text.tk')].map((n) => n.textContent).pop()).toBe('60');
 		expect(el.querySelectorAll('.mob svg path.brk')).toHaveLength(1);
@@ -92,13 +92,15 @@ describe('MeasurementSizeHeadline', () => {
 	});
 
 	it('draws nothing before its first recorded week on the eight-week axis and keeps a later unknown week unknown, not zero', () => {
-		const el = mountRows([at(0, null, { sized: 0, estimated_hours: 0, rate_reason: 'no_usable_ratings' }), at(1, 30), at(2, null, { sized: 3, rate_reason: 'below_minimum' }), at(3, 50)]);
+		const el = mountRows([at(0, null, { sized: 0, estimated_hours: 0, rate_reason: 'no_usable_ratings' }), at(1, 30), at(2, null, { active_hours: 0, rate_reason: 'no_active_time' }), at(3, 50)]);
 		expect(el.querySelectorAll('.mob svg .xl')).toHaveLength(8);
 		// The n row is its label and one n for each of the three weeks from the first recorded one on.
 		expect([...el.querySelectorAll('.mob svg text.nn')].map((n) => n.textContent)).toHaveLength(4);
 		expect([...el.querySelectorAll('figure.chart table.sr-only tbody th')].map((n) => n.textContent)).toEqual([periodAt(1), periodAt(2), periodAt(3)]);
 		expect(bars(el)).toHaveLength(2);
 		expect(el.querySelectorAll('.mob svg path.none')).toHaveLength(1);
+		// Enough outcomes stand behind that week; what is missing is the person's time, and the legend says so.
+		expect(el.querySelector('.lg')?.textContent).toContain('No active time recorded that week');
 	});
 
 	it('shows a ratio with zero sized outcomes as undefined, never zero', () => {

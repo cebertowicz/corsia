@@ -112,7 +112,8 @@ describe('MeasurementBarChart', () => {
 		}
 		const legend = chart.querySelector('.lg')!;
 		expect(legend.querySelectorAll('i.m')).toHaveLength(1);
-		expect(legend.textContent).toContain('Too little behind that week to show a value');
+		// With no reason passed, the legend claims none.
+		expect(legend.textContent).toContain('No value for that week');
 		expect(legend.textContent).toContain('Today so far: the day is still running');
 	});
 
@@ -121,8 +122,47 @@ describe('MeasurementBarChart', () => {
 		document.body.appendChild(host);
 		component = mount(MeasurementBarChart, { target: host, props: { ...props([point(0, null, 1), point(1, null, 2), point(2, null, 3)]), missingText: 'Not recorded' } });
 		expect(host.querySelectorAll('.dsk svg path.none')).toHaveLength(3);
-		expect(host.textContent!.match(/not recorded/gi)).toHaveLength(1);
-		expect(host.textContent).not.toMatch(/too little/i);
+		expect(host.querySelector('.lg')!.textContent!.trim()).toBe('Not recorded');
+		expect([...host.querySelectorAll('svg text')].filter((n) => /recorded/i.test(n.textContent ?? ''))).toEqual([]);
+		// A screen reader hears the reason with the period it belongs to.
+		expect([...host.querySelectorAll('tbody td:nth-child(2)')].map((cell) => cell.textContent)).toEqual(Array(3).fill('no value (Not recorded)'));
+	});
+
+	it('names a bar colour in the legend only where a bar uses it', () => {
+		const legend = (points: BarPoint[]) => {
+			const names = [...render(points).querySelectorAll('.lg span')].map((n) => n.textContent);
+			unmount(component!);
+			component = null;
+			host.remove();
+			return names.filter((name) => /^(One|Latest) week$/.test(name ?? ''));
+		};
+		expect(legend([point(0, 8), point(1, 12)])).toEqual(['One week', 'Latest week']);
+		expect(legend([point(0, 8), point(1, null, 3)])).toEqual(['One week']);
+		expect(legend([point(0, 8, 3), point(1, 12, 3)])).toEqual(['Latest week']);
+		expect(legend([point(0, null, 3), point(1, null, 3)])).toEqual([]);
+	});
+
+	it('ends a version line above a cross, and still runs it to the baseline over a bar', () => {
+		host = document.createElement('div');
+		document.body.appendChild(host);
+		component = mount(MeasurementBarChart, { target: host, props: { ...props([point(0, null, 3), point(1, 12)]), marks: [{ index: 0, label: 'v1' }, { index: 1, label: 'v2' }] } });
+		for (const layout of ['.mob', '.dsk']) {
+			const svg = host.querySelector(`${layout} svg`)!;
+			const shift = Number(svg.querySelector('path.none')!.getAttribute('transform')!.match(/translate\(0 (\d+)\)/)![1]);
+			const crossTop = Number(svg.querySelector('path.none')!.getAttribute('d')!.match(/^M[\d.]+ ([\d.]+)/)![1]) + shift;
+			const [overCross, overBar] = [...svg.querySelectorAll('line.version-mark')].map((line) => Number(line.getAttribute('y2')));
+			expect(overCross).toBeLessThan(crossTop);
+			expect(overBar).toBe(Number(svg.querySelector('line.zero')!.getAttribute('y1')) + shift);
+		}
+	});
+
+	it('keeps neighbouring crosses apart on a year of weeks', () => {
+		const spec = props(Array.from({ length: 52 }, (_, i) => point(i, null, 3)));
+		for (const geometry of [phoneGeometry(spec), desktopGeometry(spec)]) {
+			const spans = geometry.items.flatMap((item) => (item.kind === 'path' && item.cls === 'none' ? [item.d.match(/^M([\d.]+) [\d.]+ l([\d.]+)/)!.slice(1).map(Number)] : []));
+			expect(spans).toHaveLength(52);
+			for (let i = 1; i < spans.length; i++) expect(spans[i][0] - (spans[i - 1][0] + spans[i - 1][1])).toBeGreaterThan(1.5);
+		}
 	});
 
 	it('keeps a hollow and a dashed bar visible at 0, and a solid one flat', () => {

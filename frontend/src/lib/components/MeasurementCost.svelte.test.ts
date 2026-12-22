@@ -35,6 +35,11 @@ describe('MeasurementCost', () => {
 		const card = render({ data: data({ coverage: { priced_records: 200, usage_records: 200 }, excluded: [] }) });
 		expect(text(card.querySelector('.caption') as HTMLElement)).toBe('200 of 200 usage records in Sep 28 to Oct 4 are priced.');
 	});
+	it('marks a period with nothing priced and says that is why, not that too little stands behind it', () => {
+		const card = render({ data: data({ series: [period('2026-09-21', null, 100, 0), second] }) });
+		expect(card.querySelectorAll('.dsk svg path.none')).toHaveLength(1);
+		expect(card.querySelector('.lg i.m')?.parentElement?.textContent).toMatch(/^No priced usage that (day|week)$/);
+	});
 	it('explains the remainder when some usage records are unpriced', () => {
 		const card = render();
 		expect(text(card.querySelector('.caption') as HTMLElement)).toBe('160 of 200 usage records in Sep 28 to Oct 4 are priced; the rest are local, unlisted or unproven prices and are not in any dollar figure.');
