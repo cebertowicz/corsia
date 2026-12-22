@@ -261,7 +261,7 @@
 		<div class="leaf-body" class:document-canvas={!!target || !!linkTab} class:image-canvas={!!imageTarget} class:browser-canvas={activeTab?.kind === 'browser'} class:decision-canvas={activeTab?.kind === 'decision'} bind:this={leafBodyEl}>
 			{#if activeTab?.kind === 'browser' && activeTab.threadId}
 				<BrowserLeaf threadId={activeTab.threadId} />
-				{:else if activeTab?.kind === 'decision' && activeTab.externalId && threadId}<DecisionLeaf threadId={threadId} instanceId={activeTab.instanceId} externalId={activeTab.externalId} />
+				{:else if activeTab?.kind === 'decision' && activeTab.externalId && threadId}{#key `${threadId}\u0000${activeTab.instanceId}`}<DecisionLeaf {threadId} instanceId={activeTab.instanceId} externalId={activeTab.externalId} />{/key}
 				{:else if activeTab?.kind === 'subagent' && activeTab.threadId}
 				<SubagentConversationLeaf threadId={activeTab.threadId} {onOpenLightbox} />
 				{:else if activeTab?.kind === 'legacy-discussion' && activeTab.artifactId}
