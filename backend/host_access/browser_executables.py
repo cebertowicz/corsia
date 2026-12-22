@@ -97,6 +97,8 @@ def _read_ahead(app: Path, stop: threading.Event) -> None:
     a regular file are skipped without waiting, and no file is read past `stop`.
     """
     for folder, _, names in os.walk(app):  # does not enter linked folders, so each file is read once
+        if stop.is_set():  # here too: a tree of empty folders has no file to check it at
+            return
         for name in names:
             if stop.is_set():
                 return

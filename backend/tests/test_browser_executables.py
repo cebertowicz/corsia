@@ -145,6 +145,21 @@ def test_google_verification_never_waits_for_an_endless_file(chrome_app, monkeyp
     assert not readers[0].is_alive(), 'the read must stop once codesign has finished'
 
 
+def test_read_ahead_stops_in_a_tree_of_empty_folders(tmp_path, monkeypatch):
+    stop, listed = threading.Event(), []
+
+    def endless_walk(app):
+        for number in range(1000):
+            listed.append(number)
+            if number == 2:
+                stop.set()
+            yield str(app), [], []
+
+    monkeypatch.setattr(trusted.os, 'walk', endless_walk)
+    trusted._read_ahead(tmp_path, stop)
+    assert listed == [0, 1, 2]
+
+
 def test_signed_app_from_writable_location_is_copied_before_launch(tmp_path, monkeypatch):
     import shutil
     executable = tmp_path / 'user-apps' / 'Chrome.app' / 'Contents' / 'MacOS' / 'Chrome'
