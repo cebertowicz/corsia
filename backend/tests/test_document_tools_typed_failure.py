@@ -115,7 +115,7 @@ async def test_delivered_feedback_and_nothing_pending_are_done(db):
     _done(nothing)
 
 
-async def test_through_the_registry_only_the_refused_open_gets_the_generic_hint(db, monkeypatch):
+async def test_through_the_registry_a_failed_answer_gains_no_generic_hint(db, monkeypatch):
     async def _reminder(result, _name, _params):
         return result
 
@@ -135,7 +135,7 @@ async def test_through_the_registry_only_the_refused_open_gets_the_generic_hint(
     refused = await registry.execute("document_open", {"artifact_id": "no-such-artifact"})
     _failed(refused)
     assert refused.startswith('{"outcome": "refused", "reason": "not_found"}')
-    assert _HINT in refused
+    assert _HINT not in refused
 
     undelivered = await registry.execute("doc_feedback_send", {"artifact_id": artifact_id})
     _failed(undelivered)

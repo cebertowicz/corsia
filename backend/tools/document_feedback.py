@@ -76,9 +76,6 @@ def _send_feedback(
 class DocFeedbackSendTool(Tool):
     """Send or retry the current agent's feedback for one document."""
 
-    # Undelivered feedback says to retry this same call; "try a different approach" would contradict it.
-    self_describing_errors = True
-
     def __init__(self, workspace: Path | None = None):
         self._workspace = default_workspace(workspace)
 
