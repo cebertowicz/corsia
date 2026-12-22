@@ -206,11 +206,19 @@ async def test_a_started_checkpoint_reads_done(isolated_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_an_error_answer_keeps_failing_and_no_longer_gets_the_hint(isolated_db, monkeypatch):
+async def test_an_error_answer_keeps_failing_and_gets_the_hint(isolated_db, monkeypatch):
     # The thread has no row, so its user can't be resolved: an existing "Error: …" answer.
     _external(monkeypatch, None)
 
     result = await _call(monkeypatch)
 
-    assert result == "Error: request_checkpoint could not authorize the calling thread."
-    assert is_error_result(result) and _HINT not in result
+    assert result.startswith("Error: request_checkpoint could not authorize the calling thread.\n\n[" + _HINT)
+    assert is_error_result(result)
+
+
+@pytest.mark.asyncio
+async def test_a_blank_reason_keeps_failing_and_gets_the_hint(isolated_db, monkeypatch):
+    result = await _call(monkeypatch, reason="   ")
+
+    assert result.startswith("Error: reason must contain at least one non-whitespace character.\n\n[" + _HINT)
+    assert is_error_result(result)

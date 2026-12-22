@@ -451,12 +451,28 @@ async def test_status_reads_done_whatever_the_account_state(agent, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_an_unknown_action_still_reads_failed_and_names_its_fix(agent, monkeypatch):
+async def test_an_unknown_action_still_reads_failed_and_keeps_the_hint(agent, monkeypatch):
     from tools.github_agent_account import GitHubAgentAccountTool
 
     result = await _call(monkeypatch, GitHubAgentAccountTool(), {"action": "nope"})
 
-    # The registry refuses it before the tool runs; that refusal lists the actions, so no hint follows it.
+    # The registry refuses it before the tool runs, and its hint follows, as for any tool without the flag.
     assert result.startswith("Error: Invalid parameters for tool 'github_agent_account': action must be one of")
     assert is_error_result(result)
-    assert _HINT not in result
+    assert result.count(_HINT) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_account_error_keeps_its_text_and_the_hint(agent, monkeypatch):
+    from connections.vendor_accounts import AccountError
+    from tools import github_agent_account
+
+    async def turned_off():
+        raise AccountError("the agents' GitHub account is turned off")
+
+    monkeypatch.setattr(github_agent_account, "_connect", turned_off)
+
+    result = await _call(monkeypatch, github_agent_account.GitHubAgentAccountTool(), {"action": "connect"})
+
+    assert result.startswith("Error: the agents' GitHub account is turned off\n\n[" + _HINT)
+    assert is_error_result(result)

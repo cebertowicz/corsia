@@ -140,9 +140,6 @@ async def _sign_out() -> dict[str, Any]:
 class GitHubAgentAccountTool(Tool):
     """Read and drive the agents' own GitHub account through the product's sign-in."""
 
-    # A failed install or connect answers in JSON; the registry's hint, appended after it, would break that JSON.
-    self_describing_errors = True
-
     @property
     def name(self) -> str:
         return "github_agent_account"
