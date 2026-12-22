@@ -157,17 +157,16 @@ def _shown_owners(top_level: list, actor: PlanActor, *, db) -> dict[str, dict]:
     )
 
 
-def counted_plan_ids(plan_ids, *, actor: PlanActor, db) -> set[str]:
-    """Which of these plans Activity's awaiting count would include.
+def visible_plan_ids_and_paused(plan_ids, *, actor: PlanActor, db) -> tuple[set[str], set[str]]:
+    """Which of these plans Activity shows this person, and which of those are paused.
 
-    A plan counts when the top-level plan above it (itself, or the plan a
-    worker's step shows it under) is unarchived and has an owner Activity shows,
-    so the user's queue and Activity's count agree on an archived project. The
-    walk has no depth cap, like ``hierarchy.descendants``; UNION ends a malformed
-    cycle, and a cycle of shown plans has no top, so it stays excluded. A paused
-    plan counts nothing (``plan_defers_asks``); the walk's start rows already
-    carry each plan's state, so that costs no extra read. Two
-    set-wise reads for the walk plus the owner index, whatever the plan count.
+    A plan is shown when the top-level plan above it (itself, or the plan a
+    worker's step shows it under) is unarchived and has an owner Activity shows.
+    The walk has no depth cap, like ``hierarchy.descendants``; UNION ends a malformed
+    cycle, and a cycle of shown plans has no top, so it stays excluded. The walk's
+    start rows already carry each plan's state, so naming the paused ones costs no
+    extra read. Two set-wise reads for the walk plus the owner index, whatever the
+    plan count.
     """
     wanted = list(dict.fromkeys(str(plan_id) for plan_id in plan_ids))
     top_of: dict[str, str] = {}
@@ -202,10 +201,19 @@ def counted_plan_ids(plan_ids, *, actor: PlanActor, db) -> set[str]:
             chunk,
         ).fetchall())
     owners = _shown_owners(tops, actor, db=db)
-    return {
-        plan_id for plan_id, top_id in top_of.items()
-        if top_id in owners and plan_id not in paused
-    }
+    visible = {plan_id for plan_id, top_id in top_of.items() if top_id in owners}
+    return visible, visible & paused
+
+
+def counted_plan_ids(plan_ids, *, actor: PlanActor, db) -> set[str]:
+    """Which of these plans Activity's awaiting count would include.
+
+    The plans Activity shows (``visible_plan_ids_and_paused``), so the user's
+    queue and Activity's count agree on an archived project, less the paused
+    ones: a paused plan counts nothing (``plan_defers_asks``).
+    """
+    visible, paused = visible_plan_ids_and_paused(plan_ids, actor=actor, db=db)
+    return visible - paused
 
 
 def _owned_rows(plan_rows: list, owners: dict[str, dict]) -> list:

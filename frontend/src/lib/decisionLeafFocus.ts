@@ -1,4 +1,5 @@
 import { get, writable, type Readable } from 'svelte/store';
+import type { DecisionRead } from '$lib/api/attentionQueue';
 
 /**
  * Where focus goes around a decision opened from a plan. A press on the plan (its row, or the decision count) opens
@@ -8,6 +9,8 @@ import { get, writable, type Readable } from 'svelte/store';
 export interface DecisionOpen {
 	threadId: string;
 	externalId: string;
+	/** What the press's read of the decision found, for the leaf to show. */
+	result: DecisionRead;
 	seq: number;
 }
 
@@ -17,16 +20,16 @@ let seq = 0;
 /** The open the plan just asked for, until the decision's leaf takes it. */
 export const decisionOpenRequest: Readable<DecisionOpen | null> = { subscribe: request.subscribe };
 
-export function requestDecisionOpen(threadId: string, externalId: string): void {
-	request.set({ threadId, externalId, seq: ++seq });
+export function requestDecisionOpen(threadId: string, externalId: string, result: DecisionRead): void {
+	request.set({ threadId, externalId, result, seq: ++seq });
 }
 
-/** The leaf for this decision takes the open it was asked for: true once per press, so a later re-select is quiet. */
-export function takeDecisionOpen(threadId: string, externalId: string): boolean {
+/** The leaf for this decision takes the open it was asked for: once per press, so a later re-select is quiet. */
+export function takeDecisionOpen(threadId: string, externalId: string): DecisionOpen | null {
 	const pending = get(request);
-	if (!pending || pending.threadId !== threadId || pending.externalId !== externalId) return false;
+	if (!pending || pending.threadId !== threadId || pending.externalId !== externalId) return null;
 	request.set(null);
-	return true;
+	return pending;
 }
 
 const shown = (el: Element | null): el is HTMLElement =>

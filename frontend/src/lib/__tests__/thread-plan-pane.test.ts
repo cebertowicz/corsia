@@ -88,11 +88,17 @@ function withChildThread(payload: OperatorEnvelope): OperatorEnvelope {
   return payload;
 }
 
-function routedFetch(routes: Record<string, () => unknown>) {
+function routedFetch(routes: Record<string, (url: string) => unknown>) {
   const calls: string[] = [];
   const fn = vi.fn(async (url: string) => {
     calls.push(url);
     const key = Object.keys(routes).find((r) => url.includes(r));
+    if (!key && url.includes('/api/attention/decisions/') && routes['/api/attention/queue']) {
+      const response = routes['/api/attention/queue'](url) as { json: () => Promise<{ items: AttentionQueueItem[] }> };
+      const queue = await response.json();
+      const id = decodeURIComponent(url.split('/').pop()!);
+      return ok(queue.items.find((item) => item.external_id === id) ?? null);
+    }
     if (!key)
       return {
         ok: false,
@@ -100,7 +106,7 @@ function routedFetch(routes: Record<string, () => unknown>) {
         json: async () => null,
         headers: { get: () => null },
       };
-    return routes[key]();
+    return routes[key](url);
   });
   vi.stubGlobal("fetch", fn);
   return { calls, fn };
@@ -608,6 +614,8 @@ describe("ThreadPlanPane", () => {
     rows: AttentionQueueItem[], ids: string[], read: AttentionQueueItem[] = rows,
     shape: (payload: OperatorEnvelope) => OperatorEnvelope = (payload) => payload,
     readCount: number = read.length,
+    decisionRows: AttentionQueueItem[] = rows,
+    attentionCount: number = rows.length + 1,
   ) {
     const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
     const { activityOpenRequest } = await import("$lib/stores/activityOpen");
@@ -615,15 +623,16 @@ describe("ThreadPlanPane", () => {
     activityOpenRequest.set(null);
     activeThreadId.set("t1");
     const payload = shape(withDecisionSteps(envelope("t1"), ids));
-    payload.attention = { awaiting_count: rows.length + 1 };
+    payload.attention = { awaiting_count: attentionCount };
     queue.set(queueBody(rows[0] ?? null, rows.length, rows));
-    routedFetch({
+    const network = routedFetch({
       "/api/plans/operator": () => ok(payload, '"r1"'),
       "/api/attention/queue": () => ok(queueBody(read[0] ?? null, readCount, read)),
+      "/api/attention/decisions/": (url) => ok(decisionRows.find((item) => item.external_id === decodeURIComponent(url.split('/').pop()!)) ?? null),
     });
     component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
     await settle();
-    return { activityOpenRequest };
+    return { activityOpenRequest, network };
   }
 
   const openTabs = () => (get(threadWorkspaces)["t1"]?.tabs ?? []).map((tab) => [tab.kind, tab.externalId]);
@@ -642,38 +651,38 @@ describe("ThreadPlanPane", () => {
     expect(emit.mock.calls.filter(([category]) => category === "plan")).toEqual([["plan", "decision_opened", { from: "row" }]]);
   });
 
-  it("says a step row's decision left the queue, and opens nothing", async () => {
+  it("opens a live step decision absent from a complete queue", async () => {
+    const { decisionOpenRequest } = await import('$lib/decisionLeafFocus');
     const { activityOpenRequest } = await mountDecisionSteps(
-      [firstOwn(), secondOwn()], ["decision-first", "decision-second"], [firstOwn()],
+      [firstOwn()], ["decision-second"], [firstOwn()], undefined, 1, [firstOwn(), secondOwn()],
     );
-
+    const before = [...host.querySelectorAll('[data-decision-row], [data-decision-count]')].map((el) => el.outerHTML);
     stepOpen("decision-second").click();
     await settle();
-
-    expect(host.querySelector(".decision-gone")?.textContent?.trim()).toBe("That decision no longer needs you.");
-    expect(openTabs()).toEqual([]);
+    expect([...host.querySelectorAll('[data-decision-row], [data-decision-count]')].map((el) => el.outerHTML)).toEqual(before);
+    expect(openTabs()).toEqual([["decision", "decision-second"]]);
+    expect(get(decisionOpenRequest)?.result).toEqual({ status: 'live', row: secondOwn() });
     expect(get(activityOpenRequest)).toBeNull();
   });
 
-  it("never says a step row's decision closed when the read carries only part of the queue", async () => {
-    // The server caps `items` and not `count`: a decision past the cut is still waiting.
+  it("opens a live step decision beyond the queue cut", async () => {
+    const { decisionOpenRequest } = await import('$lib/decisionLeafFocus');
     const { activityOpenRequest } = await mountDecisionSteps(
-      [firstOwn(), secondOwn()], ["decision-first", "decision-second"], [firstOwn()], undefined, 2,
+      [firstOwn()], ["decision-second"], [firstOwn()], undefined, 2, [firstOwn(), secondOwn()],
     );
-
+    const before = [...host.querySelectorAll('[data-decision-row], [data-decision-count]')].map((el) => el.outerHTML);
     stepOpen("decision-second").click();
     await settle();
-
-    expect(host.textContent).not.toContain("That decision no longer needs you.");
-    expect(host.querySelector(".decision-gone")?.textContent?.trim()).toBe("The item couldn’t open. Try again.");
-    expect(openTabs()).toEqual([]);
+    expect([...host.querySelectorAll('[data-decision-row], [data-decision-count]')].map((el) => el.outerHTML)).toEqual(before);
+    expect(openTabs()).toEqual([["decision", "decision-second"]]);
+    expect(get(decisionOpenRequest)?.result).toEqual({ status: 'live', row: secondOwn() });
     expect(get(activityOpenRequest)).toBeNull();
   });
 
-  it("says a direct child's decision left the queue in the count's place, adding no row above the plan", async () => {
+  it("opens the tab on a direct child's decision that no longer waits, noting nothing above the plan", async () => {
     const child = decisionItem({ id: "decision-child", title: "Child decision", source: { ...SOURCE, thread_id: "child-worker" } });
     const { activityOpenRequest } = await mountDecisionSteps(
-      [firstOwn(), child], ["decision-child"], [firstOwn()], withChildThread,
+      [firstOwn(), child], ["decision-child"], [firstOwn()], withChildThread, 1, [firstOwn()],
     );
     const places = () => [...host.querySelectorAll<HTMLElement>("[data-decision-row], [data-decision-count]")]
       .map((el) => el.dataset.decisionRow ?? "count");
@@ -685,10 +694,68 @@ describe("ThreadPlanPane", () => {
 
     expect(places()).toEqual(before);
     expect(host.querySelector(".decision-gone")).toBeNull();
-    expect(host.querySelector(".decision-indicator .decision-note")?.textContent?.trim()).toBe("That decision no longer needs you.");
+    expect(host.querySelector(".decision-indicator .decision-note")).toBeNull();
     expect(host.querySelector("[data-decision-row='decision-first'] .decision-title")?.textContent).toBe("First decision");
-    expect(openTabs()).toEqual([]);
+    expect(openTabs()).toEqual([["decision", "decision-child"]]);
+    const { decisionOpenRequest } = await import('$lib/decisionLeafFocus');
+    expect(get(decisionOpenRequest)?.result).toEqual({ status: 'gone' });
     expect(get(activityOpenRequest)).toBeNull();
+  });
+
+  it.each(['gone', 'unavailable'] as const)("opens the %s step result in a tab without adding pane controls", async (outcome) => {
+    const { decisionOpenRequest } = await import('$lib/decisionLeafFocus');
+    const { network } = await mountDecisionSteps([], ['decision-second'], [], undefined, 0, [], 0);
+    expect(host.querySelector('[data-decision-row], [data-decision-count]')).toBeNull();
+    const planReads = () => network.calls.filter((url) => url.includes('/api/plans/operator')).length;
+    const planReadsBefore = planReads();
+    if (outcome === 'unavailable') vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500 })));
+    stepOpen('decision-second').click();
+    await settle();
+    expect(host.querySelector('[data-decision-row], [data-decision-count]')).toBeNull();
+    expect(openTabs()).toEqual([['decision', 'decision-second']]);
+    // With no decision to take a title from, the tab carries the title of the step that was pressed.
+    expect(get(threadWorkspaces)['t1']?.tabs[0].title).toBe('Step decision-second');
+    expect(get(decisionOpenRequest)?.result).toEqual({ status: outcome });
+    // Only a waiting decision counts as opened.
+    expect(emit.mock.calls.filter(([category]) => category === 'plan')).toEqual([]);
+    // A step that offered a decision that no longer waits shows a plan read that is behind, so the plan is read again.
+    if (outcome === 'gone') expect(planReads()).toBeGreaterThan(planReadsBefore);
+  });
+
+  it("opens a row's decision that the re-read queue leaves out but that still waits, as a paused plan's does", async () => {
+    const { activityOpenRequest } = await mountDecisionSteps([firstOwn()], [], [], undefined, 0, [firstOwn()], 1);
+
+    host.querySelector<HTMLButtonElement>("[data-decision-row='decision-first']")!.click();
+    await settle();
+
+    expect(openTabs()).toEqual([["decision", "decision-first"]]);
+    expect(host.querySelector(".decision-note")).toBeNull();
+    expect(get(activityOpenRequest)).toBeNull();
+  });
+
+  it("keeps the count in place to hold its own note when the plan's count then falls to none", async () => {
+    const { __reset } = await import("$lib/stores/attentionQueueState.svelte");
+    __reset();
+    activeThreadId.set("t1");
+    const payload = envelope("t1");
+    payload.attention = { awaiting_count: 1 };
+    const after = envelope("t1");
+    after.attention = { awaiting_count: 0 };
+    let planReads = 0;
+    routedFetch({
+      "/api/plans/operator": () => (planReads++ === 0 ? ok(payload, '"r1"') : ok(after, '"r2"')),
+      "/api/attention/queue": () => ok(queueBody(null, 0)),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+
+    host.querySelector<HTMLButtonElement>(".decision-indicator")!.click();
+    await settle();
+
+    expect(planReads).toBeGreaterThan(1);
+    expect(host.querySelector(".decision-indicator .decision-note")?.textContent).toBe("That decision no longer needs you.");
+    expect(get(threadWorkspaces)["t1"]?.tabs ?? []).toEqual([]);
+    __reset();
   });
 
   it("opens Activity at a step row's decision that a deeper helper raised", async () => {

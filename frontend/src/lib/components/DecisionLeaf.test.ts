@@ -7,7 +7,8 @@ import { emptyWorkspace, newInstanceId, openTab } from '$lib/artifactTabs';
 import { openDecisionTab } from '$lib/artifactAuxiliaryTabs';
 import { closeArtifactTab, setActiveTab, threadWorkspaces } from '$lib/stores/artifactWorkspace';
 import { connectionState } from '$lib/stores/connection';
-import { requestDecisionOpen } from '$lib/decisionLeafFocus';
+import { token } from '$lib/stores/auth';
+import { requestDecisionOpen as sendDecisionOpen } from '$lib/decisionLeafFocus';
 import type { AttentionQueue, AttentionQueueItem, DecisionDetail } from '$lib/api/attentionQueue';
 
 const STORAGE_KEY = 'corsia:artifactWorkspace:v1';
@@ -78,6 +79,11 @@ function answerQueue(rows: AttentionQueueItem[]) {
 	queueStores.visibleQueue.set(queueOf(rows));
 }
 
+function requestDecisionOpen(lane: string, id: string) {
+	const row = get(queueStores.visibleQueue).items.find((candidate) => candidate.external_id === id);
+	sendDecisionOpen(lane, id, row ? { status: 'live', row } : { status: 'gone' });
+}
+
 /** What the server answers the next re-read with. */
 function nextRead(rows: AttentionQueueItem[]) {
 	shared.next = queueOf(rows);
@@ -115,6 +121,7 @@ beforeEach(() => {
 	document.body.appendChild(host);
 	// The pane's controls stay disabled while the app is offline, so a case must say it is connected.
 	connectionState.set('connected');
+	token.set('test-session');
 	shared.next = null;
 	shared.failNext = false;
 	queueStores.stale.set(false);
@@ -131,7 +138,11 @@ beforeEach(() => {
 	closeTab.mockReset();
 	sendAnswer.mockReset();
 	emit.mockReset();
-	vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => null, headers: { get: () => null } })));
+	vi.stubGlobal('fetch', vi.fn(async () => ({
+		ok: !shared.failNext, status: shared.failNext ? 500 : 200,
+		json: async () => (shared.next ?? get(queueStores.visibleQueue)).items.find((row) => row.external_id === 'decision-venue') ?? null,
+		headers: { get: () => null },
+	})));
 });
 
 afterEach(() => {
@@ -144,6 +155,92 @@ afterEach(() => {
 });
 
 describe('a decision leaf in its own lane', () => {
+	it('shows the handed row even when the queue has no decision', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([]);
+		sendDecisionOpen(LANE, 'decision-venue', { status: 'live', row: decisionRow() });
+		mountLeaf(instanceId);
+		await settled();
+		expect(host.textContent).toContain('Which venue for the spring meetup?');
+		expect(reloadQueue).not.toHaveBeenCalled();
+	});
+
+	it('opens a failed read in the tab and retries by id', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([]);
+		sendDecisionOpen(LANE, 'decision-venue', { status: 'unavailable' });
+		mountLeaf(instanceId);
+		await settled();
+		expect(host.textContent).toContain('This decision couldn’t load. Try again.');
+		nextRead([decisionRow()]);
+		buttonNamed('Retry')!.click();
+		await settled();
+		await settled();
+		expect(buttonNamed('Answer')).toBeTruthy();
+		expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/api/attention/decisions/decision-venue'))).toBe(true);
+	});
+
+	it('shows what the queue holds at once when its tab comes back, while its own read runs', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow()]);
+		mountLeaf(instanceId);
+
+		expect(host.textContent).toContain('Which venue for the spring meetup?');
+		expect(host.textContent).not.toContain('Loading…');
+		await settled();
+		await settled();
+		expect(buttonNamed('Answer')).toBeTruthy();
+	});
+
+	it('keeps the decision in front when a later press on the plan could not read it', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow()]);
+		requestDecisionOpen(LANE, 'decision-venue');
+		mountLeaf(instanceId);
+		await settled();
+
+		sendDecisionOpen(LANE, 'decision-venue', { status: 'unavailable' });
+		await settled();
+
+		expect(buttonNamed('Answer')).toBeTruthy();
+		expect(host.textContent).not.toContain('This decision couldn’t load. Try again.');
+	});
+
+	it('shows the decision when a later press on the plan finds it waiting after all', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([]);
+		requestDecisionOpen(LANE, 'decision-venue');
+		mountLeaf(instanceId);
+		await settled();
+		expect(host.textContent).toContain('This decision no longer needs you.');
+
+		sendDecisionOpen(LANE, 'decision-venue', { status: 'live', row: decisionRow() });
+		await settled();
+
+		expect(buttonNamed('Answer')).toBeTruthy();
+	});
+
+	it('keeps the receipt when the plan is pressed again after the answer landed', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow()]);
+		sendAnswer.mockResolvedValue({ status: 'ok' });
+		requestDecisionOpen(LANE, 'decision-venue');
+		mountLeaf(instanceId);
+		await settled();
+		host.querySelector<HTMLInputElement>('input[type="radio"][value="B"]')!.click();
+		await settled();
+		nextRead([]);
+		buttonNamed('Answer')!.click();
+		await settled();
+		await settled();
+
+		sendDecisionOpen(LANE, 'decision-venue', { status: 'gone' });
+		await settled();
+
+		expect(host.textContent).toContain('Answered: The park pavilion.');
+		expect(host.textContent).not.toContain('This decision no longer needs you.');
+	});
+
 	it('renders the decision the queue still lists, with its context and its options', async () => {
 		const instanceId = laneWithADocument();
 		answerQueue([decisionRow()]);
