@@ -79,6 +79,7 @@
 	const who = $derived({ name: item.source.thread_label, id: item.source.thread_id ?? item.key });
 
 	let sending = $state(false);
+	let acting = $state<PressAction | null>(null); // the press now running: only its own button shows pending
 	const offline = $derived($connectionState !== 'connected');
 	let failure = $state<{ text: string; reference?: string; retry: PressAction | null; final: boolean } | null>(null);
 	/** The decision answer's retry key: kept across Try again so a retry can't answer twice. */
@@ -117,6 +118,7 @@
 	const press = keepingFocus(async (action: PressAction, verb: string, run: () => Promise<Pressed>) => {
 		if (sending) return;
 		sending = true;
+		acting = action;
 		failure = null;
 		let pressed: Pressed;
 		try {
@@ -162,7 +164,7 @@
 		: press('dont_send', 'decline this message', async () => (held ? decideHeldPress(held.id, verb) : SUCCEEDED));
 	// A task's two closes. Each names its own action, so a failure reads against the button that was pressed.
 	const markTaskDone = () => press('done', 'mark this task done', async () => (task ? markTaskDonePress(task) : SUCCEEDED));
-	const wontDo = () => press('wont_do', 'mark this task won’t do', async () => (task ? wontDoTaskPress(task) : SUCCEEDED));
+	const wontDo = () => press('wont_do', 'close this task', async () => (task ? wontDoTaskPress(task) : SUCCEEDED));
 	/** Done marks the document read up to the latest reply its row showed; one that lands after stays unread. */
 	function markDocumentRead() {
 		if (!document) return;
@@ -214,9 +216,9 @@
 {/snippet}
 
 {#snippet failureLine()}
-	<!-- One flex item, so the reference sits under its line on the band's wrapping row, not beside the buttons. -->
-	{#if failure}<div class="act-failure-row"><p class="act-failure" role="alert">{failure.text}</p>{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</div>
-	{:else if held?.error}<!-- Why the last Send didn't go, shown here until the next press. --><div class="act-failure-row"><p class="act-failure">{held.error}</p>{#if held.error_ref}<ErrorReference reference={held.error_ref} />{/if}</div>{/if}
+	<!-- One flex item, so the reference sits under its line on the band's wrapping row, not beside the buttons. It grows in, so the band never jumps up over what the person is reading. -->
+	{#if failure}<div class="act-failure-row"><div class="act-failure-in"><p class="act-failure" role="alert">{failure.text}</p>{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</div></div>
+	{:else if held?.error}<!-- Why the last Send didn't go, shown here until the next press. --><div class="act-failure-row"><div class="act-failure-in"><p class="act-failure">{held.error}</p>{#if held.error_ref}<ErrorReference reference={held.error_ref} />{/if}</div></div>{/if}
 {/snippet}
 
 <!-- The task's instructions and its Done: one set, whether the task shows alone or beside its browser. -->
@@ -230,9 +232,9 @@
 {#snippet taskBand(browser: boolean)}
 	<ReviewBarShell view="ask" {who} full={browser ? item.title : 'A step only you can do'} askLabel="Task for you" detailsLabel="steps" docked placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
 		{#snippet actions()}
-			<div class="rb-actions">
-				<Button size="sm" variant="ghost" disabled={sending || settled || offline} onclick={() => void wontDo()}>{labelFor('wont_do', 'Won’t do')}</Button>
-				<Button size="sm" variant="primary" loading={sending} disabled={settled || offline} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>
+			<div class="rb-actions closes">
+				<Button size="sm" variant="ghost" loading={sending && acting === 'wont_do'} disabled={sending || settled || offline} onclick={() => void wontDo()}>{labelFor('wont_do', 'Won’t do')}</Button>
+				<Button size="sm" variant="primary" loading={sending && acting === 'done'} disabled={sending || settled || offline} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>
 			</div>
 			{@render failureLine()}
 		{/snippet}
@@ -264,7 +266,7 @@
 {:else if decision}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Decision">
 		{#snippet body()}
-			<h1 class="dh">{decision.title}</h1>
+			<h1 class="dh" tabindex="-1">{decision.title}</h1>
 			{#if !decision.source.parent_reviewed}<p class="dctx">Raised directly — no parent review.</p>{/if}
 			{#if decision.context}<p class="dctx">{decision.context}</p>{/if}
 			{#if decision.tradeoff}<p class="dctx">{decision.tradeoff}</p>{/if}
@@ -311,7 +313,7 @@
 {:else if task}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Task">
 		{#snippet body()}
-			<h1 class="dh">{item.title}</h1>
+			<h1 class="dh" tabindex="-1">{item.title}</h1>
 			{#if task.description}{@render taskInstructions(task.description)}{/if}
 		{/snippet}
 		{#snippet band()}
@@ -323,7 +325,7 @@
 {:else if held}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Message">
 		{#snippet body()}
-			<h1 class="dh">{item.title}</h1>
+			<h1 class="dh" tabindex="-1">{item.title}</h1>
 			<p class="dctx">To: {held.provider ? `${held.recipient} on ${held.provider}` : held.recipient}</p>
 			<blockquote class="pre">{held.text}</blockquote>
 		{/snippet}
@@ -354,7 +356,7 @@
 	/* The document bar is in the leaf's notice slot, just below its tab strip. */
 	/* The document's bar: who replied, then where the person is in the replies with Done on the same line. Done's
 	   place keeps its height once the replies are read, so the document does not jump. */
-	.dh { margin: 0 0 var(--space-3); font-size: var(--text-title3); line-height: 1.35; color: var(--text-primary); }
+	.dh { margin: 0 0 var(--space-3); font-size: var(--text-title3); line-height: 1.35; color: var(--text-primary); } .dh:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 	/* Every kind's body reads at the document body's size and spacing (cm/theme.ts: 15px = --text-body; --text-input on a phone). */
 	.dctx, .body, blockquote, .opt { font-size: var(--text-body); line-height: var(--lh-relaxed); }
 	:global(.activity.phone) :is(.dctx, .body, blockquote, .opt) { font-size: var(--text-input); }
@@ -384,6 +386,14 @@
 		border-radius: var(--radius-sm); background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: var(--text-subhead); resize: vertical;
 	}
 	.act-failure-row { flex: 1 0 100%; order: 10; text-align: right; }
+	/* The line's height grows from nothing (through the grid row, clipped only while it moves); its margin cancels the band's row gap until it has height. */
+	div.act-failure-row { display: grid; grid-template-rows: 1fr; animation: act-grow var(--dur-standard) var(--ease-entrance) backwards; } .act-failure-in { min-height: 0; animation: act-clip var(--dur-standard) step-end; }
+	@keyframes act-grow { from { grid-template-rows: 0fr; margin-top: calc(var(--space-1) * -1); opacity: 0; } }
+	@keyframes act-clip { from, to { overflow: hidden; } }
+	/* Touch: a task's two closes have different outcomes. Each is 44px tall and wider than that, so its tap area is its own box, and the two sit one target apart: a pixel more than the target, because the buttons start on part-pixels and a tap lands on whole ones. */
+	@media (any-pointer: coarse), (max-width: 48rem) {
+		:global(.rb-dock) .rb-actions.closes { column-gap: calc(var(--touch-target) + 1px); } :global(.rb-dock) .rb-actions.closes :global(.btn::after) { left: 0; right: 0; }
+	}
 	.offline-notice { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); }
 	.act-failure { margin: 0; color: var(--red-text); font-size: var(--text-footnote); }
 	.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

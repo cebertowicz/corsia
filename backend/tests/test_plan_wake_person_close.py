@@ -183,3 +183,37 @@ def test_a_close_no_actor_wrote_is_not_the_persons():
         assert closure.settled_line(db, row).endswith('was closed by another actor.')
     finally:
         db.close()
+
+def _digest_lines(db, plan_id: str) -> list[str]:
+    """What the plan's owner reads about it in its next update, in order."""
+    return [
+        str(row["summary"]) for row in db.execute(
+            "SELECT summary FROM context_change_journal WHERE object_kind='plan' AND object_id=? ORDER BY rowid",
+            (plan_id,),
+        )
+    ]
+
+
+def test_the_last_tasks_close_starts_no_turn_and_the_next_update_says_which_it_was():
+    """A plan whose only open work was the person's task: no wake, and the digest names the outcome.
+
+    The wake is spent only while the plan has work to act on (``plans.wake_currency``).
+    The owner still learns which of the two the person chose, from the line
+    ``plans.user_steering.tell_owner`` leaves in its next update.
+    """
+    for operation, said in (("close_node", "closed"), ("mark_done", "marked done")):
+        db = _db()
+        try:
+            plan = service.ensure_plan("thread", "owner", db=db)
+            task = _task(db, plan.id, "Renew the parking permit")
+
+            _settle(db, plan.id, task, operation)
+            db.commit()
+
+            assert _closed_wakes(db) == []
+            lines = _digest_lines(db, plan.id)
+            assert any(
+                line.startswith(f'The user {said} task "Renew the parking permit"') for line in lines
+            ), lines
+        finally:
+            db.close()

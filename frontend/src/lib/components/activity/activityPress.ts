@@ -13,7 +13,7 @@ export type PressAction = 'answer' | 'send' | 'dont_send' | 'done' | 'wont_do' |
 
 /** Why a press could not go: the words its own button's Try again replaces. */
 const DONE_FAILED = 'Couldn’t mark this task done. Try again.';
-const CLOSED_FAILED = 'Couldn’t mark this task won’t do. Try again.';
+const CLOSED_FAILED = 'Couldn’t close this task. Try again.';
 
 /** What that item's band did with it, wherever its controls are. */
 export function emitActed(

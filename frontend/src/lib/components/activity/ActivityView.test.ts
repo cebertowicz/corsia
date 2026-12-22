@@ -746,6 +746,52 @@ describe('Activity list', () => {
 		expect(document.activeElement).toBe(host.querySelector('.panel'));
 	});
 
+	it('on a phone, moves focus to the next task’s heading: the list is hidden behind it', async () => {
+		mobile.store!.set(true);
+		mutate.mockImplementation(async () => {
+			served = served.filter((item) => item.key !== 'task:first');
+			return { status: 'success' };
+		});
+		twoTasks();
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		buttonNamed('Won’t do')!.click();
+		await settle();
+		const heading = pane().querySelector('h1');
+		expect(heading?.textContent).toBe('Book the porta-potty');
+		expect(document.activeElement).toBe(heading);
+	});
+
+	it.each([['Won’t do', 'Done'], ['Done', 'Won’t do']])('shows %s pending on its own button, with %s only disabled', async (pressed, other) => {
+		let land: () => void = () => {};
+		mutate.mockImplementation(() => new Promise((resolve) => { land = () => resolve({ status: 'success' }); }));
+		twoTasks();
+		render();
+		await settle();
+		buttonNamed(pressed)!.click();
+		await Promise.resolve();
+		expect(buttonNamed(pressed)!.getAttribute('aria-busy')).toBe('true');
+		expect(buttonNamed(other)!.getAttribute('aria-busy')).toBeNull();
+		expect(buttonNamed(pressed)!.disabled).toBe(true);
+		expect(buttonNamed(other)!.disabled).toBe(true);
+		land();
+		await settle();
+	});
+
+	it('says a failed Won’t do in plain words, on the button that was pressed', async () => {
+		mutate.mockImplementation(async () => ({ status: 'error', message: 'x' }));
+		twoTasks();
+		render();
+		await settle();
+		buttonNamed('Won’t do')!.click();
+		await settle();
+		expect(pane().querySelector('[role="alert"]')?.textContent).toBe('Couldn’t close this task. Try again.');
+		expect(buttonNamed('Try again')).toBeTruthy();
+		expect(buttonNamed('Done')).toBeTruthy();
+	});
+
 	it('keeps a failed item open with the reason and Try again', async () => {
 		// The plans API's own generic line is not shown; Activity names the action, as every press does.
 		mutate.mockResolvedValue({ status: 'error', message: 'The server had a problem handling this request.' });
@@ -1229,7 +1275,7 @@ describe('what a press comes to, reported in Activity', () => {
 		expect(alert()).toBe('Delivery failed.');
 		expect(pane().querySelector('.reference')?.textContent).toBe('Reference: err-7f3a');
 		// The band is a wrapping flex row: the reference must share its line's flex item, or it lands beside the buttons.
-		expect(pane().querySelector('.act-failure-row > .act-failure + .reference')).toBeTruthy();
+		expect(pane().querySelector('.act-failure-row .act-failure + .reference')).toBeTruthy();
 		buttonNamed('Try again')!.click();
 		await settle();
 		expect(calls).toBe(2);
@@ -1246,7 +1292,7 @@ describe('what a press comes to, reported in Activity', () => {
 		await settle();
 		expect(pane().querySelector('.act-failure')?.textContent).toBe('Couldn’t reach GitHub.');
 		expect(pane().querySelector('.reference')?.textContent).toBe('Reference: err-91c2');
-		expect(pane().querySelector('.act-failure-row > .act-failure + .reference')).toBeTruthy();
+		expect(pane().querySelector('.act-failure-row .act-failure + .reference')).toBeTruthy();
 		expect(buttonNamed('Send')).toBeTruthy();
 	});
 });

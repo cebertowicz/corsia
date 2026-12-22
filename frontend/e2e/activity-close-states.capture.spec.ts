@@ -1,0 +1,274 @@
+import { execSync } from 'node:child_process';
+import path from 'node:path';
+import { test, expect } from './support/test';
+import type { Page, TestInfo } from '@playwright/test';
+import { createThread, openAppPastLanding } from './support/corsia';
+
+/**
+ * Frames for the states a task's two closes pass through in Activity: pending on the button that was pressed, a
+ * failed press and its retry, the two tap areas on a touch screen, where keyboard focus lands on a phone, and the
+ * band beside a browser. Each frame is named with the head it was captured on, from a clean checkout, as the
+ * band's own frames are (`activity-close-options.capture.spec.ts`).
+ */
+const head = execSync('git rev-parse --short=7 HEAD', { encoding: 'utf8' }).trim();
+const source = { thread_id: 'child', thread_label: 'Reviewer', project_id: null, project_label: null, parent_reviewed: true };
+const titles = ['Renew the parking permit', 'Book the porta-potty'];
+const tasks = titles.map((title, index) => ({
+	key: `task:${index}`, external_id: `node-${index}`, renderer: 'task', kind: 'task', title,
+	raised_at: '2026-12-16T10:00:00Z', source, open: null, rank: null,
+	detail: {
+		plan_id: 'plan-1', node_id: `node-${index}`, revision: 3,
+		description: '1. Find the renewal form on the city site.\n2. Pay the fee and save the receipt.',
+	} as { plan_id: string; node_id: string; revision: number; description: string; browser_thread_id?: string },
+}));
+
+/** The queue and the settle, answered here: the mock instance holds no such plan. `gate` holds a settle open. */
+async function serve(page: Page, items = [...tasks]) {
+	const state = { fail: false, gate: null as Promise<void> | null };
+	let remaining = items;
+	await page.route('**/api/attention/queue**', async (route) => {
+		if (!route.request().url().includes('view=activity')) return route.fallback();
+		await route.fulfill({ json: { count: remaining.length, items: remaining, ranker: null, notifications: { count: 0, items: [] } } });
+	});
+	await page.route('**/api/plans/*/mutations**', async (route) => {
+		const body = route.request().postDataJSON() as { params?: { node_id?: string } };
+		if (state.gate) await state.gate;
+		if (state.fail) return route.fulfill({ status: 500, json: { detail: 'capture: system error' } });
+		remaining = remaining.filter((item) => item.detail.node_id !== body?.params?.node_id);
+		await route.fulfill({ json: { ok: true } });
+	});
+	return state;
+}
+
+async function open(page: Page, phone: boolean) {
+	await openAppPastLanding(page);
+	if (phone) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
+	if (phone) await page.locator('[data-activity-row]').first().click();
+	await expect(close(page, 'Done')).toBeVisible();
+}
+
+const close = (page: Page, name: string) => page.locator('.rb-actions').getByRole('button', { name, exact: true });
+
+async function capture(page: Page, info: TestInfo, name: string) {
+	expect(execSync('git status --porcelain', { encoding: 'utf8' }).trim(), 'the checkout is clean').toBe('');
+	await expect(page.locator('.version-overlay')).toContainText(`b ${head}`);
+	await expect(page.locator('.version-overlay')).toContainText(`f ${head}`);
+	await expect(page.locator('.version-overlay')).not.toContainText('†');
+	await page.screenshot({ path: path.join(process.env.PE_FRAME_DIR ?? info.outputDir, `${name}-${head}.png`), animations: 'disabled' });
+}
+
+/** Each close's tap area along its own middle line, read by hit-testing every pixel, and the clear space between the two. */
+async function tapAreas(page: Page) {
+	return page.locator('.rb-actions').first().evaluate((row) => {
+		const areas = [...row.querySelectorAll('button')].map((button) => {
+			const box = button.getBoundingClientRect();
+			const hits = (axis: 'x' | 'y') => {
+				const from = Math.floor(axis === 'x' ? box.left : box.top) - 60;
+				const to = Math.ceil(axis === 'x' ? box.right : box.bottom) + 60;
+				const seen: number[] = [];
+				for (let at = from; at < to; at += 1) {
+					const hit = axis === 'x'
+						? document.elementFromPoint(at, (box.top + box.bottom) / 2)
+						: document.elementFromPoint((box.left + box.right) / 2, at);
+					if (hit?.closest('button') === button) seen.push(at);
+				}
+				return [seen[0], seen[seen.length - 1] + 1];
+			};
+			const [x1, x2] = hits('x');
+			const [y1, y2] = hits('y');
+			const edge = (value: number) => Math.round(value * 100) / 100;
+			return { name: button.textContent?.trim(), x1, x2, y1, y2, width: x2 - x1, height: y2 - y1, box: { left: edge(box.left), right: edge(box.right), top: edge(box.top), bottom: edge(box.bottom) } };
+		});
+		const sameRow = areas[0].y1 < areas[1].y2 && areas[1].y1 < areas[0].y2;
+		return { areas, sameRow, gap: sameRow ? areas[1].x1 - areas[0].x2 : areas[1].y1 - areas[0].y2 };
+	});
+}
+
+for (const width of [1440, 393]) {
+	test(`@surface:attention Won't do shows pending on its own button (${width})`, async ({ page }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+		const state = await serve(page);
+		let land = () => {};
+		state.gate = new Promise((resolve) => { land = resolve; });
+		await open(page, width === 393);
+		await close(page, 'Won’t do').click();
+		await expect(close(page, 'Won’t do')).toHaveAttribute('aria-busy', 'true');
+		await expect(close(page, 'Done')).not.toHaveAttribute('aria-busy', 'true');
+		await expect(close(page, 'Done')).toBeDisabled();
+		await capture(page, info, `task-band-pending-wont-do-${width}`);
+		land();
+		await expect(page.getByRole('heading', { name: titles[1] })).toBeVisible();
+	});
+
+	test(`@surface:attention a failed Won't do says so and offers the retry (${width})`, async ({ page }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+		const state = await serve(page);
+		state.fail = true;
+		await open(page, width === 393);
+		await close(page, 'Won’t do').click();
+		await expect(page.locator('.act-failure')).toHaveText('Couldn’t close this task. Try again.');
+		await expect(close(page, 'Try again')).toBeVisible();
+		await expect(close(page, 'Done')).toBeEnabled();
+		await capture(page, info, `task-band-failed-wont-do-${width}`);
+		state.fail = false;
+		await close(page, 'Try again').click();
+		await expect(page.getByRole('heading', { name: titles[1] })).toBeVisible();
+	});
+}
+
+test('@surface:attention Done shows pending on its own button (393)', async ({ page }, info) => {
+	test.skip(info.project.name !== 'chromium-desktop');
+	await page.setViewportSize({ width: 393, height: 852 });
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	const state = await serve(page);
+	let land = () => {};
+	state.gate = new Promise((resolve) => { land = resolve; });
+	await open(page, true);
+	await close(page, 'Done').click();
+	await expect(close(page, 'Done')).toHaveAttribute('aria-busy', 'true');
+	await expect(close(page, 'Won’t do')).not.toHaveAttribute('aria-busy', 'true');
+	await expect(close(page, 'Won’t do')).toBeDisabled();
+	await capture(page, info, 'task-band-pending-done-393');
+	land();
+	await expect(page.getByRole('heading', { name: titles[1] })).toBeVisible();
+});
+
+// The recording needs a context of its own: a video setting inside a group is refused, so the context is opened here
+// with the signed-in state of the test's own page, as the Later frames record theirs (`design/activity-later-frames.spec.ts`).
+test('@surface:attention the failure line grows in: the band’s top moves through steps, not one jump (1440)', async ({ page: first, browser }, info) => {
+	test.skip(info.project.name !== 'chromium-desktop');
+	expect(execSync('git status --porcelain', { encoding: 'utf8' }).trim(), 'the checkout is clean').toBe('');
+	await openAppPastLanding(first);
+	const size = { width: 1440, height: 900 };
+	const context = await browser.newContext({
+		storageState: await first.context().storageState(), baseURL: info.project.use.baseURL, viewport: size,
+		colorScheme: 'light', reducedMotion: 'no-preference', recordVideo: { dir: info.outputPath('video'), size },
+	});
+	const page = await context.newPage();
+	const state = await serve(page);
+	state.fail = true;
+	await open(page, false);
+	await page.waitForTimeout(700);
+	// The band's top edge before the press, half-way through the line's own animation, and on every frame until it has
+	// settled. How many frames a run draws depends on how busy the machine is, so the half-way position is read from the
+	// animation's own clock: set it to the middle, read the band, set it back.
+	const { tops, started, mid, timing } = await page.evaluate(() => new Promise<{ tops: number[]; started: string[]; mid: number | null; timing: string }>((resolve) => {
+		const dock = document.querySelector('.rb-dock')!;
+		const top = () => Math.round(dock.getBoundingClientRect().top * 10) / 10;
+		const seen: number[] = [top()];
+		const names: string[] = [];
+		let mid: number | null = null;
+		dock.addEventListener('animationstart', (event) => {
+			const name = (event as AnimationEvent).animationName;
+			names.push(name);
+			if (!name.endsWith('act-grow')) return;
+			const grow = (event.target as Element).getAnimations().find((animation) => (animation as CSSAnimation).animationName === name);
+			if (!grow) return;
+			const at = grow.currentTime;
+			grow.currentTime = Number(grow.effect?.getTiming().duration) / 2;
+			mid = top();
+			grow.currentTime = at;
+		});
+		const from = performance.now();
+		const frame = () => {
+			seen.push(top());
+			if (performance.now() - from < 900) return requestAnimationFrame(frame);
+			const row = document.querySelector('div.act-failure-row');
+			resolve({ tops: seen, started: names, mid, timing: row ? `${getComputedStyle(row).animationName} ${getComputedStyle(row).animationDuration}` : 'no row' });
+		};
+		[...document.querySelectorAll<HTMLButtonElement>('.rb-actions button')].find((button) => button.textContent?.trim() === 'Won’t do')!.click();
+		requestAnimationFrame(frame);
+	}));
+	await expect(page.locator('.act-failure')).toHaveText('Couldn’t close this task. Try again.');
+	const steps = [...new Set(tops)];
+	const before = tops[0];
+	const after = tops[tops.length - 1];
+	console.info('FAILURE_LINE_TOPS', JSON.stringify({ before, mid, after, drawn: steps.length, steps, started, timing }));
+	info.annotations.push({ type: 'failure-line-motion', description: `band top ${before} -> ${mid} at half-way -> ${after}; ${steps.length} positions drawn; started ${started.join(', ')}; ${timing}` });
+	expect(after).toBeLessThan(before);
+	expect(started.some((name) => name.endsWith('act-grow')), 'the line arrives with its grow animation').toBe(true);
+	expect(mid, 'half-way through, the band is between where it started and where it ends').not.toBeNull();
+	expect(mid!).toBeLessThan(before);
+	expect(mid!).toBeGreaterThan(after);
+	await page.waitForTimeout(700);
+	const video = page.video();
+	await context.close();
+	await video?.saveAs(path.join(process.env.PE_FRAME_DIR ?? info.outputDir, `task-band-failure-grows-1440-${head}.webm`));
+});
+
+test.describe('on a touch screen', () => {
+	test.use({ hasTouch: true });
+
+	// At 769 the pane is too narrow for both on one row: they stack, and stacked tap areas only must not overlap.
+	for (const width of [1440, 900, 769, 393]) {
+		test(`@surface:attention the two closes sit a target apart on touch (${width})`, async ({ page }, info) => {
+			test.skip(info.project.name !== 'chromium-desktop');
+			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
+			await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+			await serve(page);
+			await open(page, width === 393);
+			const measured = await tapAreas(page);
+			console.info('TAP_AREAS', JSON.stringify({ width, ...measured }));
+			info.annotations.push({ type: 'tap-areas', description: `${width}: ${JSON.stringify(measured)}` });
+			for (const area of measured.areas) {
+				expect(area.width, `${area.name} is at least 44 px wide`).toBeGreaterThanOrEqual(44);
+				expect(area.height, `${area.name} is at least 44 px tall`).toBeGreaterThanOrEqual(44);
+			}
+			expect(measured.sameRow, 'the two closes share a row except in the narrow pane').toBe(width !== 769);
+			expect(measured.gap, 'one target between tap areas side by side; no overlap when stacked').toBeGreaterThanOrEqual(measured.sameRow ? 44 : 0);
+			await capture(page, info, `task-band-touch-${width}`);
+		});
+	}
+});
+
+test.describe('on a phone', () => {
+	test.use({ isMobile: true, hasTouch: true, viewport: { width: 393, height: 852 }, deviceScaleFactor: 1 });
+
+	test('@surface:attention keyboard focus lands on the next task’s heading after Won’t do (393)', async ({ page }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+		await serve(page);
+		await open(page, true);
+		for (let press = 0; press < 60 && !(await close(page, 'Won’t do').evaluate((button) => button === document.activeElement)); press += 1) {
+			await page.keyboard.press('Tab');
+		}
+		await expect(close(page, 'Won’t do')).toBeFocused();
+		await page.keyboard.press('Enter');
+		const heading = page.getByRole('heading', { name: titles[1] });
+		await expect(heading).toBeVisible();
+		await expect(heading).toBeFocused();
+		const ring = await heading.evaluate((node) => ({ visible: node.matches(':focus-visible'), outline: getComputedStyle(node).outline }));
+		console.info('PHONE_FOCUS_LANDING', JSON.stringify(ring));
+		info.annotations.push({ type: 'focus-landing', description: `393 keyboard Won’t do lands on h1 "${titles[1]}" ${JSON.stringify(ring)}` });
+		expect(ring.visible).toBe(true);
+		await capture(page, info, 'task-focus-after-close-393');
+	});
+
+	test('@surface:attention the band beside a browser keeps both closes, steps folded and open (393)', async ({ page, request }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+		const thread = await createThread(request, 'Trail permit renewal');
+		const item = {
+			...tasks[0], title: 'Choose the permit date',
+			detail: { ...tasks[0].detail, browser_thread_id: thread, description: '1. Open the renewal page.\n2. Pick the day your permit should start.\n3. Save the confirmation.' },
+		};
+		await serve(page, [item]);
+		await open(page, true);
+		const steps = page.locator('button.rb-dock-ask.collapsible');
+		await expect(steps).toHaveAttribute('aria-expanded', 'false');
+		expect((await page.locator('.rb-actions button').allTextContents()).map((text) => text.trim())).toEqual(['Won’t do', 'Done']);
+		const measured = await tapAreas(page);
+		console.info('TAP_AREAS', JSON.stringify({ width: '393 browser task', ...measured }));
+		expect(measured.gap).toBeGreaterThanOrEqual(44);
+		await capture(page, info, 'task-band-browser-folded-393');
+		await steps.tap();
+		await expect(steps).toHaveAttribute('aria-expanded', 'true');
+		await expect(page.getByText('Pick the day your permit should start.', { exact: true })).toBeVisible();
+		await capture(page, info, 'task-band-browser-open-393');
+	});
+});
