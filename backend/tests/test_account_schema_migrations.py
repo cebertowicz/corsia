@@ -966,6 +966,9 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 227 -> 228 indexes artifact registrations by the plan task they were made under.
         from infra.migration_227_to_228_registration_origin_index import migrate_227_to_228
         migrate_227_to_228(db)
+        # 228 -> 229 adds ask places and the person's time zone, and moves set-aside reviews.
+        from infra.migration_ask_places import migrate_ask_places
+        migrate_ask_places(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
@@ -1099,7 +1102,7 @@ def test_the_ladder_keeps_stored_names_at_78_and_the_account_steps_after_it() ->
     from infra.migration_82_to_83_account_rollover import migrate_82_to_83
     from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
 
-    assert SCHEMA_VERSION == 228
+    assert SCHEMA_VERSION == 229
     assert MIGRATIONS[_LADDER_END] is migrate_166_to_167
     assert (MIGRATIONS[78], MIGRATIONS[79], MIGRATIONS[80], MIGRATIONS[81]) == (migrate_78_to_79, migrate_79_to_80, migrate_80_to_81, migrate_81_to_82)
     assert MIGRATIONS[82] is migrate_82_to_83

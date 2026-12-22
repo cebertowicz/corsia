@@ -1971,6 +1971,14 @@ describe('Activity on a phone', () => {
 		expect(listSource).toMatch(/\.link::after \{\n[^}]*height: var\(--touch-target\)/);
 	});
 
+	it('keeps a row’s meta line to one line: only the source name shortens', () => {
+		// jsdom does not lay out, so read the rule and the markup from the source.
+		expect(listSource).toMatch(/\.sub\.indent \{[^}]*display: flex;[^}]*white-space: nowrap;/);
+		expect(listSource).toMatch(/\.sub \.src \{[^}]*overflow: hidden; text-overflow: ellipsis;/);
+		expect(listSource).toMatch(/\.sub \.tail \{ flex: none; white-space: pre; \}/);
+		expect(listSource).toMatch(/<span class="src">\{item\.source\.thread_label\}<\/span><span class="tail">/);
+	});
+
 	it('keeps an opened document’s Done at least 44 px high on a phone, on the bar’s own line', () => {
 		expect(documentBarSource).toContain(':global(.activity.phone) .doc-done :global(.btn) { min-height: var(--touch-target); }');
 		expect(documentBarSource).toMatch(/<div class="doc-line">\s*<span class="doc-at"[^>]*>\{label\}<\/span>\s*<span class="doc-done">/);
