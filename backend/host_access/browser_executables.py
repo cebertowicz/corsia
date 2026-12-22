@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import logging
 import os
 import platform
 import plistlib
@@ -15,11 +14,11 @@ import threading
 import time
 from pathlib import Path
 
+from loguru import logger
+
 from host_access import browser_identity as identity, browser_launch
 from infra.fs_durability import write_atomic
 from infra.platform_paths import app_bundle_root
-
-logger = logging.getLogger(__name__)
 
 # Upstream v0.31.2 asset digests; packaged macOS dependencies are re-signed by the app.
 PINNED_NATIVE_VERSION = "0.31.2"
@@ -123,17 +122,20 @@ def verify_google(executable: str) -> None:
         app = next((parent for parent in path.parents if parent.suffix == ".app"), None)
         if platform.system() != "Darwin" or app is None:
             raise identity.BrowserIdentityError("Chrome has no verifiable Google application signature")
-        started, checked = time.monotonic(), threading.Event()
+        started, checked, outcome = time.monotonic(), threading.Event(), "did not finish"
         # Never waited for: the check takes as long as codesign does, within its own limit.
         threading.Thread(target=_read_ahead, args=(app, checked), name="chrome-read-ahead", daemon=True).start()
         try:
+            # 30 s: a hung codesign must not hold the browser's start for good. Checks timed in #3965 took up to 17.3 s.
             result = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", f"-R={GOOGLE_REQUIREMENT}", str(app)],
                                     capture_output=True, text=True, timeout=30)
+            outcome = "failed" if result.returncode else "passed"
         finally:
             checked.set()
+            # loguru, because the server drops INFO lines from standard-library loggers.
+            logger.info("Chrome signature check {} after {:.1f} s", outcome, time.monotonic() - started)
     except (OSError, subprocess.SubprocessError) as exc:
         raise identity.BrowserIdentityError("Chrome's Google application signature could not be checked; try browser setup again") from exc
-    logger.info("Chrome signature check took %.1f s", time.monotonic() - started)
     if result.returncode:
         raise identity.BrowserIdentityError("Chrome's Google application signature could not be verified")
 

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from loguru import logger
 
 from host_access import browser_executables as trusted, browser_identity as identity, browser_launch
 
@@ -68,12 +69,22 @@ def chrome_app(tmp_path, monkeypatch):
     return executable
 
 
+@pytest.fixture
+def check_lines():
+    """The signature-check lines a sink at the server's INFO level receives."""
+    lines = []
+    sink = logger.add(lines.append, level='INFO', format='{message}', filter=trusted.__name__)
+    yield lines
+    logger.remove(sink)
+
+
 def _reader():
     return next((thread for thread in threading.enumerate() if thread.name == 'chrome-read-ahead'), None)
 
 
 @pytest.mark.parametrize('returncode', [0, 1])
-def test_google_verification_reads_each_app_file_once_while_codesign_decides(chrome_app, monkeypatch, returncode):
+def test_google_verification_reads_each_app_file_once_while_codesign_decides(
+        chrome_app, check_lines, monkeypatch, returncode):
     contents = chrome_app.parent.parent
     framework = contents / 'Frameworks/Versions/159/Framework'
     framework.parent.mkdir(parents=True)
@@ -116,10 +127,12 @@ def test_google_verification_reads_each_app_file_once_while_codesign_decides(chr
     else:
         trusted.verify_google(str(chrome_app))
     assert sorted(contents_read) == ['Chrome', 'Framework']
+    [line] = check_lines
+    assert line.startswith(f"Chrome signature check {'failed' if returncode else 'passed'} after ")
 
 
 @pytest.mark.parametrize('timed_out', [False, True])
-def test_google_verification_never_waits_for_an_endless_file(chrome_app, monkeypatch, timed_out):
+def test_google_verification_never_waits_for_an_endless_file(chrome_app, check_lines, monkeypatch, timed_out):
     import subprocess
     reading, readers = threading.Event(), []
 
@@ -143,6 +156,8 @@ def test_google_verification_never_waits_for_an_endless_file(chrome_app, monkeyp
         trusted.verify_google(str(chrome_app))
     readers[0].join(10)
     assert not readers[0].is_alive(), 'the read must stop once codesign has finished'
+    [line] = check_lines
+    assert line.startswith(f"Chrome signature check {'did not finish' if timed_out else 'passed'} after ")
 
 
 def test_read_ahead_stops_in_a_tree_of_empty_folders(tmp_path, monkeypatch):
