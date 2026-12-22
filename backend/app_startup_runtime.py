@@ -289,7 +289,9 @@ async def _start_runtime_services() -> None:
     from jobs.corrections_realtime import startup_scan
 
     set_corrections_waker(startup_scan)
-    recover_interrupted_install()
+    # Disk work, off the loop; the await keeps it finished before the step
+    # below verifies the folder this restore may replace.
+    await asyncio.to_thread(recover_interrupted_install)
     _schedule_current_corrections_classifier()
     _schedule_pinned_harness_install()
     _schedule_comment_search_fill()

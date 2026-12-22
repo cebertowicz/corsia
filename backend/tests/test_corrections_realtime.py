@@ -1161,7 +1161,6 @@ async def test_shutdown_cancels_the_worker_kills_the_child_and_owes_later_arriva
         await asyncio.Event().wait()
 
     monkeypatch.setattr(corrections_realtime, "_startup_worker", blocked_worker)
-    monkeypatch.setattr(corrections_realtime, "cleanup_staging", lambda _root: None)
     child = ScriptedChild(None)
     worker.child = child
     corrections_realtime.startup_scan()
