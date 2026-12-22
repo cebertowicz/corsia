@@ -72,6 +72,7 @@ async def test_linux_notice_is_once_for_agents_and_never_changes_pane_json(synth
 async def test_close_race_resolves_saved_profile_for_replacement(synthetic_browser, monkeypatch):
     fake = synthetic_browser
     monkeypatch.setattr(browser_launch, '_owner_key', lambda _: 'owner')
+    await fake.owner._pin_native()
     await fake.owner._admit('a', lease_id=None)
     await fake.owner._owner_lock.acquire()
     admission = asyncio.create_task(fake.owner._admit('a', lease_id=None))
