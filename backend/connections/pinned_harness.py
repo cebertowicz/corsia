@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from connections import PINNED_HARNESSES
+from infra.background_tasks import track_background_task
 
 log = logging.getLogger(__name__)
 
@@ -85,7 +86,9 @@ def start_install(vendor: str) -> asyncio.Task[None]:
     """
     task = _installs.get(vendor)
     if task is None or task.done():
-        task = _installs[vendor] = asyncio.create_task(_install_then_check(vendor))
+        task = _installs[vendor] = asyncio.create_task(
+            _install_then_check(vendor), name=f"pinned_harness:install_then_check:{vendor}")
+        track_background_task(task)
     return task
 
 

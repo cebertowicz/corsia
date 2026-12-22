@@ -1,20 +1,11 @@
 """Document product events: identities and outcome kinds only, never text or paths."""
 from __future__ import annotations
 
-import asyncio
-from functools import partial
-
 
 def emit(action: str, **properties) -> None:
     """Record off the pump; analytics never blocks or fails a document operation."""
     from infra.product_events import emit_product_event
-    record = partial(emit_product_event, "documents", action, properties=properties)
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        record()
-        return
-    loop.run_in_executor(None, record)
+    emit_product_event("documents", action, properties=properties)
 
 
 def lane_outcome(lane, operation, outcome: str, *, detached: bool = False,

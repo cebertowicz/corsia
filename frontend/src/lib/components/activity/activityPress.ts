@@ -16,9 +16,11 @@ const DONE_FAILED = 'Couldn’t mark this task done. Try again.';
 const CLOSED_FAILED = 'Couldn’t mark this task won’t do. Try again.';
 
 /** What that item's band did with it, wherever its controls are. */
-export function emitActed(kind: string, action: PressAction, outcome: 'succeeded' | 'refused' | 'failed', reason?: string) {
+export function emitActed(
+	surface: 'activity' | 'lane', kind: string, action: PressAction, outcome: 'succeeded' | 'refused' | 'failed', reason?: string,
+) {
 	emitProductEvent('activity', 'acted', {
-		kind, action, outcome, ...(outcome === 'refused' ? { reason } : {}),
+		surface, kind, action, outcome, ...(outcome === 'refused' ? { reason } : {}),
 	});
 }
 

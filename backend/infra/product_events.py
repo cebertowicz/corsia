@@ -6,11 +6,13 @@ kind before downgrading to debug. ``CORSIA_ANALYTICS_DISABLE=1`` disables it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import threading
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any
 
 from infra import analytics_db
@@ -27,6 +29,10 @@ _warn_once: dict[str, bool] = {
 
 _warn_lock = threading.Lock()
 _DEFAULT_PROJECT = "corsia"
+
+# Events handed to an executor and not written yet, so that ``flush`` can wait for them.
+_unwritten: set[partial] = set()
+_unwritten_changed = threading.Condition()
 
 
 def _log_failure(kind: str, message: str, exc: BaseException) -> None:
@@ -52,8 +58,73 @@ def emit_product_event(
     thread_id: str | None = None,
     user_id: str | None = None,
     properties: dict[str, Any] | None = None,
+) -> None:
+    """Emit an event; on an event loop, without making the loop wait.
+
+    The write waits for the store's one connection lock, so on a loop it goes to
+    the default executor, and ``flush`` waits for it at shutdown. The event keeps the
+    time of this call, so events queued behind a busy store still read in order.
+    """
+    record = partial(
+        _record, datetime.now(timezone.utc), category, action,
+        thread_id=thread_id, user_id=user_id, properties=properties,
+    )
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        record()
+        return
+    with _unwritten_changed:
+        _unwritten.add(record)
+    try:
+        loop.run_in_executor(None, _write_queued, record)
+    except RuntimeError as exc:  # the executor is closed, or no thread could start
+        # Not written here instead: after a failed thread start the executor still holds the write.
+        _written(record)
+        _log_failure("capture", "analytics emit could not leave the event loop", exc)
+
+
+def _write_queued(record: partial) -> None:
+    try:
+        record()
+    finally:
+        _written(record)
+
+
+def _written(record: partial) -> None:
+    with _unwritten_changed:
+        _unwritten.discard(record)
+        _unwritten_changed.notify_all()
+
+
+def record_product_event(
+    category: str,
+    action: str,
+    *,
+    thread_id: str | None = None,
+    user_id: str | None = None,
+    properties: dict[str, Any] | None = None,
 ) -> bool:
-    """Emit an event and report whether it was durably persisted."""
+    """Write an event before returning and report whether it was durably persisted.
+
+    For a caller that needs the answer. It waits for the store wherever it runs.
+    """
+    return _record(
+        datetime.now(timezone.utc), category, action,
+        thread_id=thread_id, user_id=user_id, properties=properties,
+    )
+
+
+def _record(
+    occurred_at: datetime,
+    category: str,
+    action: str,
+    *,
+    thread_id: str | None,
+    user_id: str | None,
+    properties: dict[str, Any] | None,
+) -> bool:
+    """Write one event under the connection lock; report whether it was persisted."""
     if analytics_disabled():
         return False
 
@@ -81,7 +152,7 @@ def emit_product_event(
                 try:
                     conn.execute(
                         "INSERT INTO product_events VALUES (?, ?, ?, ?, ?, ?)",
-                        (datetime.now(timezone.utc), category, action, encoded_payload, thread_id, project_id),
+                        (occurred_at, category, action, encoded_payload, thread_id, project_id),
                     )
                 except Exception as exc:  # noqa: BLE001
                     capture_error = exc
@@ -114,8 +185,12 @@ def identify_user(
 
 
 def flush() -> None:
-    """No-op in the DuckDB backend; kept for API compatibility."""
-    return
+    """Wait until every event handed to an executor is written.
+
+    Shutdown calls it: a signal ends the process before the loop joins its executor.
+    """
+    with _unwritten_changed:
+        _unwritten_changed.wait_for(lambda: not _unwritten)
 
 
 def _reset_for_tests() -> None:

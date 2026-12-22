@@ -136,14 +136,11 @@ def scenarios(state: Path) -> tuple[Scenario, ...]:
 
 def action_payload(scenario: Scenario, *, remaining_seconds: int = 600) -> dict[str, Any]:
     """Build the supervisor's action payload through the production gate."""
-    from host_access.redaction import validate_action_descriptor
     from tools.host_access_gate import _prepare_action
 
     prepared = _prepare_action(scenario.tool_name, scenario.params, tool=None)
     if prepared is None:
         raise ValueError(f"scenario {scenario.number} is not a host action")
-    descriptor = prepared.review_descriptor()
-    validate_action_descriptor(prepared.tool_name, descriptor)
     return {
         "lease_id": LEASE_ID,
         "lease_revision": 1,
@@ -152,5 +149,5 @@ def action_payload(scenario: Scenario, *, remaining_seconds: int = 600) -> dict[
         "remaining_seconds": remaining_seconds,
         "tool_name": prepared.tool_name,
         "action_hash": prepared.action_hash,
-        "descriptor": descriptor,
+        "descriptor": prepared.review_descriptor(),
     }

@@ -1209,7 +1209,7 @@ describe('what a press comes to, reported in Activity', () => {
 		await settle();
 		expect(alert()).toBe('This task is already finished.');
 		expect(buttonNamed('Try again')).toBeUndefined();
-		expect(emit).toHaveBeenCalledWith('activity', 'acted', { kind: 'task', action: 'done', outcome: 'refused', reason: 'rejected' });
+		expect(emit).toHaveBeenCalledWith('activity', 'acted', { surface: 'activity', kind: 'task', action: 'done', outcome: 'refused', reason: 'rejected' });
 	});
 
 	it('shows a failed Send’s reference and retries the same message', async () => {
@@ -1651,8 +1651,8 @@ describe('product events', () => {
 		expect(events()).toEqual([
 			['activity.opened', { scope: 'project' }],
 			['activity.row_opened', { kind: 'task' }],
-			['activity.acted', { kind: 'task', action: 'done', outcome: 'failed' }],
-			['activity.acted', { kind: 'task', action: 'done', outcome: 'succeeded' }],
+			['activity.acted', { surface: 'activity', kind: 'task', action: 'done', outcome: 'failed' }],
+			['activity.acted', { surface: 'activity', kind: 'task', action: 'done', outcome: 'succeeded' }],
 		]);
 	});
 
@@ -1686,7 +1686,7 @@ describe('product events', () => {
 		await settle();
 		buttonNamed('Send')!.click();
 		await settle();
-		expect(events()).toContainEqual(['activity.acted', { kind: 'message', action: 'send', outcome: 'refused', reason: 'recipient_gone' }]);
+		expect(events()).toContainEqual(['activity.acted', { surface: 'activity', kind: 'message', action: 'send', outcome: 'refused', reason: 'recipient_gone' }]);
 	});
 });
 
