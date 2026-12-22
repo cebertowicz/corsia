@@ -195,6 +195,11 @@ describe('ImageLightbox', () => {
 		}
 	});
 
+	it('resizes the image with no transition, so Reduce Motion cannot leave the pan measured at the last zoom', () => {
+		// app.css gives every element a 0.01ms transition under Reduce Motion; jsdom lays nothing out, so this reads the rules.
+		for (const part of ['pad', 'frame']) expect(imageLightboxSource, part).toMatch(new RegExp(`\\n\\t\\.${part} \\{[^}]*transition-property: none;`));
+	});
+
 	it('does not hold a notice’s space when only that space makes the image taller than its pane', async () => {
 		define('scrollHeight', () => Math.max(sizes.height, Number.parseFloat(host.querySelector<HTMLElement>('.pad .frame')?.style.height ?? '') || 0));
 		// At 100% the image is 500 tall: 40 more than this pane has with a 70px notice, 30 less than it has without one.

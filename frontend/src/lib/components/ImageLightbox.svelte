@@ -383,10 +383,10 @@
 	.viewport.pending { visibility: hidden; }
 	.viewport.pannable { cursor: grab; }
 	.viewport.panning { cursor: grabbing; user-select: none; }
-	/* Auto margins centre a smaller image and, unlike justify-content, never clip the start of a larger one. */
-	.pad { --pad-min-width: 100%; --pad-min-height: 100%; --image-margin: 0px; --covered-height: 0px; display: flex; box-sizing: border-box; width: max-content; min-width: var(--pad-min-width); min-height: var(--pad-min-height); padding: var(--image-margin); padding-bottom: calc(var(--image-margin) + var(--covered-height)); }
+	/* Auto margins centre a smaller image and, unlike justify-content, never clip the start of a larger one. No transition: Reduce Motion's near-zero one would leave the pan measured at the last zoom. */
+	.pad { --pad-min-width: 100%; --pad-min-height: 100%; --image-margin: 0px; --covered-height: 0px; display: flex; box-sizing: border-box; width: max-content; min-width: var(--pad-min-width); min-height: var(--pad-min-height); padding: var(--image-margin); padding-bottom: calc(var(--image-margin) + var(--covered-height)); transition-property: none; }
 	.frame {
-		position: relative; flex: none; margin: auto;
+		position: relative; flex: none; margin: auto; transition-property: none;
 		border-radius: 2px; box-shadow: 0 0 0 1px var(--border), 0 1px 4px color-mix(in srgb, #000 28%, transparent);
 	}
 	.frame img { display: block; width: 100%; height: 100%; max-width: none; border-radius: inherit; user-select: none; -webkit-user-drag: none; }
