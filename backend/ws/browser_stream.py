@@ -295,8 +295,10 @@ async def _relay(pane: WebSocket, thread_id: str, user_id: str) -> None:
 # Page commands wait behind any running browser command, so one runner per thread runs them beside
 # every input loop. Only the newest appearance from any pane connection is applied, and at most one
 # navigation waits: a newer one replaces it. A running command is never cancelled while the backend
-# runs: cancelling it resets the shared session. Shutdown's drain cancels it only after the browser
-# owner has closed every session. A navigation carries its own pane's report, so no relay owns the runner.
+# runs: cancelling it resets the shared session. Shutdown's drain may cancel it: by then the browser
+# owner refuses new commands and has tried to close every session, each close waiting for that
+# session's running command. A close that fails is logged, and the drain still runs. A navigation
+# carries its own pane's report, so no relay owns the runner.
 _latest_appearance: dict[str, tuple[str, browser_pane.PaneAppearance, Callable[[dict], None]]] = {}
 _pending_navigation: dict[str, tuple[str, dict, Callable[[dict], None]]] = {}
 _runners: dict[str, asyncio.Task] = {}
@@ -319,7 +321,7 @@ def _request_navigate(thread_id: str, connection_token: str, data: dict, report:
 def _run_page_commands(thread_id: str) -> None:
     if (runner := _runners.get(thread_id)) is None or runner.done():
         runner = _runners[thread_id] = asyncio.create_task(_run_pending(thread_id), name=f"browser_stream:run_pending:{thread_id}")
-        # The drain's cancel is safe only because the browser owner has already shut down.
+        # Why the drain may cancel it: see the comment above _latest_appearance.
         track_background_task(runner)
         runner.add_done_callback(lambda done: _runners.pop(thread_id) if _runners.get(thread_id) is done else None)
 
