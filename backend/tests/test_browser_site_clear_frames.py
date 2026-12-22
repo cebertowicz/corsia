@@ -283,6 +283,7 @@ async def test_the_sites_scripts_and_workers_stop_before_its_page_closes(chrome)
     {"result": {"description": "function close() {}"}},
     {"result": {"description": "function () { [native code] }"}},
     {"result": {"type": "undefined"}},
+    {"result": {"type": "boolean", "value": False}},
     {"result": {"description": browser_site_clear.CHROMES_CLOSE}, "exceptionDetails": {"text": "Uncaught"}},
     {},
 ])

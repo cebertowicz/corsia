@@ -156,7 +156,7 @@ async def test_lost_connection_mid_clear_fails(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_callers_limit_holds_while_every_answer_is_ready():
-    """On Python 3.11 a call bounded by wait_for could drop the limit around it, and the wait then never ended."""
+    """A caller's own limit still ends the wait when an answer arrives just as that limit runs out."""
     waiting = True
 
     async def ask():

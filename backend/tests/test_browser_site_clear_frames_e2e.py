@@ -34,8 +34,12 @@ SITE_FRAMES["/busy-service-worker"] = (
     ".then(found => found.active.postMessage('start'))")
 SITE_FRAMES["/own-close-worker"] = "new Worker('/own-close.js')"
 SITE_FRAMES["/own-close-shared-worker"] = "new SharedWorker('/own-close.js')"
+SITE_FRAMES["/stream-close-worker"] = "new Worker('/stream-close.js')"
+SITE_FRAMES["/stream-close-shared-worker"] = "new SharedWorker('/stream-close.js')"
 SCRIPTS = {
     "/own-close.js": "function close() {} setInterval(() => {}, 50)",  # its close() takes the place of Chrome's
+    # Another of Chrome's own functions named close, which Chrome describes in the same words.
+    "/stream-close.js": "self.close = WritableStream.prototype.close; setInterval(() => {}, 50)",
     "/worker.js": "setInterval(() => { const start = Date.now(); while (Date.now() - start < 2000) {} "
                   "fetch('/cookie') }, 5)",
     "/service.js": "oninstall = () => skipWaiting(); onactivate = event => event.waitUntil(clients.claim()); "
@@ -261,7 +265,8 @@ async def test_a_clear_stops_the_sites_scripts_and_no_other(where, busy, monkeyp
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize("where", ["page", "frame"])
-@pytest.mark.parametrize("kind", ["own-close-worker", "own-close-shared-worker"])
+@pytest.mark.parametrize("kind", ["own-close-worker", "own-close-shared-worker",
+                                  "stream-close-worker", "stream-close-shared-worker"])
 async def test_a_worker_the_clear_cannot_end_fails_it(where, kind):
     async with site_and_browser() as (port, endpoint, browser):
         site = f"http://127.0.0.1:{port}"

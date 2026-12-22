@@ -26,8 +26,9 @@ NO_STORAGE = "Frame corresponds to an opaque origin and its storage key cannot b
 # The page or frame went away before the call reached it.
 GONE = ("No target with given id found", "Session with given id not found.",
         "Frame tree node for given frame not found")
-# Run in a worker: closes it and returns the function that did. "this" can't be replaced by a script; "self" can.
-CLOSE = "(close => { close(); return close })(this.close)"
+# Run in a worker: closes it and returns the function that did, or false if that function returned anything.
+# "this" can't be replaced by a script; "self" can.
+CLOSE = "(close => close() === undefined && close)(this.close)"
 CHROMES_CLOSE = "function close() { [native code] }"
 
 
@@ -193,8 +194,9 @@ async def _went_away(cdp, target_id: str, exc: Exception) -> bool:
 async def _end_worker(cdp, session: str) -> None:
     """End a worker and the ones it started. Chrome can't turn a worker's scripts off, so the worker closes itself.
 
-    A worker's script can put a close() of its own in Chrome's place, and calling that ends nothing. So the call
-    returns the function it called, which Chrome describes, and any but Chrome's own fails the clear.
+    A worker's script can put another close() in Chrome's place, and calling that ends nothing. So the call returns
+    the function it called, which Chrome describes, and any but Chrome's own fails the clear. The function must also
+    return nothing: Chrome describes other built-in functions named close, such as a stream's, in the same words.
     """
     try:
         await _end_workers_of(cdp, session)
