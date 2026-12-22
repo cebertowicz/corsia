@@ -103,7 +103,9 @@ def branch_mutates(args: list[str]) -> bool:
         if any(option is None or option in MUTATING_OPTIONS for option in options):
             return True
         listing.update(LISTING_OPTIONS.intersection(options))
-        listing.difference_update(UNDOES_LISTING.get(option) for option in options)
+        listing.difference_update(
+            UNDOES_LISTING[option] for option in options if option in UNDOES_LISTING
+        )
         if "=" not in arg and options[0] in TAKES_NEXT_WORD:
             next(words, None)
     return names_branch and not listing
