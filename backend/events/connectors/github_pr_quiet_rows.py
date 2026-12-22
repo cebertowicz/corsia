@@ -21,8 +21,8 @@ from events.connectors.github_pr_quiet_reasons import parse_time
 log = logging.getLogger(__name__)
 
 STATE_PREFIX = "pr_quiet:"
-#: The two fields a row carries only while GitHub answers not found for its PR.
-_UNFOUND_FIELDS = ("unfound", "unfound_until")
+#: The fields a row carries only while GitHub answers not found for its PR.
+_UNFOUND_FIELDS = ("unfound", "unfound_until", "unfound_ends")
 
 
 def wake_committed(message_id: str) -> bool:
@@ -111,12 +111,26 @@ def record_review_hold(
         return state
 
 
-def unfound_waiting(external_id: str, now: datetime) -> bool:
-    """Whether GitHub last answered not found for this PR and it is not yet time to ask again."""
+def unfound_until(external_id: str) -> datetime | None:
+    """When to ask GitHub again about a PR it last answered not found for.
+
+    ``None`` when it is due now: no not-found answer is stored, or the wait was
+    set before a second not-found could end a gone PR (no ``unfound_ends``
+    mark). Such an older wait is due once, so a PR already gone is read and
+    ended at the next sweep instead of at the end of a doubled wait.
+    """
     from infra.settings import get_setting
 
-    until = parse_time((get_setting(f"{STATE_PREFIX}{external_id}") or {}).get("unfound_until"))
-    return until is not None and now < until
+    state = get_setting(f"{STATE_PREFIX}{external_id}") or {}
+    return parse_time(state.get("unfound_until")) if state.get("unfound_ends") else None
+
+
+def unfound_answers(external_id: str) -> int:
+    """How many not-found answers in a row GitHub gave for this PR; 0 once it was read again."""
+    from infra.settings import get_setting
+
+    answers = (get_setting(f"{STATE_PREFIX}{external_id}") or {}).get("unfound")
+    return answers if isinstance(answers, int) and answers > 0 else 0
 
 
 def record_unfound(external_id: str, now: datetime, sweep_interval_s: float) -> datetime:
@@ -139,7 +153,7 @@ def record_unfound(external_id: str, now: datetime, sweep_interval_s: float) -> 
         answers = state.get("unfound")
         answers = answers + 1 if isinstance(answers, int) and answers > 0 else 1
         until = now + timedelta(seconds=sweep_interval_s) * 2 ** answers
-        state.update({"unfound": answers, "unfound_until": until.isoformat()})
+        state.update({"unfound": answers, "unfound_until": until.isoformat(), "unfound_ends": True})
         set_setting(key, state, db=connection)
     log.info(
         "pr-quiet-watch: %s not found on GitHub; next read at %s", external_id, until.isoformat(),

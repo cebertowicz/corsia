@@ -30,7 +30,7 @@ def _validate_start_target(row: Any, target: ExecutionTarget) -> None:
     if target.harness != "claude-code" or not target.transport_model:
         raise ValueError("CC start received a non-Claude Code target")
     if row["model"] != target.catalog_id:
-        raise ValueError("CC start target does not match the session's selected model")
+        raise ValueError("CC start target does not match the thread's selected model")
 
 
 def _resolve_binary(binary: str | None, db: Any) -> str:

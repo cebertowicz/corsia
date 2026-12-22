@@ -24,7 +24,7 @@ ACTIVITY_SYSTEM_TYPES = (
     "context_event", "activity_receipt", "subagent_ref", "subagent_done", "send_ref",
     "artifact_removed", "model_switch", "account_switch",
 )
-# System rows the transcript never draws: a `seed` is a session's starting context.
+# System rows the transcript never draws: a `seed` is a thread's starting context.
 # One is not visible, so it never splits a run or holds back an error's recovery,
 # and a Focus read neither counts it in a run nor sends it (`NEVER_DRAWN_FILTER`).
 NEVER_DRAWN_SYSTEM_TYPES = ("seed",)

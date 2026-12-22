@@ -337,10 +337,10 @@ async def test_update_needs_an_open_draft_of_this_thread(mail):
 
 
 async def test_a_caller_outside_the_accounts_reach_is_refused_with_the_exact_text(mail):
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     make_only_corsia(mail.account)
-    other = make_session(get_db(), prefix="other")
+    other = make_thread(get_db(), prefix="other")
     refused = f"Error: {NONE_AVAILABLE}"
     # The account by id or address answers exactly like a name no account has.
     for selector in (mail.account, EMAIL, "nobody@example.com", None):

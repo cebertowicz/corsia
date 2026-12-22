@@ -243,7 +243,7 @@ def start_settle_script(connection, node, worker: str, version) -> tuple[str | N
     if name is None:
         return None, None
     from automation import public as automation_public
-    from plans import fresh_reviewer
+    from plans import fresh_reviewer, review_ran_on
 
     project_id = _author_project(connection, node)
     # What only someone else can fix comes first: a script nobody registered leaves
@@ -267,9 +267,10 @@ def start_settle_script(connection, node, worker: str, version) -> tuple[str | N
     run_id = automation_public.start_step_script(
         connection, settle_name=name, project_id=project_id,
         node_id=node["id"], attempt_id=attempt_id,
-        stdin=json.dumps(
-            {"verdict": verdict, "findings": findings, "version": version.strip()}
-        ).encode(),
+        stdin=json.dumps({
+            "verdict": verdict, "findings": findings, "version": version.strip(),
+            "reviewer": review_ran_on.reviewer_identity(connection, node["id"], worker),
+        }).encode(),
     )
     bind_settle_run(connection, node_id=node["id"], attempt_id=attempt_id, run_id=run_id)
     return run_id, None

@@ -65,7 +65,7 @@ def _call(db, usage_id, thread, at, *, prompt, write, read, completion=1, source
         vendor_account_id=account)
 
 
-def _install(db, checkpoint_id, thread, installed_at):
+def _install(db, checkpoint_id, thread, installed_at, started_at="t1"):
     """A captured checkpoint installed at ``installed_at``, through the writers."""
     from core.checkpoint_types import CheckpointRequest
     from infra.checkpoints import capture, create_running, install
@@ -75,7 +75,7 @@ def _install(db, checkpoint_id, thread, installed_at):
         through_seq=3, through_message_id=f"{thread}-m3", trigger="pressure", mode="warm",
         source_harness="native", source_model="native/test", writer_harness="native",
         writer_model="native/test", originating_turn_id="turn-1", first_included_seq=1,
-        started_at="t1"), db=db)
+        started_at=started_at), db=db)
     capture(checkpoint_id, raw_result="summary", usage_json='{"input_tokens":1}',
             captured_at="t2", db=db)
     install(checkpoint_id, installed_at=installed_at, db=db)
@@ -553,3 +553,61 @@ def test_http_route_passes_reader(cache_audit, monkeypatch):
     rows = response.json()["rows"]
     assert [row["kind"] for row in rows] == list(KINDS)
     assert _row(rows, "top_level_agent")["calls"]["over_60_min"] == 1
+
+
+def test_whole_turn_count_never_rescans_the_window(cache_audit):
+    """The whole-turn count seeks the ledger by primary key, one lookup per id.
+
+    Written as a filter on ``u`` (``u.id IN (SELECT value FROM
+    json_each(...))`` over the candidate window), the planner keeps the
+    window's source+created_at scan and only bloom-filters its rows: at
+    census volume that re-reads the whole window (measured on a census-sized
+    copy: a 7-day whole-turn read of 0.33-0.89 s against 0.09 s driven from
+    the identity set, 2026-12-17). The plan must show the identity set
+    driving and a primary-key seek per identity -- no scan of ``llm_usage``
+    at all. This is the regression test for that flip: it fails against the
+    window-scan shape and passes against the set-driven one.
+    """
+    from api.audit_cache_gaps import _CANDIDATE_SOURCES, _WHOLE_TURN_SQL
+
+    path, _read = cache_audit
+    params = {
+        "user_id": "owner",
+        "terminal_ids": json.dumps(["some-derived-id"]),
+        "start": START,
+        "until": END,
+        **_CANDIDATE_SOURCES,
+        "claude_models": json.dumps([MODEL]),
+    }
+    with _connect(path) as db:
+        plan = [str(row[-1]) for row in
+                db.execute("EXPLAIN QUERY PLAN " + _WHOLE_TURN_SQL, params)]
+    joined = "\n".join(plan)
+    assert "idx_llm_usage_source" not in joined, joined
+    assert "SCAN u" not in joined and "SCAN llm_usage" not in joined, joined
+    assert "sqlite_autoindex_llm_usage_1" in joined, joined
+
+
+def test_whole_turn_count_keeps_its_boundaries(cache_audit):
+    """The PK-driven count keeps every boundary the window scan had.
+
+    Three fallback rows share one derived-identity set; only the one inside
+    ``[start, until)`` on one of the reader's threads counts, and none of
+    them is a call. The foreign user's row never enters the derived set (the
+    turn scan is user-scoped); a row before the window but inside the
+    lookback has its identity in the set while sitting outside the count
+    window.
+    """
+    from infra.turn_usage_receipts import _receipt_id
+
+    path, read = cache_audit
+    with _connect(path) as db:
+        _call(db, _receipt_id("turn-w1", "terminal"), "caller", "2026-09-20T05:00:00",
+              prompt=100, write=0, read=0, turn="turn-w1")
+        _call(db, _receipt_id("turn-w2", "terminal"), "foreign", "2026-09-20T06:00:00",
+              prompt=200, write=0, read=0, turn="turn-w2")
+        _call(db, _receipt_id("turn-w3", "terminal"), "caller", "2026-09-19T23:30:00",
+              prompt=300, write=0, read=0, turn="turn-w3")
+    top = _row(read()["rows"], "top_level_agent")
+    assert top["whole_turn_rows"] == 1
+    assert top["calls"] == {"under_5_min": 0, "5_to_60_min": 0, "over_60_min": 0}

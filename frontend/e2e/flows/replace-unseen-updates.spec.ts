@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { test, expect } from '../support/test';
-import { chatComposer, createSession, openAppPastLanding, sendButton, sidebarThread, waitForWsConnected, saveEvidenceScreenshot } from '../support/corsia';
+import { chatComposer, createThread, openAppPastLanding, sendButton, sidebarThread, waitForWsConnected, saveEvidenceScreenshot } from '../support/corsia';
 import { seedMockResponses } from '../support/mock';
 
 test.use({ seedPerTest: true, viewport: { width: 1440, height: 900 } });
@@ -39,7 +39,7 @@ print(old)
 test('replaces an unseen update on two open devices, then refuses after a visit', async ({ page, browser, request }, testInfo) => {
 	test.setTimeout(120_000);
 	test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'disposable instance required');
-	const thread = await createSession(request, 'Replacement surface');
+	const thread = await createThread(request, 'Replacement surface');
 	const old = seedUpdates(thread);
 	const secondContext = await browser.newContext({ baseURL: testInfo.project.use.baseURL as string, viewport: { width: 393, height: 852 } });
 	const second = await secondContext.newPage();
@@ -102,7 +102,7 @@ print(row[0] if row else '')
 test('keeps an open draft and recovers a replacement missed while offline', async ({ page, browser, request }, testInfo) => {
 	test.setTimeout(120_000);
 	test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'disposable instance required');
-	const thread = await createSession(request, 'Draft and reconnect');
+	const thread = await createThread(request, 'Draft and reconnect');
 	const old = seedUpdates(thread);
 	const sender = await page.context().newPage();
 	const offlineContext = await browser.newContext({ baseURL: testInfo.project.use.baseURL as string });

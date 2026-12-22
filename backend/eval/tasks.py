@@ -4,7 +4,7 @@ import os
 
 from inspect_ai import Task, task
 from inspect_ai.scorer import (
-    accuracy, mean, model_graded_qa, stderr,
+    model_graded_qa,
 )
 
 from eval.datasets import (

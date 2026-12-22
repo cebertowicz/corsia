@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, type Page, type APIRequestContext } from '@playwright/test';
-import { createSession, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
 import { FONT, FOUR, NEWER, SAME_SUBJECT, markEmailDraft, mockEmailDraftContext, reply, type ServerContext } from '../support/emailDraftContext';
 
 // The email draft view (a reply to Dana Whitfield) in the states its header and conversation list change with. Each state is its own
@@ -41,7 +41,7 @@ export const scrollAnchor = '.cm-content';
 
 export async function seed(page: Page, request: APIRequestContext) {
   const title = 'Reply to Dana about Saturday';
-  const thread = await createSession(request, title);
+  const thread = await createThread(request, title);
   const params = { token: TEST_TOKEN };
   const roots = (await (await request.get('/api/files/tree', { params })).json()).roots as Array<{ kind: string; path: string }>;
   const workspace = roots.find(root => root.kind === 'workspace')?.path;

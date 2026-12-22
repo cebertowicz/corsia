@@ -9,7 +9,7 @@ Every field is read from the module that owns the fact, so a correction to one r
 
 | Field | Owner |
 |---|---|
-| which nodes are runs | ``core.workflow_builtin_operands.scoped_runs`` and ``core.workflow_verdict_read.run_roots`` |
+| which nodes are runs, and which run a node belongs to | ``core.workflow_builtin_operands.scoped_runs``, and ``core.correction_attribution.run_roots`` and ``run_parents`` |
 | the run, its version, state, corrections, cost and model group | ``core.workflow_verdict_read.read_snapshot`` and ``price_snapshot`` (``Measurement``'s own price chain) |
 | whether a task ran under a workflow | ``api.measurement_workflow_share.under_workflow``, the rule the ``under_workflow_pct`` series counts by too |
 | what a task is, and the window it is counted in | ``api.measurement_queries.outcome_ctes`` with the page grain |
@@ -127,6 +127,7 @@ def workflow_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope,
                   workflow: str | None = None, offset: int = 0, limit: int | None = None) -> dict[str, Any]:
     """Coverage and a page of the table, or one workflow's entry, for one validated scope and grain;
     coverage alone if asked. With no ``limit``, a page is ``TABLE_PAGE`` rows or ``DETAIL_PAGE`` of each list."""
+    from core.correction_attribution import run_parents
     from core.workflow_verdict_read import read_snapshot
 
     if limit is None:
@@ -136,7 +137,7 @@ def workflow_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope,
     nodes, roots = scoped_runs(db, user_id, scope)
     body: dict[str, Any] = {"window": {"from": window.first, "to": grain.period_end(window.last)}}
     if workflow is None:
-        parents = {str(row["id"]): row["parent_id"] for row in nodes}
+        parents = run_parents(nodes)
         body["coverage"] = _coverage(db, scope.params(user_id), grain, window, parents,
                                      frozenset(str(row["id"]) for row in roots))
         if coverage_only:

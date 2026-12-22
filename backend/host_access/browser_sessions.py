@@ -10,9 +10,10 @@ import time
 from typing import Literal, Sequence, TypeAlias
 
 from host_access import (
-    browser_cli, browser_identity as identity, browser_orphan,
+    browser_cli, browser_grant_effects, browser_identity as identity, browser_orphan,
     browser_session_commands, browser_session_launch as launch, browser_session_reap,
 )
+from host_access.browser_session_commands import close_thread
 from host_access.browser_session_io import BrowserSessionIO
 from host_access.browser_session_state import (
     COMMAND_TIMEOUT, BrowserRuntime, BrowserSessionCleanupError as BrowserSessionCleanupError,
@@ -164,6 +165,7 @@ class BrowserSessionOwner(BrowserSessionIO):
         # Usually resolved before the lock; re-resolve if the previous runtime closes while waiting.
         resolved = thread_id not in self._sessions
         profile, notice = await launch.resolve_profile(thread_id) if resolved else (None, None)
+        site_profile = await browser_grant_effects.session_profile(thread_id, profile) if resolved else None
         async with self._owner_lock:
             if self._shutting_down or lease_id in self._closed_leases:
                 raise BrowserSessionError("browser session admission is closed")
@@ -173,11 +175,12 @@ class BrowserSessionOwner(BrowserSessionIO):
             if runtime is None:
                 if not resolved:
                     profile, notice = await launch.resolve_profile(thread_id)
+                    site_profile = await browser_grant_effects.session_profile(thread_id, profile)
                 shared, copy_of = launch.assign(self._sessions, profile, thread_id)
                 notice = browser_session_commands.restart_notice(self._restart_notices, thread_id, notice)
                 runtime = BrowserRuntime(BrowserSessionRecord(
                     thread_id, secrets.token_urlsafe(12), lease_id, bool(show_window),
-                    profile=shared, copy_of=copy_of, site_profile=profile, profile_notice=notice,
+                    profile=shared, copy_of=copy_of, site_profile=site_profile, profile_notice=notice,
                     shared=bool(show_window)))
                 self._sessions[thread_id] = runtime
             elif session == "new":
@@ -258,7 +261,6 @@ class BrowserSessionOwner(BrowserSessionIO):
 
     async def close_thread(self, thread_id: str, *, agent_close: bool = False) -> str:
         """Only agent_close ends an open person step; other callers leave it in place."""
-        from host_access.browser_session_commands import close_thread
         return await close_thread(self, thread_id, agent_close=agent_close)
 
     async def _close_runtime(self, runtime: BrowserRuntime, *, agent_close: bool = False,

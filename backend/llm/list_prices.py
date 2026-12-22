@@ -83,9 +83,11 @@ class ListPrice:
 # the ledger does not record is absent rather than guessed, as is an External
 # identity missing from its provider's public list.
 LIST_PRICES: tuple[ListPrice, ...] = (
+    ListPrice("claude-opus-5-6", 4, 5, 0.20, 20, ANTHROPIC_PRICING, "2026-12-21"),
     ListPrice("claude-opus-5-5", 4, 5, 0.20, 20, ANTHROPIC_PRICING, "2026-10-07"),
     ListPrice("claude-opus-5", 5, 6.25, 0.50, 25, ANTHROPIC_PRICING, "2026-10-07"),
     ListPrice("claude-fable-5-2", 8, 10, 0.20, 40, ANTHROPIC_PRICING, "2026-11-13"),
+    ListPrice("claude-sonnet-5-6", 2, 2.5, 0.10, 10, ANTHROPIC_PRICING, "2026-12-21"),
     ListPrice("claude-sonnet-5-5", 2, 2.5, 0.10, 10, ANTHROPIC_PRICING, "2026-11-13"),
     ListPrice("claude-sonnet-5", 2, 2.5, 0.20, 10, ANTHROPIC_PRICING, "2026-10-07"),
     ListPrice("claude-sonnet-4-6", 3, 3.75, 0.30, 15, ANTHROPIC_PRICING, "2026-12-14"),

@@ -14,7 +14,7 @@ export type ReviewBarPhase = 'ask' | 'noting' | 'sending' | 'answered' | 'stale'
 export type ReviewAnswerOutcome = 'sent' | 'ignored' | 'failed';
 export interface ReviewReceipt { verdict: ReviewVerdict; sent: FeedbackCounts; at: Date }
 
-export const SEND_FAILED = "Couldn't send. Try again.";
+export const SEND_FAILED = "Couldn’t send. Try again.";
 export const NOTE_NEEDED = 'Say what should change.';
 export const DRAFT_OPEN = 'Finish or discard your comment first';
 

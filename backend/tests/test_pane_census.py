@@ -9,7 +9,7 @@ from infra.database import get_db
 from infra.platform_paths import WorkspaceSelection
 from plans import service as plans
 from registry import models, pane_census, pinning, view
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 _PROJECT = "workspace://ws-1/projects/alpha"
 _OLD = "2020-01-01T00:00:00"
@@ -61,8 +61,8 @@ def _row(db, thread_id: str, name: str, *, node_id: str | None = None,
 
 
 def _seed(db) -> tuple[str, str]:
-    chat = make_session(db, prefix="chat")
-    worker = make_session(db, prefix="worker")
+    chat = make_thread(db, prefix="chat")
+    worker = make_thread(db, prefix="worker")
     db.execute("UPDATE threads SET parent_thread_id=? WHERE id=?", (chat, worker))
     db.commit()
     plan = plans.ensure_plan("thread", chat, db=db)
@@ -108,7 +108,7 @@ def test_census_classes_every_visible_row_once_and_skips_hidden_rows(db):
 
 def test_census_splits_unseen_threads_and_open_pull_requests_by_repository(db):
     chat, _ = _seed(db)
-    gone = make_session(db, prefix="gone")
+    gone = make_thread(db, prefix="gone")
     _row(db, gone, "left-behind.md")
     db.execute("UPDATE threads SET lifecycle_state='archived' WHERE id=?", (gone,))
     db.commit()
@@ -242,25 +242,35 @@ async def test_startup_schedules_the_census_on_the_bulk_lane_and_does_not_wait(m
     import infra.app_loop as app_loop
 
     monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
+    started = threading.Event()
     release = threading.Event()
     finished = threading.Event()
     ran_on: list[str] = []
 
     def blocked_census():
         ran_on.append(threading.current_thread().name)
+        started.set()
         release.wait(timeout=10)
         finished.set()
 
+    # A hang guard, not a latency budget: about 5 s (100 polls of 0.05 s) is
+    # generous for a loaded CI runner, and shorter than blocked_census's 10 s
+    # release timeout, so a stuck scan fails the test rather than passing late.
+    async def wait_for(event: threading.Event) -> bool:
+        for _ in range(100):
+            if event.is_set():
+                return True
+            await asyncio.sleep(0.05)
+        return event.is_set()
+
     monkeypatch.setattr(pane_census, "log_census", blocked_census)
 
+    # Scheduling returns before the scan runs, so startup never waits on it.
     app_startup_runtime._schedule_pane_census()
-    await asyncio.sleep(0.05)  # the scan is running and startup is already past it
-    assert len(ran_on) == 1 and ran_on[0].startswith("db-bulk")
-    assert not finished.is_set()
-
-    release.set()
-    for _ in range(100):
-        if finished.is_set():
-            break
-        await asyncio.sleep(0.05)
-    assert finished.is_set()
+    try:
+        assert await wait_for(started)
+        assert ran_on[0].startswith("db-bulk")
+        assert not finished.is_set()
+    finally:
+        release.set()  # never leave a shared bulk-lane thread blocked
+    assert await wait_for(finished)

@@ -939,9 +939,16 @@ mod tests {
 
     fn quiet(_: Option<u32>) {}
 
-    /// Answers every request on the port with a 200 until the thread is dropped with the process.
-    fn serve_health(port: u16) {
-        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    /// Listens on a port of its own and points the source at it. Binding the port `home` picked
+    /// can fail: a child another test is spawning may still hold the listener that found it free.
+    fn listen_as_source(home: &mut Home) -> TcpListener {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        home.lifecycle.source.port = Some(listener.local_addr().unwrap().port());
+        listener
+    }
+
+    /// Answers every request on the listener with a 200 until the thread is dropped with the process.
+    fn serve_health(listener: TcpListener) {
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
@@ -1188,7 +1195,7 @@ mod tests {
             fs::read_to_string(base.join("stop.cwd")).unwrap().trim(),
             base.join("checkout").to_str().unwrap()
         );
-        serve_health(home.lifecycle.source.port.unwrap());
+        serve_health(listen_as_source(&mut home));
         home.lifecycle.start_old().unwrap();
         assert_eq!(
             fs::read_to_string(base.join("start.env")).unwrap(),
@@ -1391,7 +1398,7 @@ mod tests {
     #[test]
     fn a_stop_that_leaves_the_port_answering_is_not_a_stop() {
         let mut home = home("rm -f LOADED", "exit 0", "exit 0");
-        let _held = TcpListener::bind(("127.0.0.1", home.lifecycle.source.port.unwrap())).unwrap();
+        let _held = listen_as_source(&mut home);
         let error = home
             .lifecycle
             .stop_old(&mut quiet, &mut |_| Ok(()))
@@ -1700,7 +1707,7 @@ mod tests {
             &base.join("checkout/scripts/corsia"),
             "env | grep -v '^\\(PWD\\|SHLVL\\|_\\|OLDPWD\\)=' | sort > \"$HOME/$1.env\"; touch \"$HOME/loaded\"",
         );
-        serve_health(home.lifecycle.source.port.unwrap());
+        serve_health(listen_as_source(&mut home));
         home.lifecycle.restart_existing().unwrap();
         assert_eq!(
             fs::read_to_string(base.join("restart.env")).unwrap(),
@@ -1828,7 +1835,7 @@ mod tests {
             .contains("running again"));
         fs::remove_file(home.root.path().join("loaded")).unwrap();
         home.lifecycle.old_is_down().unwrap();
-        let _held = TcpListener::bind(("127.0.0.1", home.lifecycle.source.port.unwrap())).unwrap();
+        let _held = listen_as_source(&mut home);
         assert!(home.lifecycle.old_is_down().is_err());
     }
 }

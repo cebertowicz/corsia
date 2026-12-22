@@ -314,11 +314,11 @@ def test_cost_prices_every_terminal_run_once_and_is_unknown_never_zero_only_when
     assert db.execute("SELECT COUNT(*) FROM temp.measurement_task_chain").fetchone()[0] == 0
 
 
-def run_costs(db) -> tuple[dict, dict]:
+def run_costs(db, *, nested_runs: bool = False) -> tuple[dict, dict]:
     """Each run's priced cost, and Measurement's own figure for every accepted task (no seeds)."""
     from core.workflow_verdict_read import history_grain
 
-    priced = price_snapshot(db, read_snapshot(db, now=NOW))
+    priced = price_snapshot(db, read_snapshot(db, now=NOW), nested_runs=nested_runs)
     runs = {run.run_id: run for history in priced.workflows for run in history.runs}
     params = {"user_id": "steve", "scope_project": "all", "scope_agent": None,
               "grain": history_grain(datetime(2026, 10, 1).date(), NOW)}
@@ -353,12 +353,13 @@ def test_a_failed_phase_run_counts_every_call_in_its_steps_once(db) -> None:
     assert costs["run"] == pytest.approx(15 * figures["ok"])
 
 
-def test_a_failed_task_under_an_accepted_task_is_counted_once_inside_it(db) -> None:
+@pytest.mark.parametrize("nested_runs", [False, True])
+def test_a_failed_task_under_an_accepted_task_is_counted_once_inside_it(db, nested_runs) -> None:
     node(db, "run", kind="phase")
     step(db, "unit", "run", 1)
     step(db, "top", "run", 1)
     step(db, "broke", "top", 2, state="failed")
-    costs, figures = run_costs(db)
+    costs, figures = run_costs(db, nested_runs=nested_runs)
     assert figures["top"] == pytest.approx(3 * figures["unit"]) and "broke" not in figures
     assert costs["run"] == pytest.approx(figures["unit"] + figures["top"])
 
@@ -382,14 +383,159 @@ def test_a_nested_failed_phase_run_is_priced_in_the_nested_run_only(db) -> None:
     assert costs["outer"] == pytest.approx(figures["o1"]) and costs["inner"] == pytest.approx(2 * figures["o1"])
 
 
+@pytest.mark.parametrize("nested_runs", [False, True])
 @pytest.mark.parametrize("outer_state", ["accepted", "active"])
-def test_a_run_nested_under_an_accepted_step_is_unknown_whether_or_not_the_outer_run_is_settled(db, outer_state) -> None:
+def test_a_run_nested_under_an_accepted_step_is_unknown_whether_or_not_the_outer_run_is_settled(
+        db, outer_state, nested_runs) -> None:
     node(db, "outer", kind="phase", state=outer_state)
     step(db, "o1", "outer", 1)
     node(db, "inner", kind="phase", workflow="decision-brief", parent="o1", state="failed")
     step(db, "i1", "inner", 2, state="failed")
-    costs, _ = run_costs(db)
-    assert costs["inner"] is None  # the accepted step's chain holds the inner run's calls
+    costs, _ = run_costs(db, nested_runs=nested_runs)
+    # In one plan the accepted step's chain holds the inner run's calls, for the workflow reads too.
+    assert costs["inner"] is None
+
+
+def helper(db, delegating: str, nodes: tuple[str, ...]) -> None:
+    """Move ``nodes`` into a helper agent's plan that ``delegating`` handed work to, as delegation records it."""
+    with raw_plan_seed(db):
+        db.execute("UPDATE plan_nodes SET spawned_thread_id='helper' WHERE id=?", (delegating,))
+        db.execute("INSERT INTO threads (id,user_id,title,agent_enabled,agent_status,spawned_by,created_at,updated_at) "
+                   "VALUES ('helper','steve','helper',1,'active','root','t','t')")
+        db.execute("INSERT INTO plans (id,owner_kind,owner_id,parent_plan_id,state,revision,created_at,updated_at) "
+                   "VALUES ('helper-plan','thread','helper','plan','active',1,'t','t')")
+        db.execute("INSERT INTO plan_node_events (id,node_id,provenance,event,payload_json,created_at) "
+                   "VALUES ('attach',?,'test','spawned_thread_attached','{\"child_plan_id\":\"helper-plan\"}',"
+                   "'2026-10-01T00:00:00Z')", (delegating,))
+        marks = ",".join("?" * len(nodes))
+        db.execute(f"UPDATE plan_nodes SET plan_id='helper-plan' WHERE id IN ({marks})", nodes)
+        db.execute(f"UPDATE llm_usage SET plan_id='helper-plan', thread_id='helper' WHERE plan_node_id IN ({marks})",
+                   nodes)
+
+
+def test_a_helpers_run_is_priced_when_the_task_that_handed_it_off_is_in_no_run(db) -> None:
+    node(db, "ref", kind="phase")
+    step(db, "unit", "ref", 1)
+    node(db, "handoff", workflow=None)  # an accepted task outside any workflow run
+    node(db, "run", kind="phase")
+    step(db, "build", "run", 1)
+    step(db, "review", "run", 2)
+    step(db, "skipped", "run", 0, state="closed")
+    helper(db, "handoff", ("run", "build", "review", "skipped"))
+    costs, figures = run_costs(db)
+    # The helper's calls are the handing-off task's figure, and no run counts them, so the run is priced at them.
+    assert figures["handoff"] == pytest.approx(3 * figures["unit"])
+    assert costs["run"] == pytest.approx(3 * figures["unit"])
+
+
+def test_a_helpers_run_stays_unknown_when_a_step_of_another_run_handed_it_off(db) -> None:
+    node(db, "outer", kind="phase")
+    step(db, "o1", "outer", 1)
+    node(db, "run", kind="phase", workflow="decision-brief")
+    step(db, "build", "run", 2)
+    helper(db, "o1", ("run", "build"))
+    costs, figures = run_costs(db)
+    # The outer run's step holds the helper's calls; pricing the helper's run too would count them twice.
+    assert costs["outer"] == pytest.approx(figures["o1"]) and costs["run"] is None
+
+
+def test_the_workflow_reads_price_a_helpers_run_in_its_own_workflow_and_keep_it_in_the_outer_step(db) -> None:
+    """A run a helper did for another workflow's step counts in its own workflow, at its own calls, while the
+    outer step's figure keeps them rolled up. Measurement's per-task figures, which every total across
+    workflows adds, still count each call once."""
+    node(db, "ref", kind="phase")
+    step(db, "unit", "ref", 1)
+    node(db, "outer", kind="phase", workflow="planning")
+    step(db, "o1", "outer", 1)
+    node(db, "run", kind="phase")
+    step(db, "build", "run", 2)
+    step(db, "broke", "run", 4, state="failed")
+    helper(db, "o1", ("run", "build", "broke"))
+    before, _ = run_costs(db)
+    costs, figures = run_costs(db, nested_runs=True)
+    unit = figures["unit"]
+    assert before["run"] is None and costs["run"] == pytest.approx(6 * unit)
+    assert costs["outer"] == before["outer"] == pytest.approx(figures["o1"]) == pytest.approx(7 * unit)
+    assert set(figures) == {"unit", "o1"} and sum(figures.values()) == pytest.approx(8 * unit)
+
+
+def test_a_helpers_run_of_the_delegating_runs_own_workflow_stays_unknown(db) -> None:
+    """A helper's run of the same workflow as the run whose step it serves is not priced on its own: the outer
+    run already holds its calls, and that workflow's sums would hold them twice. It reads unknown, as the
+    same nesting does inside one plan."""
+    node(db, "ref", kind="phase")
+    step(db, "unit", "ref", 1)
+    node(db, "outer", kind="phase")
+    step(db, "o1", "outer", 1)
+    node(db, "run", kind="phase")
+    step(db, "build", "run", 2)
+    step(db, "broke", "run", 4, state="failed")
+    helper(db, "o1", ("run", "build", "broke"))
+    before, figures = run_costs(db)
+    costs, _ = run_costs(db, nested_runs=True)
+    assert before["run"] is None and costs["run"] is None
+    assert costs["outer"] == before["outer"] == pytest.approx(figures["o1"]) == pytest.approx(7 * figures["unit"])
+
+
+def test_the_own_run_guard_joins_the_run_nodes_bind_once(db) -> None:
+    """The guard's same-workflow test is a lookup in a list built once, never a second join of the bind: a JSON
+    table can use no index, so a second join scans the whole bind for every row that reaches it."""
+    from api.measurement_chain import RUN_NODES_SQL
+    from api.measurement_model_cost import _chain_source
+    from core.workflow_verdict_read import history_grain
+
+    node(db, "outer", kind="phase")
+    step(db, "o1", "outer", 1)
+    node(db, "run", kind="phase")
+    step(db, "build", "run", 2)
+    step(db, "broke", "run", 4, state="failed")
+    helper(db, "o1", ("run", "build", "broke"))
+    params = {"user_id": "steve", "scope_project": "all", "scope_agent": None,
+              "grain": history_grain(datetime(2026, 10, 1).date(), NOW)}
+    prefix, source, bound = _chain_source(params, ["o1", "build", "broke"], None, True, True)
+    run_nodes, run_keys = db.execute(RUN_NODES_SQL, {"task_ids": bound["task_ids"]}).fetchone()
+    plan = [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {prefix} SELECT * FROM {source}",
+                                         {**bound, "run_nodes": run_nodes, "run_keys": run_keys}).fetchall()]
+    joined = [line for line in plan if "VIRTUAL TABLE" in line and not line.startswith(("SCAN json_each", "SCAN x "))]
+    assert joined == [], plan
+
+
+def test_a_helpers_step_of_a_run_is_not_a_run_of_its_own(db) -> None:
+    """A run sits under a plain phase, as the agent tool path makes it, so nothing above the step names the run
+    but the step it was delegated from."""
+    node(db, "ref", kind="phase")
+    step(db, "unit", "ref", 1)
+    node(db, "work", kind="phase", workflow=None)
+    node(db, "outer", kind="phase", parent="work")
+    node(db, "o1", parent="outer")  # a step carries its run's workflow, as ``build_run`` makes it
+    usage(db, "call-o1", "o1")
+    node(db, "fix")  # the step of ``outer`` the helper took, at the top of its plan
+    node(db, "brief", workflow="decision-brief")  # another workflow's run the helper did for the same step
+    usage(db, "call-fix", "fix", prompt=2_000_000)
+    helper(db, "o1", ("fix", "brief"))
+    costs, figures = run_costs(db)
+    assert set(costs) == {"ref", "outer", "brief"}  # the step is no run; ``brief`` is another workflow's run
+    assert costs["outer"] == pytest.approx(figures["o1"]) == pytest.approx(3 * figures["unit"])
+
+
+def test_a_helpers_step_brings_its_corrections_to_the_run_it_serves(db) -> None:
+    """The step is no run, so its facts and those of the work under it go to the run of the step it was
+    delegated from. A different workflow's run done for the same step keeps its own facts."""
+    node(db, "work", kind="phase", workflow=None)
+    node(db, "outer", kind="phase", parent="work")
+    node(db, "o1", parent="outer")
+    node(db, "fix")  # the step of ``outer`` the helper took, at the top of its plan
+    node(db, "fix-work", parent="fix", workflow=None)
+    node(db, "brief", workflow="decision-brief", version="b1")
+    helper(db, "o1", ("fix", "fix-work", "brief"))
+    correction(db, "m1", "fix")
+    correction(db, "m2", "fix-work", at="2026-10-07T00:00:00Z")
+    correction(db, "m3", "brief", at="2026-10-08T00:00:00Z")
+    snapshot = read_snapshot(db, now=NOW)
+    runs, _ = runs_of(snapshot)
+    assert set(runs) == {"outer"}
+    assert [fact.source_id for fact in runs["outer"].corrections] == ["m1", "m2"]
+    assert [fact.source_id for fact in runs_of(snapshot, "decision-brief")[0]["brief"].corrections] == ["m3"]
 
 
 def test_phase_runs_price_late_calls_gaps_unpriceable_calls_and_empty_runs(db) -> None:
@@ -414,6 +560,91 @@ def test_phase_runs_price_late_calls_gaps_unpriceable_calls_and_empty_runs(db) -
     assert costs["gap"] is None and costs["odd"] is None and costs["bare"] is None
     assert costs["quiet"] == 0.0
     assert db.execute("SELECT COUNT(*) FROM temp.measurement_task_chain").fetchone()[0] == 0
+
+
+LOCAL_MODEL = "omlx@srv-1/model-1"
+
+
+def test_a_local_call_adds_no_dollars_and_leaves_an_all_local_run_without_a_price(db) -> None:
+    """A local-model call has no API price: no dollars and not unknown, as plan accounting reads it
+    (``plans.usage_cost``). A run with a cloud price shows it; a run with none stays blank; a call that
+    cannot be priced still blanks its run."""
+    node(db, "mixed", kind="phase")
+    step(db, "mixed1", "mixed", 1)
+    usage(db, "local-mixed", "mixed1", model=LOCAL_MODEL, manifest=None)
+    node(db, "local", kind="phase")
+    step(db, "local1", "local", 0)
+    usage(db, "local-only", "local1", model=LOCAL_MODEL, manifest=None)
+    node(db, "unpriced", kind="phase")
+    step(db, "unpriced1", "unpriced", 1)
+    usage(db, "no-price", "unpriced1", model="claude-code/no-such-model", manifest=None)
+    node(db, "ref", kind="phase")
+    step(db, "ref1", "ref", 1)
+    costs, figures = run_costs(db)
+    from core.workflow_verdict_read import history_grain
+    params = {"user_id": "steve", "scope_project": "all", "scope_agent": None,
+              "grain": history_grain(datetime(2026, 10, 1).date(), NOW)}
+    outcomes = {(row["task_id"], row["outcome"]) for row in query_model_costs(db, params, IdentityResolver(db))}
+    assert {("mixed1", "priced"), ("mixed1", "not_api_priced"), ("local1", "not_api_priced"),
+            ("unpriced1", "no_list_price")} <= outcomes  # each row is the case its run names
+    assert costs["mixed"] == pytest.approx(figures["ref1"]) and costs["mixed"] > 0
+    assert costs["local"] is None
+    assert costs["unpriced"] is None
+    # Only the mixed run's cost leaves out local calls, so only its verdict cost reads unknown.
+    priced = {run.run_id: run for history in price_snapshot(db, read_snapshot(db, now=NOW)).workflows
+              for run in history.runs}
+    assert {run_id: priced[run_id].cost_without_local for run_id in ("mixed", "local", "unpriced", "ref")} == {
+        "mixed": True, "local": False, "unpriced": False, "ref": False}
+    assert priced["mixed"].comparable_cost is None and priced["ref"].comparable_cost == costs["ref"]
+    assert db.execute("SELECT COUNT(*) FROM temp.measurement_task_chain").fetchone()[0] == 0
+
+
+def turn(db, node_id: str) -> None:
+    """One finished turn that worked ``node_id``."""
+    db.execute("INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,ended_at,boot_epoch,"
+               "plan_id,plan_node_id,plan_attempt_id,plan_commitment_id,plan_usage_role) VALUES (?,'root',0,'m',"
+               "'completed','2026-10-02T00:00:00Z','2026-10-02T00:10:00Z','boot','plan',?,'attempt',?,'execution')",
+               (f"turn-{node_id}", node_id, node_id))
+
+
+def test_a_run_worked_when_its_chains_hold_a_call_or_a_turn_and_not_otherwise(db) -> None:
+    """``worked`` is False only for a run with no call, recording gap or turn on one of its tasks or any node their
+    chains hold: a helper's node its step handed work to, or a task no chain holds yet (an open revision)."""
+    node(db, "idle", kind="phase", state="failed")
+    step(db, "idle1", "idle", 0, state="failed")
+    node(db, "turned", kind="phase")
+    step(db, "turned1", "turned", 0)
+    turn(db, "turned1")
+    node(db, "handed", kind="phase")
+    step(db, "handed1", "handed", 0)
+    node(db, "helped", workflow=None)
+    helper(db, "handed1", ("helped",))
+    turn(db, "helped")  # only in the helper's plan, which the step's chain holds
+    node(db, "gapped", kind="phase", state="failed")
+    step(db, "gapped1", "gapped", 0, state="failed")
+    db.execute("INSERT INTO plan_node_events (id,node_id,provenance,event,created_at) "
+               "VALUES ('gap-event','gapped1','test','usage_recording_failed','2026-10-02T00:00:00Z')")
+    node(db, "unheld", kind="phase", state="failed")
+    step(db, "sent", "unheld", 0, state="closed")
+    step(db, "again", "unheld", 0, state="active", revises="sent")
+    turn(db, "again")  # no chain holds an open revision
+    node(db, "local", kind="phase")
+    step(db, "local1", "local", 0)
+    usage(db, "local-only", "local1", model=LOCAL_MODEL, manifest=None)
+    node(db, "paid", kind="phase")
+    step(db, "paid1", "paid", 1)
+    node(db, "open", kind="phase", state="active")
+    step(db, "open1", "open", 0, state="active")
+    runs = {run.run_id: run for history in price_snapshot(db, read_snapshot(db, now=NOW)).workflows
+            for run in history.runs}
+    assert (runs["idle"].cost, runs["idle"].worked) == (0.0, False)
+    assert (runs["turned"].cost, runs["turned"].worked) == (0.0, True)
+    assert (runs["handed"].cost, runs["handed"].worked) == (0.0, True)
+    assert (runs["gapped"].cost, runs["gapped"].worked) == (None, True)
+    assert (runs["unheld"].cost, runs["unheld"].worked) == (None, True)
+    assert (runs["local"].cost, runs["local"].worked) == (None, True)
+    assert runs["paid"].worked is True and runs["paid"].cost > 0
+    assert runs["open"].worked is None  # not ended: not priced
 
 
 def test_calibration_script_reads_a_fixture_read_only_and_prints_aggregates_only(db, isolated_db, capsys) -> None:

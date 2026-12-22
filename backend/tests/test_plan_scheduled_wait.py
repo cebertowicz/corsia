@@ -22,7 +22,7 @@ from infra.database import get_db
 from infra.schema import SCHEMA_SQL
 from plans import admission, scheduled_wait, service
 from plans.boundary import PlanActor, mutate
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 OWNER = PlanActor("owner", "user", "project")
 USER = PlanActor(None, "user", "project", kind="user")
@@ -256,7 +256,7 @@ async def test_an_event_watch_keeps_the_fixed_wake(db):
 
 @pytest.mark.asyncio
 async def test_the_scheduled_wake_reads_its_own_connection(isolated_db):
-    thread_id = mk_session("scheduled-own-connection")
+    thread_id = mk_thread("scheduled-own-connection")
     setup = get_db()
     plan, node = _task(setup, owner=thread_id)
     due = _due(hours=5, minutes=1)

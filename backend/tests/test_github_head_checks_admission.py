@@ -12,6 +12,7 @@ from events.connectors import github_head_checks as checks
 from events.connectors import github_head_pending as pending
 from events.connectors import github_webhook as webhook
 from infra import drain
+from tests.background_tasks_helpers import webhook_dispatch_tasks
 
 
 @pytest.fixture(autouse=True)
@@ -35,13 +36,13 @@ async def test_admission_routes_only_new_completed_suites(monkeypatch):
     base = {"repository": {"full_name": "o/r"}, "check_suite": {"head_sha": "sha", "conclusion": "success"}}
     for delivery_id, action in (("new", "completed"), ("dup", "completed"), ("held", "completed"), ("other", "requested")):
         await admission._admission_unit("check_suite", {**base, "action": action}, delivery_id, "webhook", object(), [])
-        if webhook._BG_DISPATCH:
-            await asyncio.gather(*list(webhook._BG_DISPATCH))
+        if webhook_dispatch_tasks():
+            await asyncio.gather(*webhook_dispatch_tasks())
     assert len(seen) == 1 and seen[0][1] == {"number": 7}
     await webhook.dispatch_github_webhook_for_replay("check_suite", {**base, "action": "completed"}, delivery_id="held")
     assert len(seen) == 2 and seen[1][1] == {"number": 7}
-    if webhook._BG_DISPATCH:
-        await asyncio.gather(*list(webhook._BG_DISPATCH))
+    if webhook_dispatch_tasks():
+        await asyncio.gather(*webhook_dispatch_tasks())
 
 
 @pytest.mark.asyncio

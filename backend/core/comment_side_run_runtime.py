@@ -249,8 +249,10 @@ async def failed(fork_id: str, error=None) -> None:
         logger.warning("comment side run ended fork_id=%s at_limit=%s", fork_id, at_limit)
     else:
         logger.error("comment side run failed fork_id=%s", fork_id, exc_info=error)
-    woken = await _in_db(_fail, fork_id, at_limit, "usage_limit" if at_limit else "wall" if error is None else "failed",
-                         no_copy=no_copy)
+    how = ("not_started" if no_copy or _start_mode.get(fork_id) in (None, "not_started")
+           else "usage_limit" if at_limit else "out_of_time" if error is None else "failed")
+    outcome = "usage_limit" if at_limit else "wall" if error is None else "failed"
+    woken = await _in_db(_fail, fork_id, at_limit, outcome, no_copy=no_copy, how=how)
     _forget(fork_id)
     await _drive(woken)
 
@@ -314,7 +316,7 @@ def _release(fork_id: str, note: str | None, writes: int) -> list[str]:
         db.close()
 
 
-def _fail(fork_id: str, at_limit: bool, outcome: str, *, no_copy: bool = False) -> list[str]:
+def _fail(fork_id: str, at_limit: bool, outcome: str, *, no_copy: bool = False, how: str | None = None) -> list[str]:
     from doceditor import page_claims
     from infra.database import get_db, write_transaction
     from plans import public
@@ -326,7 +328,7 @@ def _fail(fork_id: str, at_limit: bool, outcome: str, *, no_copy: bool = False) 
         with write_transaction(db, scope="comment_side_run_fail") as connection:
             with public.collect_wake_recipients(connection, woken):
                 page_claims.fail_side_run(connection, fork_id, at_limit=at_limit, no_copy=no_copy,
-                                          follow_ups=_follow_ups.get(fork_id, []))
+                                          how=how or outcome, follow_ups=_follow_ups.get(fork_id, []))
         return woken
     finally:
         db.close()

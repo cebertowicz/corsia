@@ -33,6 +33,8 @@ class FakeOmlx:
         self.expire_next = 0  # answer this many authenticated calls with 401
         self.setup_status: int | None = None  # force setup-api-key to answer this
         self.settings_status = 200  # what a global-settings POST answers
+        # A global-settings POST takes the change, then gives no answer (oMLX unloading models past the bound).
+        self.settings_unanswered = False
         self.saved: dict = {}  # the values a global-settings POST saved; GET reports them
         # Model ids a settings PUT answers 404 "Model not found" for, as 0.7.0's routes.py does at 2745.
         self.missing_models: set[str] = set()
@@ -81,8 +83,13 @@ class FakeOmlx:
             applied = [name for name in body if name in {
                 "max_concurrent_requests", "prefill_priority", "skip_api_key_verification",
             }]
+            # 0.8.5 reports any cache field as the group "cache" (admin/routes.py, update_global_settings).
+            if set(body) & {"ssd_cache_dir", "cache_enabled", "hot_cache_write_through", "hot_cache_max_size"}:
+                applied.append("cache")
             self.skip = self.skip or body.get("skip_api_key_verification") is True
             self.saved.update(body)
+            if self.settings_unanswered:
+                raise httpx.ReadTimeout("no answer", request=request)
             return httpx.Response(200, json={"runtime_applied": applied})
         if request.method == "PUT" and path.startswith("/admin/api/models/") and path.endswith("/settings"):
             model_id = path.split("/")[4]

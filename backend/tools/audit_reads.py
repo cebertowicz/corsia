@@ -6,8 +6,10 @@ import json
 from typing import Any
 
 from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
+from infra import audit_reads as audit_metric_reads
 from infra.audit_reads import AUDIT_METRICS, MAX_ROWS, AuditReadError, read_audit_metric
 from infra.db_async import run_in_db
+from infra.sqlite_deadline import interrupt_at
 from tools.base import Tool
 
 
@@ -126,9 +128,11 @@ _REVIEW_ROUNDS = (
 
 _TOOL_RESULTS = (
     "tool_results returns, per tool, what its results cost the agent that reads them: calls, "
-    "total_bytes, mean_bytes, p95_bytes and max_bytes, over_view_est, errors and size_unknown, "
-    "beside totals over the whole window. Rows are this user's stored tool results, biggest "
-    f"result total first, at most {MAX_ROWS} tools with the rest summed into an 'other' row. Sizes "
+    "total_bytes, mean_bytes, p95_bytes and max_bytes, over_view_est, errors, size_unknown and "
+    "unreadable, beside totals over the whole window. unreadable counts results whose stored "
+    "metadata is not JSON: each still counts as a call, under 'unnamed', of unknown size. "
+    "Rows are this user's stored tool results, biggest result total first, "
+    f"at most {MAX_ROWS} tools with the rest summed into an 'other' row. Sizes "
     "are the byte counts the tool rows stored and nothing else: a result whose payload "
     "retention trimmed away no longer carries one, so it counts as size_unknown and is never "
     "counted as zero bytes, and over_view_est and the size statistics cover only results with "
@@ -252,16 +256,21 @@ class AuditReadTool(Tool):
             usage_rollup.schedule_refresh()
 
         try:
-            result = await run_in_db(
-                lambda: read_audit_metric(
-                    thread_id,
-                    None,
-                    kwargs["metric"],
-                    since=kwargs.get("since"),
-                    until=kwargs.get("until"),
-                    readers=READERS,
+            # The loop's own timer interrupts the read when the deadline passes, so a read whose
+            # steps are slow stops near the deadline instead of running on (#4049). The timeout
+            # is read from the module that owns it, so one value governs the read and its timer.
+            async with interrupt_at(audit_metric_reads.TIMEOUT_SECONDS) as deadline:
+                result = await run_in_db(
+                    lambda: read_audit_metric(
+                        thread_id,
+                        None,
+                        kwargs["metric"],
+                        since=kwargs.get("since"),
+                        until=kwargs.get("until"),
+                        readers=READERS,
+                        deadline=deadline,
+                    )
                 )
-            )
         except AuditReadError as exc:
             return json.dumps(
                 {"error": exc.category, "next": exc.detail}, separators=(",", ":")

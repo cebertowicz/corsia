@@ -211,7 +211,14 @@ def restart_logged_from_now(runtime_dir: Path, server_id: str) -> Callable[[], b
     return lambda: process.logged_since(runtime_dir, server_id, offset, RESTART_REQUESTED)
 
 
+_WARN_ACTIONS = ("restart.failed", "restart.skipped", "restart.gave_up", "exit.")
+
+
 def emit(server_id: str, action: str, **properties: Any) -> None:
+    """Record a lifecycle event and write it to the service log, so an upgrade's outcome is readable there."""
+    level = logging.WARNING if action.startswith(_WARN_ACTIONS) else logging.INFO
+    detail = "".join(f" {key}={value}" for key, value in properties.items())
+    log.log(level, "oMLX %s %s%s", server_id, action, detail)
     emit_product_event("model_server", action, properties={"provider": "omlx", "server_id": server_id, **properties})
 
 

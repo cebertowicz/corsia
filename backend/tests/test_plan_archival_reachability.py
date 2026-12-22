@@ -37,7 +37,7 @@ def _open_child_work(db, *, child="child"):
     return child_plan
 
 
-def _retire_session(db, thread_id: str, *, lifecycle_state: str, purged: bool = False):
+def _retire_thread(db, thread_id: str, *, lifecycle_state: str, purged: bool = False):
     """Match each lifecycle_state's real row shape, not a convenient stand-in.
 
     Production purge (``core/thread_lifecycle.py::_apply_purge``) sets
@@ -68,7 +68,7 @@ def test_archive_unblocks_a_terminal_node_whose_child_thread_is_retired(
     _open_child_work(db)
     service.transition_node(node.id, "failed", db=db)
     db.commit()
-    _retire_session(db, "child", lifecycle_state=lifecycle_state, purged=purged)
+    _retire_thread(db, "child", lifecycle_state=lifecycle_state, purged=purged)
 
     _archive(db, plan.id, node.id)
 
@@ -123,7 +123,7 @@ def test_archive_still_refuses_a_terminal_node_whose_dormant_child_has_open_work
     plan, node = _delegated(db)
     service.transition_node(node.id, "failed", db=db)
     db.commit()
-    _retire_session(db, "child", lifecycle_state="dormant")
+    _retire_thread(db, "child", lifecycle_state="dormant")
     _open_child_work(db)
 
     with pytest.raises(service.PlanError, match="settled first"):
@@ -139,7 +139,7 @@ def test_archive_of_a_non_terminal_node_with_a_retired_child_still_refuses_via_d
     """The reachability escape never bypasses the parent's own review obligation."""
     plan, node = _delegated(db, state="active")
     _open_child_work(db)
-    _retire_session(db, "child", lifecycle_state="purged", purged=True)
+    _retire_thread(db, "child", lifecycle_state="purged", purged=True)
 
     with pytest.raises(service.PlanError, match="retired"):
         _archive(db, plan.id, node.id)
@@ -152,7 +152,7 @@ def test_failing_the_node_lets_a_retired_childs_delegation_be_settled(db):
     """The message names the one actionable path: fail (or reject), then archive."""
     plan, node = _delegated(db, state="active")
     _open_child_work(db)
-    _retire_session(db, "child", lifecycle_state="purged", purged=True)
+    _retire_thread(db, "child", lifecycle_state="purged", purged=True)
 
     service.transition_node(node.id, "failed", db=db)
     db.commit()
@@ -166,7 +166,7 @@ def test_child_thread_reachable_is_true_for_active_and_dormant(db):
 
     assert _child_thread_reachable(db, "child") is True
 
-    _retire_session(db, "child", lifecycle_state="dormant")
+    _retire_thread(db, "child", lifecycle_state="dormant")
 
     assert _child_thread_reachable(db, "child") is True
 
@@ -174,10 +174,10 @@ def test_child_thread_reachable_is_true_for_active_and_dormant(db):
 def test_child_thread_reachable_is_false_for_archived_purged_and_missing(db):
     from plans.archival import _child_thread_reachable
 
-    _retire_session(db, "child", lifecycle_state="archived")
+    _retire_thread(db, "child", lifecycle_state="archived")
     assert _child_thread_reachable(db, "child") is False
 
-    _retire_session(db, "child", lifecycle_state="purged", purged=True)
+    _retire_thread(db, "child", lifecycle_state="purged", purged=True)
     assert _child_thread_reachable(db, "child") is False
 
     assert _child_thread_reachable(db, "does-not-exist") is False
@@ -188,7 +188,7 @@ def test_repeated_archive_of_a_retired_child_node_is_idempotent(db):
     _open_child_work(db)
     service.transition_node(node.id, "failed", db=db)
     db.commit()
-    _retire_session(db, "child", lifecycle_state="archived")
+    _retire_thread(db, "child", lifecycle_state="archived")
     mutation_id = _mid()
 
     first = _archive(db, plan.id, node.id, mutation_id=mutation_id).result
@@ -207,7 +207,7 @@ def test_archiving_a_retired_child_node_preserves_the_child_plan_and_events(db):
     child_plan = _open_child_work(db)
     service.transition_node(node.id, "failed", db=db)
     db.commit()
-    _retire_session(db, "child", lifecycle_state="archived")
+    _retire_thread(db, "child", lifecycle_state="archived")
 
     _archive(db, plan.id, node.id)
 

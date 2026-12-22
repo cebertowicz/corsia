@@ -177,7 +177,7 @@ async def test_native_dispatch_modes_forward_same_projection(
     )
 
     ctx = DispatchContext(
-        thread_id="native-session",
+        thread_id="native-thread",
         thread_row={"model": "vision-test", "project_id": None, "user_id": "owner"},
         content="inspect",
         is_subagent=False,
@@ -211,7 +211,7 @@ async def test_codex_dispatch_forwards_same_projection(monkeypatch) -> None:
     monkeypatch.setattr(send_dispatch, "dispatch_codex", adapter)
 
     ctx = DispatchContext(
-        thread_id="codex-session",
+        thread_id="codex-thread",
         thread_row={"model": "codex/vision-test", "project_id": None, "user_id": "owner"},
         content="inspect",
         is_subagent=False,
@@ -240,11 +240,11 @@ def test_fresh_ingress_ignores_caller_digest_and_keeps_it_private(
     from core.media_projection import MediaProjectionError
     from infra import config
     from registry import models
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
     owner_id = "owner"
     thread_id = "fresh-image-thread"
-    _insert_session(thread_id, user_id=owner_id, spawned_by=None)
+    _insert_thread(thread_id, user_id=owner_id, spawned_by=None)
     monkeypatch.setattr(config, "WORKSPACE", tmp_path)
     image_path = tmp_path / ".threads" / thread_id / "uploads" / "fresh-image" / "visual.png"
     image_path.parent.mkdir(parents=True)
@@ -323,7 +323,7 @@ async def test_native_queued_message_rebuilds_shared_projection(
     from infra.thread_driver import admit_input
     from registry import models
     from shared_send_fixtures import (
-        _insert_session,
+        _insert_thread,
         _install_fake_native_context_agent,
         _thread_row,
     )
@@ -331,7 +331,7 @@ async def test_native_queued_message_rebuilds_shared_projection(
     target = _target("native")
     thread_id = "native-promoted-image"
     owner_id = "owner"
-    _insert_session(
+    _insert_thread(
         thread_id,
         user_id=owner_id,
         model=target.catalog_id,

@@ -67,11 +67,11 @@ def _captured_native_identity(
         identity = getattr(turn_event, "turn_identity")
     except (AttributeError, RuntimeError):
         return None, RuntimeError(
-            f"active turn on session {sid} has no exact turn identity"
+            f"active turn on thread {sid} has no exact turn identity"
         )
     if not isinstance(identity, TurnIdentity):
         return None, RuntimeError(
-            f"active turn on session {sid} has no exact turn identity"
+            f"active turn on thread {sid} has no exact turn identity"
         )
     return identity, None
 
@@ -227,7 +227,7 @@ def _abandon_stop_owners(sid: str, turn_id: str, broadcast) -> None:
     from subagents.cc_stop import abandon_stalled_stop as abandon_cc
     from subagents.codex_turn_transitions import abandon_stalled_stop as abandon_codex
     from subagents.runtime_guard import ensure_terminated
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     for session in (abandon_cc(sid, turn_id, broadcast), abandon_codex(sid, turn_id)):
         if session is not None:
@@ -248,16 +248,18 @@ async def retire_after_stop(
     Only an applied Stop commit runs this, so the owner did not end the Turn
     itself. The deadline is total: whatever still owns the Turn when it
     expires, or when retirement ends without clearing it, is abandoned, and
-    the successor is driven either way.
+    the successor is driven either way, except when shutdown's drain cancels
+    this task: storage teardown follows, so no successor starts then.
     """
     from core.turn_core import drive_turn_settlement
     from infra.send_broadcast import broadcast_message_rows
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     retirement = asyncio.create_task(
         _retire_stop_owners(sid, turn_id, runtime_stop, broadcast),
     )
     track_background_task(retirement)
+    drain_cancelled = False
     try:
         await broadcast_message_rows(sid, inputs)
         remaining = deadline - asyncio.get_running_loop().time()
@@ -270,5 +272,9 @@ async def retire_after_stop(
                 f"stop {sid}: owner of {turn_id} was not retired; abandoning it"
             )
             _abandon_stop_owners(sid, turn_id, broadcast)
+    except asyncio.CancelledError:
+        drain_cancelled = True
+        raise
     finally:
-        await drive_turn_settlement(settlement)
+        if not drain_cancelled:
+            await drive_turn_settlement(settlement)

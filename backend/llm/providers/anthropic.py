@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import anthropic
 import json_repair
@@ -33,6 +33,9 @@ from llm.providers.anthropic_translation import (
     _translate_messages_for_anthropic_sdk,
     _translate_tools_for_anthropic_sdk,
 )
+
+if TYPE_CHECKING:
+    from llm.router import LLMResponse
 
 __all__ = [
     "anthropic_completion",

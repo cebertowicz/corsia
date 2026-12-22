@@ -26,8 +26,6 @@ async def handle_message(
     get_thread_for_user_fn: Callable[..., Any],
     touch_thread_fn: Callable[..., Any],
     send_thread_input_fn: Callable[..., Awaitable[Any]],
-    handle_cc_main_message_fn: Callable[..., Awaitable[None]],
-    handle_codex_main_message_fn: Callable[..., Awaitable[None]],
     admission_complete: Callable[[], None] | None = None,
 ) -> None:
     admission_released = False
@@ -188,7 +186,7 @@ async def _send_native_input(
 
 async def handle_cc_main_message(
     ws: WebSocket,
-    session,
+    thread_row,
     thread_id: str,
     content: str,
     attachments: list,
@@ -218,7 +216,7 @@ async def handle_cc_main_message(
         # broadcast_input=False — that skips cross-device viewers.
         result = await send_thread_input_fn(
             thread_id,
-            session,
+            thread_row,
             content,
             metadata=metadata or None,
             delivery_intent=delivery_intent,
@@ -268,7 +266,7 @@ async def handle_cc_main_message(
 
 async def handle_codex_main_message(
     ws: WebSocket,
-    session,
+    thread_row,
     thread_id: str,
     content: str,
     *,
@@ -288,7 +286,7 @@ async def handle_codex_main_message(
         # Same contract as the native path; do NOT revert to broadcast_input=False.
         result = await send_thread_input_fn(
             thread_id,
-            session,
+            thread_row,
             content,
             delivery_intent=delivery_intent,
             input_id=input_id,

@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test';
-import { createSession, TEST_TOKEN } from './corsia';
+import { createThread, TEST_TOKEN } from './corsia';
 import { openLiveDocument, type LiveDocument } from './liveDocument';
 
 export const layouts = [[1440, 960, 'chromium-desktop'], [393, 852, 'chromium-mobile']] as const;
@@ -44,9 +44,9 @@ export async function agentComment(request: APIRequestContext, document: LiveDoc
 	return (await created.json()).comment.id as string;
 }
 
-export async function reviewerSession(request: APIRequestContext, stamp: string): Promise<{ id: string; title: string }> {
+export async function reviewerThread(request: APIRequestContext, stamp: string): Promise<{ id: string; title: string }> {
 	const title = `Live Reviewer ${stamp}`;
-	return { id: await createSession(request, title), title };
+	return { id: await createThread(request, title), title };
 }
 
 export async function storedCommentIds(request: APIRequestContext, document: LiveDocument): Promise<string[]> {

@@ -190,6 +190,14 @@ def test_safehouse_argv_is_direct_and_ignores_workdir_config(
     monkeypatch.setattr(shell_guard.shutil, "which", lambda _name: str(safehouse))
     monkeypatch.setattr(shell_guard, "get_sandbox_add_dirs_rw", lambda _thread_id, policies=None: [rw])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_ro", lambda policies=None: [ro])
+    # The readable set adds the managed runtime cache (~/Library/Caches/CORSIA/runtimes)
+    # whenever it exists, which a developer Mac has; pin the root to a missing path so
+    # the exact --add-dirs-ro grant below is exactly the directories this test supplies.
+    from tools import agent_shell_tools
+
+    monkeypatch.setattr(
+        agent_shell_tools, "runtime_cache_root", lambda: tmp_path / "runtime-cache-missing"
+    )
 
     argv = shell_guard.safehouse_argv(
         "printf '%s' ok",

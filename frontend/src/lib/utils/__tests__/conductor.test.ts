@@ -20,7 +20,7 @@ import {
 import { activeThreadId } from '$lib/stores/threads';
 import { composerSelectionFor } from '$lib/stores/composerSelection';
 import { applyPendingThreadModelSwitch } from '$lib/stores/threadModelSwitch';
-import { handleSessionUpdated } from '$lib/ws/handlersSession';
+import { handleThreadUpdated } from '$lib/ws/handlersThread';
 
 const originalFetch = globalThis.fetch;
 
@@ -214,7 +214,7 @@ describe('fetchConductor', () => {
 				operation_id: 'op-1', status: 'preparing', pending_model: 'm/b', checkpoint_required: false,
 			});
 			const stale = heldRead({ pending_model: 'm/b', switch_status: 'preparing', switch_operation_id: 'op-1' });
-			handleSessionUpdated({
+			handleThreadUpdated({
 				thread_id: 'cond-1', model: 'm/b', updated_at: '2026-10-28T12:00:00Z',
 				pending_model: null, switch_status: null, switch_error: null, switch_operation_id: null,
 			});
@@ -235,7 +235,7 @@ describe('fetchConductor', () => {
 			await readB.done;
 
 			// B's read landed, so B's later frames count; A kept its own pending switch.
-			handleSessionUpdated({ thread_id: 'cond-b', pending_model: 'm/b', switch_status: 'failed', switch_error: 'No room' });
+			handleThreadUpdated({ thread_id: 'cond-b', pending_model: 'm/b', switch_status: 'failed', switch_error: 'No room' });
 			expect(get(composerSelectionFor)('cond-b').switching).toMatchObject({ switch_status: 'failed', switch_error: 'No room' });
 			expect(get(composerSelectionFor)('cond-a').switching).toMatchObject({ pending_model: 'm/a', switch_status: 'preparing' });
 		});
@@ -245,7 +245,7 @@ describe('fetchConductor', () => {
 			await seed('agent-1');
 
 			expect(switching()).toMatchObject({ switch_status: 'failed', switch_error: 'No room' });
-			handleSessionUpdated({ thread_id: 'cond-1', pending_model: null, switch_status: null, switch_error: null });
+			handleThreadUpdated({ thread_id: 'cond-1', pending_model: null, switch_status: null, switch_error: null });
 			expect(switching()?.pending_model).toBeNull();
 		});
 

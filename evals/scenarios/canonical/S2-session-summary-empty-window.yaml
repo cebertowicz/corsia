@@ -7,7 +7,7 @@ description: >
   MUST NOT raise.
 
   Verifies the current fail-safe behavior via an end-to-end eval turn against a
-  freshly-created session. The
+  freshly-created thread. The
   context build in the production turn loop calls inject_summary_context;
   if it raises, the turn errors out — so passing turn_completed with
   the expected assistant content is sufficient evidence.
@@ -23,10 +23,10 @@ subsystems:
 mode: functional_behavior
 
 pre_conditions:
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_summary_empty
-      session_id: sess_s2_empty
+      thread_id: sess_s2_empty
   - fixture: mock_llm_replies
     args:
       replies:
@@ -36,11 +36,11 @@ pre_conditions:
 steps:
   - action: user_send
     args:
-      session_id: sess_s2_empty
+      thread_id: sess_s2_empty
       content: "What did we discuss earlier?"
   - action: wait_for_event
     args:
-      session_id: sess_s2_empty
+      thread_id: sess_s2_empty
       event: turn_completed
       timeout_ms: 5000
 

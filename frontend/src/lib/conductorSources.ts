@@ -188,7 +188,7 @@ export async function fetchLocalModelRecommendations(): Promise<LocalModelRecomm
 /** Settings' cheap durable local-download projection. */
 export async function fetchLocalModelDownloads(): Promise<LocalModelDownload[]> {
 	const response = await apiFetch('/api/providers/local/downloads');
-	if (!response.ok) throw await localRouteError(response, "Couldn't read local model downloads. Try again.");
+	if (!response.ok) throw await localRouteError(response, "Couldn’t read local model downloads. Try again.");
 	return response.json();
 }
 
@@ -207,7 +207,7 @@ export async function deleteLocalModelDownload(repository: string): Promise<void
 	const response = await apiFetch(`/api/providers/local/downloads/${encodeURIComponent(repository)}`, {
 		method: 'DELETE',
 	});
-	if (!response.ok) throw await localRouteError(response, "Couldn't delete the download. Try again.");
+	if (!response.ok) throw await localRouteError(response, "Couldn’t delete the download. Try again.");
 }
 
 export async function cancelLocalDownload(): Promise<{ ok: boolean; cancelled: boolean }> {

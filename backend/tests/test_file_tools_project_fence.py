@@ -124,6 +124,7 @@ async def test_open_agent_keeps_file_access(tmp_path, monkeypatch, tool_type):
 @pytest.mark.asyncio
 async def test_no_lease_returns_project_refusal(tmp_path, monkeypatch):
     from tools import host_access_gate as gate
+    from tools import host_access_errors
 
     root = tmp_path / "private"
     root.mkdir()
@@ -133,7 +134,7 @@ async def test_no_lease_returns_project_refusal(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.host_path_policy.fence_for_thread", lambda thread_id: fence)
     monkeypatch.setattr(gate, "is_path_allowed", lambda *args, **kwargs: True)
     monkeypatch.setattr(gate, "_resolve_active_lease", AsyncMock(return_value=None))
-    with pytest.raises(gate.HostAccessRequired, match="outside your scope"):
+    with pytest.raises(host_access_errors.HostAccessRequired, match="outside your scope"):
         await gate.authorize_host_action(thread_id="caller", project_id=None,
             tool=ReadFileTool(workspace=tmp_path), tool_name="read_file", params={"path": str(target)})
 

@@ -181,7 +181,7 @@ describe('G2 pending area in Focus', () => {
 		render();
 		const lines = host.querySelectorAll('.pending-input-region [data-wake-retry]');
 		expect(lines).toHaveLength(1);
-		expect(lines[0].textContent).toContain("Couldn't deliver: Resumed after plan limit pause");
+		expect(lines[0].textContent).toContain("Couldn’t deliver: Resumed after plan limit pause");
 		expect(lines[0].querySelector('[data-delivery-action="retry"]')?.textContent).toBe('Retry');
 		// The block does not repeat it.
 		expect(host.querySelector('.transcript-fold [data-message-id="failed1"]')).toBeNull();

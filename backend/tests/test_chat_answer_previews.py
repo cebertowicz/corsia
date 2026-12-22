@@ -34,7 +34,7 @@ async def _turn_complete_preview(monkeypatch):
     monkeypatch.setattr(handler, "_persist_terminal_context", AsyncMock(return_value={}))
     monkeypatch.setattr(step_handler, "record_turn_end_logged", AsyncMock())
     await handler._handle_turn_complete({})
-    return next(frame for frame in emitted if frame["type"] == "session_updated")["last_message"]
+    return next(frame for frame in emitted if frame["type"] == "thread_updated")["last_message"]
 
 
 def test_placed_answer_is_not_in_thread_or_marked_preview(isolated_db):

@@ -88,7 +88,7 @@ function renderChatPanel(): Record<string, any> {
 	return component!;
 }
 
-describe('ChatPanel session model hydration', () => {
+describe('ChatPanel thread model hydration', () => {
 	it('never treats selecting or switching threads as warm intent', async () => {
 		models.set([{
 			id: 'omlx/local-ready',
@@ -125,7 +125,7 @@ describe('ChatPanel session model hydration', () => {
 		expect(requests.filter((url) => url.includes('/warm?'))).toEqual([]);
 	});
 
-	it('deduplicates composer warm intent per session and model across A-B-C-A', async () => {
+	it('deduplicates composer warm intent per thread and model across A-B-C-A', async () => {
 		models.set([{
 			id: 'omlx/local-ready',
 			name: 'Local Ready',
@@ -291,7 +291,7 @@ describe('ChatPanel session model hydration', () => {
 		expect(get(messages)).toHaveLength(2);
 	});
 
-	it('does not restore a stale first-page response after New Chat clears the active session', async () => {
+	it('does not restore a stale first-page response after New Chat clears the active thread', async () => {
 		let resolveResponse!: (response: Response) => void;
 		const deferredResponse = new Promise<Response>((resolve) => {
 			resolveResponse = resolve;
@@ -404,7 +404,7 @@ describe('ChatPanel session model hydration', () => {
 		});
 	});
 
-	it('keeps the conductor model accepted from its own server lookup when the session list omits it', async () => {
+	it('keeps the conductor model accepted from its own server lookup when the thread list omits it', async () => {
 		_resetThreadModelTruthForTests();
 		setActiveModel('omlx/local-last-choice');
 		acceptThreadModelTruth('hidden-conductor', 'codex/gpt-5-codex', '2026-06-18T00:00:00');
@@ -442,7 +442,7 @@ describe('ChatPanel session model hydration', () => {
 		_resetThreadModelTruthForTests();
 	});
 
-	it('keeps prehydrated conductor reasoning effort when the opened session is hidden from the session list', async () => {
+	it('keeps prehydrated conductor reasoning effort when the opened thread is hidden from the thread list', async () => {
 		reasoningEffort.set('max');
 		const panel = renderChatPanel();
 
@@ -452,7 +452,7 @@ describe('ChatPanel session model hydration', () => {
 		expect(get(reasoningEffort)).toBe('max');
 	});
 
-	it('uses a visible session row model when one is available', async () => {
+	it('uses a visible thread row model when one is available', async () => {
 		setActiveModel('omlx/local-last-choice');
 		threads.set([{
 			id: 'visible-chat',

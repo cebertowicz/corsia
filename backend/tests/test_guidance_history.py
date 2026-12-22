@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tests.test_project_repo_lock_recovery import _lock as _index_lock, _set_lsof as _fake_lsof
 
 SKILL_BODY = """---
@@ -66,7 +66,7 @@ def history_scope(isolated_db, tmp_path, monkeypatch):
     from infra.database import get_db
 
     db = get_db()
-    thread_id = make_session(db, title="History Tester", prefix="ghist")
+    thread_id = make_thread(db, title="History Tester", prefix="ghist")
     db.execute(
         "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
         ("workspace_context", '{"bootloader_files":["context/demo.md","context/shell.md","context/private.md"]}', "now"),
@@ -946,9 +946,9 @@ def test_editor_save_of_a_guidance_file_commits_as_the_user(integration_client, 
     _git(["init", "--quiet"], cwd=workspace)  # history home for this test
     auth = "?" + "token=" + OWNER_TOKEN
 
-    session = integration_client.post("/api/threads" + auth, json={"title": "editor-guidance", "project_id": None})
-    assert session.status_code == 200, session.text
-    thread_id = session.json()["thread_id"]
+    response = integration_client.post("/api/threads" + auth, json={"title": "editor-guidance", "project_id": None})
+    assert response.status_code == 200, response.text
+    thread_id = response.json()["thread_id"]
 
     skill = workspace / ".threads" / thread_id / "skills" / "demo" / "SKILL.md"
     body = {"path": str(skill), "text": SKILL_BODY, "thread_id": thread_id, "create": True}

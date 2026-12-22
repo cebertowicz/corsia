@@ -25,7 +25,7 @@ from core.turn_core import (
     persist_turn_start,
     persist_turn_terminal,
 )
-from shared_send_fixtures import _insert_session
+from shared_send_fixtures import _insert_thread
 from subagents import codex_runtime, codex_runtime_events, codex_runtime_state
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
@@ -351,13 +351,13 @@ async def test_quiesce_stops_exact_foreground_group_before_waiting_for_request(
     class _ProcessOwner:
         async def terminate_turn(
             self,
-            exact_session_id: str,
+            terminated_thread_id: str,
             turn_id: str,
             *,
             foreground_only: bool,
             reason: str,
         ):
-            assert exact_session_id == thread_id
+            assert terminated_thread_id == thread_id
             assert turn_id == live.corsia_turn.turn_id
             assert foreground_only is True
             assert reason == "codex_turn_interrupted"
@@ -474,7 +474,7 @@ async def test_stop_waits_for_pending_transition_then_preempts_exact_live(
     _reset_runtime()
     thread_id = "codex-stop-pending-live"
     turn_id = "turn-codex-stop-pending-live"
-    _insert_session(thread_id, model="codex/gpt-5-codex", spawned_by=None)
+    _insert_thread(thread_id, model="codex/gpt-5-codex", spawned_by=None)
     identity = _admit_active_turn(thread_id, turn_id=turn_id)
     session = _EmergencyStopSession(thread_id)
     session.request_idle.set()
@@ -1331,7 +1331,7 @@ async def test_fresh_rejected_start_is_unaccepted_and_not_reusable(
     _reset_runtime()
     thread_id = "codex-fresh-no-provider-turn"
     turn_id = "turn-fresh-no-provider-turn"
-    _insert_session(thread_id, model="codex/gpt-5-codex", spawned_by=None)
+    _insert_thread(thread_id, model="codex/gpt-5-codex", spawned_by=None)
     identity = _admit_active_turn(
         thread_id,
         turn_id=turn_id,
@@ -1429,7 +1429,7 @@ async def test_fresh_malformed_post_drain_response_is_ambiguous_and_quarantined(
     _reset_runtime()
     thread_id = "codex-fresh-malformed-turn-response"
     turn_id = "turn-fresh-malformed-provider-id"
-    _insert_session(thread_id, model="codex/gpt-5-codex", spawned_by=None)
+    _insert_thread(thread_id, model="codex/gpt-5-codex", spawned_by=None)
     identity = _admit_active_turn(
         thread_id,
         turn_id=turn_id,
@@ -1954,7 +1954,7 @@ async def test_ambiguous_steer_waits_for_prior_canonical_tool_result(
             return "canonical result A"
 
     registry = _PausedRegistry()
-    _insert_session(
+    _insert_thread(
         thread_id,
         model="codex/gpt-5-codex",
         spawned_by=None,

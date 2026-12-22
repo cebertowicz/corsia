@@ -311,7 +311,7 @@ describe('InputBar send and queue preparation', () => {
 		);
 	});
 
-	it('does not dispatch later when an absent session has no auto-create callback', async () => {
+	it('does not dispatch later when an absent thread has no auto-create callback', async () => {
 		component = mount(InputBar, {
 			target: host,
 			props: {
@@ -1317,7 +1317,7 @@ describe('InputBar model readiness at the action seam', () => {
 		expect(wsMocks.sendMessage).not.toHaveBeenCalled();
 	});
 
-	it('surfaces Stop receipts only for the active session', () => {
+	it('surfaces Stop receipts only for the active thread', () => {
 		activeThreadId.set('thread-1');
 		component = mount(InputBar, {
 			target: host,

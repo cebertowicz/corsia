@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import os
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 
@@ -126,34 +124,6 @@ def claude_invocation_from_metadata(value: object) -> ClaudeInvocation | None:
         return ClaudeInvocation(**plain, confinement=stored_confinement(value), disable_git_snapshot=disabled)
     except ValueError:
         return None
-
-
-def claude_transcript_prefix_proof(
-    path: str,
-    prefix_bytes: int | None = None,
-) -> tuple[int, str] | None:
-    """Hash one exact transcript prefix, or return None if it is unavailable."""
-    if prefix_bytes is not None and (
-        isinstance(prefix_bytes, bool) or prefix_bytes < 0
-    ):
-        return None
-    try:
-        with open(path, "rb") as stream:
-            file_bytes = os.fstat(stream.fileno()).st_size
-            expected = file_bytes if prefix_bytes is None else prefix_bytes
-            if file_bytes < expected:
-                return None
-            digest = hashlib.sha256()
-            remaining = expected
-            while remaining:
-                chunk = stream.read(min(1024 * 1024, remaining))
-                if not chunk:
-                    return None
-                digest.update(chunk)
-                remaining -= len(chunk)
-    except OSError:
-        return None
-    return expected, digest.hexdigest()
 
 
 def _untrusted_args(invocation: ClaudeInvocation) -> list[str]:

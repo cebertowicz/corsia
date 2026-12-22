@@ -19,7 +19,6 @@ from infra.send_post_admission import (
 from infra.send_types import InboxQueuedInput, SendRejected, SendResult
 from infra.input_preparation import admit_prepared_input
 from infra.thread_driver import InputAdmission
-from infra.thread_input_types import HeldAdmission
 from infra.time import utc_now_iso
 from llm.resolution import ExecutionTarget, resolve_execution_target
 

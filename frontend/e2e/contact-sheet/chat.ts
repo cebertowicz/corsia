@@ -1,5 +1,5 @@
 import { expect, type Page, type APIRequestContext } from '@playwright/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage, seedMockResponses, waitForThreadReply } from '../support/mock';
 import { commentEditor, commentEditorClosed, commentOnMessage } from '../support/chatComments';
 
@@ -47,7 +47,7 @@ async function commentOn(page: Page, messageId: string, phrase: string, note: st
 }
 
 export async function seed(page: Page, request: APIRequestContext) {
-  const thread = await createSession(request, title);
+  const thread = await createThread(request, title);
   const ids: string[] = [];
   for (const [role, content] of conversation) ids.push(await injectMessage(request, thread, { role, content, metadata: role === 'assistant' ? { for_user: true } : {} }, TEST_TOKEN));
   const last = await injectMessage(request, thread, { role: 'assistant', content: summary, metadata: { for_user: true } }, TEST_TOKEN);

@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from infra.database import get_db, write_transaction
-from llm.catalog_cloud import discover_cloud_models
-from llm.catalog_network_models import discover_network_models
+from llm.catalog_cloud import discover_cloud_models as discover_cloud_models
+from llm.catalog_network_models import discover_network_models as discover_network_models
 
 
 def _now() -> str:
@@ -78,11 +78,6 @@ def list_models(
         f"SELECT * FROM models{where} ORDER BY provider, display_name", params
     ).fetchall()
     return [row for row in _projected(rows, db) if include_unavailable or row["available"]]
-
-
-def get_selectable_models() -> list[dict]:
-    """Return only models eligible for selectors (enabled + available)."""
-    return list_models(include_disabled=False, include_unavailable=False)
 
 
 def get_model_status_catalog_rows() -> list[dict]:

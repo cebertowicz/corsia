@@ -18,6 +18,7 @@ from typing import Any
 
 from connections import fact_memo
 from connections.account_policy import AccountAdmissionError, admit_account, thread_project_scopes
+from connections.account_policy import account_reason, permitted_accounts, thread_scope
 from connections.account_receipts import ReceiptFence, account_receipt
 from connections.vendor_accounts import VENDORS, AccountError, get_account
 from infra.database import write_transaction
@@ -288,7 +289,6 @@ def source_accounts(provider: str) -> list[dict]:
 
 def _lost_binding(provider: str, bound, labels: list[dict], project, *, db) -> dict | None:
     """The conductor's binding when its account was removed or turned off for this project."""
-    from connections.account_policy import account_reason
     from connections.account_profiles import account_label
 
     if bound is None:
@@ -309,7 +309,6 @@ def _lost_binding(provider: str, bound, labels: list[dict], project, *, db) -> d
 def _scoped_states(provider: str, project, *, rows: list[dict], has_catalog: bool, db,
                    accounts: list[dict] | None = None) -> list[tuple[dict, str, str | None]]:
     """Each permitted, non-removed account's first-run state, preserving disabled-model suppression."""
-    from connections.account_policy import permitted_accounts
 
     if not rows and has_catalog:
         return []  # The vendor's stored models were deliberately disabled.
@@ -330,7 +329,6 @@ def source_account_view(provider: str) -> tuple[list[dict], dict | None]:
     was removed (``removed``) or that this project turned off (``turned_off``), the
     two the lines skip; otherwise ``None``. ``label`` is the account's person-facing label.
     """
-    from connections.account_policy import thread_scope
     from connections.account_profiles import account_label
     from connections.vendor_accounts import list_accounts
     from infra.corsia_agent import get_corsia_agent
@@ -366,7 +364,6 @@ def accounts_without_usable_model(providers, accounts: list[dict] | None = None)
     The states ``source_account_view`` shows, without its labels or binding reads: the account
     list asks on every Settings load, so it reads the conductor's scope once for all vendors.
     """
-    from connections.account_policy import thread_scope
     from infra.corsia_agent import get_corsia_agent
     from infra.database import get_db
 

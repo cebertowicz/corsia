@@ -154,44 +154,45 @@ def _should_run_on_idle() -> bool:
 async def _run_job_safely() -> None:
     """Run once daily; record failures in ``finally`` to prevent repeated sweeps."""
     run_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    # Claim first: a failure here propagates and the sweep does not run.
-    if not _claim_today(run_date):
-        logger.info("nightly_job: {} already claimed, skipping", run_date)
-        return
-    logger.info("nightly_job: starting maintenance for {}", run_date)
+    # run_in_db joins the worker on cancellation, but does not return its result.
+    claimed = []
+
+    def claim() -> bool:
+        result = _claim_today(run_date)
+        claimed.append(result)
+        return result
 
     status = "error"
     error: str | None = None
     try:
-        # Thread lifecycle + retention sweep. Offloaded to a worker thread: the
-        # sweep is synchronous and heavyweight (shutil.rmtree, working/ file
-        # walks, per-session DB work) and must not block the event loop.
-        from automation.managed_process_events import drain_retirements
-        from core.thread_lifecycle import run_lifecycle_retention
-        from infra.request_timing import prune_retention
+        # A claim failure propagates; a losing claim must not replace another row.
+        if not await run_in_db(claim):
+            logger.info("nightly_job: {} already claimed, skipping", run_date)
+            return
+        logger.info("nightly_job: starting maintenance for {}", run_date)
+        try:
+            from automation.managed_process_events import drain_retirements
+            from core.thread_lifecycle import run_lifecycle_retention
+            from infra.request_timing import prune_retention
 
-        await asyncio.to_thread(run_lifecycle_retention)
-        await asyncio.to_thread(prune_retention)
-        await asyncio.to_thread(drain_retirements)
-        status = "ok"
-        logger.info("nightly_job: maintenance complete for {}", run_date)
+            await asyncio.to_thread(run_lifecycle_retention)
+            await asyncio.to_thread(prune_retention)
+            await asyncio.to_thread(drain_retirements)
+            status = "ok"
+            logger.info("nightly_job: maintenance complete for {}", run_date)
+        except Exception as exc:
+            error = str(exc)
+            logger.exception("nightly_job: lifecycle retention sweep failed")
     except asyncio.CancelledError as exc:
         status = "cancelled"
         error = str(exc) or "cancelled"
         raise
-    except Exception as exc:
-        status = "error"
-        error = str(exc)
-        logger.exception("nightly_job: lifecycle retention sweep failed")
     finally:
-        try:
-            _record_maintenance_terminal(run_date, status, error=error)
-        except Exception as rec_err:
-            logger.warning(
-                "nightly_job: terminal record failed for status={}: {}",
-                status,
-                rec_err,
-            )
+        if claimed and claimed[0]:
+            try:
+                await run_in_db(_record_maintenance_terminal, run_date, status, error=error)
+            except Exception as rec_err:
+                logger.warning("nightly_job: terminal record failed for status={}: {}", status, rec_err)
     # Follow-up jobs run after the terminal record: their failures cannot change
     # the maintenance disposition already written. The model-free verdict batch shares
     # the same once-per-day claim.
@@ -266,7 +267,7 @@ async def _run_kpi_thresholds_safely(run_date: str) -> None:
     try:
         from jobs.kpi_thresholds import run_daily
 
-        since, until = _kpi_window(run_date)
+        since, until = await asyncio.to_thread(_kpi_window, run_date)
         await asyncio.to_thread(run_daily, now=until, since=since)
     except Exception:
         logger.exception("nightly_job: kpi threshold wakes failed")

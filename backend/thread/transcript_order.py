@@ -9,7 +9,7 @@ def draw_transcript_position(
     connection: sqlite3.Connection,
     thread_id: str,
 ) -> int:
-    """Atomically spend and advance one session transcript position."""
+    """Atomically spend and advance one thread transcript position."""
     row = connection.execute(
         "UPDATE threads SET next_message_seq=next_message_seq + 1 "
         "WHERE id=? RETURNING next_message_seq - 1",

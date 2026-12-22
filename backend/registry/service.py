@@ -9,8 +9,7 @@ from typing import Any, cast
 from loguru import logger
 
 from infra.database import TransactionOwnershipError, get_db, write_transaction
-from infra.github_pr_identity import GITHUB_INTEGRATION, PR_TYPE
-from registry import file_identity_reads, models, priorities_ownership, registration_events, registration_writer
+from registry import file_identity_reads, models, priorities_ownership, registration_writer
 from registry.cc_session import notify_cc_session, persist_cc_session
 from registry.file_identity import FileIdentity, PreparedFileWrite, external_identity_for_path
 from registry.file_types import extension_type, image_media_type
@@ -380,41 +379,6 @@ def register_observed_artifact(
     if notify:
         notify_changed(artifact)
     return artifact
-
-
-def register_github_pr(
-    thread_id: str,
-    repo: str,
-    pr_number: int,
-    *,
-    db=None,
-    notify: bool = True,
-) -> dict[str, Any]:
-    """Compatibility wrapper for one confirmed GitHub PR observation."""
-    if pr_number <= 0:
-        raise ValueError("pull-request number must be positive")
-    external_id = f"{repo}#{pr_number}"
-    artifact = register_observed_artifact(
-        thread_id,
-        integration=GITHUB_INTEGRATION,
-        type=PR_TYPE,
-        external_id=external_id,
-        title=f"PR #{pr_number}",
-        path=f"https://github.com/{repo}/pull/{pr_number}",
-        db=db,
-        notify=notify,
-    )
-    if artifact is not None:
-        return artifact
-    _db = db or get_db()
-    try:
-        existing = models.resolve(GITHUB_INTEGRATION, PR_TYPE, external_id, db=_db)
-    finally:
-        if not db:
-            _db.close()
-    if existing is None:
-        raise RuntimeError(f"observed PR registration disappeared: {external_id}")
-    return existing
 
 
 def register_upload(

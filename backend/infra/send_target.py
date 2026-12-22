@@ -5,12 +5,10 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Literal
 
-from loguru import logger
-
 from infra import db_async
 from infra.send_types import DeliveryFailureSide
 from llm import resolution as model_resolution
-from llm.locality import LOCALITY_REFUSALS
+from llm.locality import LOCALITY_REFUSALS, row_server_id
 from llm.resolution import ExecutionTarget, ModelUnavailableError
 
 
@@ -98,7 +96,6 @@ async def scope_supplied_target(target: ExecutionTarget, *, thread_id: str) -> E
 
 def omlx_seat_and_model(target: ExecutionTarget) -> tuple[str, str] | None:
     """Identify the oMLX seat and model for a native network target."""
-    from llm.locality import row_server_id
 
     if not (target.harness == "native" and target.provider == "omlx" and target.backend == "network"
             and target.transport_model.startswith("omlx@")):
@@ -216,20 +213,3 @@ def boundary_account_lifted_ids(db, thread_id: str, turn, rows) -> frozenset[str
     except AccountAdmissionError:
         return frozenset()
     return held
-
-
-async def window_proved_target(target: ExecutionTarget) -> ExecutionTarget:
-    """Run discovery once for a target whose catalog row lacks a window."""
-    if target.context_window:
-        return target
-    from llm.context_window_discovery import ensure_context_window
-
-    if await ensure_context_window(target.catalog_id):
-        return await resolve_target(target.catalog_id)
-    logger.error(
-        "DISCOVERY DEFECT: no context-window evidence for {} after "
-        "rediscovery; this send is rendered against the portability window "
-        "and only the provider may reject it",
-        target.catalog_id,
-    )
-    return target

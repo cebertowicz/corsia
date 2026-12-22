@@ -12,7 +12,7 @@ from registry import service as registry_service
 from registry.instruction_owners import classify, is_allowed_owner, recorded_owner
 from registry.instruction_owner_corrections import apply_corrections, corrections
 from registry.ownership import rehome_artifact
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.test_comment_first_registration import _project, workspace  # noqa: F401 - setup helper and fixture
 
 
@@ -70,7 +70,7 @@ def _last_rehome_row(db, path):
 
 def test_a_file_recorded_to_a_commenter_goes_to_its_projects_lead(workspace):
     _project(workspace, "led", conductor="led-conductor")
-    mk_session("commenter", project_id="led")
+    mk_thread("commenter", project_id="led")
     path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
     _bug_row(path)
@@ -82,7 +82,7 @@ def test_a_file_recorded_to_a_commenter_goes_to_its_projects_lead(workspace):
 
 def test_a_standards_file_recorded_to_a_commenter_ends_up_allowed(workspace):
     _project(workspace, "led", conductor="led-conductor")
-    mk_session("commenter", project_id="led")
+    mk_thread("commenter", project_id="led")
     path = workspace / "projects" / "led" / "shared" / "standards" / "ship.md"
     path.parent.mkdir(parents=True)
     path.write_text("# ship\n")
@@ -101,7 +101,7 @@ def test_a_hand_down_after_the_comment_still_goes_to_its_leads_agent(workspace):
     # The commenting worker's thread ended and the system handed the file on: still the bug's row.
     _project(workspace, "led", conductor="led-conductor")
     for name in ("commenter", "other-agent"):
-        mk_session(name, project_id="led")
+        mk_thread(name, project_id="led")
     path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
     _bug_row(path)
@@ -137,7 +137,7 @@ def test_a_file_its_lead_owns_is_left_alone(workspace):
 
 def test_an_ordinary_document_owned_by_an_agent_is_left_alone(workspace):
     _project(workspace, "led", conductor="led-conductor")
-    mk_session("commenter", project_id="led")
+    mk_thread("commenter", project_id="led")
     path = workspace / "projects" / "led" / "shared" / "NOTES.md"
     path.parent.mkdir(parents=True)
     path.write_text("# notes\n")
@@ -148,7 +148,7 @@ def test_an_ordinary_document_owned_by_an_agent_is_left_alone(workspace):
 
 
 def test_a_workspace_file_with_no_lead_is_left_alone(workspace):
-    mk_session("commenter")
+    mk_thread("commenter")
     path = workspace / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
     _bug_row(path)
@@ -160,7 +160,7 @@ def test_a_workspace_file_with_no_lead_is_left_alone(workspace):
 def test_a_file_in_a_missing_agents_folder_is_left_alone(workspace):
     # Its folder names an agent with no thread row: moving the file there would record a missing
     # thread as owner, and the document would open for no one.
-    mk_session("commenter")
+    mk_thread("commenter")
     path = workspace / ".threads" / "gone-thread" / "context" / "NOTE.md"
     path.parent.mkdir(parents=True)
     path.write_text("# Note\n")
@@ -173,8 +173,8 @@ def test_a_file_in_a_missing_agents_folder_is_left_alone(workspace):
 
 def test_a_file_a_person_gave_to_an_agent_is_left_alone(workspace):
     _project(workspace, "led", conductor="led-conductor")
-    mk_session("commenter", project_id="led")
-    mk_session("other-agent", project_id="led")
+    mk_thread("commenter", project_id="led")
+    mk_thread("other-agent", project_id="led")
     path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
     _bug_row(path)
@@ -187,7 +187,7 @@ def test_a_file_a_person_gave_to_an_agent_is_left_alone(workspace):
 
 def test_an_ownership_older_than_since_is_left_alone(workspace):
     _project(workspace, "led", conductor="led-conductor")
-    mk_session("commenter", project_id="led")
+    mk_thread("commenter", project_id="led")
     path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
     _bug_row(path)
@@ -202,7 +202,7 @@ def test_an_older_ownership_stays_left_alone_after_later_registrations(workspace
     # event that names the kept owner at the current time. Neither is when the ownership began.
     _project(workspace, "led", conductor="led-conductor")
     for name in ("commenter", "other-agent"):
-        mk_session(name, project_id="led")
+        mk_thread(name, project_id="led")
     path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
     _bug_row(path)
@@ -217,7 +217,7 @@ def test_an_older_ownership_stays_left_alone_after_later_registrations(workspace
 def test_a_file_a_person_gave_to_an_agent_stays_left_alone_after_later_registrations(workspace):
     _project(workspace, "led", conductor="led-conductor")
     for name in ("commenter", "other-agent"):
-        mk_session(name, project_id="led")
+        mk_thread(name, project_id="led")
     path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
     _bug_row(path)
@@ -234,7 +234,7 @@ def test_a_hand_over_that_was_not_a_thread_ending_is_left_alone(workspace):
     # Only a thread's end is known to carry the bug's row on; any other change of owner is someone's act.
     _project(workspace, "led", conductor="led-conductor")
     for name in ("commenter", "other-agent"):
-        mk_session(name, project_id="led")
+        mk_thread(name, project_id="led")
     path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
     _bug_row(path)
@@ -248,7 +248,7 @@ def test_a_claim_after_an_earlier_owners_thread_was_deleted_is_judged_from_that_
     # An owner from before the floor is gone with its thread; the commenter's claim after it is the bug's row.
     _project(workspace, "led", conductor="led-conductor")
     for name in ("commenter", "other-agent"):
-        mk_session(name, project_id="led")
+        mk_thread(name, project_id="led")
     path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
     _bug_row(path, thread_id="other-agent")
@@ -263,7 +263,7 @@ def test_a_claim_after_an_earlier_owners_thread_was_deleted_is_judged_from_that_
 
 def test_running_the_pass_twice_moves_nothing_the_second_time(workspace):
     _project(workspace, "led", conductor="led-conductor")
-    mk_session("commenter", project_id="led")
+    mk_thread("commenter", project_id="led")
     path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
     _bug_row(path)
@@ -279,7 +279,7 @@ def test_the_startup_pass_runs_once_per_install(workspace):
     from registry.instruction_owner_corrections import run_startup_backfill
 
     _project(workspace, "led", conductor="led-conductor")
-    mk_session("commenter", project_id="led")
+    mk_thread("commenter", project_id="led")
     path = workspace / "projects" / "led" / "context" / "WHO-DECIDES.md"
     path.write_text("# Who decides\n")
     _bug_row(path)

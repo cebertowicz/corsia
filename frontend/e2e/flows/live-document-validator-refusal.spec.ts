@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type BrowserContext, type Page, type WebSocketRoute } from '@playwright/test';
-import { createSession, TEST_TOKEN } from '../support/corsia';
+import { createThread, TEST_TOKEN } from '../support/corsia';
 import { openLiveDocument, serverText, type LiveDocument } from '../support/liveDocument';
 
 interface HeldFlush {
@@ -51,7 +51,7 @@ async function holdRepairedAutosave(context: BrowserContext) {
 
 async function seedLiveSkill(request: APIRequestContext, stamp: string): Promise<LiveDocument> {
 	const title = `live-validator-${stamp}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const tree = await request.get(`/api/files/tree?token=${TEST_TOKEN}`);
 	expect(tree.ok(), await tree.text()).toBeTruthy();
 	const roots: Array<{ kind: string; path: string }> = (await tree.json()).roots;

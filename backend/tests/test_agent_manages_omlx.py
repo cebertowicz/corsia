@@ -141,3 +141,28 @@ def test_token_counts_are_not_mistaken_for_credentials(client, omlx):  # noqa: F
 
     assert response.status_code == 200
     assert omlx.writes("/global-settings") == [{"max_tokens": 4096}]
+
+
+def test_a_cache_change_says_it_unloaded_the_models(client, omlx):  # noqa: F811
+    saved = client.put(f"{BASE}/settings?token={_TOKEN}", json={"ssd_cache_dir": "/Volumes/cache"})
+
+    assert saved.status_code == 200
+    assert saved.json() == {
+        "runtime_applied": ["cache"],
+        "note": "Cache settings were applied by unloading every loaded model; each reloads on its next request.",
+    }
+
+
+def test_a_change_oMLX_took_but_did_not_answer_is_not_called_unreachable(client, omlx):  # noqa: F811
+    omlx.settings_unanswered = True
+
+    response = client.put(f"{BASE}/settings?token={_TOKEN}", json={"ssd_cache_dir": "/Volumes/cache"})
+
+    assert response.status_code == 504
+    assert response.json()["detail"] == (
+        "oMLX took the change but did not answer in time; it may have applied. "
+        "Read the settings back before sending it again."
+    )
+    read = client.get(f"{BASE}/settings?token={_TOKEN}")
+    assert read.json()["settings"]["ssd_cache_dir"] == "/Volumes/cache"
+

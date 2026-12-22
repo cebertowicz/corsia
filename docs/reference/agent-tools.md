@@ -66,6 +66,7 @@ Pack: `artifacts`
 | `artifact_resolve` | Look up an artifact by id, path or external id |
 | `artifact_update` | Change an artifact's description, visibility or pin |
 | `draft_withdraw` | Take back an unsent draft you saved, so the person no longer sees it as an ask |
+| `keep_file` | Keep a file or folder from cleanup |
 | `promote_artifact` | Move a working file into shared/ and register it |
 
 ## Document comments

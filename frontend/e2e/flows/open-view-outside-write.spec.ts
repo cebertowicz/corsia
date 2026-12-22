@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
-import { createSession } from '../support/corsia';
+import { createThread } from '../support/corsia';
 import { openLiveDocument, seedLiveDocument, serverText, typeAtDocumentEnd } from '../support/liveDocument';
 
 /**
@@ -78,7 +78,7 @@ test('@open-view-outside-write a document in another thread is not kept current,
 	const body = `# Out of view ${stamp}\n\nfirst line as opened\n`;
 	const document = await seedLiveDocument(request, `out-of-view-${stamp}`, body);
 	const otherTitle = `other-thread-${stamp}`;
-	await createSession(request, otherTitle);
+	await createThread(request, otherTitle);
 	const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 	try {
 		const page = await context.newPage();

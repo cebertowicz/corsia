@@ -8,6 +8,8 @@ export interface ArtifactLeafProps {
 	targetThreadId?: string | null;
 	/** A host's status line below the tab strip. */
 	notice?: Snippet;
+	/** A host's bar below the pane's body (Activity's task bar under its browser). It takes its own height; the body keeps the rest. */
+	bottom?: Snippet;
 	/** Keep a reply landing visible below the host's notice when the comments list opens. */
 	protectReplyLanding?: boolean;
 	/** False where the leaf is the whole pane, with no chat to collapse back to. */
