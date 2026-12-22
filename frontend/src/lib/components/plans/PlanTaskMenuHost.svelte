@@ -17,6 +17,7 @@
 		node={target.node}
 		x={target.x}
 		y={target.y}
+		trigger={target.trigger}
 		onAction={(action) => onUserAction(target.node, action)}
 		onMove={(direction) => onMove(target.node, direction)}
 		canReorder={moveAvailability(target.node).eligible}

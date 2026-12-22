@@ -113,9 +113,9 @@ def test_archive_removes_the_users_task(db):
     ("node", "review", "actions"),
     [
         ({"kind": "task", "assignee": "user", "state": "pending"}, None,
-         ["reorder", "mark_done", "pause_node", "close_node"]),
+         ["reorder", "mark_done", "close_node"]),
         ({"kind": "task", "assignee": "user", "state": "review_requested"}, {"kind": "human_review"},
-         ["reorder", "mark_done", "pause_node", "close_node"]),
+         ["reorder", "mark_done", "close_node"]),
         ({"kind": "task", "assignee": "user", "state": "review_requested"}, {"kind": "human_decision"},
          ["reorder", "pause_node", "close_node"]),
         ({"kind": "task", "assignee": "user", "state": "accepted"}, None, []),

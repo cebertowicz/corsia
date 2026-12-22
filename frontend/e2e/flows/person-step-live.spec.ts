@@ -100,7 +100,7 @@ for (const action of ['done', 'closed'] as const) {
     await expect(page.getByRole('region', { name: 'Run proof 1 details' })).toBeVisible();
     const row = page.locator('.tree-row').filter({ hasText: 'Run proof 1' }).first();
     await row.click({ button: 'right' });
-    await page.getByRole('menuitem', { name: action === 'done' ? 'Mark done' : 'Won’t do' }).click();
+    await page.getByRole('menuitem', { name: action === 'done' ? 'Done' : 'Won’t do', exact: true }).click();
     await expect(chip).toHaveAttribute('data-step-state', action);
     await expect(chip.getByRole('button', { name: /Do: Run proof 1/ })).toBeHidden();
     await expect(page.locator('.passive-toggle')).toHaveCount(0);

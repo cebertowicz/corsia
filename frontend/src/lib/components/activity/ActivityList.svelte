@@ -11,6 +11,7 @@
 	import ActivityLaterFold, { LATER_MOVING } from './ActivityLaterFold.svelte';
 	import { blockSlot } from '$lib/slotMotion';
 	import SetAsideButton from './SetAsideButton.svelte';
+	import { finishOf, type FinishAction } from './activityFinish';
 
 	/**
 	 * Activity's two lists under one tab row. Your tasks: one line per item in the ranker's order; the open item shows
@@ -35,6 +36,7 @@
 		stale = false,
 		today = () => '',
 		onSetAside = () => {},
+		onFinish = () => {},
 		onTab,
 		onOpen,
 		onDismiss,
@@ -64,6 +66,7 @@
 		today?: () => string;
 		/** Sends a move; settles once the list has been read again. */
 		onSetAside?: (item: ActivityQueueItem, choice: SetAsideChoice) => void | Promise<void>;
+		onFinish?: (item: ActivityQueueItem, action: FinishAction) => void | Promise<void>;
 		onTab: (tab: ActivityTab) => void;
 		onOpen: (key: string) => void;
 		onDismiss: (key: string) => void;
@@ -125,9 +128,9 @@
 	}
 
 	const asides = $state<Record<string, RowAside | undefined>>({});
-	const { rowMenu, chose } = createRowAside({
+	const { rowMenu, chose, finished } = createRowAside({
 		asides, canAct: (item) => tab === 'tasks' && !documentDetailOf(item), list: () => listEl, tasks: () => tasks,
-		openKey: () => openKey, idOf, onSetAside: (item, choice) => onSetAside(item, choice), onMotion: () => { motion = true; },
+		openKey: () => openKey, idOf, onSetAside: (item, choice) => onSetAside(item, choice), onFinish: (item, action) => onFinish(item, action), onMotion: () => { motion = true; },
 	});
 
 	// A phone's swipe: a row follows the finger left, and a full swipe dismisses it at once.
@@ -279,7 +282,9 @@
 				title={item.title}
 				{today}
 				back={later}
+				finish={finishOf(item)}
 				onChoose={(choice) => void chose(item, choice)}
+				onFinish={(action) => void finished(item, action)}
 			/>
 		{/if}
 		{#if doc && item.key !== allReadKey}

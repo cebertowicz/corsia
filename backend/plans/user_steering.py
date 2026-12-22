@@ -1,10 +1,10 @@
-"""The user steers any open row: move it, pause or resume it; Mark done and Won't do settle it.
+"""The user steers any open row: move it, pause or resume it; Done and Won't do settle it.
 
 The plan pane's right-click menu posts the ordinary ``pause_node``,
 ``resume_node`` and ``close_node`` operations, plus the user's ``mark_done``,
 so an agent's tool and the user share one vocabulary. A drag or a Move item
 posts the ordinary ``reorder``; the owner hears of it from
-``plans.plan_top.tell_owner_moved``, as of any move but its own. Mark done and Won't do
+``plans.plan_top.tell_owner_moved``, as of any move but its own. Done and Won't do
 go to ``plans.user_settle``; pause and resume take ``plans.boundary_dispatch``'s
 normal path, and this module adds only what the user's word adds:
 
@@ -80,12 +80,14 @@ def offered(
     """Return the controls the pane shows on this row, in display order.
 
     Every open row offers Move (``reorder`` among its open siblings; plan order
-    is priority), Mark done and Won't do, whoever it is assigned to and
+    is priority), Done and Won't do, whoever it is assigned to and
     whatever holds it (``plans.user_settle``). A task adds Pause, or Resume
     when a pause holds it; a task handed to a live worker offers Pause while the
     worker's plan is active and Resume while it is paused and this plan is not.
+    The user's own task offers no Pause: setting it aside, in the same menu, does
+    that job and keeps it in Activity. One already paused still offers Resume.
     A question put to the user offers Pause (or Resume) and Won't do, never
-    Mark done: answering it, in the attention queue, is what finishes it.
+    Done: answering it, in the attention queue, is what finishes it.
     """
     if node["state"] not in _OPEN_STATES:
         return []
@@ -97,7 +99,7 @@ def offered(
         _pause_control(causes, worker_plan_state, plan_state)
         if node["kind"] == "task" else None
     )
-    if control is not None:
+    if control is not None and not (control == "pause_node" and node["assignee"] == "user"):
         actions.append(control)
     return [*actions, "close_node"]
 

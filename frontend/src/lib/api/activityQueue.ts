@@ -44,6 +44,8 @@ export interface ActivityTaskDetail {
 	description?: string | null;
 	/** The thread whose shared browser opened this step, when it is a browser step. */
 	browser_thread_id?: string;
+	/** The document whose waiting comments this task stands for: reading them or Dismiss all ends it, never Done. */
+	comment_artifact_id?: string;
 }
 
 /**
@@ -223,6 +225,28 @@ export async function moveAsk(key: string, place: ActivityPlace | null, until?: 
 export async function restoreAsk(key: string, side: ReplacedSide): Promise<void> {
 	const res = await post('/api/attention/places/restore', { key, side });
 	if (!res.ok) throw await refusal(res);
+}
+
+/** The Activity ask a plan row stands for, and the plan row's revision; `ask` is null when the row is no ask. */
+export interface NodeAsk {
+	ask: { key: string; place: ActivityPlace } | null;
+	nodeRevision: number | null;
+	serverNow: string | null;
+	timeZone: string | null;
+}
+
+/** Reads a plan row's ask as its menu opens: only the server names the key, and a move changes no plan revision. */
+export async function readNodeAsk(nodeId: string): Promise<NodeAsk> {
+	const res = await apiFetch(`/api/attention/places/nodes/${encodeURIComponent(nodeId)}`);
+	const data: unknown = res.ok ? await res.json().catch(() => null) : null;
+	if (!isObject(data)) throw new ActivityQueueError(res.status);
+	const ask = data.ask;
+	return {
+		ask: isObject(ask) && isString(ask.key) ? { key: ask.key, place: ask.place === 'later' ? 'later' : 'today' } : null,
+		nodeRevision: typeof data.node_revision === 'number' ? data.node_revision : null,
+		serverNow: isString(data.server_now) ? data.server_now : null,
+		timeZone: isString(data.time_zone) ? data.time_zone : null,
+	};
 }
 
 /** The person's own browser zone, sent only from their own tap or key. */

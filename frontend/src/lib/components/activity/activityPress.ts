@@ -8,7 +8,11 @@ import { mutateUserTask, type PlanLifecycleMutationOutcome } from '$lib/api/plan
 import { clearExpiredSession } from '$lib/stores/auth';
 
 /** The presses in Activity's band; a failed one's button reads Try again. */
-export type PressAction = 'answer' | 'send' | 'dont_send' | 'done' | 'approve' | 'reject';
+export type PressAction = 'answer' | 'send' | 'dont_send' | 'done' | 'wont_do' | 'approve' | 'reject';
+
+/** Why a press could not go: the words its own button's Try again replaces. */
+const DONE_FAILED = 'Couldn’t mark this task done. Try again.';
+const CLOSED_FAILED = 'Couldn’t mark this task won’t do. Try again.';
 
 /**
  * What a press came to, in Activity's terms. `refused`: the server answered and pressing again can't change it, so it
@@ -62,6 +66,16 @@ export async function markTaskDonePress(task: ActivityTaskDetail): Promise<Press
 	return taskPressed(await mutateUserTask(task.plan_id, 'mark_done', task.node_id, task.revision, key));
 }
 
+/**
+ * Won't do on a task the person was asked to do, in one tap: no reason is sent, so the server records its own
+ * (`plans.user_settle.CLOSE_REASON`). The task stays on its plan as closed, not done.
+ */
+export async function wontDoTaskPress(task: Pick<ActivityTaskDetail, 'plan_id' | 'node_id' | 'revision'>): Promise<Pressed> {
+	const key = `close_node:${task.node_id}:${task.revision}`;
+	const outcome = await mutateUserTask(task.plan_id, 'close_node', task.node_id, task.revision, key);
+	return taskPressed(outcome, CLOSED_FAILED);
+}
+
 /** A decision's answer. */
 export function answerPressed(outcome: AnswerOutcome): Pressed {
 	switch (outcome.status) {
@@ -95,8 +109,11 @@ export function heldPressed(outcome: HeldOutcome, approve: boolean): Pressed {
 	}
 }
 
-/** Done on a task only the person can do. */
-export function taskPressed(outcome: PlanLifecycleMutationOutcome): Pressed {
+/**
+ * How a task the person settles came out. `failedText` names the press that did not go, so Won't do
+ * does not report Done's failure.
+ */
+export function taskPressed(outcome: PlanLifecycleMutationOutcome, failedText = DONE_FAILED): Pressed {
 	switch (outcome.status) {
 		case 'success': return { outcome: 'succeeded' };
 		case 'conflict': return { outcome: 'refused', reason: 'changed', text: 'This task changed. Showing the latest.' };
@@ -106,7 +123,7 @@ export function taskPressed(outcome: PlanLifecycleMutationOutcome): Pressed {
 		// The server's own reason for refusing: pressing again won't change it.
 		default: return outcome.refused
 			? { outcome: 'refused', reason: 'rejected', text: outcome.message }
-			: { outcome: 'failed', text: 'Couldn’t mark this task done. Try again.' };
+			: { outcome: 'failed', text: failedText };
 	}
 }
 

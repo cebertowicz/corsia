@@ -9,6 +9,8 @@
 		title?: string;
 		/** What the verb resolves to, read at the item's end in secondary text (the day 'Tomorrow' means); its name is 'label, detail'. */
 		detail?: string;
+		/** Items that belong together share a group; a line is drawn where one group ends and the next begins. */
+		group?: string;
 	}
 </script>
 
@@ -121,7 +123,8 @@
 	in:menuPop|global={{ origin: 'top left' }}
 	out:menuPop|global={{ origin: 'top left' }}
 >
-	{#each items as item (item.id)}
+	{#each items as item, index (item.id)}
+		{#if index > 0 && item.group !== items[index - 1].group}<div class="group-line" role="separator"></div>{/if}
 		<button
 			class="press-tint menu-item"
 			class:danger={item.danger}
@@ -167,6 +170,7 @@
 	/* Only the text dims: an unavailable item can hold keyboard focus, and its ring stays at full strength. */
 	.menu-item[aria-disabled='true'] { cursor: default; }
 	.menu-item[aria-disabled='true'] :is(.label, .detail) { opacity: 0.6; }
+	.group-line { height: 1px; margin: var(--space-1) 0; background: var(--border-subtle); }
 	.detail { margin-left: auto; padding-left: var(--space-3); color: var(--text-secondary); font-size: var(--text-footnote); white-space: nowrap; }
 	.menu-item.danger { color: var(--red-text); }
 	.note { margin: 0; padding: 2px 10px 4px; color: var(--text-secondary); font-size: var(--text-caption); }

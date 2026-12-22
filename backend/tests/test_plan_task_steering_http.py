@@ -112,6 +112,19 @@ def test_the_user_pauses_and_resumes_any_open_task(client, db, assignee):
     assert _row(db, node.id)["state"] in {"pending", "active"}
 
 
+def test_the_user_s_own_task_offers_no_pause_but_still_resumes_one(client, db):
+    """Setting it aside does Pause's job and keeps it in Activity; an agent's task keeps Pause."""
+    plan = _plan(db)
+    own = _task(db, plan.id, title="Yours", assignee="user")
+    agents = _task(db, plan.id, title="The agent's")
+
+    assert _row_in_pane(db, own.id)["user_actions"] == ["reorder", "mark_done", "close_node"]
+    assert _row_in_pane(db, agents.id)["user_actions"] == ["reorder", "mark_done", "pause_node", "close_node"]
+
+    assert _post(client, plan.id, "pause_node", own).status_code == 200
+    assert _row_in_pane(db, own.id)["user_actions"] == ["reorder", "mark_done", "resume_node", "close_node"]
+
+
 def test_the_user_closes_any_open_task_with_a_default_or_given_reason(client, db):
     plan = _plan(db)
     plain = _task(db, plan.id, title="Plain")
@@ -423,8 +436,9 @@ _WORKER_PAUSED = {"kind": "paused", "reason_key": "delegated_child_paused",
          ["reorder", "mark_done", "resume_node", "close_node"]),
         ({"kind": "task", "assignee": None, "state": "active"}, [_AGENT_PAUSE], "active", None,
          ["reorder", "mark_done", "resume_node", "close_node"]),
+        # The user's own task: set aside in the same menu does Pause's job.
         ({"kind": "task", "assignee": "user", "state": "pending"}, [], "active", None,
-         ["reorder", "mark_done", "pause_node", "close_node"]),
+         ["reorder", "mark_done", "close_node"]),
         ({"kind": "task", "assignee": "user", "state": "active"}, [_USER_PAUSE], "active",
          None, ["reorder", "mark_done", "resume_node", "close_node"]),
         # A paused plan's derived cause comes first; only the placed hold counts.

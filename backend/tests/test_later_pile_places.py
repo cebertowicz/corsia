@@ -222,7 +222,7 @@ def _client(db, monkeypatch, token_kind: str = "session") -> TestClient:
     for module in (activity_places, api_attention):
         monkeypatch.setattr(module, "get_db", lambda: _DbProxy(db))
         monkeypatch.setattr(module, "run_in_db", _immediate)
-    monkeypatch.setattr(api_attention, "run_read", _immediate)
+        monkeypatch.setattr(module, "run_read", _immediate)
     monkeypatch.setattr(ask_place, "notify", lambda *_a, **_k: None)
     app = FastAPI()
     app.include_router(api_attention.router)

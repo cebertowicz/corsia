@@ -383,7 +383,7 @@ describe("ThreadPlanPane", () => {
     }));
     await settle();
     const markDone = [...document.body.querySelectorAll("[role='menuitem']")].find(
-      (button) => button.textContent?.trim() === "Mark done",
+      (button) => button.textContent?.trim() === "Done",
     ) as HTMLButtonElement;
     markDone.click();
     await settle();
@@ -914,7 +914,7 @@ describe("ThreadPlanPane", () => {
     expect(counts).toHaveLength(1);
     expect(counts[0].textContent?.trim()).toBe("12 left");
     expect(counts[0].classList.contains("oversize")).toBe(true);
-    expect(counts[0].getAttribute("title")).toBe("This plan has more than 40 open tasks. Use Mark done or Won’t do on any that don’t need doing.");
+    expect(counts[0].getAttribute("title")).toBe("This plan has more than 40 open tasks. Use Done or Won’t do on any that don’t need doing.");
     unmount(component);
     unmount(head!);
     component = null;
