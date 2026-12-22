@@ -11,10 +11,16 @@ type CurrentFirstRunState = {
 
 type FirstRunOpen = (id: string, ownsSelection: () => boolean) => Promise<boolean>;
 
+type FailedFirstRun = { token: string | null; scope: UiScope | null; selectionIntent: number };
+
 /** Holds an incomplete setup-time landing until ChatPanel exists after setup. */
 export function createFirstRunHandoff() {
 	let latestLookup: { lookup: CoordinationLookup; scope: UiScope | null } | null = null;
 	let setupFinishedIntent: number | null = null;
+	// The last landing failed: its lookup was `unknown`, or its opener rejected. It
+	// stays failed until the next thread-list reload offers exactly one retry, and
+	// only while the person's own selection has not moved since the failure.
+	let failedFirstRun: FailedFirstRun | null = null;
 
 	function ownsSelection(
 		isActive: () => boolean,
@@ -30,23 +36,56 @@ export function createFirstRunHandoff() {
 		};
 	}
 
+	function startLookup({
+		token, scope, selectionIntent, isActive, current, onLookup, open,
+	}: {
+		token: string | null;
+		scope: UiScope | null;
+		selectionIntent: number;
+		isActive: () => boolean;
+		current: () => CurrentFirstRunState;
+		onLookup: (lookup: CoordinationLookup) => void;
+		open: FirstRunOpen;
+	}) {
+		// A fresh lookup supersedes any earlier failure.
+		failedFirstRun = null;
+		void fetchScopeTarget(scope).then((lookup) => {
+			if (!isActive()) return;
+			if (lookup.kind === 'unknown') failedFirstRun = { token, scope, selectionIntent };
+			onLookup(lookup);
+			latestLookup = { lookup, scope };
+			void landOnFirstRun(lookup, scope, (id) =>
+				open(id, ownsSelection(isActive, selectionIntent, token, scope, current)).catch((error: unknown) => {
+					failedFirstRun = { token, scope, selectionIntent };
+					throw error;
+				}));
+		});
+	}
+
 	return {
-		startLookup({
-			token, scope, selectionIntent, isActive, current, onLookup, open,
+		startLookup,
+		// One retry per failed landing, offered by a successful thread-list reload. A
+		// workspace landing only: it retries when signed in, on the same token and
+		// scope, with no thread active and the same selection intent the failure began
+		// with, so any deliberate choice since then wins and retires the failure.
+		retryAfterListReload({
+			isActive, current, onLookup, open,
 		}: {
-			token: string | null;
-			scope: UiScope | null;
-			selectionIntent: number;
 			isActive: () => boolean;
 			current: () => CurrentFirstRunState;
 			onLookup: (lookup: CoordinationLookup) => void;
 			open: FirstRunOpen;
 		}) {
-			void fetchScopeTarget(scope).then((lookup) => {
-				if (!isActive()) return;
-				onLookup(lookup);
-				latestLookup = { lookup, scope };
-				void landOnFirstRun(lookup, scope, (id) => open(id, ownsSelection(isActive, selectionIntent, token, scope, current)));
+			const failed = failedFirstRun;
+			if (!failed) return;
+			const state = current();
+			failedFirstRun = null;
+			if (!state.authenticated || failed.scope !== null || state.scope !== failed.scope
+				|| state.token !== failed.token || state.activeThread !== null
+				|| state.selectionIntent !== failed.selectionIntent) return;
+			startLookup({
+				token: state.token, scope: state.scope, selectionIntent: state.selectionIntent,
+				isActive, current, onLookup, open,
 			});
 		},
 		setupFinished(selectionIntent: number) {

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
 	import type { View } from '$lib/homePaneConfig';
+	import { threads } from '$lib/stores/threads';
 	import { type FirstRunSelectionOwner } from '$lib/homeThreadSelection';
 	import type { ThreadOpenSource } from '$lib/openTimingRuntime';
 	import type { UiScope } from '$lib/stores/uiScope';
@@ -28,6 +29,9 @@
 	let mounted = true;
 	onDestroy(() => { mounted = false; });
 	let lastLookupKey: string | null = null;
+	// The live lookup's own lifetime: a retry captured here stops when this lookup's
+	// context ends (cleanup, sign-out, scope change), not when a later one starts.
+	let lookupRun: { active: boolean } | null = null;
 	const current = () => ({ authenticated, token, scope, selectionIntent, activeThread });
 	async function open(id: string, owner: () => boolean) {
 		if (!mounted || activeView === 'measurement') return false;
@@ -41,13 +45,28 @@
 		if (lookupKey === lastLookupKey) return;
 		lastLookupKey = lookupKey;
 		conductorLookup = { kind: 'unknown' };
+		const run = { active: lookupAuthenticated };
+		lookupRun = run;
 		if (!lookupAuthenticated) return;
-		let active = true;
 		untrack(() => handoff.startLookup({
-			token: lookupToken, scope: lookupScope, selectionIntent, isActive: () => active, current,
+			token: lookupToken, scope: lookupScope, selectionIntent, isActive: () => run.active, current,
 			onLookup: (lookup) => { conductorLookup = lookup; }, open,
 		}));
-		return () => { active = false; };
+		return () => { run.active = false; };
+	});
+
+	// Every successful thread-list payload offers the failed landing its one retry.
+	$effect(() => {
+		const listed = $threads;
+		void listed;
+		untrack(() => {
+			const run = lookupRun;
+			handoff.retryAfterListReload({
+				isActive: () => mounted && run !== null && run.active,
+				current,
+				onLookup: (lookup) => { conductorLookup = lookup; }, open,
+			});
+		});
 	});
 
 	$effect(() => {
