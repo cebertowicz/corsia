@@ -52,6 +52,7 @@ import json
 import math
 import sqlite3
 import time
+from bisect import bisect_left, bisect_right
 
 from api.audit_agent_hours import THREAD_KIND_SQL
 from api.audit_restart_attribution import _measure_instructions, _measure_tools
@@ -108,19 +109,23 @@ _NEXT_INSTALL_SQL = (
 #: checkpoints a thread installed carry each entry revision between its first
 #: and last indexed generation_order. The orders are a global AUTOINCREMENT
 #: across threads (checkpoints.generation_order), so their difference counts
-#: every thread's checkpoints between the two; the count stays inside the
-#: thread with a range on (thread_id, generation_order), which the
-#: checkpoints_listing index serves (infra/migration_33_to_34_checkpoint_listing).
-#: The lives leave as one value per entry revision; ``_life_stats`` reports
-#: them per kind as distribution stats, never as buckets, so no cut point of
-#: theirs is stated anywhere. Reads the scope's whole history -- all time, not
-#: the window.
-_SURVIVAL_SQL = (
-    "SELECT " + THREAD_KIND_SQL + " AS kind, "
-    "(SELECT count(*) FROM checkpoints c "
-    " WHERE c.thread_id=s.thread_id AND c.status='installed' "
-    " AND c.generation_order BETWEEN s.first_generation_order "
-    " AND s.last_generation_order) AS life "
+#: every thread's checkpoints between the two; ``_entry_lives`` counts inside
+#: the thread instead. It reads the installed orders of each thread that has
+#: indexed entries once, from the checkpoints_current index alone, and finds each
+#: entry's range by bisection. SQLite does the ordering, inside the statement the
+#: read's deadline can interrupt.
+#: Counting in SQL per entry costs entries times checkpoints per life, which
+#: passes the deadline where a few threads hold most of the history (#4470).
+#: Both statements read the scope's whole history -- all time, not the window.
+_INSTALLED_ORDERS_SQL = (
+    "SELECT c.thread_id, c.generation_order "
+    "FROM threads t CROSS JOIN checkpoints c ON c.thread_id=t.id "
+    "WHERE t.user_id=? AND t.project_id=? AND " + thread_available_sql("t") + " "
+    "AND EXISTS (SELECT 1 FROM checkpoint_entry_search s WHERE s.thread_id=t.id) "
+    "AND c.status='installed' ORDER BY c.generation_order"
+)
+_ENTRY_SPANS_SQL = (
+    "SELECT s.thread_id, s.first_generation_order, s.last_generation_order "
     "FROM checkpoint_entry_search s JOIN threads t ON t.id=s.thread_id "
     "WHERE t.user_id=? AND t.project_id=? AND " + thread_available_sql("t")
 )
@@ -148,6 +153,22 @@ _REVIEWED_SQL = (
     "AND " + thread_available_sql("t") + " "
     "GROUP BY kind, bucket"
 )
+
+
+def _entry_lives(db: sqlite3.Connection, scope: tuple, kinds: dict[str, str]) -> dict[str, list[int]]:
+    """Per kind, how many of its own thread's installed checkpoints each entry revision rode.
+
+    One value per entry revision; ``_life_stats`` reports them as distribution
+    stats, never as buckets, so no cut point of theirs is stated anywhere.
+    """
+    installed: dict[str, list[int]] = {}
+    for thread_id, order in db.execute(_INSTALLED_ORDERS_SQL, scope):
+        installed.setdefault(thread_id, []).append(order)
+    lives: dict[str, list[int]] = {}
+    for thread_id, first, last in db.execute(_ENTRY_SPANS_SQL, scope):
+        orders = installed.get(thread_id, [])
+        lives.setdefault(kinds[thread_id], []).append(bisect_right(orders, last) - bisect_left(orders, first))
+    return lives
 
 
 def _life_stats(values: list[int]) -> dict:
@@ -334,9 +355,7 @@ def read_restart_holds(db: sqlite3.Connection, user_id: str, project_id: str,
                               cp["installed_at"], next_install)
         _measure_tools(parts["tool_definition_tokens"], db, str(cp["source_harness"]),
                        cp["thread_id"], cp["through_seq"], next_install)
-    lives: dict[str, list[int]] = {}
-    for row in db.execute(_SURVIVAL_SQL, scope):
-        lives.setdefault(str(row["kind"]), []).append(int(row["life"]))
+    lives = _entry_lives(db, scope, kinds)
     accs_reviewed = _bucket_rows(db, _REVIEWED_SQL, scope)
     rows = []
     for kind, acc in sorted(accs.items()):

@@ -15,7 +15,7 @@ from app_shutdown_refreshes import shutdown_refresh_owners
 from app_startup_runtime import (
     _start_runtime_services, _startup_harness_discovery as _startup_harness_discovery,
     _startup_cloud_discovery as _startup_cloud_discovery,
-    configure_sqlite_fetch_switch_interval, resume_local_setup, stop_runtime_logs,
+    configure_sqlite_fetch_switch_interval, resume_local_setup, start_head_checks_rearm, stop_runtime_logs,
 )
 from app_shutdown_native import remaining_native_owners, shutdown_native_turns
 import infra.app_loop as app_loop
@@ -150,6 +150,7 @@ async def lifespan(app: FastAPI):
                 startup_tasks[3], recovered, wakes, rolled_back_operation, logger,
             ),
         )
+        start_head_checks_rearm()
         startup_progress.finish()
         yield
     except asyncio.CancelledError as exc:

@@ -251,6 +251,29 @@ def outside_write_reanchored(artifact_id):
             db.close()
 
 
+def file_gone_while_open(artifact_id):
+    """One event that an open document's file was removed or renamed outside CORSIA while someone had it in view.
+
+    Ids only, one per occurrence, the artifact read for the stamp alone. A failure is logged and dropped;
+    it never reaches the import that found the file gone.
+    """
+    import uuid
+
+    from infra.database import get_db
+
+    db = None
+    try:
+        db = get_db()
+        thread_id = owner_thread(db, registry_models.get_artifact(artifact_id, db=db))
+        _record(db, "document.file.gone_while_open", thread_id,
+                {f"document.file.gone_while_open:{artifact_id}:{uuid.uuid4().hex}": {"artifact_id": artifact_id}})
+    except Exception:
+        logger.exception("document health event document.file.gone_while_open was not recorded")
+    finally:
+        if db is not None:
+            db.close()
+
+
 def save_refused(path, project_id, reason):
     """One editor save the server refused: its base changed, or the document is gone. Ids only.
 
