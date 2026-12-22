@@ -200,7 +200,7 @@ backend_listener_state
 def test_unmanaged_ownership_guard_treats_stalled_backend_as_alive(code: int):
     result = run_bash(PREAMBLE + 'require_no_unmanaged_backend\n', env={'CURL_RC': str(code)})
     assert result.returncode == (0 if code == 7 else 1)
-    assert ('refusing to race it' in result.stdout) == (code == 28)
+    assert ('port 9999 is in use or its health check timed out; refusing to race it' in result.stdout) == (code == 28)
 
 
 @pytest.mark.parametrize('code', [7, 28])

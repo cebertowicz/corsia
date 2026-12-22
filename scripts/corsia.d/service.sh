@@ -581,7 +581,7 @@ service_uninstall() {
 require_no_unmanaged_backend() {
     local port="${1:-$BACKEND_PORT}"
     if [ "$(backend_listener_state)" != down ] || [ -n "$(backend_pids)" ]; then
-        fail "Installed service is not loaded, but port $port may be in use or did not answer CORSIA's health check; refusing to race it"
+        fail "Installed service is not loaded, but port $port is in use or its health check timed out; refusing to race it"
         return 1
     fi
 }
