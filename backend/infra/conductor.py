@@ -141,8 +141,8 @@ def human_conductor_model(db=None) -> str | None:
         return None
     from llm.delegation_model import eligible_delegation_model
 
-    canonical, _refusal = eligible_delegation_model(selected_model)
-    return canonical
+    start_model, _refusal = eligible_delegation_model(selected_model)
+    return start_model
 
 
 def ensure_project_conductor(

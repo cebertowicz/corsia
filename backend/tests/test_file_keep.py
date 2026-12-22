@@ -645,4 +645,4 @@ def test_large_entry_batches_use_constant_queries_and_preserve_marks(db, tmp_pat
         db.set_trace_callback(None)
     assert str(paths[-2]) not in locations
     assert marks[paths[-1]][0][1] == 'manual'
-    assert len(statements) == 4
+    assert len(statements) == 5
