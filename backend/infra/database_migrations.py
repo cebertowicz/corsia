@@ -1096,7 +1096,7 @@ def _backup_room_state(source: Path) -> tuple[int, int, list[Path]]:
 
 
 def backup_room(source: Path) -> tuple[int, int]:
-    """Free space a page copy needs and what the disk has, without changing the filesystem.
+    """Free space a page copy needs and what the disk has; no backup is touched.
 
     Superseded backups the migration will prune come off the need, not onto the
     free figure: a refusal shows both numbers, and the second must be the one
