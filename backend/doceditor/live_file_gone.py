@@ -37,10 +37,11 @@ class FileGoneNotice:
         return True
 
     async def back(self) -> None:
+        """Clear the notice. A refused store write raises with the notice still standing, so the next look retries."""
         if not self.generation and self.swept:
             return
-        showing, self.generation, self.swept = self.generation, 0, True
         threshold = await asyncio.to_thread(self.live.store.clear_failure, KIND)
+        showing, self.generation, self.swept = self.generation, 0, True
         if showing:
             self.live.failure_changed(KIND, "", {"clears_through": threshold})
 

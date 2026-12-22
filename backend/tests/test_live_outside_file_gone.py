@@ -6,6 +6,7 @@ moves go through the move hold, which closes the document first, so they never s
 """
 import asyncio
 import json
+import sqlite3
 
 import pytest
 
@@ -149,6 +150,36 @@ async def test_a_file_back_with_other_text_clears_the_notice_and_takes_the_text_
         while cleared.get("kind") != "file_gone":
             cleared = await socket.next("doc_cleared")
         assert entry.live.text == BODY + "\nRestored with more.\n"
+    finally:
+        await _close(manager, socket)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_clear_keeps_the_notice_until_the_next_look_clears_it(ownership_scope, tmp_path, monkeypatch):
+    from ws.document_failures import failure_state
+    manager, socket, entry, path = await _page(ownership_scope, tmp_path, monkeypatch)
+    try:
+        path.unlink()
+        await entry.lane.take_outside_change()
+        shown = await asyncio.wait_for(_gone_notice(socket), 2)
+        path.write_text(BODY, encoding="utf-8")
+        with monkeypatch.context() as refused:
+            def refuse(_kind):
+                raise sqlite3.OperationalError("database is locked")
+            refused.setattr(entry.live.store, "clear_failure", refuse)
+            with pytest.raises(sqlite3.OperationalError):
+                await entry.lane.take_outside_change()
+        # Nothing was cleared, so a viewer opening now is still told what the first viewer sees.
+        state = await failure_state(entry, reconcile=True)
+        assert {"kind": "file_gone", "message": OUTSIDE_GONE_MESSAGE,
+                "failure_generation": shown["failure_generation"]} in state["blocking"]
+
+        await entry.lane.take_outside_change()
+        cleared = await socket.next("doc_cleared")
+        while cleared.get("kind") != "file_gone":
+            cleared = await socket.next("doc_cleared")
+        assert cleared["clears_through"] >= shown["failure_generation"]
+        assert entry.live.store.failure("file_gone") is None
     finally:
         await _close(manager, socket)
 
