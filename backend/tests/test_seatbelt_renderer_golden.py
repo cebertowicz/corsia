@@ -38,7 +38,7 @@ def render_baseline(monkeypatch: MonkeyPatch) -> dict[str, str]:
     monkeypatch.setattr(
         shell_guard, 'current_protected_host_path_policy',
         # The caller's fence is pinned in test_project_fence_renders; the golden stays fence-free.
-        lambda thread_id=None, **kwargs: ProtectedHostPathPolicy(home, Path('/golden/state'), **kwargs),
+        lambda thread_id=None, shell_instruction_denies=False, **kwargs: ProtectedHostPathPolicy(home, Path('/golden/state'), **kwargs),
     )
     policy = RepoPolicy('project', 'repo', repo, 'main', True)
     path_policy = ProtectedHostPathPolicy(

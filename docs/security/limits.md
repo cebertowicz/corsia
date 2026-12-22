@@ -30,7 +30,7 @@ Every known limit of CORSIA's security, with what it means for you and what to d
 
 | Limit | What it means | What to do |
 |---|---|---|
-| The send gate checks that you replied after the draft, not that you said "send" ([Connected apps](connected-apps.md#sending-email-and-invites)) | Any reply, even a question, lets the draft go | Reply only when you're ready, or say "don't send" plainly |
+| The send gate checks that the draft is unchanged, not that you asked for it to be sent ([Connected apps](connected-apps.md#sending-email-and-invites)) | An agent can send its own saved draft without you writing in the chat, including in a turn started by arriving mail | Tell agents plainly which messages they may send on their own; nothing in code holds a draft until you say so |
 | Only CORSIA's own email, invite and text-message tools are gated ([Connected apps](connected-apps.md#sending-email-and-invites)) | Connected apps, the shared browser, shell commands, OneDrive uploads, and Google file shares and calendar changes that email guests (the `google_workspace` tool) send without the gate | Connect only connected apps you need; don't sign the shared browser in to your mail |
 | Local connected apps run with wide access to your home folder ([Connected apps](connected-apps.md#local-and-remote-connected-apps)) | A connected app you add can read Documents, `~/.ssh` and other places agents can't | Add only connected apps you trust like any installed program |
 | Connected-account sign-ins grant more than CORSIA's tools use ([Connected apps](connected-apps.md)) | A Google sign-in allows reading, sending and trashing all mail and changing all calendars and files | Connect only the accounts agents need |
@@ -72,10 +72,9 @@ Every known limit of CORSIA's security, with what it means for you and what to d
 
 | Limit | What it means |
 |---|---|
-| Leased commands, local connected apps and Google Workspace need Agent Safehouse, which is macOS only ([Host access](host-access.md), [Connected apps](connected-apps.md)) | All three are expected to refuse on Linux |
+| Leased commands, local connected apps and Google Workspace need Agent Safehouse, which is macOS only ([Host access](host-access.md), [Connected apps](connected-apps.md)) | All three refuse on Linux |
 | A project folder or repository that doesn't exist yet isn't hidden ([Protected commands on Linux](../linux-sandbox.md)) | An agent in another project can create it and write into it; once it exists, the next command hides it |
 | The sandbox has no network namespace ([Agent sandbox](agent-sandbox.md)) | Network access is the same as on macOS |
-| The Linux behavior in these pages was read from code and tests, not run | Treat it as less verified than the macOS behavior |
 
 ## Out of scope
 

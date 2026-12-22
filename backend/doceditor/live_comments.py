@@ -1,17 +1,22 @@
 """Build comment position frames on the live document's owning event loop."""
 from __future__ import annotations
 
+import logging
+from typing import Any
+
 from doceditor import comment_snapshots, comments, snapshot_reanchor
 from doceditor.comment_anchoring import resolve_threads
 from infra.db_async import run_in_db
-from doceditor.live_text import clone, follow_spans
+from doceditor.live_text import clone, follow_spans, utf16_slice
+
+log = logging.getLogger(__name__)
 
 
-def candidate_ranges(live, fork) -> dict[str, tuple[int, int]]:
-    """Project the current ranges into exactly the candidate that will reach disk."""
+def _projected(live, fork) -> tuple[object | None, str | None, dict[str, tuple[int, int]]]:
+    """The live document, its text and the ranges as they will be once ``fork``'s update has merged; none when nothing is tracked."""
     ranges = dict(live.ranges)
     if not ranges:
-        return ranges
+        return None, None, ranges
     projection = clone(live.doc.get_update())
     text = projection["text"]
     before = str(text)
@@ -26,7 +31,109 @@ def candidate_ranges(live, fork) -> dict[str, tuple[int, int]]:
         projection.apply_update(fork.get_update())
     finally:
         text.unobserve(observer)
-    return ranges
+    return projection, str(text), ranges
+
+
+def candidate_ranges(live, fork) -> dict[str, tuple[int, int]]:
+    """Project the current ranges into exactly the candidate that will reach disk."""
+    return _projected(live, fork)[2]
+
+
+async def outside_write_judgement(live, fork, artifact_id: str) -> tuple[Any, dict[str, tuple[int, int]]] | None:
+    """Where the comments an outside write rewrote belong, judged by the closed-page path, as of the merged candidate.
+
+    An outside write (a shell, an editor) reaches an open page as one diff, and live following alone can leave a
+    comment on other words: its ends sit on the edges of replaced text, so both move outward onto the new words.
+    A closed page asks the stored version of each comment instead (``snapshot_reanchor.resolve_versioned``), and
+    a comment whose words are gone there reads as text gone. This asks that same question for the comments whose
+    own words the write changed, once, before the merge is announced: the place the closed path accepts, or a
+    point where it refuses. Typing and tool edits never come through here, and a comment the write did not touch
+    is not asked about.
+
+    The places are in the text of the merged candidate (the returned document). A browser update is applied the
+    moment it arrives and can land while the rows are read, so ``carried_places`` moves them to the text the page
+    holds when they are used.
+    """
+    projection, text, ranges = _projected(live, fork)
+    if text is None:
+        return None
+    now = live.text
+    touched = {identifier for identifier, (start, end) in live.ranges.items()
+               if start < end and utf16_slice(now, start, end) != utf16_slice(text, *ranges[identifier])}
+    if not touched:
+        return None
+    rows, versions = await run_in_db(_rows_and_versions, artifact_id)
+    # A decided suggestion is never text gone on the closed path; where it can't be placed there it keeps its stored
+    # offsets, which belong to an older text. So it is not asked and follows the diff, as before.
+    asked = [row for row in rows if row["id"] in touched and not row["parent_id"] and not row["review"]
+             and row.get("anchor_text") and not row.get("orphaned") and not row.get("decision")]
+    if not asked:
+        return None
+    snapshot_reanchor.resolve_versioned(asked, text, versions=versions)
+    return projection, {row["id"]: ((row["from_off"], row["to_off"]) if not row.get("orphaned") else (ranges[row["id"]][0],) * 2)
+                        for row in asked}
+
+
+def carried_places(live, judgement: tuple[Any, dict[str, tuple[int, int]]]) -> dict[str, tuple[int, int]]:
+    """The judged places in the text the page holds now: the edits that reached it since the candidate was built move them.
+
+    Synchronous, so nothing can change the text between this answer and its use. Nothing is returned when the page
+    does not hold the candidate and exactly those edits.
+    """
+    projection, places = judgement
+    text = projection["text"]
+    before = str(text)
+    ids = list(places)
+    spans = [places[identifier] for identifier in ids]
+    def changed(event):
+        nonlocal spans
+        spans, _ = follow_spans(spans, before, event.delta, set())
+    observer = text.observe(changed)
+    try:
+        projection.apply_update(live.doc.get_update(projection.get_state()))
+    finally:
+        text.unobserve(observer)
+    if str(text) != live.text:
+        log.warning("The page changed differently while comments were judged against an outside write; they follow its diff")
+        return None
+    return {identifier: span for identifier, span in zip(ids, spans) if identifier in live.ranges}
+
+
+async def judge_outside_write(live, fork, artifact_id: str | None):
+    """``outside_write_judgement`` that never refuses the import: without an answer the live ranges follow the diff, as they did before.
+
+    Returns the judgement, or None, and whether the judgement *failed*: the one case that is a fallback.
+    Nothing to judge, and a document with no id to ask about, are not failures.
+    """
+    if not artifact_id:
+        return None, False
+    try:
+        return await outside_write_judgement(live, fork, artifact_id), False
+    except Exception:
+        log.warning("Could not judge comments against an outside write; they follow its diff", exc_info=True)
+        return None, True
+
+
+def settle_places(live, judgement) -> bool:
+    """Replace the live range of each judged comment with its place in the text now held: the span the closed path accepts, or a point where it refuses.
+
+    Returns whether the comments ended up following the diff because the judgement could not be used.
+    """
+    if judgement is None:
+        return False
+    try:
+        places = carried_places(live, judgement)
+    except Exception:
+        log.warning("Could not place comments after an outside write; they follow its diff", exc_info=True)
+        return True
+    if places is None:
+        return True
+    for identifier, (start, end) in places.items():
+        try:
+            live.track_range(identifier, start, end)
+        except ValueError:
+            log.warning("A comment's place after an outside write is outside the document: %s", identifier)
+    return False
 
 
 def _rows_and_versions(artifact_id: str):

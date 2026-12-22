@@ -63,7 +63,7 @@ def get_all_coordination_ids(db=None) -> list[str]:
     """Return every designated thread id across all scopes.
 
     Reads the CORSIA agent from settings and per-project conductors from the
-    projects table. Used by the session list endpoint to exclude them from the
+    projects table. Used by the thread list endpoint to exclude them from the
     chat sidebar (they're surfaced separately). Returns a deduplicated list;
     empty when nothing is designated.
     """
@@ -141,8 +141,8 @@ def human_conductor_model(db=None) -> str | None:
         return None
     from llm.delegation_model import eligible_delegation_model
 
-    canonical, _refusal = eligible_delegation_model(selected_model)
-    return canonical
+    start_model, _refusal = eligible_delegation_model(selected_model)
+    return start_model
 
 
 def ensure_project_conductor(
@@ -180,16 +180,16 @@ def ensure_project_conductor(
             if row is None:
                 return None
 
-            session = create_fresh_thread(
+            thread = create_fresh_thread(
                 user_id=user_id,
                 title=conductor_title(row["name"]),
                 model=model,
                 project_id=row["id"],
                 db=conn,
             )
-            if not set_project_conductor(project_id, session["id"], db=conn):
+            if not set_project_conductor(project_id, thread["id"], db=conn):
                 raise RuntimeError(f"unknown project conductor scope: {project_id!r}")
-            return session["id"]
+            return thread["id"]
     finally:
         if not db:
             _db.close()

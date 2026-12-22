@@ -164,20 +164,13 @@ def _many_facts(db, count: int) -> list[int]:
 
 
 def _entry_tokens(db, thread_id: str = "thread-1") -> list[int]:
-    from core.placement_review import _due_entries, _offer
-    from core.token_estimation import _text_tokens
+    from core.placement_review import _due_entries, _offer, _offer_tokens
 
     due = _due_entries(db, "cp-1", thread_id)
-    return [
-        _text_tokens(json.dumps(_offer(db, thread_id, entry), ensure_ascii=False,
-                                sort_keys=True), None)
-        for entry in due
-    ]
+    return [_offer_tokens(_offer(db, thread_id, entry)) for entry in due]
 
 
-def test_batch_fills_oldest_first_and_stops_at_the_first_entry_that_does_not_fit(
-    setup,
-) -> None:
+def test_batch_fills_oldest_first_and_offers_nothing_when_no_entry_fits(setup) -> None:
     from core.placement_review import _fixed_text, review_block
     from core.token_estimation import _text_tokens
 
@@ -196,6 +189,210 @@ def test_batch_fills_oldest_first_and_stops_at_the_first_entry_that_does_not_fit
     assert [item["entry_id"] for item in two] == ids[:2]
     assert none is None
     assert any("placement.review_skipped" in m and "reason=no-room" in m for m in messages)
+
+
+def test_an_entry_that_does_not_fit_never_holds_back_the_ones_behind_it(setup) -> None:
+    from core.placement_review import _fixed_text, review_block
+    from core.token_estimation import _text_tokens
+
+    _, db = setup
+    large = _add(db, "facts", _lesson("large " + "word " * 700))
+    small = [_add(db, "facts", _lesson(f"small {n}")) for n in range(2)]
+    for position, entry in enumerate((large, *small)):
+        _stamp(db, entry, f"2025-01-{position + 1:02d}T00:00:00+00:00")
+    _open(db)
+    each = _entry_tokens(db)
+    fixed = _text_tokens(_fixed_text(db, "thread-1", True), None)
+    messages, sink = _logs()
+    try:
+        offered = _offered(review_block("cp-1", "thread-1", fixed + each[0] - 1, db=db))
+    finally:
+        logger.remove(sink)
+
+    assert [item["entry_id"] for item in offered] == small
+    batch = [m for m in messages if "placement.review_batch" in m]
+    assert len(batch) == 1 and "entries=2" in batch[0] and "passed_over=1" in batch[0]
+
+
+def test_no_history_search_runs_for_an_entry_too_long_on_its_own(
+    setup, monkeypatch
+) -> None:
+    from core.placement_review import _fixed_text, review_block
+    from core.token_estimation import _text_tokens
+
+    _, db = setup
+    large = _add(db, "active_constraints", _lesson("large " + "word " * 700))
+    small = _add(db, "active_constraints", _lesson("small"))
+    for position, entry in enumerate((large, small)):
+        _stamp(db, entry, f"2025-01-{position + 1:02d}T00:00:00+00:00")
+    _open(db)
+    searched: list[int] = []
+
+    def history(_db, _thread_id, offer) -> list[dict]:
+        searched.append(offer["entry_id"])
+        return []
+
+    monkeypatch.setattr("core.placement_answer.history", history)
+    room = _text_tokens(_fixed_text(db, "thread-1", True), None) + 300
+
+    offered = _offered(review_block("cp-1", "thread-1", room, db=db))
+
+    assert [item["entry_id"] for item in offered] == [small]
+    assert searched == [small]
+
+
+def test_every_searched_entry_is_offered_with_the_history_that_fits(
+    setup, monkeypatch
+) -> None:
+    """A search whose entry was then left out would be paid again for each one behind it."""
+    from core.placement_review import _fill, _offer_tokens, _own_text
+
+    _, db = setup
+    hits = [{"field": "decisions", "statement": f"hit {n} " + "word " * 40} for n in range(3)]
+    searched: list[int] = []
+
+    def history(_db, _thread_id, offer) -> list[dict]:
+        searched.append(offer["entry_id"])
+        return hits
+
+    monkeypatch.setattr("core.placement_answer.history", history)
+    due = [
+        {"entry_id": n, "field": "active_constraints", "body": _lesson(f"rule {n}"),
+         "kept_reason": None}
+        for n in range(1, 21)
+    ]
+    own = _own_text(due[0])
+    two_hits = _offer_tokens({**own, "earlier_history": hits[:2]})
+
+    partly, partly_cut = _fill(db, "thread-1", due[:1], two_hits)
+    bare, bare_cut = _fill(db, "thread-1", due[:1], _offer_tokens(own))
+    searched.clear()
+    batch, _ = _fill(db, "thread-1", due, 2 * _offer_tokens({**own, "earlier_history": hits}))
+
+    assert partly[0]["earlier_history"] == hits[:2] and partly_cut == 1
+    assert "earlier_history" not in bare[0] and bare_cut == 1
+    assert batch and searched == [item["entry_id"] for item in batch]
+    assert len(searched) < len(due)
+
+
+def _equal_facts(db, count: int, pad: int) -> tuple[int, int]:
+    """``count`` due entries of one length; the fixed text's tokens and a full batch's.
+
+    One length, at each remainder of the estimate's rounding, is the hardest case:
+    every entry then loses the same fraction of a token.
+    """
+    from core.placement_review import _fixed_text
+    from core.token_estimation import _text_tokens
+
+    for n in range(count):
+        _add(db, "facts", _lesson(f"fact {n:02d} " + "x" * pad))
+    _open(db)
+    fixed = _text_tokens(_fixed_text(db, "thread-1", True), None)
+    return fixed, sum(_entry_tokens(db)[:17])
+
+
+_REMAINDERS = pytest.mark.parametrize("pad", range(3))
+_COUNTS = pytest.mark.parametrize("count", [1, 40])
+
+
+@_REMAINDERS
+@_COUNTS
+def test_the_finished_text_never_passes_its_room_or_the_cap(
+    setup, monkeypatch, count, pad
+) -> None:
+    """Rounding and separators add up over a batch, so the whole text is measured."""
+    from core.placement_review import review_block
+    from core.token_estimation import _text_tokens
+
+    _, db = setup
+    fixed, full = _equal_facts(db, count, pad)
+    cap = "infra.placement_marks.REVIEW_BATCH_TOKENS"
+    for spare in range(full, full + 8):
+        monkeypatch.setattr(cap, 1_000_000)
+        block = review_block("cp-1", "thread-1", fixed + spare, db=db)
+        assert _text_tokens(block, None) <= fixed + spare
+        monkeypatch.setattr(cap, spare)
+        offered = _offered(review_block("cp-1", "thread-1", 1_000_000, db=db))
+        assert _text_tokens(json.dumps(offered, ensure_ascii=False), None) <= spare
+
+
+@pytest.mark.asyncio
+@_REMAINDERS
+@_COUNTS
+async def test_the_instruction_with_its_review_never_passes_the_forks_room(
+    setup, monkeypatch, count, pad
+) -> None:
+    from core.placement_review import attach_review
+    from core.token_estimation import _text_tokens
+
+    path, db = setup
+    fixed, full = _equal_facts(db, count, pad)
+    db.close()
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
+    reviewed = 0
+    for dots in range(3):
+        request = _checkpoint_request(200_000, "Summarize." + "." * dots)
+        own = _text_tokens(request.instruction, None)
+        for room in range(own + fixed + full, own + fixed + full + 8):
+            monkeypatch.setattr(
+                "core.checkpoint_room.fork_instruction_room", lambda *_args, room=room: room)
+            result = await attach_review(request)
+            reviewed += result.instruction != request.instruction
+            assert _text_tokens(result.instruction, None) <= room
+    assert reviewed
+
+
+def test_a_search_that_found_nothing_always_says_so_and_is_not_counted_as_cut(
+    setup, monkeypatch
+) -> None:
+    from core.placement_review import _fill, _offer_tokens, _own_text
+
+    _, db = setup
+    monkeypatch.setattr("core.placement_answer.history", lambda *_args: [])
+    due = [{"entry_id": 1, "field": "active_constraints", "body": _lesson("rule"),
+            "kept_reason": None}]
+    most = _offer_tokens({**_own_text(due[0]), "earlier_history": []})
+
+    offered = []
+    for budget in range(most - 15, most + 1):
+        entries, cut = _fill(db, "thread-1", due, budget)
+        assert cut == 0
+        offered += entries
+
+    assert offered and all(entry["earlier_history"] == [] for entry in offered)
+
+
+def test_an_entry_passed_over_is_offered_first_at_the_next_checkpoint(
+    setup, monkeypatch
+) -> None:
+    from core.placement_review import _fixed_text, review_block
+    from core.token_estimation import _text_tokens
+
+    path, db = setup
+    first = _add(db, "facts", _lesson("first " + "word " * 100))
+    large = _add(db, "facts", _lesson("large " + "word " * 700))
+    last = _add(db, "facts", _lesson("last"))
+    for position, entry in enumerate((first, large, last)):
+        _stamp(db, entry, f"2025-01-{position + 1:02d}T00:00:00+00:00")
+    _open(db)
+    # Room for the large entry on its own, but not after the first one.
+    room = _text_tokens(_fixed_text(db, "thread-1", True), None) + _entry_tokens(db)[1]
+    one = _offered(review_block("cp-1", "thread-1", room, db=db))
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+    for entry in (first, last):
+        continuity._run(
+            "thread-1", "review",
+            {"entry_id": entry, "verdict": "reaffirm", "reason": "still true"}, "cp-1",
+        )
+    db = _connect(str(path))
+    _install(db, "cp-1")
+    _open(db, "cp-2")
+    two = _offered(review_block("cp-2", "thread-1", room, db=db))
+
+    assert [item["entry_id"] for item in one] == [first, last]
+    assert [item["entry_id"] for item in two] == [large]
 
 
 def test_batch_never_passes_the_token_cap_however_much_room_there_is(
@@ -242,7 +439,8 @@ async def test_a_smaller_window_gets_a_smaller_batch_and_a_tiny_one_none(
     path, db = setup
     _many_facts(db, 12)
     db.close()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(path)))
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
 
     sizes = {}
     for window in (1_000_000, 200_000, 100_000, 32_000):
@@ -257,7 +455,8 @@ async def test_a_smaller_window_gets_a_smaller_batch_and_a_tiny_one_none(
 
 
 def test_fork_room_is_the_launch_reserve_less_output_and_one_tool_round_trip() -> None:
-    from core.fork_fit import CHECKPOINT_INSTRUCTION_BUDGET_TOKENS, soft_pressure_remaining
+    from core.fork_pressure import CHECKPOINT_INSTRUCTION_BUDGET_TOKENS
+    from core.fork_pressure import soft_pressure_remaining
     from core.checkpoint_room import fork_instruction_room
     from core.fork_types import FORK_OUTPUT_TOKENS, FORK_TOOL_ROUND_TRIP_TOKENS
 
@@ -275,7 +474,8 @@ def test_fork_room_is_the_launch_reserve_less_output_and_one_tool_round_trip() -
 
 
 def test_a_checkpoint_does_not_launch_earlier_than_before() -> None:
-    from core.fork_fit import WARM_FORK_RESERVE_TOKENS, soft_pressure_remaining
+    from core.fork_pressure import WARM_FORK_RESERVE_TOKENS
+    from core.fork_pressure import soft_pressure_remaining
 
     assert WARM_FORK_RESERVE_TOKENS == 16_384 + 8_192 + 4_096
     assert soft_pressure_remaining(200_000) == 28_672
@@ -448,7 +648,8 @@ async def test_a_window_that_is_not_known_skips_the_review_and_says_so(
     _add(db, "facts", _lesson("a fact"))
     _open(db)
     db.close()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(path)))
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
     request = _checkpoint_request(None)  # type: ignore[arg-type]
     messages, sink = _logs()
     try:

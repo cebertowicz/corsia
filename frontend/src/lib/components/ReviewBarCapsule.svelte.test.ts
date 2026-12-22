@@ -123,7 +123,7 @@ describe('ReviewBar capsule clearance', () => {
 describe('comment task bar on a comment sheet', () => {
 	const COMMENT_TASK: ReviewBarRead = {
 		...READ, ask_raised: false, hold_ids: [], ask_reason: null, asker: null,
-		person_step: {
+		comment_task: {
 			node_id: 'n1', node_title: 'Review comments', node_revision: 1, plan_id: 'p1', owner_thread_id: 't1', owner_name: 'Docs agent',
 			comment_attention: { artifact_id: 'doc-1', comments: 2, suggestions: 0, system_task: true },
 		},

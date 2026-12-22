@@ -11,11 +11,15 @@ import socket
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.request import urlopen
 
 import psutil
 
 from host_access import browser_launch, browser_ports
+
+if TYPE_CHECKING:
+    from host_access.browser_ua_hints import HintKeeper
 
 LISTENER_UNVERIFIED = "managed browser listener ownership could not be verified"
 ENDPOINT_MISMATCH = "managed browser endpoint did not match its reserved listener"
@@ -42,6 +46,9 @@ def chrome_argv(executable: str, port: int, profile: Path, *, headless: bool, ua
              f"--user-data-dir={profile}", *browser_launch.managed_launch_args(ua, headless=headless).splitlines()]
     if headless:
         flags.append("--headless=new")
+        # Headless Chrome sizes its window from the screen; keep the size it had on its 800x600 one (#3897).
+        if not browser_launch.has_switch(flags, "window-size"):
+            flags.append("--window-size=756,556")
     return [executable, *flags]
 
 
@@ -72,6 +79,7 @@ class ChromeProcess:
     temporary_profile: Path | None
     endpoint: str = ""
     closed: bool = False
+    hints: HintKeeper | None = None  # Headless only: fills the version details a site can ask for (#3897).
 
     @classmethod
     async def launch(cls, executable: str, *, profile: str | None, headless: bool, ua: str | None,
@@ -133,6 +141,9 @@ class ChromeProcess:
                 try:
                     await asyncio.to_thread(require_listener, child.pid, cdp_port)
                     owned.endpoint = await asyncio.to_thread(browser_endpoint, cdp_port)
+                    if headless and ua:  # Before any agent connects, so its first page is filled too.
+                        from host_access.browser_ua_hints import HintKeeper
+                        owned.hints = await HintKeeper.start(owned.endpoint, ua)
                     return owned
                 except (OSError, ValueError, RuntimeError, psutil.Error):
                     await asyncio.sleep(0.1)
@@ -166,6 +177,9 @@ class ChromeProcess:
         if self.closed:
             return
         self.release_stream()
+        if self.hints is not None:
+            await self.hints.stop()
+            self.hints = None
         if self.endpoint and self.process.returncode is None:
             from host_access.browser_cdp import CdpClient
             with contextlib.suppress(Exception):
@@ -175,21 +189,16 @@ class ChromeProcess:
             # Give that exit time to complete before signalling the remaining group.
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.process.wait(), 5)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(self.process.pid, signal.SIGTERM)
+        self._signal_group(signal.SIGTERM)
         try:
             await asyncio.wait_for(self.process.wait(), 5)
         except asyncio.TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(self.process.pid, signal.SIGKILL)
+            self._signal_group(signal.SIGKILL, unbounded_next=True)
             await self.process.wait()
         # The leader may have exited before a helper. The private group remains ours.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(self.process.pid, signal.SIGKILL)
+        self._signal_group(signal.SIGKILL)
         for _ in range(50):
-            try:
-                os.killpg(self.process.pid, 0)
-            except ProcessLookupError:
+            if not self._group_present():
                 if self.temporary_profile is not None:
                     shutil.rmtree(self.temporary_profile)
                     self.temporary_profile = None
@@ -197,3 +206,29 @@ class ChromeProcess:
                 return
             await asyncio.sleep(0.1)
         raise RuntimeError("managed Chrome process group has not exited")
+
+    def _signal_group(self, selected: signal.Signals, *, unbounded_next: bool = False) -> None:
+        """Signal the group; a macOS denial is settled by close()'s next bounded step.
+
+        macOS denies a signal to a group whose only members have exited and are not yet
+        reaped. After TERM, the leader's 5-second exit wait reaps it (asyncio is its sole
+        reaper) or times out into KILL; after the last KILL, the absence check proves the
+        group gone or raises. The timeout's KILL is followed by an unbounded wait, so a
+        denial there stands and is raised while the leader still runs.
+        """
+        try:
+            os.killpg(self.process.pid, selected)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            if unbounded_next and self.process.returncode is None:
+                raise
+
+    def _group_present(self) -> bool:
+        try:
+            os.killpg(self.process.pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True  # exited members not yet reaped still hold the group
+        return True

@@ -78,6 +78,9 @@ describe('documentAskOf', () => {
 	});
 	it('names a person step by its owner, and has no ask once answered, stale, unread or not raised', () => {
 		expect(documentAskOf({ read: { ...read, ask_raised: false, person_step: step }, phase: 'ask' }, false)).toEqual({ who: 'Finance', text: 'Needs you to do this: Check the figures', others: [], onCard: true });
+		const comments = { ...step, node_id: 'n2', comment_attention: { artifact_id: 'doc-1', comments: 1, suggestions: 0, system_task: true } };
+		expect(documentAskOf({ read: { ...read, ask_raised: false, person_step: step, comment_task: comments }, phase: 'ask' }, true)?.text).toBe('Needs you to do this: Check the figures');
+		expect(documentAskOf({ read: { ...read, ask_raised: false, comment_task: comments }, phase: 'ask' }, false)).toBeNull();
 		for (const phase of ['answered', 'stale'] as const) expect(documentAskOf({ read, phase }, false)).toBeNull();
 		expect(documentAskOf({ read: null, phase: 'ask' }, false)).toBeNull();
 		expect(documentAskOf({ read: { ...read, ask_raised: false }, phase: 'ask' }, false)).toBeNull();

@@ -79,6 +79,8 @@ class BrowserClickTool(Tool):
         "- Click buttons, links, checkboxes\n"
         "- Navigate between pages\n"
         "- Trigger UI actions\n\n"
+        "To attach files to a file upload field, use browser_upload instead of clicking it; it is in the web "
+        "pack (tools_load(names=[\"browser_upload\"])).\n\n"
         "Get element refs from browser_snapshot (e.g. @e42)."
     )
     parameters = {
@@ -113,6 +115,14 @@ class BrowserFillTool(Tool):
         "- Enter test data\n"
         "- Sign in with a login the person saved: pass saved_login (and no selector or text) on the site's "
         "sign-in page. CORSIA asks the person to approve, then types it; you never see the password.\n"
+        "- After your approved saved_login fill, check for a code even if it says signed in. Only in that "
+        "uninterrupted sign-in, on the same tab, site and account, read and fill the one new sign-in code that "
+        "site sent for this account after your fill, from connected mail or texts, naming the field by its @ref "
+        "from browser_snapshot. You are not told if the person ends the approval after the fill, and your "
+        "commands may still succeed. If you learn access ended, the code page or tab disappears, a ref no longer "
+        "matches or a command is refused, stop and report it. Never reopen the site to retry. After interruption or if the "
+        "match is unclear, leave the code alone and use browser_person_step. Never read or use other codes or share "
+        "a code in chat.\n"
         "- Fill another saved item (an API key, an account number): pass saved_item and the field's selector (no "
         "text). CORSIA asks the person to approve it for that site, then fills it in; you never see it.\n\n"
         "Get element refs from browser_snapshot (e.g. @e5)."
@@ -131,7 +141,7 @@ class BrowserFillTool(Tool):
             "saved_login": {
                 "type": "object",
                 "description": "A saved login to sign in with, instead of selector and text. If none matches, "
-                               "the result lists the usernames you may use on this page's site.",
+                               "the result lists the site and usernames you may use on this page.",
                 "properties": {
                     "site": {"type": "string", "description": "The site's https address, e.g. 'https://example.com'"},
                     "username": {"type": "string"},
@@ -182,11 +192,12 @@ class BrowserEvalTool(Tool):
     name = "browser_eval"
     description = (
         "Run JavaScript in the current browser page and return the result. "
+        "It is refused in a browser session with a saved sign-in (on macOS, the shared browser agents normally "
+        "get), so don't plan on it there. Read a page with browser_snapshot (its text, controls and "
+        "refs; its list_tabs option gives each tab's title and URL) or browser_screenshot (what it shows, a canvas or chart "
+        "included), and act on it with browser_click, browser_fill or browser_input. "
         "These actions work alongside the person; password pages are for the person to handle.\n\n"
-        "USE THIS to:\n"
-        "- Extract data from the page (e.g. document.title, localStorage)\n"
-        "- Check computed state or values\n"
-        "- Perform actions not possible through the accessibility tree\n\n"
+        "Where it does run, it can check computed state or values, or do what the accessibility tree can't.\n\n"
         "Note: Do NOT use 'return' — the last expression is the result."
     )
     parameters = {
@@ -218,8 +229,9 @@ class BrowserPersonStepTool(Tool):
         "Give the current browser page to the person to complete, then end your turn. "
         "CORSIA puts the step in their Needs you list, which opens the page in their CORSIA pane, and wakes you "
         "when the page changes. The reply says whether their pane is already showing the page. "
-        "Use this for sign-in, account choice, verification, passkeys, or phone prompts; never ask for or "
-        "read a password or code."
+        "Use this for sign-in, account choice, verification, passkeys or phone prompts, including after a "
+        "saved_login fill; the one exception is the sign-in code browser_fill says you may fill yourself. "
+        "Never ask for a password or code."
     )
     parameters = {
         "type": "object",

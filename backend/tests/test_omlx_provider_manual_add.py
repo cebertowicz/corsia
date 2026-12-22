@@ -61,6 +61,25 @@ def test_omlx_manual_add_rejects_when_health_fails(monkeypatch):
     assert "/health" in exc.value.detail
 
 
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("path", ["/health", "/v1/models"])
+@pytest.mark.parametrize("key, message", [
+    (None, "oMLX on that Mac needs an API key. Enter it and try again."),
+    ("typed-key", "Couldn’t sign in with that API key. Check the key and try again."),
+])
+def test_omlx_manual_add_says_when_the_server_wants_a_key(monkeypatch, status, path, key, message):
+    from fastapi import HTTPException
+    from api.network_servers import _add_omlx_server, AddServerBody
+
+    routes = {("GET", "/health"): _resp(200, {"status": "ok"}), ("GET", path): _resp(status)}
+    _patch_httpx(monkeypatch, _Router(routes))
+    body = AddServerBody(name="x", hostname="h", port=1, provider="omlx", api_key=key)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(_add_omlx_server(body))
+    assert exc.value.status_code == 400
+    assert exc.value.detail == message
+
+
 def test_omlx_manual_add_rejects_when_v1_models_fails(monkeypatch):
     import asyncio
     from fastapi import HTTPException
@@ -100,6 +119,39 @@ def test_omlx_manual_add_skips_metadata_when_no_api_key(monkeypatch):
     asyncio.run(_add_omlx_server(body))
     assert metadata_calls == []
 
+
+async def test_manual_add_discovery_is_kept_and_drained_at_shutdown(monkeypatch) -> None:
+    """The discovery started by manual oMLX registration lives in the
+    background-task keeper, so shutdown's drain ends it."""
+    from infra.background_tasks import background_tasks, drain, remaining
+    from api import network_server_helpers
+    from api.network_servers import AddServerBody
+    from llm import network_discovery
+
+    router = _Router({
+        ("GET", "/health"): _resp(200, {"status": "ok"}),
+        ("GET", "/v1/models"): _resp(200, {"data": []}),
+    })
+    _patch_httpx(monkeypatch, router)
+    monkeypatch.setattr(network_discovery, "upsert_server", lambda **kw: "ns-keeper-1")
+
+    never = asyncio.Event()
+
+    async def hanging_discovery(_sid):
+        await never.wait()
+
+    monkeypatch.setattr(network_discovery, "discover_and_notify", hanging_discovery)
+
+    body = AddServerBody(name="x", hostname="h", port=1, provider="omlx", api_key=None)
+    await network_server_helpers._add_omlx_server(body)
+    keepers = [
+        task for task in background_tasks
+        if task.get_coro().cr_code is hanging_discovery.__code__
+    ]
+    assert len(keepers) == 1 and not keepers[0].done()
+    await drain()
+    assert keepers[0].cancelled()
+    assert remaining() == 0
 
 
 def test_resolve_endpoint_uses_rich_cfg_directly():

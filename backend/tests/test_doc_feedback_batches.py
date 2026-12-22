@@ -30,8 +30,8 @@ def add_user_edit(db, artifact_id: str, recipient_id: str = "owner") -> None:
         )
 
 
-def test_person_comments_join_the_next_task_their_owner_has_not_started(isolated_db):
-    """The first comment's task is handed at once; the next two share the queued task."""
+def test_person_comments_join_the_one_task_for_the_page(isolated_db):
+    """All three share the page's one task (was: the first's task, then a queued one)."""
     db = get_db()
     try:
         seed_thread(db, "owner", title="Documents")
@@ -42,7 +42,7 @@ def test_person_comments_join_the_next_task_their_owner_has_not_started(isolated
         assert [(row["state"], row["closed_reason"], row["item_count"]) for row in rows] == [("delivered", "send", 1)] * 3
         assert [linked_comment_ids(db, row["id"]) for row in rows] == [[row["id"]] for row, _feedback in added]
         first, second, third = (row["delivered_node_id"] for row in rows)
-        assert first != second and second == third
+        assert first == second == third
     finally:
         db.close()
 
@@ -71,7 +71,7 @@ def test_person_reply_announces_at_commit_and_once_after_all_recipient_batches_c
         db.close()
 
 
-def test_agent_comments_keep_their_quiet_batch_after_an_earlier_delivery(isolated_db):
+def test_agent_comments_are_due_as_written_and_keep_their_batch_after_an_earlier_delivery(isolated_db):
     db = get_db()
     try:
         seed_thread(db, "owner", title="Documents")
@@ -83,10 +83,8 @@ def test_agent_comments_keep_their_quiet_batch_after_an_earlier_delivery(isolate
         assert len(open_rows) == 1
         assert open_rows[0]["item_count"] == 3
         assert linked_comment_ids(db, open_rows[0]["id"]) == sorted(row["id"] for row in comments)
-        assert (
-            datetime.fromisoformat(open_rows[0]["closes_at"])
-            - datetime.fromisoformat(open_rows[0]["last_item_at"])
-        ).total_seconds() == feedback_batches.AGENT_QUIET
+        # An agent's comment is due as it is written; no quiet window holds it back.
+        assert open_rows[0]["closes_at"] == open_rows[0]["last_item_at"]
 
         assert feedback_batches.close_batch(db, open_rows[0]["id"], "quiet")[0]
         fourth, _feedback = add_comment(db, artifact_id)
@@ -115,7 +113,8 @@ def test_user_comment_delivers_immediately_and_client_replay_is_a_noop(isolated_
         db.close()
 
 
-def test_comment_while_an_earlier_task_is_selected_queues_behind_it_without_a_second_wake(isolated_db):
+def test_comment_while_the_pages_task_is_selected_joins_it_without_a_second_selection(isolated_db):
+    """The second comment joins the selected task and reaches its owner as input (was: a queued task)."""
     db = get_db()
     try:
         seed_thread(db, "owner")
@@ -129,9 +128,12 @@ def test_comment_while_an_earlier_task_is_selected_queues_behind_it_without_a_se
         assert len(rows) == 2
         assert linked_comment_ids(db, rows[0]["id"]) == [first["id"]]
         assert linked_comment_ids(db, rows[1]["id"]) == [second["id"]]
-        assert rows[0]["delivered_node_id"] != rows[1]["delivered_node_id"]
-        # Admission never preempts the selected task, so the owner is not woken twice.
+        assert rows[0]["delivered_node_id"] == rows[1]["delivered_node_id"]
+        # Nothing new is selected, so admission wakes no one; the owner hears it as one plan input.
         assert queued["woken"] == []
+        assert db.execute(
+            "SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'",
+        ).fetchone()[0] == 1
     finally:
         db.close()
 
@@ -230,8 +232,8 @@ def test_person_batch_deadlines_keep_immediate_retries_fast_and_held_lanes_open(
         }
 
         assert deadlines == {
-            feedback_batches.IMMEDIATE: feedback_batches.IMMEDIATE_IDLE,
-            feedback_batches.DOCUMENT_HELD: feedback_batches.USER_IDLE,
+            feedback_batches.IMMEDIATE: feedback_batch_core.IMMEDIATE_IDLE,
+            feedback_batches.DOCUMENT_HELD: feedback_batch_core.USER_IDLE,
         }
     finally:
         db.close()

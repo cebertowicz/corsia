@@ -5,8 +5,6 @@ import sys
 from typing import Any
 from unittest.mock import patch
 
-import httpx
-
 from eval.credentials import AUTH_QUERY_KEY as _AUTH_KEY, mint_disposable_token
 
 
@@ -161,4 +159,7 @@ async def _run() -> int:
 
 
 if __name__ == "__main__":  # pragma: no cover
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     sys.exit(asyncio.run(_run()))

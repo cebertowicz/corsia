@@ -32,6 +32,7 @@ import sqlite3
 
 from core.checkpoint_snapshot_render import CAPTURE_FAILED_JSON
 from plans.public import bounded_label as bounded, PlanError, cut_rows
+from plans.public import PlanActor, read_checkpoint_status, render_status as render
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 
 log = logging.getLogger(__name__)
@@ -125,7 +126,6 @@ def _plan_status_snapshot(
     view and the passive-digest line cannot disagree; its ``as_of`` clock is
     the capture moment.
     """
-    from plans.public import PlanActor, read_checkpoint_status, render_status as render
 
     actor = PlanActor(thread_id, str(thread_row["user_id"]), thread_row["project_id"])
     status = read_checkpoint_status(actor=actor, db=connection)

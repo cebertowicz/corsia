@@ -12,11 +12,11 @@ from dataclasses import dataclass, field, replace
 import fcntl
 import json
 import logging
-import os
 from uuid import uuid4
 from pathlib import Path
 from typing import IO
 
+from infra.fs_durability import write_atomic
 from llm.local_model import LocalModel, from_recommendation, to_record
 
 
@@ -124,21 +124,11 @@ def read() -> Operation | None:
 def write(operation: Operation) -> None:
     target = record_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    staged = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    try:
-        with staged.open("w", encoding="utf-8") as handle:
-            json.dump({"model": to_record(operation.model) if operation.model else None, "kind": operation.kind,
-                       "task_id": operation.task_id, "onboarding": operation.onboarding,
-                       "flight_id": operation.flight_id, "result": operation.result,
-                       "downloaded": operation.downloaded, "notified": operation.notified}, handle, sort_keys=True)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(staged, target)
-    finally:
-        try:
-            staged.unlink()
-        except FileNotFoundError:
-            pass
+    write_atomic(target, json.dumps({"model": to_record(operation.model) if operation.model else None,
+                                     "kind": operation.kind, "task_id": operation.task_id,
+                                     "onboarding": operation.onboarding, "flight_id": operation.flight_id,
+                                     "result": operation.result, "downloaded": operation.downloaded,
+                                     "notified": operation.notified}, sort_keys=True).encode("utf-8"))
 
 
 def clear() -> None:

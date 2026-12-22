@@ -19,13 +19,14 @@ from tests.browser_process_fixture import EXIT_TIMEOUT, synthetic_browser  # noq
 async def test_wrong_or_missing_real_daemon_environment(synthetic_browser, key, value):
     fake = synthetic_browser
     fake.env_changes[key] = value
-    with pytest.raises(sessions.BrowserSessionCleanupError, match='environment identity changed'):
+    # A daemon whose environment doesn't name this session is never signalled: it is left, not claimed
+    # closed, and the record is dropped so the next action starts a fresh browser.
+    with pytest.raises(sessions.BrowserSessionError, match=r'^managed browser startup failed$'):
         await fake.owner.run('thread', ['snapshot'])
     child = next(iter(fake.children.values()))
     assert child.poll() is None
-    assert fake.owner.live_count() == 1
-    with pytest.raises(sessions.BrowserSessionCleanupError):
-        await fake.owner.close_thread('thread')
+    assert fake.owner.live_count() == 0
+    assert await fake.owner.close_thread('thread') == 'Browser session is already closed.'
     assert child.poll() is None
 
 
@@ -39,16 +40,16 @@ async def test_denied_environment_fails_closed(synthetic_browser, monkeypatch):
             raise psutil.AccessDenied(pid)
         return original(process)
     monkeypatch.setattr(psutil.Process, 'environ', denied)
-    with pytest.raises(sessions.BrowserSessionCleanupError, match='environment identity is unavailable'):
-        await fake.owner.close_thread('thread')
+    # An unreadable environment can't prove the daemon is ours, so it is never signalled.
+    await fake.owner.close_thread('thread')
     assert next(iter(fake.children.values())).poll() is None
-    assert len(fake.calls) == 1
+    assert len(fake.calls) == 1 and fake.owner.live_count() == 0
 
 
 async def test_process_predating_admission_cannot_bind(synthetic_browser):
     fake = synthetic_browser
-    runtime = await fake.owner._admit('thread', lease_id=None)
     await fake.owner._pin_native()
+    runtime = await fake.owner._admit('thread', lease_id=None)
     child = fake.spawn(runtime.record.session)
     await asyncio.to_thread(child.stdout.readline)
     await asyncio.sleep(identity.TIME_TOLERANCE_SECONDS + 0.15)
@@ -64,8 +65,8 @@ async def test_process_predating_admission_cannot_bind(synthetic_browser):
 
 async def test_first_bind_requires_actual_launched_attempt(synthetic_browser):
     fake = synthetic_browser
-    runtime = await fake.owner._admit('thread', lease_id=None)
     await fake.owner._pin_native()
+    runtime = await fake.owner._admit('thread', lease_id=None)
     child = fake.spawn(runtime.record.session)
     await asyncio.to_thread(child.stdout.readline)
     with pytest.raises(sessions.BrowserSessionCleanupError, match='launch was not verified'):
@@ -94,12 +95,11 @@ async def test_changed_version_blocks_commands_and_signals(synthetic_browser):
     await fake.owner.run('thread', ['snapshot'])
     record = fake.owner._sessions['thread'].record
     (fake.owner.socket_dir / f'{record.session}.version').write_text('0.28.0')
-    with pytest.raises(sessions.BrowserSessionCleanupError, match='locator changed'):
+    # No command reaches a changed locator; the daemon is stopped through the identity recorded at launch.
+    with pytest.raises(sessions.BrowserSessionError, match='stopped responding'):
         await fake.owner.run('thread', ['snapshot'])
-    with pytest.raises(sessions.BrowserSessionCleanupError):
-        await fake.owner.close_thread('thread')
-    assert fake.children[record.session].poll() is None
-    assert fake.owner.live_count() == 1 and len(fake.calls) == 1
+    assert fake.children[record.session].wait(timeout=EXIT_TIMEOUT) is not None
+    assert fake.owner.live_count() == 0 and len(fake.calls) == 1
 
 
 @pytest.mark.parametrize('raw', ['0', '1', '-1', 'bad', '', '2junk', '2\n3'])
@@ -145,19 +145,21 @@ def test_socket_type_rejects_regular_file_and_symlink(tmp_path):
 
 
 async def test_birth_fingerprint_change_refuses_signals(synthetic_browser, monkeypatch):
-    """A PID reuse seam exercises the refusal while the original child stays live."""
+    """A PID reuse seam: the live process at the recorded pid is not the recorded daemon, so it is never signalled."""
     fake = synthetic_browser
     await fake.owner.run('thread', ['snapshot'])
-    monkeypatch.setattr(identity, 'creation_fingerprint', lambda pid: 'replacement')
-    with pytest.raises(sessions.BrowserSessionCleanupError, match='identity changed'):
-        await fake.owner.close_thread('thread')
+    runtime = fake.owner._sessions['thread']
+    runtime.record = replace(runtime.record, binding=replace(runtime.record.binding, birth='replacement'))
+    monkeypatch.setattr(identity, 'creation_fingerprint', lambda pid: 'replacement-observed')
+    await fake.owner.close_thread('thread')
     assert next(iter(fake.children.values())).poll() is None
+    assert fake.owner.live_count() == 0
 
 
 async def test_stale_first_sidecar_rejected(synthetic_browser):
     fake = synthetic_browser
-    runtime = await fake.owner._admit('thread', lease_id=None)
     await fake.owner._pin_native()
+    runtime = await fake.owner._admit('thread', lease_id=None)
     child = fake.spawn(runtime.record.session)
     await asyncio.to_thread(child.stdout.readline)
     path = fake.owner.socket_dir / f'{runtime.record.session}.pid'
@@ -183,18 +185,17 @@ async def test_process_exit_during_introspection_is_observed_but_not_certified(s
     monkeypatch.setattr(identity, 'browser_process_identity', exited_during_read)
     observed = await fake.owner._observe(runtime)
     assert not observed.alive and observed.binding == runtime.record.binding
-    # Fresh disappearance is a fact, not proof that the producer acknowledged close.
-    with pytest.raises(sessions.BrowserSessionCleanupError, match='without close acknowledgement'):
-        await fake.owner.close_thread('thread')
-    assert fake.owner.live_count() == 1
+    # No close acknowledgement, but CORSIA's own reads find the recorded daemon gone, so the record drops.
+    await fake.owner.close_thread('thread')
+    assert fake.owner.live_count() == 0
 
 
 @pytest.mark.parametrize(('lag', 'stale'), [(1.5, False), (3.0, True)])
 async def test_new_daemon_start_may_read_older_than_it_is(synthetic_browser, monkeypatch, lag, stale):
     """Linux start times are whole-second quantized, so a fresh daemon can read over a second old."""
     fake = synthetic_browser
-    runtime = await fake.owner._admit('thread', lease_id=None)
     await fake.owner._pin_native()
+    runtime = await fake.owner._admit('thread', lease_id=None)
     runtime.attempt_started_at = time.time()
     child = fake.spawn(runtime.record.session)
     await asyncio.to_thread(child.stdout.readline)

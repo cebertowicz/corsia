@@ -20,13 +20,19 @@ PERSON = USER_AUTHOR_ID
 
 
 def record(db, root_id: str, actor_id: str, name: str, acknowledged: bool) -> bool:
-    """Add or take back one acknowledgement; True when that changed anything."""
+    """Add or take back one acknowledgement; True when that changed anything.
+
+    Acknowledging answers the thread's items given to the acknowledger (``feedback_answered``).
+    """
     if acknowledged:
+        from doceditor import feedback_answered
+
         cursor = db.execute(
             """INSERT INTO doc_comment_acks(root_id,actor_id,actor_name,acked_at) VALUES (?,?,?,?)
                ON CONFLICT(root_id,actor_id) DO NOTHING""",
             (root_id, actor_id, name, datetime.now(timezone.utc).isoformat()),
         )
+        feedback_answered.mark_thread(db, root_id, actor_id)
     else:
         cursor = db.execute("DELETE FROM doc_comment_acks WHERE root_id=? AND actor_id=?", (root_id, actor_id))
     return cursor.rowcount > 0

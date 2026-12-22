@@ -260,6 +260,7 @@ def insert(db, node, executor: str, *, actor_id: str | None, provenance: str):
             service._required_text(provenance, "provenance"), service._now(),
         ),
     )
+    _after_break(db, executor, str(node["id"]), "start")
     return db.execute(
         "SELECT * FROM plan_node_attempts WHERE id=?", (attempt_id,),
     ).fetchone()
@@ -306,4 +307,31 @@ def release(node_id: str, reason: str, *, db) -> bool:
            WHERE id=? AND released_at IS NULL""",
         (service._now(), service._required_text(reason, "release reason"), attempt["id"]),
     )
-    return changed.rowcount == 1
+    if changed.rowcount != 1:
+        return False
+    _after_break(db, str(attempt["executor_thread_id"]), node_id, "release")
+    return True
+
+
+def _after_break(db, executor: str, node_id: str, kind: str) -> None:
+    """The agent's break, as its page tasks see it, once this transition commits.
+
+    The one plans -> doceditor call: doceditor reads it in its own transaction, never inside this one.
+    A transition written in a transaction no ``write_transaction`` owns has no commit to wait for, so
+    its break is skipped with a warning, never the transition: claims and news rows wait for the next.
+    """
+
+    from infra.database import TransactionOwnershipError
+    from infra.write_effects import after_commit
+
+    def page_break() -> None:
+        from doceditor.page_breaks import on_break
+
+        on_break(executor, node_id, kind)
+
+    try:
+        after_commit(db, page_break)
+    except TransactionOwnershipError:
+        logging.getLogger(__name__).warning(
+            "page break not scheduled thread=%s node=%s kind=%s: no owned transaction", executor, node_id, kind,
+        )

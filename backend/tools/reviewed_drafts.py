@@ -11,11 +11,13 @@ import weakref
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from core.workspace_layout import resolve_project_root, resolve_thread_working_root, resolve_workspace_root
 from infra import config
-from infra.database import get_db
+from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
-from tools.action_drafts import DraftError, create_draft, record_draft
+from tools.action_drafts import create_draft, record_draft
 from tools.action_gate import _read_bytes
 from tools.filesystem import WriteFileTool
 
@@ -118,6 +120,44 @@ def draft_record_at(path: Path, kind: str, *, db: sqlite3.Connection) -> dict[st
     return dict(row) if row else None
 
 
+def settle_review(artifact_id: str | None, woken: list[str], *, source: str, **outcome: Any) -> bool | None:
+    """Settle every open review request on a draft's document: the one place a draft's closing does it.
+
+    ``outcome`` is ``clear_attention``'s: ``outcome="answer", verdict=..., note=...`` for the person's Send now or
+    Don't send, ``outcome="supersede", reason=...`` for an agent's withdrawal. ``woken`` collects the threads the
+    settle woke, for ``drive_threads``. True: settled. None: no request was open (``ask_stale``), or the file is not
+    registered (``artifact_id`` is None). False: the settle failed and was logged; the caller tells the agent, because
+    the draft's own outcome is already stored and a leftover request would show in the person's list.
+    """
+    if artifact_id is None:
+        return None
+    from doceditor.review_bar import AnswerRefused
+    from registry.attention import clear_attention
+
+    try:
+        clear_attention(artifact_id, drives=woken, **outcome)
+    except AnswerRefused as exc:
+        if exc.code == "ask_stale":
+            return None
+        logger.warning("{} artifact={}: the review settle was refused ({})", source, artifact_id, exc.code)
+        return False
+    except Exception:  # noqa: BLE001 - the draft's outcome is already stored; only the review settle failed
+        logger.exception("{} artifact={}: settling the review failed", source, artifact_id)
+        return False
+    return True
+
+
+async def settle_review_and_drive(artifact_id: str | None, *, source: str, **outcome: Any) -> bool | None:
+    """``settle_review`` on the DB pool, then drive the threads it woke; the result is ``settle_review``'s."""
+    woken: list[str] = []
+    settled = await run_in_db(settle_review, artifact_id, woken, source=source, **outcome)
+    if woken:
+        from plans.public import drive_threads
+
+        await drive_threads(woken)
+    return settled
+
+
 def draft_at(path: Path, kind: str, *, db: sqlite3.Connection) -> dict[str, Any] | None:
     """The open draft record of this kind for a workspace file: the one source for whether a file is an open draft."""
     row = draft_record_at(path, kind, db=db)
@@ -136,11 +176,66 @@ def checked_open_draft(thread_id: str, draft_id: object, kind: str, account_id: 
     return row
 
 
+def due_fields() -> dict[str, Any]:
+    """An email draft tool's ``due``/``clear_due`` parameters, in the raise tools' shared words."""
+    from plans.public import ask_due
+
+    return ask_due.schemas(ask_due.DUE_DRAFT, ask_due.CLEAR_DRAFT)
+
+
+def _asked_due(context: dict[str, Any]):
+    """The asker's ``due``/``clear_due`` from a draft tool's call, checked before anything is written."""
+    from plans.public import PlanInputError, ask_due
+
+    try:
+        return ask_due.lift({field: context[field] for field in ask_due.FIELDS if field in context})
+    except PlanInputError as exc:
+        raise DraftStorageRefused(f"Not saved: {exc}") from None
+
+
+def _place_draft(thread_id: str, draft_id: str, asked) -> str:
+    """Store the asker's side for an email draft's ask; the line the tool result ends with."""
+    from plans.public import ask_place
+
+    db = get_db()
+    try:
+        with write_transaction(db, scope="draft_ask_due"):
+            owner = db.execute("SELECT user_id, project_id FROM threads WHERE id=?", (thread_id,)).fetchone()
+            user_id = str(owner["user_id"]) if owner and owner["user_id"] else ask_place.only_person(db)
+            if user_id is None:
+                return ""
+            source = ask_place.Source(agent_thread_id=thread_id, project_id=(owner["project_id"] or None) if owner else None)
+            line = ask_place.asker_due(db, user_id, f"draft:{draft_id}", due=asked.due,
+                                       clear_due=asked.clear, asker_id=thread_id, source=source)
+    finally:
+        db.close()
+    ask_place.notify(user_id)
+    return line
+
+
 async def save_draft(
     *, thread_id: str, kind: str, extension: str, prefix: str, account_id: str,
     target: dict[str, Any], text: str, draft_id: object, context: dict[str, Any], description: str,
 ) -> dict[str, Any]:
-    """Write and record a reviewed draft under the canonical thread working root."""
+    """Write and record a reviewed draft under the canonical thread working root.
+
+    An email draft is an ask in the person's Activity: its result also carries ``placement``, the
+    line saying where the ask sits after the asker's ``due`` (``plans.ask_due``).
+    """
+    asked = _asked_due(context)
+    saved = await _save_draft(
+        thread_id=thread_id, kind=kind, extension=extension, prefix=prefix, account_id=account_id,
+        target=target, text=text, draft_id=draft_id, context=context, description=description,
+    )
+    if kind == "email":
+        saved["placement"] = await run_in_db(_place_draft, thread_id, str(saved["draft_id"]), asked)
+    return saved
+
+
+async def _save_draft(
+    *, thread_id: str, kind: str, extension: str, prefix: str, account_id: str,
+    target: dict[str, Any], text: str, draft_id: object, context: dict[str, Any], description: str,
+) -> dict[str, Any]:
     # A new draft has no id yet, so nothing can be sending it.
     async with draft_lock(str(draft_id)) if draft_id is not None else contextlib.nullcontext():
         existing = await run_in_db(checked_open_draft, thread_id, draft_id, kind, account_id)

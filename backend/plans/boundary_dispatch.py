@@ -6,11 +6,14 @@ from dataclasses import asdict
 from typing import Any
 
 import plans.admission as admission
+import plans.ask_due as ask_due
 import plans.boundary_after as after
+import plans.boundary_delegation as boundary_delegation
 import plans.boundary_edges as boundary_edges
 import plans.boundary_fields as fields
 import plans.bulk_fields as bulk_fields
 import plans.bulk_nodes as bulk_nodes
+import plans.errors as errors
 import plans.handoff_brief as handoff_brief
 import plans.later_fields as later_fields
 import plans.lifecycle as lifecycle
@@ -24,7 +27,7 @@ import plans.service as service
 import plans.triage_lines as triage_lines
 import plans.user_steering as user_steering
 import plans.watch_operations as watch_operations
-from prompts import plan_tools as text, plan_wakes as wakes
+from prompts import plan_tools as text
 
 #: The refusal for finishing active work with nothing to rest the verdict on.
 FINISHED_WORK_NEEDS_EVIDENCE = (
@@ -173,24 +176,6 @@ def _dispatch_structure(plan_id, operation, params, common, db, workflow, actor)
     )
 
 
-def _replace_worker(node_id: str, params: dict, common: dict) -> dict:
-    """Replace a step's worker; name the old worker's own workers left running."""
-
-    result = mutations.replace_spawned_thread(
-        node_id, fields.text(params, "spawned_thread_id"),
-        **fields.expected(params), **common,
-    )
-    reply: dict = {"node": asdict(result.node)}
-    if result.replaced is not None:
-        reply["replaced_worker"] = result.replaced
-        notice = wakes.REPLACE_OLD_WORKER.format(thread=result.replaced)
-        if result.stranded:
-            reply["stranded_workers"] = result.stranded
-            notice += wakes.REPLACE_STRANDED.format(threads=", ".join(result.stranded))
-        reply["notice"] = notice
-    return reply
-
-
 def _mark_done(params: dict[str, Any], actor, common: dict, db) -> dict:
     """Accept the agent's own active work through the existing evidence lifecycle."""
     node_id = params["node_id"]
@@ -240,6 +225,9 @@ def _dispatch_settlement(operation: str, params: dict[str, Any], actor, common, 
     acting = actor.thread_id if actor.kind == "thread" else None
     from plans import workflow_fields
     workflow_fields.refuse_unready_close(db, node_id, operation, by_agent=actor.kind == "thread")
+    if acting:
+        from plans import feedback_join
+        feedback_join.refuse_unanswered_finish(db, node_id, operation)
     from plans import review_settle
     review_settle.check_verdict(db, node_id, acting, params.get("verdict"), operation=operation)
     if operation == "mark_done":
@@ -268,13 +256,10 @@ def _dispatch_settlement(operation: str, params: dict[str, Any], actor, common, 
         return after.after_close(
             node_id, service.CLOSED, params, common, executor=acting, closed_below=below,
         )
-    if operation == "attach_spawned_thread":
-        return mutations.attach_spawned_thread(
-            node_id, fields.text(params, "spawned_thread_id"),
-            **fields.expected(params), **common,
-        )
-    if operation == "replace_spawned_thread":
-        return _replace_worker(node_id, params, common)
+    if operation in boundary_delegation.WORKER_OPERATIONS:
+        # Attaching hands a review over and replacing stands a new reviewer in, so
+        # both are where a script-settled step names the version to check.
+        return boundary_delegation.dispatch(operation, node_id, params, common, db)
 
     fields.require_passed_verification(params)
     from plans import archival, review_usage
@@ -351,7 +336,23 @@ def dispatch(
     pause or resume of a task takes the same path an agent's does;
     ``user_steering`` only fills and checks it first, moves the worker's plan
     instead for a delegated task, and tells the owner after.
+
+    A raise that puts an ask on the person also stores its asker's ``due`` and ends its
+    result with where the ask now sits (``plans.ask_due``), in the same write.
     """
+    asked = ask_due.take(db, operation, params, actor)
+    if asked is not None and asked.only:  # a date-only edit writes no node, but a stale revision still refuses
+        if params.get("expected_revision") is not None:
+            node = db.execute("SELECT id, revision FROM plan_nodes WHERE id=?", (params["node_id"],)).fetchone()
+            if node is not None:
+                errors.require_node_revision(node, params["expected_revision"])
+        result: Any = admission.result(params["node_id"], db=db)
+    else:
+        result = _dispatch(plan_id, operation, params, actor, provenance, db, workflow_version, workflow_steps)
+    return ask_due.placed(db, plan_id, operation, params, result, asked)
+
+
+def _dispatch(plan_id, operation, params, actor, provenance, db, workflow_version, workflow_steps):
     common = {"actor_id": actor.audit_id, "provenance": provenance, "db": db}
     workflow = (workflow_version, workflow_steps)
     if actor.kind != "user" or operation not in user_steering.STEERING_OPERATIONS:

@@ -140,18 +140,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Upload browser cleanup screenshots
-        if: always()
-        # Diagnostics only: a failed upload must not turn a passing job red.
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: browser-cleanup-screenshots-${{ matrix.run-index }}-${{ matrix.shard }}
-          path: |
-            frontend/test-results/**/browser-cleanup-notices.png
-            frontend/test-results/*browser-cleanup-notice*/test-failed-*.png
-          if-no-files-found: ignore
-
       - name: Upload evidence screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -159,8 +147,6 @@ jobs:
           name: evidence-screenshots-${{ matrix.run-index }}-${{ matrix.shard }}
           path: |
             frontend/test-results/**/*.png
-            !frontend/test-results/**/browser-cleanup-notices.png
-            !frontend/test-results/*browser-cleanup-notice*/test-failed-*.png
           if-no-files-found: ignore
           retention-days: 7
 

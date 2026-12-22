@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import logging
 from pathlib import Path
@@ -26,6 +26,7 @@ from doceditor.live_publication_record import WriteActor
 from doceditor.live_shared_policy import SharedLivePolicy
 from doceditor.live_setup import setup_shared
 from doceditor.live_store import LiveStore, StoreRefused
+from doceditor.live_watch import OutsideWriteWatch
 from infra.guidance_targets import guidance_target
 
 
@@ -54,6 +55,8 @@ class LiveEntry:
     lifetime: DocumentLifetime | None = None
     email_draft_id: str | None = None
     damage: DamageSave | None = None
+    watch: OutsideWriteWatch | None = None
+    lookers: set = field(default_factory=set)  # the viewers (sockets) that have this document on screen
 
 
 class LiveDocuments:
@@ -326,6 +329,10 @@ class LiveDocuments:
         """Close one entry's lane, squash its journal and drop it; the caller holds its path's lock."""
         try:
             await entry.lane.close()
+            # The lane is closed first, so no focus frame can start a watch after this one stops.
+            watch, entry.watch = entry.watch, None
+            if watch is not None:
+                await watch.stop()
             await self._compact(entry.live, force=True)
         finally:
             # Compaction can itself classify damage and stop this owner. Its finding is

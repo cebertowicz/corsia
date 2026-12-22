@@ -91,6 +91,7 @@ def _dated_trigger(parts: tuple[str, ...]) -> str | None:
 
 def _creation_owner(
     *,
+    path: Path,
     thread_id: str,
     project_id: str | None,
     direct_user: bool,
@@ -100,28 +101,40 @@ def _creation_owner(
     persistent = acting_owner(thread_id, False, db=db)
     if direct_user:
         return persistent or UI_PRINCIPAL
+    from infra import config
+    from registry.instruction_owners import check_owner_change, unchosen_owner_refusal
+
     if persistent:
-        return persistent
-    if not requested_owner or not requested_owner.strip():
-        raise DurableWritePolicyError(
-            "Creating a shared file without a persistent caller requires `owner`: "
-            "an agent name or ID, `conductor`, or `user`."
-        )
-    caller = db.execute(
-        "SELECT user_id FROM threads WHERE id=?",
-        (thread_id,),
-    ).fetchone()
-    if caller is None:
-        raise ThreadUnavailableError("The current CORSIA thread is unavailable.")
-    try:
-        return resolve_explicit_owner(
-            requested_owner,
-            project_id=project_id,
-            user_id=str(caller["user_id"]),
-            db=db,
-        )
-    except ValueError as exc:
-        raise DurableWritePolicyError(str(exc)) from exc
+        owner = persistent
+    else:
+        if not requested_owner or not requested_owner.strip():
+            raise DurableWritePolicyError(
+                "Creating a shared file without a persistent caller requires `owner`: "
+                "an agent name or ID, `conductor`, or `user`."
+            )
+        caller = db.execute(
+            "SELECT user_id FROM threads WHERE id=?",
+            (thread_id,),
+        ).fetchone()
+        if caller is None:
+            raise ThreadUnavailableError("The current CORSIA thread is unavailable.")
+        try:
+            owner = resolve_explicit_owner(
+                requested_owner,
+                project_id=project_id,
+                user_id=str(caller["user_id"]),
+                db=db,
+            )
+        except ValueError as exc:
+            raise DurableWritePolicyError(str(exc)) from exc
+    check = check_owner_change(path, owner, workspace=config.WORKSPACE, db=db)
+    # With no persistent caller, nobody who may own a shared instruction file chose this owner.
+    if not persistent or check.refusal:
+        what = "Creating it with an owner it may not have" if persistent else "Creating it with an owner you named"
+        refusal = unchosen_owner_refusal(path, what, owners=check.owners or (), workspace=config.WORKSPACE, db=db)
+        if refusal or check.refusal:
+            raise DurableWritePolicyError(refusal or check.refusal)
+    return owner
 
 
 def _refuse_priorities(candidate: Path, scope_root: Path, *, workspace: Path, db) -> None:
@@ -217,6 +230,7 @@ def _shared_location(
 
 def _creation_details(
     *,
+    path: Path,
     existed: bool,
     parts: tuple[str, ...],
     thread_id: str,
@@ -235,6 +249,7 @@ def _creation_details(
             "An `update_trigger` is required when creating a durable shared file."
         )
     owner = _creation_owner(
+        path=path,
         thread_id=thread_id,
         project_id=project_id,
         direct_user=direct_user,
@@ -284,7 +299,7 @@ def resolve_shared_target(
     if not existed and (not description or not description.strip()) and candidate.name != "INDEX.md":
         raise DurableWritePolicyError("A description is required when creating a durable shared file.")
     creation_owner, trigger = _creation_details(
-        existed=existed, parts=parts, thread_id=thread_id,
+        path=candidate, existed=existed, parts=parts, thread_id=thread_id,
         project_id=authoritative_project, direct_user=direct_user,
         requested_owner=owner, update_trigger=update_trigger, db=db,
     )

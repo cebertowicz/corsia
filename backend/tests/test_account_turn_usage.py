@@ -40,10 +40,10 @@ from infra import database, llm_usage, queries
 from infra.database import get_db, write_transaction
 from infra.llm_usage import (
     PlanUsagePersistenceError,
-    reconcile_pending_turn_usage,
     record_llm_usage,
     UsageReceiptConflictError,
 )
+from infra.turn_usage_receipts import reconcile_pending_turn_usage
 from infra.provider_usage import from_codex
 from infra.schema import SCHEMA_SQL
 from infra.thread_driver import finish_turn, TerminalResult
@@ -155,7 +155,7 @@ def _cc_live(monkeypatch, *, turn_id: str):
     )
     live.provider_reported_model = "opus"
     live.corsia_turn = TurnIdentity(turn_id, 1)
-    _persist_turn("cc-session", turn_id)
+    _persist_turn("cc-thread", turn_id)
     live.turn_active = True
     _stub_cc_terminal(monkeypatch)
     return live
@@ -207,7 +207,7 @@ async def _finish_cc_turn(monkeypatch, turn_id: str) -> None:
     live.turn_active = True
     stub_cc_terminal(monkeypatch)
     with patch("subagents.cc_event_result.insert_message", return_value="marker"):
-        on_event = _make_on_event(live, "cc-session", MagicMock(), db=None)
+        on_event = _make_on_event(live, "cc-thread", MagicMock(), db=None)
         # No call reported a measurement: the terminal total is all there is.
         await on_event({"kind": "result", "stop_reason": "end_turn"})
 
@@ -228,7 +228,7 @@ async def _finish_codex_turn(monkeypatch, turn_id: str, *, measured: bool) -> No
         event["usage"] = {"input_tokens": 1, "cached_input_tokens": 1}
         event["token_volume"] = from_codex({"inputTokens": 1, "cachedInputTokens": 1})
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-session", MagicMock())
+        on_event = codex_runtime._make_on_event(live, "codex-thread", MagicMock())
         await on_event(event)
         await live.delivery_event_tail
 
@@ -921,9 +921,119 @@ def test_completed_pre_reset_turn_never_clears_expired_verdict(isolated_db) -> N
 @pytest.mark.parametrize("error", [
     "Server busy, try again at a later time",
     "Rate limit exceeded for requests per minute; try again at 12:01",
+    "You've hit the rate limit, retrying shortly",
+    "You've hit your rate limit, retrying shortly",
+    "Request hit a limit; retrying",
 ])
 def test_generic_retry_wording_is_not_an_account_limit(error: str) -> None:
     assert is_provider_usage_or_quota_limit(error) is False
+
+
+@pytest.mark.parametrize("error, model, tier", [
+    # Claude Code's per-model weekly refusal, verbatim (#3916).
+    ("You've hit your Fable limit · resets Dec 17 at 11pm (America/Los_Angeles). "
+     "Switch to another model to continue.", "claude-code/claude-fable-5-2", "fable"),
+    ("You've hit your Opus limit · resets Dec 17 at 11pm (America/Los_Angeles).", "claude-code/opus", "opus"),
+    ("You’ve hit your Sonnet limit · resets 3pm", "claude-code/sonnet", "sonnet"),
+])
+def test_a_named_model_limit_is_a_limit_scoped_to_that_model(error: str, model: str, tier: str) -> None:
+    from subagents.provider_usage_limits import model_scope_from_limit
+
+    assert is_provider_usage_or_quota_limit(error) is True
+    assert model_scope_from_limit(error, model) == tier
+
+
+@pytest.mark.parametrize("error, model", [
+    # A word that names no model, or not the model that refused, never scopes a verdict.
+    ("You've hit your hourly limit · resets 3pm", "claude-code/opus"),
+    ("You've hit your Max limit · resets 3pm", "claude-code/opus"),
+    ("You've hit your Fable limit · resets 3pm", "claude-code/opus"),
+    # The refusing model is unknown: the tier is not trusted.
+    ("You've hit your Opus limit · resets 3pm", None),
+])
+def test_a_word_naming_no_refusing_model_limits_the_account(error: str, model: str | None) -> None:
+    from subagents.provider_usage_limits import model_scope_from_limit
+
+    assert is_provider_usage_or_quota_limit(error) is True
+    assert model_scope_from_limit(error, model) is None
+
+
+@pytest.mark.parametrize("error", [
+    "You've hit your 5-hour limit · resets 10am (America/Los_Angeles)",
+    "You've hit your session limit · resets 10am",
+    "You've hit your weekly limit · resets Dec 17 at 10pm",
+    "You've hit your usage limit. Upgrade to Pro",
+])
+def test_an_account_wide_limit_names_no_model(error: str) -> None:
+    from subagents.provider_usage_limits import model_scope_from_limit
+
+    assert is_provider_usage_or_quota_limit(error) is True
+    assert model_scope_from_limit(error) is None
+
+
+@pytest.mark.usefixtures('usage_default_accounts')
+def test_terminal_model_limit_refusal_limits_that_model_and_not_its_sibling(isolated_db, monkeypatch) -> None:
+    db = _db()
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    target = datetime.now(ZoneInfo("America/Los_Angeles")) + timedelta(days=2)
+    refusal = (f"You've hit your Opus limit · resets {target:%b} {target.day} at 11pm (America/Los_Angeles). "
+               "Switch to another model to continue.")
+    _turn(db, "turn-opus", "claude-code/opus")
+    finish_turn(
+        "turn-opus", outcome="error", ended_at="t", successor_turn_id="next", boot_epoch="test-boot",
+        error=refusal, db=db,
+    )
+
+    opus = harness_usage.connection_availability("claude-code/opus", db=db, account_id=model_default_id("claude-code/opus", db=db))
+    assert opus.state == "limited_with_reset"
+    assert opus.resets_at is not None
+    sonnet = harness_usage.connection_availability("claude-code/sonnet", db=db, account_id=model_default_id("claude-code/sonnet", db=db))
+    assert sonnet.state != "limited_with_reset"
+    verdicts = harness_usage.stored_usage(provider="claude-code", db=db, account_id=default_id("claude-code", db=db))["vendor_verdicts"]
+    assert set(verdicts) == {"opus"}
+
+
+@pytest.mark.usefixtures('usage_default_accounts')
+def test_terminal_limit_naming_no_model_limits_the_whole_account(isolated_db) -> None:
+    db = _db()
+    _turn(db, "turn-hourly", "claude-code/opus")
+    finish_turn(
+        "turn-hourly", outcome="error", ended_at="t", successor_turn_id="next", boot_epoch="test-boot",
+        error="You've hit your hourly limit · resets 3pm", db=db,
+    )
+
+    verdicts = harness_usage.stored_usage(provider="claude-code", db=db, account_id=default_id("claude-code", db=db))["vendor_verdicts"]
+    assert set(verdicts) == {"null"}
+    sonnet = harness_usage.connection_availability("claude-code/sonnet", db=db, account_id=model_default_id("claude-code/sonnet", db=db))
+    assert sonnet.state != "ready"
+
+
+@pytest.mark.parametrize("error", [
+    # A spend cap, a throttle or the context window is not plan exhaustion, in either number.
+    "You've hit your spending limit",
+    "You've hit your spend limit",
+    "You've hit your credits limit",
+    "You've hit your tokens limit, retrying shortly",
+    "You've hit your requests limit, retrying shortly",
+    "You've hit your context limit",
+])
+def test_a_spend_cap_or_throttle_named_limit_is_not_a_usage_limit(error: str) -> None:
+    assert is_provider_usage_or_quota_limit(error) is False
+
+
+@pytest.mark.usefixtures('usage_default_accounts')
+def test_fork_model_limit_refusal_limits_that_model_like_a_turn(isolated_db) -> None:
+    from core.fork_cc_limit import _record
+    from core.fork_cc_result import ForkLimit
+
+    db = _db()
+    refusal = "You've hit your Opus limit · resets Dec 17 at 11pm (America/Los_Angeles)."
+    _record(ForkLimit((), refusal), default_receipt("claude-code", db=db), "claude-code/opus", db=db)
+
+    verdicts = harness_usage.stored_usage(provider="claude-code", db=db, account_id=default_id("claude-code", db=db))["vendor_verdicts"]
+    assert set(verdicts) == {"opus"}
+    sonnet = harness_usage.connection_availability("claude-code/sonnet", db=db, account_id=model_default_id("claude-code/sonnet", db=db))
+    assert sonnet.state != "limited_with_reset"
 
 
 @pytest.mark.asyncio
@@ -942,15 +1052,15 @@ async def test_claude_code_result_records_provider_usage(isolated_db, monkeypatc
     )
     live.provider_reported_model = "opus"
     live.corsia_turn = TurnIdentity("cc-turn", 1)
-    _persist_turn("cc-session", "cc-turn")
-    binding = _bind_plan_turn("cc-session", "cc-turn")
+    _persist_turn("cc-thread", "cc-turn")
+    binding = _bind_plan_turn("cc-thread", "cc-turn")
     live.turn_active = True
     _stub_cc_terminal(monkeypatch)
 
     with patch(
         "subagents.cc_event_result.insert_message", return_value="marker",
     ):
-        on_event = _make_on_event(live, "cc-session", MagicMock(), db=None)
+        on_event = _make_on_event(live, "cc-thread", MagicMock(), db=None)
         await on_event({
             "kind": "final_call_usage",
             "message_id": "msg_01",
@@ -986,7 +1096,7 @@ async def test_claude_code_bills_every_call_in_a_multi_call_turn(
     with patch(
         "subagents.cc_event_result.insert_message", return_value="marker",
     ):
-        on_event = _make_on_event(live, "cc-session", MagicMock(), db=None)
+        on_event = _make_on_event(live, "cc-thread", MagicMock(), db=None)
         for index, call in enumerate((
             {
                 "input_tokens": 100,
@@ -1046,7 +1156,7 @@ async def test_claude_post_retarget_usage_collapse_forces_cold_reconstruction(
     )
     live.provider_reported_model = "sonnet"
     live.corsia_turn = TurnIdentity("cc-retarget-collapse", 1)
-    _persist_turn("cc-session", "cc-retarget-collapse")
+    _persist_turn("cc-thread", "cc-retarget-collapse")
     live.turn_active = True
     caplog.set_level(logging.ERROR, logger="subagents.cc_runtime_events")
     _stub_cc_terminal(monkeypatch)
@@ -1054,7 +1164,7 @@ async def test_claude_post_retarget_usage_collapse_forces_cold_reconstruction(
     with patch(
         "subagents.cc_event_result.insert_message", return_value="marker",
     ):
-        on_event = _make_on_event(live, "cc-session", MagicMock(), db=None)
+        on_event = _make_on_event(live, "cc-thread", MagicMock(), db=None)
         await on_event({
             "kind": "final_call_usage",
             "message_id": "msg_01",
@@ -1099,15 +1209,15 @@ async def test_codex_result_records_provider_usage(isolated_db, monkeypatch):
     )
     live.provider_reported_model = "gpt-5-codex"
     live.corsia_turn = TurnIdentity("codex-turn", 1)
-    _persist_turn("codex-session", "codex-turn")
-    binding = _bind_plan_turn("codex-session", "codex-turn")
+    _persist_turn("codex-thread", "codex-turn")
+    binding = _bind_plan_turn("codex-thread", "codex-turn")
     _stub_codex_terminal(monkeypatch)
 
     with patch(
         "subagents.codex_runtime_events.insert_message", return_value="marker",
     ):
         on_event = codex_runtime._make_on_event(
-            live, "codex-session", MagicMock(),
+            live, "codex-thread", MagicMock(),
         )
         await on_event({
             "kind": "result",
@@ -1155,7 +1265,7 @@ async def test_cc_usage_write_failure_is_loud_without_blocking_terminal(
     )
 
     with patch("subagents.cc_event_result.insert_message", return_value="marker"):
-        on_event = _make_on_event(live, "cc-session", bcast, db=None)
+        on_event = _make_on_event(live, "cc-thread", bcast, db=None)
         await on_event({
             "kind": "final_call_usage",
             "usage": {"input_tokens": 1, "output_tokens": 1},
@@ -1180,14 +1290,14 @@ async def test_cc_malformed_usage_is_loud_and_writes_an_unknown_row(
     live = _Live(session=None, parent_thread_id=None, name="cc", model="opus")
     live.provider_reported_model = "opus"
     live.corsia_turn = TurnIdentity("cc-malformed-usage", 1)
-    persist_turn("cc-session", "cc-malformed-usage")
+    persist_turn("cc-thread", "cc-malformed-usage")
     live.turn_active = True
     bcast = MagicMock()
     caplog.set_level(logging.WARNING, logger="subagents.cc_runtime_events")
     stub_cc_terminal(monkeypatch)
 
     with patch("subagents.cc_event_result.insert_message", return_value="marker"):
-        on_event = _make_on_event(live, "cc-session", bcast, db=None)
+        on_event = _make_on_event(live, "cc-thread", bcast, db=None)
         await on_event({
             "kind": "final_call_usage",
             "usage": {"input_tokens": "not-a-token-count"},
@@ -1230,7 +1340,7 @@ async def test_codex_usage_write_failure_is_loud_without_blocking_terminal(
     )
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-session", bcast)
+        on_event = codex_runtime._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": 1, "cached_input_tokens": 1},
@@ -1267,7 +1377,7 @@ async def test_codex_terminal_marker_carries_a_usage_failure_the_entry_could_not
     )
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker") as insert:
-        on_event = codex_runtime._make_on_event(live, "codex-session", bcast)
+        on_event = codex_runtime._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": 1, "cached_input_tokens": 1},
@@ -1297,13 +1407,13 @@ async def test_codex_malformed_usage_is_loud_and_writes_an_unknown_row(
     )
     live.provider_reported_model = "gpt-5-codex"
     live.corsia_turn = TurnIdentity("codex-malformed-usage", 1)
-    persist_turn("codex-session", "codex-malformed-usage")
+    persist_turn("codex-thread", "codex-malformed-usage")
     bcast = MagicMock()
     caplog.set_level(logging.WARNING, logger="subagents.codex_runtime_events")
     stub_codex_terminal(monkeypatch)
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-session", bcast)
+        on_event = codex_runtime._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": "not-a-token-count"},
@@ -1351,7 +1461,7 @@ async def test_cc_plan_bound_usage_failure_still_completes_the_turn(
     )
 
     with patch("subagents.cc_event_result.insert_message", return_value="marker"):
-        on_event = _make_on_event(live, "cc-session", bcast, db=None)
+        on_event = _make_on_event(live, "cc-thread", bcast, db=None)
         await on_event({
             "kind": "final_call_usage",
             "usage": {"input_tokens": 1, "output_tokens": 1},
@@ -1391,7 +1501,7 @@ async def test_codex_plan_bound_usage_failure_still_completes_the_turn(
     )
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-session", bcast)
+        on_event = codex_runtime._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": 1, "cached_input_tokens": 1},
@@ -1477,8 +1587,8 @@ def test_the_bound_usage_error_never_escapes_any_of_its_call_sites():
 async def test_cc_turn_total_without_a_measurement_is_the_bound_tasks_defect(
     isolated_db, monkeypatch,
 ):
-    persist_turn("cc-session", "cc-unmeasured")
-    _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn("cc-session", "cc-unmeasured")
+    persist_turn("cc-thread", "cc-unmeasured")
+    _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn("cc-thread", "cc-unmeasured")
 
     await _finish_cc_turn(monkeypatch, "cc-unmeasured")
 
@@ -1492,8 +1602,8 @@ async def test_cc_turn_total_without_a_measurement_is_the_bound_tasks_defect(
 async def test_cc_turn_total_that_cannot_persist_is_the_bound_tasks_defect(
     isolated_db, monkeypatch,
 ):
-    persist_turn("cc-session", "cc-unwritable")
-    _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn("cc-session", "cc-unwritable")
+    persist_turn("cc-thread", "cc-unwritable")
+    _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn("cc-thread", "cc-unwritable")
     _refuse_writes(monkeypatch)
 
     await _finish_cc_turn(monkeypatch, "cc-unwritable")
@@ -1508,9 +1618,9 @@ async def test_cc_turn_total_that_cannot_persist_is_the_bound_tasks_defect(
 async def test_codex_turn_total_without_a_measurement_is_the_bound_tasks_defect(
     isolated_db, monkeypatch,
 ):
-    persist_turn("codex-session", "codex-unmeasured")
+    persist_turn("codex-thread", "codex-unmeasured")
     _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn(
-        "codex-session", "codex-unmeasured",
+        "codex-thread", "codex-unmeasured",
     )
 
     await _finish_codex_turn(monkeypatch, "codex-unmeasured", measured=False)
@@ -1525,9 +1635,9 @@ async def test_codex_turn_total_without_a_measurement_is_the_bound_tasks_defect(
 async def test_codex_turn_total_that_cannot_persist_is_the_bound_tasks_defect(
     isolated_db, monkeypatch,
 ):
-    persist_turn("codex-session", "codex-unwritable")
+    persist_turn("codex-thread", "codex-unwritable")
     _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn(
-        "codex-session", "codex-unwritable",
+        "codex-thread", "codex-unwritable",
     )
     _refuse_writes(monkeypatch)
 

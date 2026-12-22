@@ -23,7 +23,7 @@ async def test_project_rename_respects_conductor_title(isolated_db, monkeypatch,
     await projects.update_project('test', 'p', projects.ProjectUpdate(name='Beta'))
     assert notifications == ['u']
     if title != 'Custom':
-        assert events[0][2]['type'] == 'session_updated'
+        assert events[0][2]['type'] == 'thread_updated'
         assert events[0][2]['title'] == expected
     else:
         assert events == []

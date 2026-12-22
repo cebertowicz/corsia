@@ -160,8 +160,8 @@ async def test_failed_state_sends_one_owner_notice_with_the_asset_reader_text(wo
 
     notices = []
 
-    def send(version, reason, reader, *, tasks):
-        notices.append((version, reason, reader, tasks))
+    def send(version, reason, reader):
+        notices.append((version, reason, reader))
 
     monkeypatch.setattr(update_failure_notice, "tell_corrections_classifier_failure_detached", send)
     worker.versions = [{"location": "corrections-classifier", "version": "v2", "state": "failed", "reason": "bad pin"}]
@@ -172,7 +172,7 @@ async def test_failed_state_sends_one_owner_notice_with_the_asset_reader_text(wo
     worker._set("failed", "bad pin", failure_version="v2")
     worker._set("failed", "new failure", failure_version="v3")
 
-    assert [(version, reason, reader) for version, reason, reader, _ in notices] == [
+    assert notices == [
         ("v2", "bad pin", "The corrections classifier download is damaged. Retry setup."),
         ("v3", "new failure", "The corrections classifier download is damaged. Retry setup."),
     ]
@@ -393,7 +393,7 @@ async def test_only_version_with_two_native_load_exits_notifies_once_and_stays_r
     monkeypatch.setattr(corrections_realtime, "record_classification", AsyncMock(return_value=True))
     monkeypatch.setattr(
         update_failure_notice, "tell_corrections_classifier_load_crash_detached",
-        lambda version, *, tasks: notices.append((version, tasks)),
+        lambda version: notices.append(version),
     )
     recorded = []
     real_record = worker._record_only_version_load_crash
@@ -407,11 +407,11 @@ async def test_only_version_with_two_native_load_exits_notifies_once_and_stays_r
     assert (worker.state, worker.reason) == ("unavailable", "load native exit")
     assert worker.failed_versions == {}
     assert worker.snapshot()["retryable"] is True
-    assert [version for version, _ in notices] == ["v1"]
+    assert notices == ["v1"]
 
     assert (await worker._classify(_candidate("later"))).kind == "outage"
     assert len(ScriptedChild.created) == 2
-    assert [version for version, _ in notices] == ["v1"]
+    assert notices == ["v1"]
 
 
 @pytest.mark.asyncio
@@ -433,7 +433,7 @@ async def test_only_version_load_crash_backoff_clears_after_success_and_new_vers
     monkeypatch.setattr(corrections_realtime, "record_classification", AsyncMock(return_value=True))
     monkeypatch.setattr(
         update_failure_notice, "tell_corrections_classifier_load_crash_detached",
-        lambda version, *, tasks: notices.append(version),
+        lambda version: notices.append(version),
     )
 
     assert (await worker._classify(_candidate())).kind == "outage"
@@ -1029,16 +1029,18 @@ async def test_backfill_pauses_one_call_duration_not_counting_a_cold_load(worker
     async def next_batch(*args, **kwargs):
         return batches.pop(0)
 
-    async def wait_for(awaitable, timeout):
-        awaitable.close()
-        paused.append(timeout)
+    real_timeout = asyncio.timeout
+
+    def timeout(delay):
+        paused.append(delay)
+        return real_timeout(0)  # expire at once; only the requested pause matters here
 
     monkeypatch.setattr(corrections_recording, "next_pending_batch", next_batch)
     monkeypatch.setattr(corrections_runtime, "OnnxChild", SlowChild)
     monkeypatch.setattr(corrections_realtime, "record_classification", AsyncMock())
     monkeypatch.setattr(corrections_realtime, "activate_after_backfill", AsyncMock(return_value="done"))
     monkeypatch.setattr(corrections_realtime, "_clock", lambda: now[0])
-    monkeypatch.setattr(corrections_realtime.asyncio, "wait_for", wait_for)
+    monkeypatch.setattr(corrections_realtime.asyncio, "timeout", timeout)
 
     await worker._scan_pass()
 
@@ -1074,6 +1076,37 @@ async def test_an_arrival_queued_during_the_backfill_pause_is_picked_up_at_once(
 
     assert asyncio.get_running_loop().time() - started < 1.0
     assert worker.scan == "owed" and worker.queue.qsize() == 1
+
+
+@pytest.mark.asyncio
+async def test_an_arrival_in_the_same_pass_as_a_cancel_still_stops_the_scan(worker, monkeypatch):
+    """shutdown cancels the worker; an arrival landing in that same loop pass must not keep it scanning (#3364)."""
+    from jobs import corrections_realtime, corrections_recording
+    from jobs.corrections_runtime import ClassificationOutcome
+
+    batches = [_one_candidate_batch(_candidate()), SimpleNamespace(selected_keys=[], candidates=[])]
+
+    async def next_batch(*args, **kwargs):
+        return batches.pop(0)
+
+    monkeypatch.setattr(corrections_recording, "next_pending_batch", next_batch)
+    monkeypatch.setattr(worker, "_classify", AsyncMock(return_value=ClassificationOutcome("recorded")))
+    monkeypatch.setattr(corrections_realtime, "activate_after_backfill", AsyncMock(return_value="done"))
+    pausing = asyncio.Event()
+    wait_for_arrival = worker.arrived.wait
+
+    async def wait():
+        pausing.set()
+        return await wait_for_arrival()
+
+    monkeypatch.setattr(worker.arrived, "wait", wait)
+    worker.call_seconds = 30.0
+    task = asyncio.create_task(worker._scan_pass())
+    await pausing.wait()
+    worker.arrived.set()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)  # A lost cancel ends the scan on the empty second batch.
+    assert task.cancelled()
 
 
 @pytest.mark.asyncio
@@ -1128,7 +1161,6 @@ async def test_shutdown_cancels_the_worker_kills_the_child_and_owes_later_arriva
         await asyncio.Event().wait()
 
     monkeypatch.setattr(corrections_realtime, "_startup_worker", blocked_worker)
-    monkeypatch.setattr(corrections_realtime, "cleanup_staging", lambda _root: None)
     child = ScriptedChild(None)
     worker.child = child
     corrections_realtime.startup_scan()

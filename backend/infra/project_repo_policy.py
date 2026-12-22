@@ -11,13 +11,12 @@ import subprocess
 import time
 from collections.abc import Callable
 
-from core.project_context import resolve_project_paths
+from core.project_context import resolve_project_row_paths
 from infra.backend_git import git_argv
 from infra.config import WORKSPACE
 from infra.database import get_db
 from infra.git_state_cache import cached_current_branch, cached_layout_error
 from infra.project_repo_binding import (
-    persisted_repo_path as _persisted_repo_path,
     source_binding_error,
     valid_repo_name as _valid_repo_name,
 )
@@ -26,6 +25,7 @@ from infra.project_repo_policy_writes import (
     clear_repo_policy as clear_repo_policy,
     register_prepared_repo_policy as register_prepared_repo_policy,
 )
+from infra import repo_branch_identity as branch_identity
 
 
 @dataclass(frozen=True)
@@ -337,18 +337,9 @@ def _run_git(
 def current_repo_branch(repo_path: Path) -> str:
     """Return the checkout's current named local branch."""
     repo = repo_path.expanduser().resolve(strict=False)
-    result = _run_git(
-        repo, ["symbolic-ref", "--quiet", "--short", "HEAD"],
-        operation="current branch read", timeout=5,
+    return branch_identity.read_current_branch(
+        lambda args: _run_git(repo, args, operation="current branch read", timeout=5)
     )
-    branch = result.stdout.strip()
-    if result.returncode != 0 or not branch:
-        detail = (result.stderr or result.stdout).strip()[:160]
-        raise ValueError(
-            "repository must be on a local branch"
-            + (f": {detail}" if detail else "")
-        )
-    return branch
 
 
 def _git_lines(repo: Path, args: list[str], *, operation: str) -> list[str]:
@@ -358,6 +349,14 @@ def _git_lines(repo: Path, args: list[str], *, operation: str) -> list[str]:
         detail = (result.stderr or result.stdout).strip()[:240]
         raise ValueError(f"{operation} failed: {detail or 'git failed'}")
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def short_form_pin_branch(repo: Path, pinned: str) -> str | None:
+    """Return the exact branch a pin saved in Git's short form names (#1000), else None."""
+    return branch_identity.short_form_pin_branch(
+        pinned, current_repo_branch(repo),
+        lambda args: _git_lines(repo, args, operation="short-form pin read"),
+    )
 
 
 def _branch_inventory(
@@ -611,10 +610,10 @@ def fast_forward_repo(
         return lines[0]
 
     def _branch() -> str:
-        return _one(
-            ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        return branch_identity.branch_from_head_ref(_one(
+            ["symbolic-ref", "--quiet", "HEAD"],
             operation="current branch verification",
-        )
+        ))
 
     def _clean() -> bool:
         return not _query(
@@ -736,32 +735,9 @@ def fast_forward_repo(
 
 
 def _policy_from_row(project_id: str, row) -> RepoPolicy | None:
-    repo_name = _valid_repo_name(row["repo_name"])
-    repo_path = _persisted_repo_path(row["repo_path"])
-    pinned = row["pinned_branch"]
-    protection = row["protect_base_checkout"]
-    if (
-        repo_name is None
-        or repo_path is None
-        or type(protection) is not int
-        or protection not in (0, 1)
-        or (
-            pinned is not None
-            and (
-                not isinstance(pinned, str)
-                or not pinned
-                or pinned != pinned.strip()
-            )
-        )
-    ):
-        return None
-    return RepoPolicy(
-        project_id=project_id,
-        repo_name=repo_name,
-        path=repo_path,
-        pinned_branch=pinned,
-        protect_base_checkout=bool(protection),
-    )
+    from infra.project_repo_policy_row import policy_from_row
+
+    return policy_from_row(project_id, row)
 
 
 def load_project_repo_policy_snapshot(
@@ -978,7 +954,7 @@ def coalesce_repo_policies(
 
 def list_registered_repo_policies(
     *, workspace: Path | None = None, db=None, project_id: str | None = None,
-    containing: Path | None = None,
+    containing: Path | None = None, strict: bool = False, invalid: list[str] | None = None,
 ) -> list[RepoPolicy]:
     """Return live policies scoped by project or by a contained path before coalescing."""
     workspace = workspace or WORKSPACE
@@ -989,10 +965,10 @@ def list_registered_repo_policies(
             where = " WHERE p.id = ?" if project_id is not None else ""
             params = (project_id,) if project_id is not None else ()
             rows = connection.execute(
-                "SELECT p.id, p.name, p.path, r.repo_name, r.repo_path, "
+                "SELECT p.id, p.name, p.path, r.project_id AS policy_project_id, r.repo_name, r.repo_path, "
                 "r.pinned_branch, r.protect_base_checkout "
                 "FROM project_repo_policies AS r "
-                "JOIN projects AS p ON p.id = r.project_id" + where
+                "LEFT JOIN projects AS p ON p.id = r.project_id" + where
                 + " ORDER BY p.id, r.repo_name",
                 params,
             ).fetchall()
@@ -1002,15 +978,23 @@ def list_registered_repo_policies(
             ) from exc
         policies: list[RepoPolicy] = []
         for row in rows:
-            project_id = str(row["id"])
+            project_id = row["policy_project_id"]
+            if not isinstance(project_id, str) or not project_id or project_id != project_id.strip() or row["id"] is None:
+                if strict:
+                    raise RepoPolicyQueryError("repository policy project is malformed or missing")
+                if invalid is not None:
+                    invalid.append("repository policy project is malformed or missing")
+                continue
             policy = _policy_from_row(project_id, row)
             if policy is None:
+                if strict:
+                    raise RepoPolicyQueryError("repository policy is malformed")
+                if invalid is not None:
+                    invalid.append("repository policy is malformed")
                 continue
             try:
-                _name, planning_root = resolve_project_paths(
-                    workspace,
-                    project_id,
-                    db=connection,
+                _name, planning_root = resolve_project_row_paths(
+                    workspace, project_name=row["name"], raw_path=row["path"],
                 )
             except ValueError as exc:
                 binding_error = f"project planning root is invalid: {exc}"

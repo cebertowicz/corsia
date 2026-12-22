@@ -17,12 +17,12 @@ import asyncio
 from loguru import logger
 
 from doceditor import doc_sections, writer_turns
+from infra.background_tasks import track_background_task
 
 #: A page whose person makes no change for this long loses its section.
 IDLE_SECONDS = 120
 
 _idle: dict[tuple[object, str], asyncio.TimerHandle] = {}
-_tasks: set[asyncio.Task] = set()
 
 
 async def _serve(freed: list[str]) -> None:
@@ -38,11 +38,10 @@ def _spawn(freed: list[str]) -> None:
     if not freed:
         return
     try:
-        task = asyncio.get_running_loop().create_task(_serve(freed))
+        task = asyncio.get_running_loop().create_task(_serve(freed), name="section_turn:serve")
     except RuntimeError:
         return
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    track_background_task(task)
 
 
 def _forget(page: tuple[object, str]) -> None:

@@ -17,6 +17,7 @@ from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
 from host_access.processes import ProcessOwnerError
 from infra.auth import authenticate, narrow_to_listener
+from infra.background_tasks import track_background_task
 from infra.database import get_db
 from infra.product_events import emit_product_event
 from infra.queries import get_thread_for_user
@@ -136,6 +137,19 @@ async def _metadata_events(thread_id: str, connection_token: str, report: Callab
     )
 
 
+async def _file_chooser_events(thread_id: str, connection_token: str, report: Callable[[dict], None]) -> None:
+    """Reconnect the file-dialog watch; once retries run out the pane keeps showing the page without it."""
+    try:
+        await _retry_pane_connection(
+            thread_id, connection_token, "file chooser watch", "file chooser watch ended",
+            lambda: browser_pane.watch_file_chooser(thread_id, connection_token, report),
+        )
+    except BrowserSessionError as exc:
+        log.warning("browser pane %s stopped watching for file fields: %s", thread_id, exc)
+    # Returning would read as a page change, so a watch that gave up waits for the next one.
+    await asyncio.Event().wait()
+
+
 async def _watch_targets(thread_id: str, connection_token: str, changed: asyncio.Event,
                          pages: list[set[str] | None]) -> None:
     """Report tab changes; once retries run out the pane keeps showing its current tab."""
@@ -165,6 +179,7 @@ async def _follow_page(thread_id: str, connection_token: str, frames: PaneFrames
             streams = {
                 asyncio.create_task(_screencast_events(thread_id, connection_token, frames, touch_fields)),
                 asyncio.create_task(_metadata_events(thread_id, connection_token, report)),
+                asyncio.create_task(_file_chooser_events(thread_id, connection_token, report)),
                 change_wait,
             }
             while True:
@@ -226,7 +241,7 @@ async def _relay(pane: WebSocket, thread_id: str, user_id: str) -> None:
                     stats.appearance(browser_pane.PaneAppearance.parse(data))
                     _request_match(thread_id, connection_token, data, report)
                 elif kind == "input_mouse":
-                    touch_fields.pointer_event(data.get("eventType"))
+                    touch_fields.pointer_event(data.get("eventType"), data.get("reduced") is True)
                     # CDP serializes pointer and key delivery on the page target, so typing cannot
                     # overtake the click that focuses its field.
                     started = time.perf_counter()
@@ -279,8 +294,11 @@ async def _relay(pane: WebSocket, thread_id: str, user_id: str) -> None:
 
 # Page commands wait behind any running browser command, so one runner per thread runs them beside
 # every input loop. Only the newest appearance from any pane connection is applied, and at most one
-# navigation waits: a newer one replaces it. A running command is never cancelled: cancelling it
-# resets the shared session. A navigation carries its own pane's report, so no relay owns the runner.
+# navigation waits: a newer one replaces it. A running command is never cancelled while the backend
+# runs: cancelling it resets the shared session. Shutdown's drain may cancel it: by then the browser
+# owner refuses new commands and has tried to close every session, each close waiting for that
+# session's running command. A close that fails is logged, and the drain still runs. A navigation
+# carries its own pane's report, so no relay owns the runner.
 _latest_appearance: dict[str, tuple[str, browser_pane.PaneAppearance, Callable[[dict], None]]] = {}
 _pending_navigation: dict[str, tuple[str, dict, Callable[[dict], None]]] = {}
 _runners: dict[str, asyncio.Task] = {}
@@ -302,7 +320,9 @@ def _request_navigate(thread_id: str, connection_token: str, data: dict, report:
 
 def _run_page_commands(thread_id: str) -> None:
     if (runner := _runners.get(thread_id)) is None or runner.done():
-        runner = _runners[thread_id] = asyncio.create_task(_run_pending(thread_id))
+        runner = _runners[thread_id] = asyncio.create_task(_run_pending(thread_id), name=f"browser_stream:run_pending:{thread_id}")
+        # Why the drain may cancel it: see the comment above _latest_appearance.
+        track_background_task(runner)
         runner.add_done_callback(lambda done: _runners.pop(thread_id) if _runners.get(thread_id) is done else None)
 
 

@@ -43,9 +43,9 @@ def test_input_metadata_preserves_absence_and_canonical_queue_across_surfaces(
     from api.thread_paging import page_messages
     from infra.database import get_db
     from infra.send_broadcast import broadcast_input_rows, read_input_broadcast_row
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    thread_id = mk_session("metadata-projection", model="native/test")
+    thread_id = mk_thread("metadata-projection", model="native/test")
     _accept(thread_id, "metadata-input", role="user", content="preserved",
             metadata=metadata, intent=intent)
     db = get_db()
@@ -63,9 +63,9 @@ def test_input_metadata_preserves_absence_and_canonical_queue_across_surfaces(
 def test_system_input_broadcast_preserves_context_event_role(isolated_db):
     from infra.database import get_db
     from infra.send_broadcast import broadcast_input_rows, read_input_broadcast_row
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    thread_id = mk_session("system-input-broadcast", model="native/test")
+    thread_id = mk_thread("system-input-broadcast", model="native/test")
     metadata = {
         "type": "context_event",
         "event_type": "system.restart.resume",
@@ -140,9 +140,9 @@ def test_for_user_assistant_update_reaches_the_live_broadcast_path(isolated_db):
     from infra.database import get_db
     from infra.queries import insert_message
     from infra.send_broadcast import broadcast_input_rows, read_input_broadcast_row
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    thread_id = mk_session("for-user-update-broadcast", model="native/test")
+    thread_id = mk_thread("for-user-update-broadcast", model="native/test")
     db = get_db()
     try:
         message_id = insert_message(
@@ -169,9 +169,9 @@ def test_ordinary_assistant_row_is_never_an_input_broadcast(isolated_db):
     from infra.database import get_db
     from infra.queries import insert_message
     from infra.send_broadcast import read_input_broadcast_row
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    thread_id = mk_session("ordinary-assistant-row", model="native/test")
+    thread_id = mk_thread("ordinary-assistant-row", model="native/test")
     db = get_db()
     try:
         no_marker = insert_message(
@@ -196,9 +196,9 @@ async def test_settled_batch_broadcast_reads_rows_then_publishes_in_order(
 ):
     from infra import state
     from infra.send_broadcast import broadcast_message_rows
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    thread_id = mk_session("settled-batch-broadcast", model="native/test")
+    thread_id = mk_thread("settled-batch-broadcast", model="native/test")
     _accept(thread_id, "event-first", role="system", content="event")
     _accept(thread_id, "user-second", role="user", content="continue")
     payloads: list[dict] = []

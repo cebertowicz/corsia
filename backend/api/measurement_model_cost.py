@@ -19,7 +19,7 @@ import json
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
-from api.measurement_chain import chain_ctes
+from api.measurement_chain import RUN_NODES_SQL, chain_ctes
 from api.measurement_prepared import CHAIN_DDL, CHAIN_TABLE
 from api.measurement_queries import outcome_ctes
 from api.measurement_scope import query_params, scope_cte
@@ -30,12 +30,19 @@ from infra.packed_rows import fetch_all
 
 
 # The tasks' own usage, read through the node index. ``INDEXED BY``: production never runs ANALYZE, and with no
-# statistics the planner drives this join from each plan owner's whole usage history (``idx_llm_usage_session``)
+# statistics the planner drives this join from each plan owner's whole usage history (``idx_llm_usage_thread``)
 # and filters to the tasks afterwards, so the read grew with every call the install ever recorded instead of with
-# the tasks asked for. The index is partial (``plan_node_id IS NOT NULL``), which the equality term proves.
-# Each task's calls are summed on their own and packed into one JSON value, so the final grouping sorts those few
-# sums instead of every call (millions at all-projects scope, a sort that spills to disk). ``:ids`` holds distinct
-# ids (``json_ids``). The token columns are INTEGER and ``fresh`` an integer sum, which JSON carries exactly.
+# the tasks asked for. Each task's calls are summed on their own and packed into one JSON value, so the final
+# grouping sorts those few sums instead of every call (millions at all-projects scope, a sort that spills to disk).
+# ``:ids`` holds distinct ids (``json_ids``). The token columns are INTEGER and ``fresh`` an integer sum, which
+# JSON carries exactly.
+#
+# The index is the covering one (migration 226 -> 227), named here because it must be: through the narrow
+# ``idx_llm_usage_plan_node`` every match is fetched from the ledger by rowid for its model, manifest, tokens and
+# the plan and thread ids this join tests, and a task's calls sit scattered through it. Measured on a census-sized
+# copy, that fetch read 1,006,816 KB from the device for a 13 KB reply — 73% of the whole read; the
+# covering index reads 54,144 KB and returns the same rows. The partial ``WHERE plan_node_id IS NOT NULL``
+# is the same term the query's equality proves, so the plan is exact.
 MODEL_GROUPS_SQL = f"""
     SELECT node_id,{IDENTITY_GROUP},SUM(fresh) AS fresh FROM (
       SELECT g.node_id AS node_id,{identity_columns("g")},g.fresh AS fresh FROM (
@@ -45,7 +52,7 @@ MODEL_GROUPS_SQL = f"""
           SELECT json_group_array(json_array(model,context_manifest_id,fresh)) FROM (
             SELECT u.model AS model,u.context_manifest_id AS context_manifest_id,
               SUM(COALESCE(u.prompt_tokens,0)+COALESCE(u.completion_tokens,0)+COALESCE(u.cache_creation_tokens,0)) AS fresh
-            FROM llm_usage u INDEXED BY idx_llm_usage_plan_node
+            FROM llm_usage u INDEXED BY idx_llm_usage_node_usage
             JOIN plans p ON p.id=u.plan_id AND p.owner_kind='thread' AND p.owner_id=u.thread_id
             WHERE u.plan_node_id=n.value
             GROUP BY u.model,u.context_manifest_id
@@ -86,10 +93,12 @@ def _cost_sql(chain_rows: str) -> str:
     )
 
 
-def materialize_chain(db, params: dict[str, Any], task_ids: Collection[str] | None = None, *, seeded: bool = False) -> str:
+def materialize_chain(db, params: dict[str, Any], task_ids: Collection[str] | None = None, *, seeded: bool = False,
+                      nested_runs: bool = False) -> str:
     """Walk the chains of the prepared periods' accepted tasks (or only ``task_ids``) once into a temporary table
     the readers below can share. With ``seeded`` (needs ``task_ids``) the terminal ``task_ids`` that no accepted
-    chain reaches and no revision replaced are walked too, each read to its own terminal time (``chain_ctes``).
+    chain reaches and no revision replaced are walked too, each read to its own terminal time (``chain_ctes``);
+    ``nested_runs`` also walks a nested run's tasks that only another plan's accepted step reaches.
 
     Returns the table to pass as ``chain_rows``; it belongs to the request connection and the next call replaces its
     rows, so the caller empties it when done.
@@ -97,7 +106,10 @@ def materialize_chain(db, params: dict[str, Any], task_ids: Collection[str] | No
     The table is created once per connection, before any write (see ``create_tables``), and refilled, never dropped:
     creating or dropping a table changes the connection's schema, which expires every statement it has prepared, so
     each would be planned again on its next run, whichever job sends it."""
-    prefix, source, bound = _chain_source(params, task_ids, None, seeded)
+    prefix, source, bound = _chain_source(params, task_ids, None, seeded, nested_runs)
+    if seeded:
+        run_nodes, run_keys = db.execute(RUN_NODES_SQL, {"task_ids": bound["task_ids"]}).fetchone()
+        bound = {**bound, "run_nodes": run_nodes, "run_keys": run_keys}
     db.execute(CHAIN_DDL)
     db.execute(f"DELETE FROM {CHAIN_TABLE}")
     db.execute(f"INSERT INTO {CHAIN_TABLE} {prefix} SELECT task_id,period,settled_at,node_id FROM {source}", bound)
@@ -110,12 +122,12 @@ def clear_chain(db) -> None:
 
 
 def _chain_source(params: dict[str, Any], task_ids: Collection[str] | None, chain_rows: str | None,
-                  seeded: bool = False) -> tuple[str, str, dict[str, Any]]:
+                  seeded: bool = False, nested_runs: bool = False) -> tuple[str, str, dict[str, Any]]:
     """The CTE prefix, the chain rows to select from and the binds: the walk itself, unless a table already holds it."""
     if chain_rows is not None:
         return "", chain_rows, {}
     prefix = (scope_cte() + outcome_ctes(query_params(params)["grain"], limited_to_range=False)
-              + chain_ctes(only_tasks=task_ids is not None, seeded=seeded))
+              + chain_ctes(only_tasks=task_ids is not None, seeded=seeded, nested_runs=nested_runs))
     return prefix, _SEEDED_CHAIN_ROWS if seeded else _CHAIN_ROWS, _bound(params, task_ids)
 
 

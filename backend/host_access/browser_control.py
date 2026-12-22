@@ -9,7 +9,7 @@ from typing import Awaitable, Callable
 
 from websockets.exceptions import ConnectionClosed
 
-from host_access import browser_cdp_frames, browser_pane_state, browser_saved_fills, browser_step_lifecycle
+from host_access import browser_cdp_frames, browser_own_open, browser_pane_state, browser_saved_fills, browser_step_lifecycle
 from host_access.browser_saved_fills import saved_fill_document as _saved_fill_document
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_session_state import BrowserSessionError
@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 PASSWORD_PAGE = (
     "This page asks for a password, so it is the person's to complete. A task for it is in their Needs you "
     "list, and you get a turn once they finish or decline it; end your turn. If they decline, tell them in "
-    "chat what you needed the page for and stop."
+    "chat what you needed the page for; you may then open a different address or close the browser."
 )
 # A tab list on such a page opens no task (browser_step_lifecycle R9), and nor does a failed store write, so
 # the person has nothing in Needs you: the refusal promises no task, and asks the person only when the work needs it.
@@ -66,7 +66,9 @@ PERSON_STEP = (
 PANE_OPEN = " The page is open in their browser pane."
 NO_PANE = " No browser pane is open, so they see the page only once they open that task."
 PASSWORD_DECLINED = (
-    "The person declined to enter a password on this page. Tell them in chat what you needed the page for and stop."
+    "The person declined to enter a password on this page, so nothing runs here now except opening a different "
+    "address or closing the browser. Tell them in chat what you needed the page for, and don't open this sign-in "
+    "page again unless they say to: opening it again gives them a new sign-in task."
 )
 PERSON_STEP_DECLINED = (
     "The person declined this step on this page, so it can't be given to them again. "
@@ -101,6 +103,8 @@ SAVED_FILL_SNAPSHOT_WITHHELD = (
 _FILLED_FIELD_COMMANDS = frozenset({
     "open", "back", "forward", "reload", "click", "dblclick", "hover", "focus", "fill", "type", "press",
     "select", "check", "uncheck", "scroll", "scrollintoview", "tab", "is",
+    # Sets files on a file field: it renders no field's value and runs no agent script.
+    "upload",
     # Only session teardown checks with close (an agent's own close is refused before any page check).
     "close",
 })
@@ -113,7 +117,7 @@ _TAB_LISTS = frozenset({("tab",), ("tab", "list")})
 # Where each command takes its element. A CSS selector can test a value attribute some frameworks keep in step
 # with what was typed (input[value^=a]), so any command's match or failure would answer it; a snapshot ref can't.
 _FILLED_FIELD_TARGET_AT = {"click": 1, "dblclick": 1, "hover": 1, "focus": 1, "fill": 1, "type": 1, "select": 1,
-                           "check": 1, "uncheck": 1, "scrollintoview": 1, "get": 2, "is": 2}
+                           "check": 1, "uncheck": 1, "scrollintoview": 1, "get": 2, "is": 2, "upload": 1}
 _SNAPSHOT_REF = re.compile(r"@e\d+")
 # Locates an agent's ref or CSS selector on the page as a backendNodeId, or None when it can't.
 Resolve = Callable[[str], Awaitable[int | None]]
@@ -178,15 +182,15 @@ async def require_page_access(thread_id: str, probe: browser_pane_state.Probe, a
 
 async def check_page_access(thread_id: str, probe: browser_pane_state.Probe, args: tuple[str, ...], *,
                             resolve: Resolve | None = None, session: str | None = None,
-                            current_session: Callable[[], str | None] | None = None) -> PageAccess:
+                            current_session: Callable[[], str | None] | None = None, navigation_url: str | None = None) -> PageAccess:
     """require_page_access, also saying whether a snapshot's field values must be hidden (hide_field_values).
 
-    A command passes with a password field visible only once the person marked it done (R14): every other
-    path with one showing refuses first. Once a password step ended on the visit (finished_visit), only
-    _filled_field_allows commands run until the visit ends, with or without a visible field.
+    A command passes a visible password field only once the person marked it done (R14), or as browser_open's own
+    move to another address (R9, browser_own_open, given navigation_url); every other path refuses. Once a password
+    step ended on the visit (finished_visit), only _filled_field_allows commands run until it ends, field or not.
     """
     result, note = await _guarded_probe(thread_id, probe, session=session, current_session=current_session,
-                                        lists_tabs=tuple(args) in _TAB_LISTS)
+                                        lists_tabs=tuple(args) in _TAB_LISTS, navigation_url=navigation_url)
     if (guarded := _guarded_visits.get(thread_id, {}).get(result.visit)) is not None:
         await _refuse_password_read(guarded, args, resolve)
     saved = _saved_fill_document(thread_id, session, result.visit)
@@ -254,7 +258,7 @@ async def declare_person_step(thread_id: str, probe: browser_pane_state.Probe, i
 
 async def _guarded_probe(thread_id: str, probe: browser_pane_state.Probe, *, session: str | None = None,
                          instruction: str | None = None,
-                         current_session: Callable[[], str | None] | None = None,
+                         current_session: Callable[[], str | None] | None = None, navigation_url: str | None = None,
                          lists_tabs: bool = False) -> tuple[PasswordProbe, str | None]:
     """Share the agent probe and failure mapping between commands and declarations.
 
@@ -271,9 +275,9 @@ async def _guarded_probe(thread_id: str, probe: browser_pane_state.Probe, *, ses
         log.warning("browser page check failed for thread %s: %s%s", thread_id, type(exc).__name__, _close_codes(exc))
         raise BrowserSessionError(PAGE_CHECK_REFUSED) from exc
     event = browser_step_lifecycle.Event(
-        "declare" if instruction is not None else "list_tabs" if lists_tabs else "probe", result,
-        session=session, instruction=instruction or "",
-    )
+        "declare" if instruction is not None else "list_tabs" if lists_tabs else
+        "navigate" if browser_own_open.leaves_page(result.address, navigation_url) else "probe",
+        result, session=session, instruction=instruction or "")
     try:
         decision = await browser_step_lifecycle.step_event(
             thread_id, event, observer=partial(_observe_read_guard, thread_id),
@@ -361,6 +365,8 @@ def browser_closed(thread_id: str) -> None:
     _guarded_visits.pop(thread_id, None)
     browser_saved_fills.drop_thread(thread_id)
     saved_login_offers.drop_thread(thread_id)
+    from host_access import browser_upload
+    browser_upload.drop_thread(thread_id)
 
 
 async def _refuse_password_read(guarded: PasswordReadGuard, args: tuple[str, ...], resolve: Resolve | None) -> None:

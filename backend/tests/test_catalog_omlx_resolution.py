@@ -42,7 +42,7 @@ def test_canonical_id_load_resolution(monkeypatch, fresh_db):
         "SELECT provider_model_id FROM models WHERE provider = 'omlx'"
     ).fetchone()
     conn.close()
-    assert row["provider_model_id"] == "Model-ABC-MLX-8bit"
+    assert row["provider_model_id"] == "srv-test/Model-ABC-MLX-8bit"
 
 
 def test_rediscovery_is_idempotent(monkeypatch, fresh_db):
@@ -126,7 +126,7 @@ def test_discovery_enriches_context_window_from_generation_config(monkeypatch, f
     ).fetchone()
     conn.close()
 
-    assert row["provider_model_id"] == provider_model_id
+    assert row["provider_model_id"] == f"srv-test/{provider_model_id}"
     assert row["context_window"] == 262144
 
 
@@ -282,7 +282,7 @@ def test_alias_change_updates_display_name_not_pmid(monkeypatch, fresh_db):
         "SELECT provider_model_id, display_name FROM models WHERE provider = 'omlx'"
     ).fetchone()
     conn.close()
-    assert r1["provider_model_id"] == "MyModel-Canonical"
+    assert r1["provider_model_id"] == "srv-test/MyModel-Canonical"
     assert r1["display_name"] == "Alias A"
 
     router2 = _Router({
@@ -306,7 +306,7 @@ def test_alias_change_updates_display_name_not_pmid(monkeypatch, fresh_db):
         "SELECT COUNT(*) FROM models WHERE provider = 'omlx'"
     ).fetchone()
     conn.close()
-    assert r2["provider_model_id"] == "MyModel-Canonical"
+    assert r2["provider_model_id"] == "srv-test/MyModel-Canonical"
     assert r2["display_name"] == "Alias B"
     assert rows[0] == 1
 

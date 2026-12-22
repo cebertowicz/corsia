@@ -9,6 +9,7 @@ import logging
 import os
 import platform
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -18,6 +19,8 @@ PROFILE_ROOT_NAME = "browser-profile"
 # Copies of the saved sign-in for sessions that cannot share the profile; they live inside the profile root.
 COPIES_DIR_NAME = "copies"
 STEALTH_INIT_SCRIPT = Path(__file__).with_name("browser_stealth_init.js")
+# No spaces: agent-browser splits --args on whitespace.
+HEADLESS_SCREEN = "--screen-info={1920x1080}"
 _OWNER_KEY = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _CHROME_VERSION = re.compile(r"(\d+)\.\d+\.\d+\.\d+")
 _PLATFORM_TOKENS = {
@@ -38,6 +41,20 @@ def profile_dir(thread_id: str) -> Path | None:
     # Unknown owners fail closed to an ephemeral session.
     owner = _owner_key(thread_id)
     return profile_root() / owner if owner is not None else None
+
+
+def forget_open_pages(profile: str) -> None:
+    """Delete the profile's record of the pages its last browser had open, before a browser starts on it.
+
+    Chrome launches with --restore-last-session to keep session cookies (browser_chrome.chrome_argv), and
+    that flag also reopens the last browser's pages, which may be another thread's (#3834). Chrome reads
+    those pages from Default/Sessions; the cookies stay in the cookie database.
+    """
+    sessions = Path(profile) / "Default" / "Sessions"
+    if sessions.is_symlink() or sessions.is_file():
+        sessions.unlink()
+    elif sessions.exists():
+        shutil.rmtree(sessions)
 
 
 def copy_path(session: str) -> Path:
@@ -103,6 +120,11 @@ def inherited_args() -> list[str]:
     return inherited
 
 
+def has_switch(args: list[str], name: str) -> bool:
+    """Whether ``args`` already set the switch ``name``, with or without a value."""
+    return any(re.split(r"[=\s]", arg.lstrip("-"), maxsplit=1)[0].lower() == name for arg in args)
+
+
 def managed_launch_args(ua: str | None, *, headless: bool) -> str:
     """Inherited switches plus the ones every managed launch adds, separated by newlines for direct Chrome launch.
 
@@ -114,4 +136,8 @@ def managed_launch_args(ua: str | None, *, headless: bool) -> str:
     ours = ["--disable-blink-features=AutomationControlled", "--use-fake-device-for-media-stream"]
     if headless and ua:
         ours.append(f"--user-agent={ua}")
+    if headless:
+        # Headless Chrome reports an 800x600 screen, which no desktop display has (#3897).
+        if not has_switch(inherited, "screen-info"):
+            ours.append(HEADLESS_SCREEN)
     return "\n".join([*inherited, *(arg for arg in ours if arg not in inherited)])

@@ -7,6 +7,7 @@ from infra.fact_extraction_schema import FACT_EXTRACTION_SCHEMA_SQL
 from infra.event_rule_schema import EVENT_RULE_SCHEMA_SQL
 from infra.event_watch_schema import EXPECTED_EVENT_WATCH_SCHEMA_SQL
 from infra.artifact_identity_schema import ARTIFACT_IDENTITY_SCHEMA_SQL
+from infra.artifact_registration_schema import ARTIFACT_REGISTRATION_SCHEMA_SQL
 from infra.bulletin_schema import BULLETIN_SCHEMA_SQL
 from infra.connection_schema import CONNECTION_SCHEMA_SQL
 from infra.connected_accounts_schema import CONNECTED_ACCOUNTS_SCHEMA_SQL
@@ -23,6 +24,7 @@ from infra.artifact_relocation_schema import ARTIFACT_RELOCATION_SCHEMA_SQL
 from infra.held_replies_schema import HELD_REPLIES_SCHEMA_SQL
 from infra.host_access_schema import HOST_ACCESS_LEASE_SCHEMA_SQL
 from infra.key_store_schema import KEY_STORE_SCHEMA_SQL
+from infra.keep_schema import KEEP_SCHEMA_SQL, KEEP_INVALIDATION_TRIGGERS
 from infra.learning_schema import LEARNING_INDEX_SQL
 from infra.lesson_placement_check_schema import LESSON_PLACEMENT_CHECK_SCHEMA_SQL
 from infra.managed_process_schema import MANAGED_PROCESS_SCHEMA_SQL
@@ -36,13 +38,13 @@ from infra.presence_schema import PRESENCE_SCHEMA_SQL
 from infra.project_policy_schema import PROJECT_INFERENCE_POLICY_TABLE_SQL, PROJECT_REPO_POLICY_TABLE_SQL
 from infra.provider_availability_schema import PROVIDER_AVAILABILITY_TABLE_SQL
 from infra.scoped_history_indexes import SCOPED_HISTORY_INDEX_SQL
-from infra.activity_ranking_schema import ACTIVITY_RANKING_SQL
+from infra.activity_ranking_schema import ACTIVITY_RANKING_SQL, ASK_PLACES_SCHEMA_SQL
 from infra.settings_schema import SETTINGS_SCHEMA_SQL
 from infra.thread_updates_schema import THREAD_UPDATES_SCHEMA_SQL
 from infra.usage_schema import USAGE_SCHEMA_SQL
 from infra.webhook_delivery_schema import WEBHOOK_DELIVERY_SCHEMA_SQL
 from infra.write_hold_indexes import WRITE_HOLD_INDEX_SQL
-SCHEMA_VERSION = 217
+SCHEMA_VERSION = 230
 SCHEMA_SQL = f"""
     {SETTINGS_SCHEMA_SQL}
     {BULLETIN_SCHEMA_SQL}
@@ -130,8 +132,8 @@ SCHEMA_SQL = f"""
     {LESSON_PLACEMENT_CHECK_SCHEMA_SQL}
     {PROVIDER_AVAILABILITY_TABLE_SQL};
     {MODEL_PROFILES_SCHEMA_SQL}
-        CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(thread_id, created_at);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_session_seq
+        CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_thread_seq
         ON messages(thread_id, seq);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_input_order
         ON messages(thread_id, input_order) WHERE input_order IS NOT NULL;
@@ -198,7 +200,7 @@ SCHEMA_SQL = f"""
         )
     );
     CREATE INDEX IF NOT EXISTS idx_active_turns_status ON active_turns(status);
-    CREATE INDEX IF NOT EXISTS idx_active_turns_session ON active_turns(thread_id);
+    CREATE INDEX IF NOT EXISTS idx_active_turns_thread ON active_turns(thread_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_active_turns_one_active
         ON active_turns(thread_id)
         WHERE status IN ('running','waiting_retry');
@@ -379,25 +381,9 @@ SCHEMA_SQL = f"""
     {PLAN_LIVENESS_SCHEMA_SQL}
 
     {ARTIFACT_IDENTITY_SCHEMA_SQL}
-    -- tmp is retired/inert (superseded by artifact_identities.retention); kept
-    -- only because SQLite ALTER TABLE cannot drop a column in place.
-    CREATE TABLE IF NOT EXISTS artifact_registrations (
-        id TEXT PRIMARY KEY,
-        artifact_id TEXT NOT NULL REFERENCES artifact_identities(id),
-        parent_thread_id TEXT NOT NULL,
-        relationship_state TEXT NOT NULL DEFAULT 'owner-active',
-        tmp INTEGER NOT NULL DEFAULT 0,
-        surfacing TEXT NOT NULL DEFAULT 'visible' CHECK (surfacing IN ('visible', 'quiet', 'settled')),
-        origin_plan_node_id TEXT, retired_at TEXT,
-        metadata TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        UNIQUE(artifact_id, parent_thread_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_artifact_registrations_thread
-        ON artifact_registrations(parent_thread_id, updated_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_artifact_registrations_artifact
-        ON artifact_registrations(artifact_id, relationship_state);
+    {KEEP_SCHEMA_SQL}
+    {ARTIFACT_REGISTRATION_SCHEMA_SQL}
+    {';'.join(KEEP_INVALIDATION_TRIGGERS)};
 
     -- Minimal filesystem/registry handoff journal. A durable shared write
     -- cannot be one transaction across SQLite and the filesystem, so startup
@@ -463,7 +449,7 @@ SCHEMA_SQL = f"""
         created_at TEXT NOT NULL,
         UNIQUE(artifact_id, identity_version, thread_id)
     );
-    CREATE INDEX IF NOT EXISTS idx_artifact_reconcile_receipts_session
+    CREATE INDEX IF NOT EXISTS idx_artifact_reconcile_receipts_thread
         ON artifact_reconcile_receipts(thread_id, created_at DESC);
 
     {ARTIFACT_RELOCATION_SCHEMA_SQL}
@@ -471,5 +457,5 @@ SCHEMA_SQL = f"""
     {DOCUMENT_SCHEMA_SQL}
     {MEASUREMENT_BREAKS_SCHEMA_SQL}{MEASUREMENT_INDEX_SQL}
     {WRITE_HOLD_INDEX_SQL}{SCOPED_HISTORY_INDEX_SQL}
-    {LEARNING_INDEX_SQL}{ACTIVITY_RANKING_SQL}
+    {LEARNING_INDEX_SQL}{ACTIVITY_RANKING_SQL}{ASK_PLACES_SCHEMA_SQL}
 """

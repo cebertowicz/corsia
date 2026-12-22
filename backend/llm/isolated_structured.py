@@ -8,7 +8,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal, TypeVar, cast
+from typing import Any, Awaitable, Callable, TypeVar, cast
 from uuid import UUID
 
 from loguru import logger
@@ -22,10 +22,6 @@ from llm.isolated_failure import (
 from llm.isolated_contract import (
     DEFAULT_ISOLATED_TIMEOUT_SECONDS,
     IsolatedStructuredRequest,
-    IsolatedStructuredTelemetry,
-    IsolatedStructuredUsageCollector,
-    StructuredDispatchObserver,
-    StructuredRawResultObserver,
     TelemetrySink,
     _TelemetryAccumulator,
     prepare_isolated_structured_request,
@@ -235,13 +231,13 @@ def _capture_codex_usage(
     token_fields = {
         "inputTokens": "prompt_tokens",
         "outputTokens": "completion_tokens",
-        "cacheCreationInputTokens": "cache_creation_tokens",
+        "cacheWriteInputTokens": "cache_creation_tokens",  # omitted: the protocol's 0, as in from_codex
         "cachedInputTokens": "cache_read_tokens",
         "totalTokens": "total_tokens",
     }
     for source, destination in token_fields.items():
-        if source in totals:
-            setattr(observed, destination, _nonnegative_count(totals[source]))
+        if source in totals or source == "cacheWriteInputTokens":
+            setattr(observed, destination, _nonnegative_count(totals.get(source, 0)))
 
 
 async def _validate_native_target(target: ExecutionTarget) -> ExecutionTarget:

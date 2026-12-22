@@ -85,7 +85,14 @@ def gate_existing_document(
             raise DurableWritePolicyError("Ownership enforcement requires a designated conductor.")
         if not setup:
             raise SharedIdentitySetupRequired()
-        artifact = service.register_write_strict(conductor_id, str(path), db=db)
+        from infra import config
+        from registry.instruction_owners import ensure_owner
+
+        # An instruction file gets the owner the start pass would give it, whoever writes; any other goes to the conductor.
+        if ensure_owner(path, workspace=config.WORKSPACE, db=db) is not None:
+            artifact = service.find_file_identity(str(path), db=db)
+        else:
+            artifact = service.register_write_strict(conductor_id, str(path), db=db)
         owner = _owner_row(artifact, db=db) or conductor_id
 
     actor = acting_owner(thread_id, direct_user, db=db)

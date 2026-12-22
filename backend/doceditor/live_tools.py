@@ -10,6 +10,7 @@ from doceditor.live_admission import falls_back_to_plain
 from doceditor.live_lane import EditRefused, Operation, TextEdit
 from doceditor.live_publication_record import WriteActor
 from doceditor.live_runtime import get_documents
+from infra.tool_result_errors import ToolResultText
 
 def record_read_base(thread_id: str | None, path: Path, data: bytes | None) -> None:
     """Hash every disk byte served, including reads displayed as a line window."""
@@ -110,7 +111,7 @@ async def _submit(entry, path: Path, kwargs: dict, thread_id: str, producer: str
     """Run one write through the document's lane: its receipt, and whether it changed the text."""
     from doceditor.live_preview import previews
     from infra.state.context import _current_provider_call_id
-    from registry.registration_writer import origin_from_tool_context
+    from registry.registration_origin import origin_from_tool_context
     origin = origin_from_tool_context(thread_id, kwargs, producer)
     call_id = _current_provider_call_id.get()
     actor = WriteActor(thread_id, kwargs.get("_thread_project_id"), description=description,
@@ -130,7 +131,7 @@ async def _submit(entry, path: Path, kwargs: dict, thread_id: str, producer: str
         result.require_landed()
         outcome = "settled"
     except EditRefused as error:
-        return str(error), False
+        return ToolResultText(str(error), failed=True), False
     finally:
         # The landed write's update carries the call id, so the preview has been handed over by now.
         previews.end(call_id, outcome)

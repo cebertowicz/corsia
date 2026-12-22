@@ -291,7 +291,9 @@ def step_decided(thread_id: str, result: PasswordProbe | None, end: str | None, 
     """Settle a waiting offer from one step event (rules 5 and 6); never raises into the lifecycle.
 
     A probe of a registrable domain other than the field frame's or the step page's drops it. Otherwise the step's ending confirms it only when the step
-    settled, this event's page shows no password field, and no new step opened; any other ending drops it.
+    settled, this event's page shows no password field, and no new password step opened; any other ending drops it.
+    A person step the agent opens on the next page (a texted code) leaves the offer as an agent's later command would:
+    which of the two observes that page first never decides the offer.
     """
     try:
         state = _state(thread_id)
@@ -306,7 +308,7 @@ def step_decided(thread_id: str, result: PasswordProbe | None, end: str | None, 
                     flight.verdict = False
             if end is not None and flight.verdict is not False:
                 flight.verdict = (end == "settle" and result is not None and not result.shown_nodes
-                                  and opened is None)
+                                  and opened != "password")
             return
         if (pending := state.pending) is None:
             return
@@ -314,7 +316,7 @@ def step_decided(thread_id: str, result: PasswordProbe | None, end: str | None, 
             _resolve(thread_id, confirm=False)
         elif end is not None:
             _resolve(thread_id, confirm=end == "settle" and result is not None and not result.shown_nodes
-                     and opened is None)
+                     and opened != "password")
     except Exception:
         log.warning("saved-login capture couldn't settle an offer after a browser step event")
 

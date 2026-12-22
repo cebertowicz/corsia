@@ -10,14 +10,15 @@ import time
 from typing import Literal, Sequence, TypeAlias
 
 from host_access import (
-    browser_cli, browser_identity as identity, browser_orphan, browser_reporting,
-    browser_session_commands, browser_session_launch as launch,
+    browser_cli, browser_identity as identity, browser_orphan,
+    browser_session_commands, browser_session_launch as launch, browser_session_reap,
 )
+from host_access.browser_session_commands import close_thread
 from host_access.browser_session_io import BrowserSessionIO
 from host_access.browser_session_state import (
     COMMAND_TIMEOUT, BrowserRuntime, BrowserSessionCleanupError as BrowserSessionCleanupError,
     BrowserSessionError as BrowserSessionError, BrowserSessionRecord,
-    BrowserSetupError as BrowserSetupError,
+    BrowserSetupError as BrowserSetupError, error_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ class BrowserSessionOwner(BrowserSessionIO):
         self._native: browser_cli.NativeExecutable | None = None
         self._native_source: tuple[str, str] | None = None
         self._chrome: str | None = None
+        self._chrome_check: asyncio.Task[bool] | None = None  # browser_chrome_choice.for_new_session's last one.
         self._user_agent: str | None = None
         self._native_lock = asyncio.Lock()
         self._owner_lock = asyncio.Lock()
@@ -149,43 +151,47 @@ class BrowserSessionOwner(BrowserSessionIO):
                     raise BrowserSessionError("browser session unavailable") from exc
                 logger.warning("managed browser startup failed: %s: %s", type(exc).__name__, browser_orphan.startup_message(exc))
                 detail = "; saved sign-in could not be restored" if isinstance(exc, launch.CopyRestoreError) else ""
-                raise BrowserSessionError(str(exc) if isinstance(exc, browser_orphan.BrowserProfileInUse) else f"managed browser startup failed; its processes were closed{detail}") from exc
+                closed = "" if runtime.leftover else "; its processes were closed"  # A leftover is never claimed closed.
+                raise BrowserSessionError(str(exc) if isinstance(exc, browser_orphan.BrowserProfileInUse) else f"managed browser startup failed{closed}{detail}") from exc
             async with runtime.command_lock:
                 if self._sessions.get(runtime.record.thread_id) is runtime:
-                    raise await self._record_failure(runtime, exc) from exc
+                    failure = await self._fail(runtime, exc)
+                    raise (failure or BrowserSessionError(browser_session_reap.reaped_message(runtime))) from exc
             raise
         finally:
             self._active_commands -= 1
 
     async def _admit(self, thread_id: str, *, lease_id: str | None, show_window: bool | None = None,
                      session: SessionAdmission = "any") -> BrowserRuntime:
-        # Usually resolved before the lock; re-resolve if the previous runtime closes while waiting.
-        resolved = thread_id not in self._sessions
-        profile, notice = await launch.resolve_profile(thread_id) if resolved else (None, None)
-        async with self._owner_lock:
-            if self._shutting_down or lease_id in self._closed_leases:
-                raise BrowserSessionError("browser session admission is closed")
-            runtime = self._sessions.get(thread_id)
-            if runtime is None and session == "existing":
-                raise BrowserSessionError("the browser is no longer open")
-            if runtime is None:
-                if not resolved:
-                    profile, notice = await launch.resolve_profile(thread_id)
-                shared, copy_of = launch.assign(self._sessions, profile, thread_id)
-                notice = browser_session_commands.restart_notice(self._restart_notices, thread_id, notice)
-                runtime = BrowserRuntime(BrowserSessionRecord(
-                    thread_id, secrets.token_urlsafe(12), lease_id, bool(show_window),
-                    profile=shared, copy_of=copy_of, site_profile=profile, profile_notice=notice,
-                    shared=bool(show_window)))
-                self._sessions[thread_id] = runtime
-            elif session == "new":
-                raise BrowserSessionError("the browser is already open; take over in the pane to navigate it")
-            if runtime.record.terminal_state != "running":
-                return runtime  # The serialized command path reports this responsibility.
-            self._assert_admitted(runtime, lease_id)
-            if runtime.record.lease_id is None and lease_id is not None:
-                runtime.record = replace(runtime.record, lease_id=lease_id)
-            return runtime
+        opening = None
+        while True:
+            if session != "existing" and thread_id not in self._sessions:
+                opening = await launch.session_profiles(self, thread_id)
+            async with self._owner_lock:
+                if self._shutting_down or lease_id in self._closed_leases:
+                    raise BrowserSessionError("browser session admission is closed")
+                runtime = self._sessions.get(thread_id)
+                if runtime is None and session == "existing":
+                    raise BrowserSessionError("the browser is no longer open")
+                if runtime is None:
+                    if opening is None:
+                        continue  # The previous runtime closed while this waited; resolve with the lock released.
+                    profile, notice, site_profile, stand_in = opening
+                    shared, copy_of = launch.assign(self._sessions, profile, thread_id)
+                    notice = browser_session_commands.restart_notice(self._restart_notices, thread_id, notice)
+                    runtime = BrowserRuntime(BrowserSessionRecord(
+                        thread_id, secrets.token_urlsafe(12), lease_id, bool(show_window),
+                        profile=shared, copy_of=copy_of, site_profile=site_profile, profile_notice=notice,
+                        stand_in=stand_in, shared=bool(show_window)))
+                    self._sessions[thread_id] = runtime
+                elif session == "new":
+                    raise BrowserSessionError("the browser is already open; take over in the pane to navigate it")
+                if runtime.record.terminal_state != "running":
+                    return runtime  # The serialized command path reports this responsibility.
+                self._assert_admitted(runtime, lease_id)
+                if runtime.record.lease_id is None and lease_id is not None:
+                    runtime.record = replace(runtime.record, lease_id=lease_id)
+                return runtime
 
     def _assert_admitted(self, runtime: BrowserRuntime, lease_id: str | None) -> None:
         record = runtime.record
@@ -193,7 +199,7 @@ class BrowserSessionOwner(BrowserSessionIO):
                 or lease_id in self._closed_leases or record.lease_id in self._closed_leases):
             raise BrowserSessionError("browser session admission is closed")
         if record.terminal_state != "running":
-            raise BrowserSessionCleanupError("browser session unavailable", recovery="pending" if record.terminal_state == "resetting" else "operator_required")
+            raise BrowserSessionCleanupError("browser session unavailable", recovery="pending" if record.terminal_state == "resetting" else "restart")
         if lease_id is not None and record.lease_id not in {None, lease_id}:
             raise BrowserSessionError("browser session is bound to another lease")
 
@@ -256,7 +262,6 @@ class BrowserSessionOwner(BrowserSessionIO):
 
     async def close_thread(self, thread_id: str, *, agent_close: bool = False) -> str:
         """Only agent_close ends an open person step; other callers leave it in place."""
-        from host_access.browser_session_commands import close_thread
         return await close_thread(self, thread_id, agent_close=agent_close)
 
     async def _close_runtime(self, runtime: BrowserRuntime, *, agent_close: bool = False,
@@ -293,11 +298,21 @@ class BrowserSessionOwner(BrowserSessionIO):
             except BaseException as exc:
                 if runtime.record.terminal_state == "closed":
                     raise
-                cleanup_error = await launch.close_after_failure(runtime)
-                failure = await self._record_failure(runtime, cleanup_error or exc)
+                cleanup_error = await launch.close_after_failure(runtime, exc)
                 if isinstance(exc, asyncio.CancelledError):
-                    raise
-                raise failure from exc
+                    await self._record_failure(runtime, cleanup_error or exc)
+                    raise  # Its leftovers are stopped at the thread's next browser action.
+                failure = await self._fail(runtime, cleanup_error or exc)
+                if failure is not None:
+                    raise failure from exc
+
+    async def _fail(self, runtime: BrowserRuntime, exc: BaseException) -> BrowserSessionCleanupError | None:
+        """Record a failed close; unless it is still draining, stop its leftovers now. Hold command_lock."""
+        failure = await self._record_failure(runtime, exc)
+        if runtime.record.terminal_state != "death_unverified":
+            return failure
+        await browser_session_reap.reap(self, runtime)
+        return None
 
     async def _record_failure(self, runtime: BrowserRuntime, exc: BaseException) -> BrowserSessionCleanupError:
         settlement = runtime.attempt.settlement if runtime.attempt else None
@@ -308,16 +323,10 @@ class BrowserSessionOwner(BrowserSessionIO):
         pending = draining or any(task is not None and not task.done() for task in (settlement, close))
         runtime.record = replace(runtime.record, terminal_state="resetting" if pending else "death_unverified")
         if not pending:
+            logger.warning("browser close not confirmed (%s); stopping what is left of it", error_name(exc))
             self._restart_notices[runtime.record.thread_id] = browser_session_commands.SESSION_RESTARTED
-        if not pending and runtime.report is None:
-            try:
-                if runtime.report_task is None or runtime.report_task.done() and (runtime.report_task.cancelled() or runtime.report_task.exception() is not None):
-                    runtime.report_task = asyncio.create_task(browser_reporting.report_cleanup(runtime.record.thread_id))
-                runtime.report = await asyncio.shield(runtime.report_task)
-            except Exception:
-                logger.error("browser cleanup notice could not be recorded; ownership remains blocked")
         message = str(exc) if isinstance(exc, BrowserSessionCleanupError) else ("browser cleanup is pending" if pending else "browser cleanup could not be verified")
-        return BrowserSessionCleanupError(message, recovery="pending" if pending else "operator_required")
+        return BrowserSessionCleanupError(message, recovery="pending" if pending else "restart")
 
     async def _request_close(self, runtime: BrowserRuntime) -> None:
         reader, writer = await asyncio.open_unix_connection(
@@ -359,16 +368,6 @@ class BrowserSessionOwner(BrowserSessionIO):
             thread_id = runtime.record.thread_id
             if self._sessions.get(thread_id) is runtime:
                 self._sessions.pop(thread_id)
-        if runtime.report is not None or runtime.report_task is not None:
-            try:
-                if runtime.report is None and runtime.report_task is not None:
-                    runtime.report = await asyncio.shield(runtime.report_task)
-                if runtime.report is not None:
-                    await browser_reporting.report_cleanup(runtime.record.thread_id, recovered=runtime.report)
-            except (Exception, asyncio.CancelledError) as exc:
-                logger.error("browser cleanup verified but recovery notice could not be recorded")
-                if isinstance(exc, asyncio.CancelledError):
-                    raise
 
     async def _close_one(self, runtime: BrowserRuntime, *, shutdown: bool = False) -> BaseException | None:
         try:

@@ -41,11 +41,11 @@ export async function saveReasoningEffort(threadId: string, effort: string | nul
 		if (res.ok) state.confirmed = effort;
 		else {
 			console.warn(`[effort] PATCH /api/threads/${threadId} -> ${res.status}`);
-			failure = "Couldn't save the thinking level, so it's back to what it was. Try again.";
+			failure = "Couldn’t save the thinking level, so it's back to what it was. Try again.";
 		}
 	} catch (err) {
 		console.warn('[effort] save failed', err);
-		failure = "Couldn't reach the server, so the thinking level is back to what it was. Try again.";
+		failure = "Couldn’t reach the server, so the thinking level is back to what it was. Try again.";
 	}
 	state.inflight -= 1;
 	if (state.latest === mine) state.latestFailed = failure !== null;

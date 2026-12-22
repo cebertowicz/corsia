@@ -86,7 +86,7 @@ test.describe('@flow:document-comments a retryable post that fails after its box
 	test('image: closed while posting, then reopened while retrying', async ({ page, request }) => {
 		const seeded = await seedImage(page, request, 'one-place-image');
 		const wire = await holdFirstPost(page, seeded.artifactId);
-		await openThread(page, seeded.sessionTitle, page.viewportSize()!.width);
+		await openThread(page, seeded.threadTitle, page.viewportSize()!.width);
 		await drawBox(page, [0.2, 0.25], [0.45, 0.5]);
 		await composer(page).fill('The header is too tall');
 		await composer(page).press('ControlOrMeta+Enter');

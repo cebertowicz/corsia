@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expect } from '@playwright/test';
 import { test } from '../support/test';
-import { createSession, openAppByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppByUrl, TEST_TOKEN } from '../support/corsia';
 import { setFocusMode } from '../support/focusMode';
 import { injectMessage } from '../support/mock';
 
@@ -69,7 +69,7 @@ for (const kind of ['decision', 'system'] as const) {
   test(`person-step live ${kind} producer`, async ({ page, request }) => {
     await setFocusMode(request, true);
     const title = `Live ${kind} producer`;
-    const thread = await createSession(request, title);
+    const thread = await createThread(request, title);
     await injectMessage(request, thread, { role: 'assistant', content: 'The proof is ready for you.' }, TEST_TOKEN);
     seedSpecial(thread, kind);
     await openAppByUrl(page);
@@ -87,7 +87,7 @@ for (const action of ['done', 'closed'] as const) {
     await page.setViewportSize({ width: 1440, height: 900 });
     await setFocusMode(request, true);
     const title = `Live action ${action}`;
-    const thread = await createSession(request, title);
+    const thread = await createThread(request, title);
     await injectMessage(request, thread, { role: 'assistant', content: 'The proof is ready for you.' }, TEST_TOKEN);
     seed(thread, 1);
     await openAppByUrl(page);
@@ -115,7 +115,7 @@ test('person-step live group focus off 393', async ({ page, request }, testInfo)
   await page.addInitScript(() => localStorage.setItem('corsia_theme', 'light'));
   await setFocusMode(request, false);
   const title = 'Live person steps focus off';
-  const thread = await createSession(request, title);
+  const thread = await createThread(request, title);
   await injectMessage(request, thread, { role: 'assistant', content: 'The proof is ready for you.' }, TEST_TOKEN);
   seed(thread, 2);
   await openAppByUrl(page);
@@ -140,7 +140,7 @@ for (const width of [393, 1440]) {
       await page.addInitScript(() => localStorage.setItem('corsia_theme', 'light'));
       await setFocusMode(request, true);
       const title = `Live person step ${scene} ${width}`;
-      const thread = await createSession(request, title);
+      const thread = await createThread(request, title);
       await injectMessage(request, thread, { role: 'assistant', content: 'The proof is ready for you.' }, TEST_TOKEN);
       const fixture = seed(thread, scene === 'group' ? 2 : 1);
       if (scene === 'done' || scene === 'closed') {

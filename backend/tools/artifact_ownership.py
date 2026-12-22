@@ -12,7 +12,14 @@ from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
 from registry import models, service
 from registry.ownership_authority import AUTHORITY_PARAMETER
+from registry.ownership_authority import (
+    can_rehome,
+    can_release,
+    rehome_source_thread_id,
+    thread_is_wakeable,
+)
 from registry.removal_events import broadcast_artifact_removal_event
+from tools.artifact_person_handover import handover_to_person
 from tools.artifact_tool_helpers import causal_turn_id, to_json
 from tools.base import Tool
 from tools.delegation import _require_context, _tool_schema
@@ -31,6 +38,28 @@ def _rehome_to_thread(db, integration, type_, external_id, new_owner_thread_id, 
             "new_owner_thread_id": new_owner_thread_id,
         }, db=db,
     )
+
+
+def _owner_check(integration: str, type_: str, external_id: str, new_owner: str):
+    """Whether ``new_owner`` may own this instruction or standards file, judged before the write transaction.
+
+    Also returns, for a hand-over to the person, the refusal that applies when the file's holder is not
+    one of its allowed agents; who holds it is read inside the transaction.
+    """
+    from infra import config
+    from infra.database import get_db
+    from registry.instruction_owners import check_owner_change, unchosen_owner_refusal
+
+    db = get_db()
+    path = (models.routing_registrations(integration, type_, external_id, db=db).get("identity") or {}).get("path")
+    if new_owner != "user":
+        return check_owner_change(path, new_owner, workspace=config.WORKSPACE, db=db), None
+    # The person may own any document; only an agent that may not own the file may not give it to them.
+    check = check_owner_change(path, None, workspace=config.WORKSPACE, db=db)
+    unchosen = unchosen_owner_refusal(
+        path, "Handing it to the person from an agent that may not own it",
+        owners=check.owners or (), workspace=config.WORKSPACE, db=db)
+    return check, unchosen
 
 
 class ArtifactRehomeTool(Tool):
@@ -66,17 +95,13 @@ class ArtifactRehomeTool(Tool):
         if isinstance(context, str):
             return context
         actor_thread_id, actor = context
-        from registry.ownership_authority import (
-            can_rehome,
-            rehome_source_thread_id,
-            thread_is_wakeable,
-        )
 
         authority = kwargs.get("authority") or "current-owner-handoff"
         causal_event_id = causal_turn_id(kwargs)
 
         def _rehome():
             try:
+                check, unchosen = _owner_check(integration, type_, external_id, new_owner_thread_id)
                 with write_transaction(None, scope="tool_rehome_artifact") as db:
                     routing = models.routing_registrations(integration, type_, external_id, db=db)
                     owner = routing.get("owner")
@@ -84,9 +109,9 @@ class ArtifactRehomeTool(Tool):
                         return "not_found", None
                     current_owner = owner["parent_thread_id"] if owner else None
                     if new_owner_thread_id == "user":
-                        from tools.artifact_person_handover import handover_to_person
-
-                        return handover_to_person(db, routing, actor_thread_id, reason=reason, causal_event_id=causal_event_id, metadata=kwargs.get("metadata"))
+                        return handover_to_person(
+                            db, routing, actor_thread_id, reason=reason, causal_event_id=causal_event_id,
+                            metadata=kwargs.get("metadata"), owners=check.owners, unchosen=unchosen)
                     source_thread_id = rehome_source_thread_id(routing, db)
                     source_thread_row = (
                         get_thread_for_user(source_thread_id, actor["user_id"], db=db)
@@ -112,11 +137,12 @@ class ArtifactRehomeTool(Tool):
                             "current_owner_thread_id": current_owner,
                             "requested_owner_thread_id": new_owner_thread_id,
                         }
-                    result = _rehome_to_thread(
+                    if check.refusal:
+                        return "person_error", check.refusal
+                    return "ok", _rehome_to_thread(
                         db, integration, type_, external_id, new_owner_thread_id,
                         actor_thread_id, authority, reason, causal_event_id, kwargs.get("metadata"),
                     )
-                    return "ok", result
             except Exception as e:
                 return "error", str(e)
 
@@ -170,7 +196,6 @@ class ArtifactReleaseTool(Tool):
             return context
         actor_thread_id, actor = context
         from registry.ownership import release_artifact
-        from registry.ownership_authority import can_release, thread_is_wakeable
 
         triage_thread_id = kwargs.get("triage_thread_id")
         authority = kwargs.get("authority") or "current-owner-handoff"

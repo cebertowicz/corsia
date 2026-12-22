@@ -168,6 +168,41 @@ def agent_pause(db, node_id: str, reason: str, *, thread_id: str = "owner") -> d
     return result
 
 
+def agent_watch(db, node_id: str, *, thread_id: str | None = None, hours: int = 24) -> str:
+    """An armed watch on a task, placed by the writer ``arm_watch`` uses, committed.
+
+    The wait its owner leaves on work it is not finishing now: it ends at its
+    deadline or when its event arrives, and acceptance refuses the task while one
+    is armed (``review_verification._require_no_active_causes``). ``thread_id``
+    defaults to the task's own plan owner, the one that arms its waits. Returns
+    the armed watch's id.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from plans import watch_operations
+
+    node = service._node_row(db, node_id)
+    owner = thread_id or str(service._plan_row(db, str(node["plan_id"]))["owner_id"])
+    deadline = (datetime.now(timezone.utc) + timedelta(hours=hours)).replace(microsecond=0).isoformat()
+    with service._write(db):
+        watch = watch_operations.arm_write(
+            str(node["plan_id"]),
+            {"node_id": node_id, "expected_revision": node["revision"],
+             "condition": {"type": "deadline", "value": deadline}},
+            thread_actor(owner), db,
+        )
+    db.commit()
+    return str(watch.id)
+
+
+def armed_watch(db, node_id: str):
+    """The task's armed watch row as it stands, or None: a test's read of what arming left."""
+    return db.execute(
+        "SELECT * FROM expected_event_watches WHERE plan_node_id=? AND status='armed'",
+        (node_id,),
+    ).fetchone()
+
+
 def selected_plan(db, thread_id: str):
     """Return the executor's plan with one activated, selected task."""
     plan = service.ensure_plan("thread", thread_id, db=db)
@@ -184,7 +219,7 @@ def selected_plan(db, thread_id: str):
 
 
 def thread_actor(thread_id: str) -> PlanActor:
-    """Return the plan actor matching a ``mk_session`` thread row."""
+    """Return the plan actor matching a ``mk_thread`` thread row."""
     return PlanActor(thread_id, "user-1", None)
 
 

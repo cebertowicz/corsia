@@ -10,7 +10,7 @@ from typing import Any, NamedTuple
 from loguru import logger
 
 from core.fork_types import ProviderForkRequest
-from core.fork_runtime import ForkKind
+from core.fork_runtime import ForkKind, ForkToolRefused
 from infra import state
 from infra.send_target import omlx_seat_and_model
 from infra.tool_result_errors import is_error_result
@@ -225,6 +225,15 @@ def log_tool_call(request: ProviderForkRequest, kind: ForkKind, name: Any, argum
     )
 
 
+def _over_room_reply(kind: ForkKind, result: str, excess: int) -> str:
+    """The reply sent in place of a result that would not fit the remaining room."""
+    # ``tokens`` is unused by the kinds whose text predates it, so theirs stay byte-identical.
+    return (
+        f"Error: this result ({len(result)} characters) is "
+        + kind.over_room_text.format(excess=excess, tokens="token" if excess == 1 else "tokens")
+    )
+
+
 async def run_tool_calls(
     agent: Any,
     response: Any,
@@ -248,10 +257,9 @@ async def run_tool_calls(
             return False
         for call in response.tool_calls:
             name, arguments = call.name, call.arguments
-            if kind.name == "artifact_review":
-                from core.artifact_review_fork_kind import unwrap_review_tool
+            from core.fork_tools import unwrap_for_kind
 
-                name, arguments = unwrap_review_tool(name, arguments)
+            name, arguments = unwrap_for_kind(kind, name, arguments)
             if name not in kind.tool_allowlist:
                 result = kind.tool_refusal
                 outcome = "refused"
@@ -260,6 +268,8 @@ async def run_tool_calls(
                     result = await kind.tool_executor(
                         agent, call.name, call.arguments, cancel_event, request,
                     )
+                except ForkToolRefused as refusal:
+                    result, outcome = str(refusal), "refused"
                 except CompletedToolFailure as failure:
                     enrich_completed_failure(
                         failure,
@@ -272,12 +282,13 @@ async def run_tool_calls(
                         fork_id=request.fork_id,
                     )
                     raise
-                completed.append(CompletedToolCall(
-                    name=call.name, result=result, arguments=dict(call.arguments),
-                    thread_id=request.thread_id, invocation_id=call.id,
-                    provider_tool_call_id=call.id, fork_id=request.fork_id,
-                ))
-                outcome = "error" if is_error_result(result) else "ok"
+                else:
+                    completed.append(CompletedToolCall(
+                        name=call.name, result=result, arguments=dict(call.arguments),
+                        thread_id=request.thread_id, invocation_id=call.id,
+                        provider_tool_call_id=call.id, fork_id=request.fork_id,
+                    ))
+                    outcome = "error" if is_error_result(result) else "ok"
             reply = {
                 "role": "tool",
                 "tool_call_id": call.id,
@@ -289,10 +300,7 @@ async def run_tool_calls(
                 room = await asyncio.to_thread(
                     input_room, request, messages, tools, 0, measured,
                 )
-                reply["content"] = (
-                    f"Error: this result ({len(result)} characters) is "
-                    + kind.over_room_text.format(excess=room.counted - room.bound)
-                )
+                reply["content"] = _over_room_reply(kind, result, room.counted - room.bound)
                 log_tool_call(request, kind, call.name, call.arguments, "over_room", result)
                 if not await input_fits_off_loop(request, messages, tools, 0, measured):
                     return False

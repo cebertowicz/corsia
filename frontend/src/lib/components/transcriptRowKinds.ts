@@ -13,7 +13,7 @@ const ACTIVITY_SYSTEM_TYPES = new Set([
 	'artifact_removed', 'model_switch', 'account_switch',
 ]);
 
-// System rows the transcript never draws: a `seed` is a session's starting context.
+// System rows the transcript never draws: a `seed` is a thread's starting context.
 // One is not visible, so it never closes a block, and no block holds or counts it.
 const NEVER_DRAWN_SYSTEM_TYPES = new Set(['seed']);
 // Events the transcript never draws: the continue input that re-runs a Turn its

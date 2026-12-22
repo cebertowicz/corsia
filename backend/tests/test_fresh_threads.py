@@ -77,7 +77,7 @@ def fresh_db(tmp_path, monkeypatch):
             delivery_error TEXT, delivery_revision INTEGER NOT NULL DEFAULT 1,
             active_turn_id TEXT, write_outcome TEXT, delivery_intent TEXT
         );
-        CREATE UNIQUE INDEX idx_messages_session_seq ON messages(thread_id, seq);
+        CREATE UNIQUE INDEX idx_messages_thread_seq ON messages(thread_id, seq);
         CREATE TABLE active_turns (thread_id TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT);
         CREATE TABLE projects (
             id TEXT PRIMARY KEY, name TEXT, path TEXT
@@ -218,7 +218,7 @@ def test_fresh_thread_starts_after_existing_context_changes(fresh_db):
         "INSERT INTO context_change_journal (summary) VALUES (?)",
         (("older",), ("current",)),
     )
-    session = fresh_threads.create_fresh_thread(
+    thread = fresh_threads.create_fresh_thread(
         user_id="u-test",
         thread_id="fresh-after-changes",
         created_at="2026-06-17T00:00:00",
@@ -227,13 +227,13 @@ def test_fresh_thread_starts_after_existing_context_changes(fresh_db):
 
     cursor = fresh_db.execute(
         "SELECT last_context_change_seq FROM threads WHERE id=?",
-        (session["id"],),
+        (thread["id"],),
     ).fetchone()["last_context_change_seq"]
     assert cursor == 2
 
 
 @pytest.mark.asyncio
-async def test_create_visible_fresh_thread_emits_session_created(fresh_db, monkeypatch):
+async def test_create_visible_fresh_thread_emits_thread_created(fresh_db, monkeypatch):
     from infra import fresh_threads
 
     events = []
@@ -242,7 +242,7 @@ async def test_create_visible_fresh_thread_emits_session_created(fresh_db, monke
         lambda user_id, payload: events.append((user_id, payload)),
     )
 
-    session = await fresh_threads.create_visible_fresh_thread(
+    thread = await fresh_threads.create_visible_fresh_thread(
         user_id="u-test",
         profile="personal",
         title="Fresh Chat",
@@ -250,11 +250,11 @@ async def test_create_visible_fresh_thread_emits_session_created(fresh_db, monke
         created_at="2026-06-17T00:00:00",
     )
 
-    assert session["title"] == "Fresh Chat"
-    assert session["model"] == "anthropic/claude-3-5-sonnet"
-    assert session["spawned_by"] is None
+    assert thread["title"] == "Fresh Chat"
+    assert thread["model"] == "anthropic/claude-3-5-sonnet"
+    assert thread["spawned_by"] is None
     assert events == [
-        ("u-test", {"type": "session_created", "session": session})
+        ("u-test", {"type": "thread_created", "thread": thread})
     ]
 
 
@@ -267,14 +267,14 @@ async def test_broadcast_failure_does_not_fail_committed_thread(fresh_db, monkey
 
     from infra import fresh_threads
 
-    session = await fresh_threads.create_visible_fresh_thread(
+    thread = await fresh_threads.create_visible_fresh_thread(
         user_id="u-test",
         title="Durable Chat",
         created_at="2026-06-17T00:00:00",
     )
 
     assert fresh_db.execute(
-        "SELECT title FROM threads WHERE id=?", (session["id"],)
+        "SELECT title FROM threads WHERE id=?", (thread["id"],)
     ).fetchone()["title"] == "Durable Chat"
 
 
@@ -294,7 +294,7 @@ async def test_create_visible_fresh_thread_links_spawn_and_emits_chip(fresh_db, 
         lambda sid, payload: broadcasts.append((sid, payload)),
     )
 
-    session = await fresh_threads.create_visible_fresh_thread(
+    thread = await fresh_threads.create_visible_fresh_thread(
         user_id="u-test",
         profile="personal",
         title="Worker",
@@ -307,7 +307,7 @@ async def test_create_visible_fresh_thread_links_spawn_and_emits_chip(fresh_db, 
 
     row = fresh_db.execute(
         "SELECT spawned_by FROM threads WHERE id = ?",
-        (session["id"],),
+        (thread["id"],),
     ).fetchone()
     assert row["spawned_by"] == "parent-1"  # parent presence ⇒ subagent
 
@@ -319,7 +319,7 @@ async def test_create_visible_fresh_thread_links_spawn_and_emits_chip(fresh_db, 
     meta = json.loads(chip["metadata"])
     assert meta == {
             "type": "subagent_ref",
-            "child_thread_id": session["id"],
+            "child_thread_id": thread["id"],
             "name": "Worker",
             "provider": "cc",  # model is claude-code/sonnet → cc (#551 fix)
             "thread_kind": "subagent",

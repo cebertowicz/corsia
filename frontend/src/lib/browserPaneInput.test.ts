@@ -74,6 +74,16 @@ describe('pane pointer input', () => {
   input.release(pointer(), { x: 20, y: 200 }, true);
   expect(send).not.toHaveBeenCalled();
  });
+ it("tells the host with a tap's press only that its viewer asked for reduced motion", () => {
+  let reduced = false;
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' }));
+  const send = vi.fn(); const input = new BrowserPaneInput(send);
+  const tap = () => { send.mockClear(); input.press(pointer(), { x: 20, y: 200 }); input.release(pointer(), { x: 20, y: 200 }); return send.mock.calls.map(([message]) => message.reduced); };
+  expect(tap()).toEqual([undefined, undefined, undefined]);
+  reduced = true;
+  expect(tap()).toEqual([undefined, true, undefined]);
+  vi.unstubAllGlobals();
+ });
 });
 
 describe('continuous input uses one display-frame owner', () => {

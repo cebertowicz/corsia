@@ -17,7 +17,10 @@ def migrate_122_to_123(conn: sqlite3.Connection) -> None:
     The old settings key and old credential entry names disappear together. The
     key-store value file is never read: the value_ref is copied unchanged.
     """
-    conn.executescript(CONNECTED_APPS_SCHEMA_SQL)
+    # One statement at a time: executescript would commit the ladder's transaction.
+    for statement in CONNECTED_APPS_SCHEMA_SQL.split(";"):
+        if statement.strip():
+            conn.execute(statement)
     if conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'"
     ).fetchone() is None:

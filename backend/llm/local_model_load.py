@@ -4,7 +4,7 @@ A person's send may load a model oMLX has downloaded but not loaded, only when i
 fits in the memory free now and never by unloading another model. Nothing else
 loads a model: background work (warm-up, cache-warm, checkpoint, summary) asks
 oMLX whether the model is loaded and skips when it isn't
-(``omlx_lifecycle.require_loaded_model``, ``warm_cache``, ``probe_cache``).
+(``omlx_lifecycle.require_loaded_model``, ``warm_cache``, ``omlx_cache.probe_cache``).
 
 oMLX's ``get_engine`` loads a missing model on a chat request and evicts the
 least recently used unpinned model to make room, so "a send never unloads another model" is
@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Literal
 
+from infra.background_tasks import track_background_task
 from infra.host_resources import load_verdict, model_room_bytes
 
 if TYPE_CHECKING:
@@ -204,7 +205,9 @@ async def ensure_loaded(target: ExecutionTarget) -> None:
 
     Concurrent sends for one model share one load. The load is its own task: a caller
     cancelled while waiting (Stop) neither cancels it nor waits for it, and the model ends
-    up loaded. Never unloads, and never relies on oMLX's implicit load on a chat request.
+    up loaded. A shutdown drain cancels a load still in flight, and a caller waiting on
+    it is cancelled with it. Never unloads, and never relies on oMLX's implicit load on
+    a chat request.
     A target that isn't a local oMLX model returns at once.
     """
     from infra.db_async import run_in_db
@@ -226,7 +229,8 @@ async def ensure_loaded(target: ExecutionTarget) -> None:
         return
     task = _LOADS.get(seat)
     if task is None:
-        task = asyncio.create_task(_load(target, *seat))
+        task = asyncio.create_task(_load(target, *seat), name="local_model_load:load")
+        track_background_task(task)
         _LOADS[seat] = task
         task.add_done_callback(partial(_settled, seat))
     await asyncio.shield(task)

@@ -651,7 +651,7 @@ def test_sign_in_rollback_changes_no_generation_or_evidence(accounts):
 
 
 @pytest.mark.parametrize('provider', ['codex', 'claude-code'])
-@pytest.mark.parametrize('operation', ['checkpoint', 'artifact_review', 'detached'])
+@pytest.mark.parametrize('operation', ['checkpoint', 'artifact_review', 'comment_side_run', 'detached'])
 def test_admitted_operation_freezes_writer_homes_and_rejects_same_row_new_login(vendors, tmp_path, provider, operation):
     from connections.vendor_accounts import set_account_state
     from core.checkpoint_types import CheckpointProviderForkRequest

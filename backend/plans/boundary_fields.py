@@ -42,6 +42,7 @@ _CREATE = {
     "depends_on_node_id",
     "instructions_artifact_id",
     "later",
+    "due", "clear_due",  # the asker's day for a user task (plans.ask_due)
     # What the agent said about how the work runs and what it hands over: kept on the
     # node_created event only (``stated_fields``); the tool layer decides when they're required.
     "no_workflow_reason",
@@ -72,7 +73,7 @@ OPERATION_FIELDS = {
     "resume": {"expected_revision"},
     "insert": _CREATE | {"before_node_id"},
     "edit": {
-        "node_id", "node_ids", "parent_id", "title", "description",
+        "node_id", "node_ids", "parent_id", "title", "description", "due", "clear_due",
         "acceptance_criteria", "intent", "watchdog_budget_seconds",
         "difficulty_rerated", "size", "later", "reason", "expected_revision",
     },
@@ -110,23 +111,25 @@ OPERATION_FIELDS = {
     "resume_node": {"node_id", "hold_id", "expected_revision"},
     "block_node": {
         "node_id", "reason_key", "reason", "owner_kind", "owner_id",
-        "condition", "ask_artifact_id", "expected_revision",
+        "condition", "ask_artifact_id", "expected_revision", "due", "clear_due",
     } | _NEXT,
     "resolve_blocker": {"node_id", "hold_id", "expected_revision"},
     "request_review": {
         "node_id", "evidence", "artifact_ids", "verdict", "expected_revision",
     } | _NEXT,
-    "reject": {"node_id", "feedback", "expected_revision"},
+    "reject": {"node_id", "feedback", "expected_revision", "version"},
     "fail": {"node_id", "evidence", "expected_revision"} | _NEXT,
     "attach_spawned_thread": {
         "node_id",
         "spawned_thread_id",
         "expected_revision",
+        "version",
     },
     "replace_spawned_thread": {
         "node_id",
         "spawned_thread_id",
         "expected_revision",
+        "version",
     },
     "accept": {
         "node_id", "verification_result", "evidence", "expected_revision",
@@ -188,6 +191,9 @@ OPERATION_REQUIRED_FIELDS = {
     "request_review": {
         "node_id", "evidence", "expected_revision",
     },
+    # `version` is optional on all three and required by none of them here: the
+    # step its settle script settles is what makes a reviewer need one, which
+    # `plans.review_settle_script.require_step_version` decides at the boundary.
     "reject": {"node_id", "feedback", "expected_revision"},
     "fail": {"node_id", "expected_revision"},
     "attach_spawned_thread": {
@@ -373,6 +379,16 @@ def text(params: dict[str, Any], field: str) -> str:
     value = params.get(field)
     if not isinstance(value, str) or not value.strip():
         raise PlanInputError(f"{field} is required")
+    return value.strip()
+
+
+def optional_text(params: dict[str, Any], field: str) -> str | None:
+    """Return one optional textual argument, or None when it is absent."""
+    value = params.get(field)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise PlanInputError(f"{field} must be a non-empty string when supplied")
     return value.strip()
 
 

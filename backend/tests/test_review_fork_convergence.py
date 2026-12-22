@@ -151,7 +151,7 @@ async def test_a_fork_that_never_exits_hands_back_at_its_time_bound(review_env, 
     db, aid = review_env
     row = request(db, aid)
 
-    async def hung(_request_id, _request, cancel_event):
+    async def hung(_request_id, _request, cancel_event, _no_cold):
         if withdrawn:
             await run_in_db(lambda: _withdraw(row["id"]))
             cancel_event.set()

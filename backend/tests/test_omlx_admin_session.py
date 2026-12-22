@@ -13,7 +13,6 @@ import logging
 import pytest
 
 from llm.providers import omlx_endpoints as ep
-from llm.providers import omlx_lifecycle
 from omlx_admin_fixtures import CFG, KEY, OTHER_KEY, omlx  # noqa: F401
 
 
@@ -86,14 +85,6 @@ def test_a_refused_sign_in_reports_the_status_and_nothing_secret(omlx):
 
     assert str(caught.value) == "oMLX admin sign-in failed (oMLX HTTP 401)"
     assert KEY not in str(caught.value)
-
-
-def test_model_load_uses_the_same_cookie_path(omlx):
-    result = asyncio.run(omlx_lifecycle.load_model(CFG, "some-model"))
-
-    assert result["ok"] is True
-    assert omlx.paths == ["/admin/api/login", "/admin/api/models/some-model/load"]
-    assert omlx.requests[-1][2] == "omlx_admin_session=session-1" and omlx.requests[-1][3] == ""
 
 
 def test_setup_admin_key_sets_the_first_key_once_and_a_retry_does_not_overwrite(omlx):

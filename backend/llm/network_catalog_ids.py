@@ -12,8 +12,12 @@ from llm.context_window import provider_window_facts
 log = logging.getLogger(__name__)
 
 
-def add_catalog_ids(models: list[dict], provider: str) -> None:
-    """Enrich network rows with catalog IDs and runtime-resolved window facts."""
+def add_catalog_ids(models: list[dict], provider: str, server_id: str) -> None:
+    """Enrich one server's listed models with their catalog IDs and window facts.
+
+    Matched by transport string: another server serving the same model id has
+    its own row, whose settings are not this server's.
+    """
     if not provider:
         return
     try:
@@ -26,11 +30,11 @@ def add_catalog_ids(models: list[dict], provider: str) -> None:
         log.debug("network catalog enrichment failed: %s", exc)
         return
     catalog = {
-        row["provider_model_id"]: (row["id"], window, overrides.get(row["id"]))
+        row["litellm_model"]: (row["id"], window, overrides.get(row["id"]))
         for row, window in zip(rows, facts)
     }
     for model in models:
-        entry = catalog.get(model["model_id"])
+        entry = catalog.get(f"{provider}@{server_id}/{model['model_id']}")
         if not entry:
             continue
         db_id, window, override = entry

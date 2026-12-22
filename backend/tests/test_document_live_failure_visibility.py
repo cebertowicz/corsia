@@ -165,10 +165,17 @@ async def test_blocked_flush_refusal_carries_the_blocking_broadcast_message(owne
         frame = {"type": "doc_flush", "artifact_id": entry.artifact_id, "store_id": opened_frame["store_id"],
                  "request_id": "flush"}
         monkeypatch.setattr(live_publisher, "publish_one", refused)
+        # Opening started a drain; if it finds nothing owed after the override below, it
+        # resets delay to 1.0 and the retries run at 1 s each (#4258). Let it finish first.
+        if entry.publisher.task is not None:
+            await entry.publisher.task
         entry.publisher.delay = 0.01
         await document_control.handle_frame(socket, user, {**frame, "request_id": "owes"})
         assert (await socket.next("doc_saved"))["server_saved"]
-        broadcast = await socket.next("doc_error")
+        # The broadcast comes only after the last attempt: the backoff between attempts
+        # (delay, doubling) plus the usual 2 s for the attempts' own work.
+        backoff = sum(0.01 * 2 ** n for n in range(live_publisher.PUBLICATION_ATTEMPTS - 1))
+        broadcast = await socket.next("doc_error", timeout=backoff + 2)
         assert broadcast["blocking"] and "request_id" not in broadcast
         await document_control.handle_frame(socket, user, frame)
         refusal = await socket.next("doc_error")

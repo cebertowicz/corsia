@@ -1,4 +1,4 @@
-import { readable } from 'svelte/store';
+import { derived, readable, type Readable } from 'svelte/store';
 
 /** A server timestamp as a Date; see `parseWsTimestamp` for how a zone is read. */
 export function parseUTC(iso: string): Date {
@@ -108,17 +108,35 @@ export const localDayClock = readable(new Date(), (set) => {
 	return () => clearTimeout(timer);
 });
 
+/** An epoch-milliseconds clock: it reads now when subscribed and every `ms` after, and stops once its last reader leaves. Each call makes its own store; share one by exporting it, as minuteClock does. */
+export function tickingClock(ms: number): Readable<number> {
+	return readable(Date.now(), (set) => {
+		set(Date.now());
+		const timer = setInterval(() => set(Date.now()), ms);
+		return () => clearInterval(timer);
+	});
+}
+
 /** A clock that ticks every minute, for countdowns ("ends in 12 min"); it also relabels days at midnight. */
-export const minuteClock = readable(new Date(), (set) => {
-	set(new Date());
-	const timer = setInterval(() => set(new Date()), 60_000);
-	return () => clearInterval(timer);
-});
+export const minuteClock = derived(tickingClock(60_000), (ms) => new Date(ms));
 
 export function formatDateTime(iso: string): string {
 	try {
 		return parseUTC(iso).toLocaleString();
 	} catch { return ''; }
+}
+
+/** The day alone, as a Files row names it: "Dec 7". Empty for a time it cannot read. */
+export function dayLabel(iso: string): string {
+	const d = parseUTC(iso);
+	if (Number.isNaN(d.getTime())) return '';
+	return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+/** When a file that isn't kept leaves, as its row shows it in place of "2d ago": "Leaves Dec 7". */
+export function leaveLabel(iso: string): string {
+	const day = dayLabel(iso);
+	return day ? `Leaves ${day}` : '';
 }
 
 export function relLabel(iso: string): string {

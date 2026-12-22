@@ -11,6 +11,7 @@ import automation.restart_startup
 from automation import self_restart
 from infra.database import get_db
 from infra.db_async import run_in_db
+from infra.turn_usage_receipts import reconcile_pending_turn_usage
 
 FIXTURES = Path(__file__).parent / "fixtures" / "update_pre_protocol"
 
@@ -45,6 +46,11 @@ def persisted_operation(phase, status):
 async def test_pre_protocol_startup_does_not_crash_or_hold_ingress(isolated_db, monkeypatch, phase, status):
     operation_id = await run_in_db(persisted_operation, phase, status)
     monkeypatch.setattr("infra.restart_authorization.serving_head_sha", lambda: "")
+    # The frozen startup imports this from infra.llm_usage, where the old tree
+    # exported it; a real rollback runs with that old module, so supply it here.
+    monkeypatch.setattr(
+        "infra.llm_usage.reconcile_pending_turn_usage", reconcile_pending_turn_usage, raising=False,
+    )
     load_snapshot("restart_rule", monkeypatch)
     old_owner = load_snapshot("self_restart", monkeypatch)
     old_startup = load_snapshot("restart_startup", monkeypatch)

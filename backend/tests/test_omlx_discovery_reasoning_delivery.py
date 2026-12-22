@@ -50,7 +50,7 @@ def test_discovery_carries_selected_effort(monkeypatch, fresh_db, managed):
 
     with sqlite3.connect(str(fresh_db)) as db:
         db.row_factory = sqlite3.Row
-        row = db.execute("SELECT * FROM models WHERE provider_model_id = 'effort'").fetchone()
+        row = db.execute("SELECT * FROM models WHERE provider_model_id = 'srv-test/effort'").fetchone()
         target = resolve_execution_target(row["id"], db=db)
         shape = json.loads(row["metadata_json"])["reasoning_shape"]
         selected = "low" if managed else "medium"
@@ -65,11 +65,11 @@ def test_discovery_carries_selected_effort(monkeypatch, fresh_db, managed):
         # No level picked: none goes on the wire, so the model's own default runs.
         assert wire_reasoning_effort(unset.reasoning_effort, shape) is None
         flags = dict(db.execute("SELECT provider_model_id, supports_reasoning FROM models"))
-        assert flags == {"effort": 1, "toggle": 1, "plain": 0}
+        assert flags == {"srv-test/effort": 1, "srv-test/toggle": 1, "srv-test/plain": 0}
         # Simulate an existing stale catalog row; rediscovery must repair it.
-        db.execute("UPDATE models SET supports_reasoning = 0 WHERE provider_model_id = 'effort'")
+        db.execute("UPDATE models SET supports_reasoning = 0 WHERE provider_model_id = 'srv-test/effort'")
         db.commit()
     result = asyncio.run(discover_network_models("srv-test"))
     assert result["updated"] == 3
     with sqlite3.connect(str(fresh_db)) as db:
-        assert db.execute("SELECT supports_reasoning FROM models WHERE provider_model_id = 'effort'").fetchone()[0] == 1
+        assert db.execute("SELECT supports_reasoning FROM models WHERE provider_model_id = 'srv-test/effort'").fetchone()[0] == 1

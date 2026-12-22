@@ -168,10 +168,9 @@ def mock_emit(monkeypatch):
         captured.append((event, thread_id))
         full.append((event, thread_id, dict(properties or {})))
 
-    monkeypatch.setattr(product_events, "emit_product_event", fake_emit)
-
-    # Patch names rebound by ``from infra.product_events import emit_product_event``.
-    for mod_name in (
+    # Patch names rebound by ``from infra.product_events import emit_product_event``. Import them all
+    # before faking the source: a module first imported after that would keep the fake past this test.
+    modules = [importlib.import_module(mod_name) for mod_name in (
         "api.threads",
         "api.thread_mutations",
         "ws.turn",
@@ -180,8 +179,8 @@ def mock_emit(monkeypatch):
         "api.uploads",
         "core.turns_util",
         "main",
-    ):
-        mod = importlib.import_module(mod_name)
+    )]
+    for mod in (product_events, *modules):
         if hasattr(mod, "emit_product_event"):
             monkeypatch.setattr(mod, "emit_product_event", fake_emit)
 
@@ -289,6 +288,7 @@ def _application_loop_per_test(request, monkeypatch):
     if "integration_client" in request.fixturenames:
         loop = request.getfixturevalue("integration_client").application_loop
     monkeypatch.setattr(app_loop, "_LOOP", loop)
+    monkeypatch.setattr(app_loop, "_ENDING", None)
 
 
 @pytest.fixture(autouse=True)
@@ -393,6 +393,8 @@ def integration_client(integration_workspace):
         (network_discovery, "health_sweep_loop"),
         (app_startup_runtime, "nightly_job_loop"),
         (app_startup_runtime, "idle_retirement_loop"),
+        # One faulthandler timer per process: the session app must not hold it for every test.
+        (app_startup_runtime, "loop_stall_stacks_loop"),
         (presence_control, "presence_sweep_loop"),
         (bulletin_live, "live_bulletin_loop"),
     )

@@ -224,6 +224,7 @@ async def test_lease_fences_new_and_unlabelled_bound_work(synthetic_browser, mon
 async def test_shutdown_cleanup_is_concurrent(synthetic_browser, monkeypatch):
     """Only scheduling proof: cleanup is deliberately substituted here."""
     owner = synthetic_browser.owner
+    await owner._pin_native()
     await owner._admit('a', lease_id=None)
     await owner._admit('b', lease_id=None)
     entered, release = asyncio.Event(), asyncio.Event()
@@ -247,16 +248,17 @@ async def test_shutdown_cleanup_is_concurrent(synthetic_browser, monkeypatch):
     assert owner.live_count() == 0
 
 
-async def test_shared_pid_guard_does_not_signal(synthetic_browser):
+async def test_shared_pid_guard_does_not_signal(synthetic_browser, caplog):
     fake = synthetic_browser
     await fake.owner.run('thread', ['snapshot'])
     first = fake.owner._sessions['thread'].record
     other = await fake.owner._admit('other', lease_id=None)
     # Corrupt in-memory ownership deliberately; this exercises the guard, not binding.
     other.record = replace(other.record, binding=first.binding)
-    with pytest.raises(sessions.BrowserSessionCleanupError, match='shared'):
-        await fake.owner.close_thread('thread')
-    assert fake.children[first.session].poll() is None
+    # The close fails on the shared identity and its record is dropped, but a pid two records name is left alone.
+    await fake.owner.close_thread('thread')
+    assert 'BrowserSessionCleanupError' in caplog.text and 'daemon=left' in caplog.text
+    assert fake.children[first.session].poll() is None and 'thread' not in fake.owner._sessions
     assert len(fake.calls) == 1
 
 
@@ -267,6 +269,7 @@ async def test_no_sessions_shutdown_never_calls_cli(synthetic_browser):
 
 async def test_unlaunched_empty_session_can_retire(synthetic_browser):
     fake = synthetic_browser
+    await fake.owner._pin_native()
     await fake.owner._admit('thread', lease_id=None)
     await fake.owner.close_thread('thread')
     assert fake.owner.live_count() == 0 and not fake.calls
@@ -298,6 +301,7 @@ def test_model_output_redacts_private_binding(synthetic_browser):
 
 async def test_randomness_and_lease_binding(synthetic_browser, monkeypatch):
     owner = synthetic_browser.owner
+    await owner._pin_native()
     requested = []
     def opaque(count):
         requested.append(count)

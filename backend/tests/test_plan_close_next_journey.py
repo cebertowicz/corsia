@@ -18,7 +18,7 @@ import pytest
 
 from infra.database import get_db
 from plans import admission, service, tool_dispatches
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_close_next_helpers import (
     break_named_start,
     close_params,
@@ -80,7 +80,7 @@ def _recorded(db, tool_name: str) -> list[tuple]:
 
 @pytest.mark.asyncio
 async def test_without_a_named_task_the_listed_revision_is_enough_to_activate_b(isolated_db):
-    thread_id = mk_session("close-next-listed")
+    thread_id = mk_thread("close-next-listed")
     db = get_db()
     identity, plan, task_a, task_b, attempt_a = _selected_in_turn(db, thread_id)
     accounting = turn_accounting(db, identity.turn_id)
@@ -111,7 +111,7 @@ async def test_without_a_named_task_the_listed_revision_is_enough_to_activate_b(
 async def test_naming_b_starts_it_in_the_one_close_call_and_the_next_call_attaches_to_b(
     isolated_db,
 ):
-    thread_id = mk_session("close-next-named")
+    thread_id = mk_thread("close-next-named")
     db = get_db()
     identity, plan, task_a, task_b, attempt_a = _selected_in_turn(db, thread_id)
     accounting = turn_accounting(db, identity.turn_id)
@@ -142,7 +142,7 @@ async def test_a_concurrent_call_on_a_never_stops_the_named_start(isolated_db):
     The close releases A and the named start of B succeeds in the same call;
     the call on A later settles under A without touching B's selection.
     """
-    thread_id = mk_session("close-next-deferred")
+    thread_id = mk_thread("close-next-deferred")
     db = get_db()
     identity, plan, task_a, task_b, attempt_a = _selected_in_turn(db, thread_id)
     in_flight = seed_dispatch(db, attempt_a)
@@ -173,7 +173,7 @@ async def test_a_concurrent_call_on_a_never_stops_the_named_start(isolated_db):
 async def test_an_internal_named_start_break_is_not_reported_as_a_retryable_conflict(
     isolated_db, monkeypatch,
 ):
-    thread_id = mk_session("close-next-internal")
+    thread_id = mk_thread("close-next-internal")
     db = get_db()
     identity, plan, task_a, task_b, attempt_a = _selected_in_turn(db, thread_id)
     registry = registry_of(PlanUpdateTool())

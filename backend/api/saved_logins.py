@@ -6,9 +6,9 @@ Delete) takes that session from the ``Authorization`` header only, as the key
 store's own writes do: a session in the URL reaches logs, referrers and
 browser history, so it authorizes the reads here and no change. The offer routes also need a thread the person owns,
 and resolve its current browser session on the server, so an offer from an
-earlier browser session never shows. No route carries a password. Save and Not
-now read only ``thread_id`` from their body and refuse anything else with fixed
-text, so no refusal echoes what was sent.
+earlier browser session never shows. No route carries a password. Not now reads
+only ``thread_id`` from its body, Save ``thread_id`` and the shown offer's
+``offer_id``, and each refuses anything else with fixed text, so no refusal echoes what was sent.
 """
 
 from __future__ import annotations
@@ -32,12 +32,15 @@ router = APIRouter(prefix="/api/saved-logins", tags=["saved-logins"])
 
 _NO_THREAD = "Couldn’t find this chat. Sign in again in another chat to save the login."
 _BAD_BODY = "Couldn’t do that: the request didn’t name a valid chat. Send it again with the chat’s id."
+#: Save's refusal when the chat is named and the offer is not.
+_NO_OFFER_ID = "Couldn’t save the login: the request didn’t name the offer. Read the chat’s offer again, then send its offer_id."
 #: The person's words for a delete with nothing to delete; the saved-logins module keeps its neutral text.
 _NO_LOGIN_TO_DELETE = "There’s no saved login to delete."
 #: Save's answer to any other key store refusal. The offer is kept, so Save can be pressed again;
 #: the refusal's own fixed text goes to the log with the thread id, never to the person.
 _SAVE_FAILED = "Couldn’t save the login. Try again."
-#: Largest body read: a JSON object holding one thread id, which is a 36-character UUID, with ample room.
+#: Largest body read: a JSON object holding a thread id (a 36-character UUID) and an offer id
+#: (32 hex characters), both opaque, with ample room.
 MAX_BODY_BYTES = 1024
 
 
@@ -46,18 +49,37 @@ def require_person_write(user: dict = Depends(require_user_header_only)) -> dict
     return require_human_user(user)
 
 
-async def _thread_id(request: Request) -> str:
-    """The ``thread_id`` from a small JSON body; any other shape is a fixed refusal."""
+async def _body_object(request: Request) -> dict:
+    """The request's small JSON object; any other shape is a fixed refusal."""
     raw = await request.body()
     try:
         if len(raw) > MAX_BODY_BYTES:
             raise ValueError
-        thread_id = json.loads(raw).get("thread_id")
-    except (ValueError, AttributeError):
+        body = json.loads(raw)
+        if not isinstance(body, dict):
+            raise ValueError
+    except ValueError:
         raise HTTPException(400, _BAD_BODY) from None
+    return body
+
+
+async def _thread_id(request: Request) -> str:
+    """The ``thread_id`` from a small JSON body; any other shape is a fixed refusal."""
+    thread_id = (await _body_object(request)).get("thread_id")
     if not isinstance(thread_id, str) or not thread_id:
         raise HTTPException(400, _BAD_BODY)
     return thread_id
+
+
+async def _save_ids(request: Request) -> tuple[str, str]:
+    """The ``thread_id`` and the shown offer's ``offer_id``; any other shape is a fixed refusal."""
+    body = await _body_object(request)
+    thread_id, offer_id = body.get("thread_id"), body.get("offer_id")
+    if not isinstance(thread_id, str) or not thread_id:
+        raise HTTPException(400, _BAD_BODY)
+    if not isinstance(offer_id, str) or not offer_id:
+        raise HTTPException(400, _NO_OFFER_ID)
+    return thread_id, offer_id
 
 
 async def _session_key(thread_id: str, user: dict) -> str | None:
@@ -79,17 +101,18 @@ async def get_offer(thread_id: str, user: dict = Depends(require_human_user)) ->
 
 @router.post("/offer/save")
 async def save_offer(request: Request, user: dict = Depends(require_person_write)) -> dict:
-    """Save the thread's confirmed offer as the signed-in person, then drop it.
+    """Save the offer the person was shown, then drop it.
 
-    409 with ``NO_OFFER`` when no confirmed offer is held, which includes a
-    closed or relaunched browser; 500 with fixed text for any other key store
-    refusal, the offer kept and the refusal's fixed text logged; 400 for a bad
-    body; 404 when the person has no such chat.
+    409 with ``NO_OFFER`` when no confirmed offer is held, which includes a closed or relaunched
+    browser, or when the held offer is not the ``offer_id`` the body names: a newer sign-in that
+    replaced it leaves that offer untouched. 500 with fixed text for any other key store refusal,
+    the offer kept and the refusal's fixed text logged; 400 for a bad body; 404 when the person
+    has no such chat.
     """
-    thread_id = await _thread_id(request)
+    thread_id, offer_id = await _save_ids(request)
     key = await _session_key(thread_id, user)
     try:
-        await run_in_db(saved_login_offers.save_offer, key, saved_by=user["id"])
+        await run_in_db(saved_login_offers.save_offer, key, offer_id, saved_by=user["id"])
     except KeyStoreError as refused:
         if str(refused) == saved_login_offers.NO_OFFER:
             raise HTTPException(409, str(refused)) from None

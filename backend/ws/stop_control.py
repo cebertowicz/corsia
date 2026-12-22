@@ -199,7 +199,7 @@ async def _stop_exact_turn(
 ) -> StopReceipt:
     """Give the runtime owner one bounded chance, then end the Turn durably."""
     from subagents import live_registry
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
     from ws.stop_runtime import retire_after_stop, stop_runtimes
 
     bound = live_registry.STOP_LOCK_TIMEOUT_S

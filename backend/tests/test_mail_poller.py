@@ -180,9 +180,9 @@ async def test_shared_loop_sleeps_then_runs_again(monkeypatch):
 @pytest.mark.parametrize("screen_state", ["screened", "unavailable"])
 async def test_delivery_reach_filter_and_unscreened_payload(monkeypatch, screen_state):
     from registry import artifact_record as records
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    reached, excluded = mk_session("reached"), mk_session("excluded")
+    reached, excluded = mk_thread("reached"), mk_thread("excluded")
     from connections.app_reach import AppReach
     # A project account may serve only the reached project's thread.
     db = get_db()

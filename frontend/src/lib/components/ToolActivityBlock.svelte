@@ -188,7 +188,7 @@
 							{#if t.resultState === 'loading'}
 								<div class="ta-load-state"><span class="ta-spin" aria-hidden="true"></span> Loading output…</div>
 							{:else if t.resultState === 'failed'}
-								<div class="ta-load-error">{t.resultError ?? 'Could not load output.'} <button type="button" class="ta-retry" onclick={() => onLoadResult?.(t)}>Retry</button></div>
+								<div class="ta-load-error">{t.resultError ?? 'Couldn’t load output.'} <button type="button" class="ta-retry" onclick={() => onLoadResult?.(t)}>Retry</button></div>
 							{:else if t.resultState === 'absent'}
 								<div class="ta-load-state">No output.</div>
 							{:else if t.resultState === 'deferred' && !onLoadResult}

@@ -1,4 +1,4 @@
-"""Deliver a joined document reply to the owner already working its task."""
+"""Wake the owner working a page task with what just joined it: the person's words, other agents' items, or both."""
 from __future__ import annotations
 
 import sqlite3
@@ -27,6 +27,14 @@ class Source:
         return "\n".join(self.parts)
 
 
+@dataclass(frozen=True)
+class AgentItems:
+    """Other agents' items in a page wake: their display names, and the items' blocks."""
+
+    authors: tuple[str, ...]
+    blocks: str
+
+
 def running(db, nodes) -> list[tuple]:
     """Keep the tasks that are selected, delegated or awaiting review, with their plans."""
     from plans import admission, delegation
@@ -49,43 +57,62 @@ def running(db, nodes) -> list[tuple]:
     ]
 
 
-def joined_reply(db, node_id: str, source: Source, comment_ids: list[str], *, context: str = "") -> str | None:
-    """Wake the owner working a task a person's reply just joined."""
+def joined_reply(db, node_id: str, source: Source, comment_ids: list[str], *, context: str = "",
+                 agents: AgentItems | None = None, person: bool = True, lead: str = "") -> str | None:
+    """Wake the owner working a task that new items on its page just joined.
+
+    ``source`` names the wake and, when ``person``, carries the person's words; ``agents`` adds
+    other agents' items, which are evidence and never the task's intent. ``lead``, when given, opens
+    the wake (how a side run on the page ended, say).
+    """
     from plans import admission_projection
 
     node = service._node_row(db, node_id)
     recipient = admission_projection.executor_of(node, service._plan_row(db, node["plan_id"]))
-    return None if recipient is None else _append(db, source, node, recipient, answer=comment_ids, context=context)
+    if recipient is None:
+        return None
+    return _append(db, source, node, recipient, answer=comment_ids, context=context, agents=agents, person=person,
+                   lead=lead)
 
 
 def _append(db, source: Source, node, recipient: str, *, answer: list[str],
-            context: str = "") -> str | None:
+            context: str = "", agents: AgentItems | None = None, person: bool = True, lead: str = "") -> str | None:
     from plans import plan_wake
 
     return plan_wake.append(
-        db, recipient=recipient, kind=plan_wake.INTENT_INPUT, subject_id=str(node["id"]),
+        db, recipient=recipient, kind=plan_wake.INTENT_INPUT if person else plan_wake.PAGE_INPUT,
+        subject_id=str(node["id"]),
         revision=source.kind, about=source.id, plan_id=str(node["plan_id"]),
-        open_node_id=str(node["id"]), content=_content(db, node, source, recipient, answer, context=context),
+        open_node_id=str(node["id"]),
+        content=_content(db, node, source, recipient, answer, context=context, agents=agents, person=person,
+                         lead=lead),
     )
 
 
-def _content(db, node, source: Source, recipient: str, answer: list[str], *, context: str = "") -> str:
+def _content(db, node, source: Source, recipient: str, answer: list[str], *, context: str = "",
+             agents: AgentItems | None = None, person: bool = True, lead: str = "") -> str:
     from plans import plan_wake
-    from plans.close_next_bounds import bounded, title as bounded_title
+    from plans.close_next_bounds import title as bounded_title
     from prompts import plan_wakes as wakes
 
     title = bounded_title(str(node["title"]))
     revision = int(node["requirements_revision"])
-    return plan_wake.with_next(
-        db, service.ensure_plan("thread", recipient, db=db).id, recipient,
-        " ".join([
-            wakes.WAKE_INTENT_INPUT.format(title=title, requirements_revision=revision),
-            *(wakes.INTENT_INPUT_ANSWER_REPLY.format(comment_id=comment_id) for comment_id in answer),
-        ]),
-        intent_input={
+    lines = [wakes.WAKE_INTENT_INPUT.format(title=title, requirements_revision=revision)] if person else []
+    lines += [wakes.WAKE_PAGE_INPUT.format(title=title, requirements_revision=revision, author=author)
+              for author in (agents.authors if agents else ())]
+    lines += [wakes.INTENT_INPUT_ANSWER_REPLY.format(comment_id=comment_id) for comment_id in answer]
+    text = " ".join(lines)
+    if agents and agents.blocks:
+        text = f"{text}\n\n{agents.blocks}"
+    if lead:
+        text = f"{lead}\n\n{text}"
+    facts: dict = {}
+    if person:
+        facts["intent_input"] = {
             "node_id": str(node["id"]), "requirements_revision": revision, "title": title,
             "source_kind": source.kind, "said_at": source.said_at,
             "words": source.words.encode()[:WORDS_MAX_BYTES].decode(errors="ignore"),
-        },
-        **({"thread_context": context} if context else {}),
-    )
+        }
+    if context:
+        facts["thread_context"] = context
+    return plan_wake.with_next(db, service.ensure_plan("thread", recipient, db=db).id, recipient, text, **facts)

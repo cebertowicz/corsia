@@ -94,7 +94,9 @@ The command path refuses `cookies`, `state`, `storage`, `auth`, `profiles`,
 `network har|requests`, `stream`, `dashboard`, `connect`, `get cdp-url` and the
 `--state` / `--profile` flags. Saved-profile
 sessions also refuse agent-authored scripts, script-taking flags and extensions;
-ephemeral sessions retain scripted extraction. Native tools select the saved
+ephemeral sessions retain scripted extraction. When an installed Chrome fails its
+signature check, the private download stands in for it on a throwaway profile, and
+that session keeps the saved-profile session's limits. Native tools select the saved
 sign-in automatically; agents needing extraction without it can launch their
 own ephemeral agent-browser session in the protected shell. Headless launches drop the
 `AutomationControlled` blink feature, use a
@@ -249,27 +251,22 @@ client settlement retain `death_unverified` when no pending work can supply
 proof. A typed `pending` result and `resetting` state identify an unfinished
 retained client/close task or an acknowledged close still awaiting daemon exit
 and artifact removal. Allow that work to finish before a later bounded close.
-Otherwise `operator_required` tells the agent to stop retries and inform the user.
-An explicit later close can still consume genuinely new producer evidence.
+Otherwise the session is reaped (`browser_session_reap`): CORSIA stops only the
+daemon recorded at launch and the Chrome handle it spawned, decides "gone" from
+its own reads afterwards, and drops the record, so the thread's next browser
+action starts a fresh browser. A cancelled close is reaped at that thread's next
+browser action, before a new runtime is admitted; until then the `restart`
+recovery tells the agent to run the command again. A part that can't be proven
+this session's own, or doesn't stop, is left running and named in the log by
+type only (`daemon=left`, `chrome=left`); nothing tells the agent or the person
+it closed, and the next saved-profile launch refuses with the profile-in-use
+text while a leftover Chrome holds that profile. No conversation notice is
+written and nothing is blocked. ProcessOwner keeps browser lease-termination and
+shutdown failures current through one outcome path rather than retaining them in
+managed-process failure history.
 
-The owner writes one durable system notice to the owning visible conversation
-when operator investigation is required. Hidden children follow their existing
-`spawned_by` lineage only within the same user and project; visible peer chats
-keep their own notices. Live delivery reuses the stored-message broadcast path.
-A retained report task preserves the durable receipt across caller cancellation.
-A failed durable write leaves the receipt unset for a later reporting attempt;
-a failed broadcast leaves the stored notice available on reload. Certified
-closure records a recovery notice only if a blocker was reported. A reporting
-failure cannot retain ownership after closure is certified. ProcessOwner keeps
-browser lease-termination and shutdown failures current through one outcome
-path rather than retaining them in managed-process failure history.
-
-The notice and tool message give the user the recovery path: close any leftover
-agent-browser process or the Chrome window it opened, then restart CORSIA, which
-clears the backend-lifetime block; one later `browser_close` also clears it when
-the producer can still acknowledge. A restart clears ownership but, like deleting
-sidecars, killing a parent PID or finding no environment markers, cannot certify
-descendant absence. At startup CORSIA sweeps the other socket directories below
+A restart, like deleting sidecars, killing a parent PID or finding no
+environment markers, cannot certify descendant absence. At startup CORSIA sweeps the other socket directories below
 `/tmp/corsia-ab-<uid>` whose owner lock is free (a dead backend's) and stops each
 verified daemon and headless Chrome recorded there, without touching profile files.
 Apart from that sweep and the saved-profile orphan recovery below, CORSIA sends no

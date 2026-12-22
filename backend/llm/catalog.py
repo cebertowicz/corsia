@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from infra.database import get_db, write_transaction
-from llm.catalog_cloud import discover_cloud_models
-from llm.catalog_network_models import discover_network_models
+from llm.catalog_cloud import discover_cloud_models as discover_cloud_models
+from llm.catalog_network_models import discover_network_models as discover_network_models
 
 
 def _now() -> str:
@@ -33,11 +33,13 @@ def get_model(model_id: str) -> dict | None:
 def get_model_by_litellm(litellm_model: str) -> dict | None:
     """Reverse lookup: litellm model string → model row.
 
-    For ``omlx@<server_id>/<provider_model_id>`` strings we also try a
+    For ``omlx@<server_id>/<model_id>`` strings we also try a
     server_id-agnostic fallback, since a physical install keeps the same
     ``instance_id`` but can be represented by different server rows (and
     thus different server_ids) across restarts / DB moves. Old session rows
-    reference an outdated server_id; this lets them resolve cleanly.
+    reference an outdated server_id; this lets them resolve cleanly. The
+    fallback resolves only when one server serves the model: with several,
+    it returns None rather than choose a machine.
     """
     db = get_db()
     row = db.execute(
@@ -47,12 +49,9 @@ def get_model_by_litellm(litellm_model: str) -> dict | None:
     if row is None and "@" in litellm_model:
         provider, _, rest = litellm_model.partition("@")
         if provider == "omlx":
-            _, _, provider_model_id = rest.partition("/")
-            if provider_model_id:
-                row = db.execute(
-                    "SELECT * FROM models WHERE provider = ? AND provider_model_id = ? AND available = 1",
-                    (provider, provider_model_id),
-                ).fetchone()
+            from llm.network_row_identity import row_by_served_id_or_none
+
+            row = row_by_served_id_or_none(db, provider, rest.partition("/")[2])
     return next(iter(_projected([row], db)), None)
 
 
@@ -79,11 +78,6 @@ def list_models(
         f"SELECT * FROM models{where} ORDER BY provider, display_name", params
     ).fetchall()
     return [row for row in _projected(rows, db) if include_unavailable or row["available"]]
-
-
-def get_selectable_models() -> list[dict]:
-    """Return only models eligible for selectors (enabled + available)."""
-    return list_models(include_disabled=False, include_unavailable=False)
 
 
 def get_model_status_catalog_rows() -> list[dict]:

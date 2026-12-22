@@ -1,4 +1,4 @@
-"""Cursor-paging helpers for the session-messages API."""
+"""Cursor-paging helpers for the thread-messages API."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from api.thread_lineage import _fetch_lineage_rows, _parse_metadata  # noqa: F40
 
 
 class CursorNotFound(Exception):
-    """Raised when a `before` cursor id does not resolve in the session.
+    """Raised when a `before` cursor id does not resolve in the thread.
 
     Caller maps this to an empty page response (spec §3.6), NOT a 404.
     """
@@ -144,7 +144,7 @@ def _fetch_display_anchors(
         db, thread_id,
     ):
         # Positions are unique per thread, so position order alone is display
-        # order and the page reads straight down idx_messages_session_seq
+        # order and the page reads straight down idx_messages_thread_seq
         # instead of sorting every row in the thread.
         position_clause = ""
         if cursor_seq is not None:

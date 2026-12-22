@@ -1102,6 +1102,7 @@ ok() { :; }
 fail() { printf 'FAIL: %s\\n' "$*" >&2; }
 BACKEND_PORT=9999
 FORCE=false
+source scripts/corsia.d/runtime.sh
 source scripts/corsia.d/service.sh
 SERVICE_PLIST="${LAUNCHCTL_TRACE}.plist"
 printf 'live plist\\n' > "$SERVICE_PLIST"
@@ -1342,7 +1343,7 @@ PYTHON=/usr/bin/true
 source scripts/corsia.d/runtime.sh
 service_installed() { return 1; }
 backend_pids() { return 0; }
-is_backend_running() { printf 'probe\\n' >> "$TRACE"; return 1; }
+backend_listener_state() { printf 'probe\\n' >> "$TRACE"; printf down; }
 wait_for_backend_health() { printf 'health\\n' >> "$TRACE"; }
 print_backend_status() { printf 'status\\n' >> "$TRACE"; }
 sleep() { :; }
@@ -1776,6 +1777,7 @@ service_installed() { return 0; }
 require_owned_service_definition() { return 0; }
 service_is_loaded() { return 1; }
 is_backend_running() { return 1; }
+backend_listener_state() { printf down; }
 backend_pids() { return 0; }
 activate_release() { printf 'activate\\n' >> "$TRACE"; }
 service_install() { printf 'install\\n' >> "$TRACE"; }
@@ -2120,6 +2122,7 @@ service_installed() { return 0; }
 require_owned_service_definition() { return 0; }
 service_is_loaded() { return 1; }
 is_backend_running() { return 1; }
+backend_listener_state() { printf down; }
 backend_pids() { :; }
 service_domain() { printf 'gui/501'; }
 service_definition_path() { printf '/tmp/com.corsia.test.plist'; }
@@ -2276,6 +2279,7 @@ BACKEND_LOG=/tmp/corsia/backend.log
 PYTHON=
 ENV_FILE=/tmp/corsia-no-such-env
 FORCE=false
+backend_listener_state() { printf down; }
 source scripts/corsia.d/service.sh
 require_owned_service_definition() { return 0; }
 service_installed() { return 0; }

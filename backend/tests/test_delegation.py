@@ -144,7 +144,7 @@ class TestCreateThread:
         row = deleg_db.execute("SELECT model FROM threads WHERE id = ?", (sid,)).fetchone()
         assert row["model"] == "omlx@local/qwen"
 
-    def test_create_thread_emits_visible_session_payload(self, client, deleg_db, monkeypatch):
+    def test_create_thread_emits_visible_thread_payload(self, client, deleg_db, monkeypatch):
         monkeypatch.setattr("infra.state.broadcast_to_thread", lambda *a, **k: None)
         deleg_db.execute(
             "INSERT INTO threads (id, user_id, title, created_at, updated_at) "
@@ -180,24 +180,53 @@ class TestCreateThread:
             (
                 "u-test",
                 {
-                    "type": "session_created",
-                    "session": {
+                    "type": "thread_created",
+                    "thread": {
                         "id": sid,
                         "user_id": "u-test",
                         "profile": "personal",
                         "title": "Fresh Spawn Visibility",
                         "model": "codex/gpt-5-codex",
                         "project_id": "corsia-project",
-                        "parent_session_id": None,
+                        "parent_thread_id": None,
                         "spawned_by": "par-emit",
                         "local_only": 0,
                         "reasoning_effort": None,
-                        "created_at": emitted[0][1]["session"]["created_at"],
-                        "updated_at": emitted[0][1]["session"]["updated_at"],
+                        "created_at": emitted[0][1]["thread"]["created_at"],
+                        "updated_at": emitted[0][1]["thread"]["updated_at"],
                     },
                 },
             )
         ]
+
+    def test_created_event_carries_visible_thread_parent(self, client, deleg_db, monkeypatch):
+        """A visible thread created with a parent announces that parent in its thread_created event."""
+        monkeypatch.setattr("infra.state.broadcast_to_thread", lambda *a, **k: None)
+        deleg_db.execute(
+            "INSERT INTO threads (id, user_id, title, created_at, updated_at) "
+            "VALUES ('par-peer', 'u-test', 'Parent', '2026-01-01', '2026-01-01')"
+        )
+        deleg_db.commit()
+
+        emitted: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            "infra.state.broadcast_to_user",
+            lambda user_id, payload: emitted.append((user_id, payload)),
+        )
+
+        r = client.post(
+            "/api/delegation/threads",
+            params={"token": _TOKEN},
+            json={"title": "Peer", "model": "anthropic/claude-3-5-opus",
+                  "thread_kind": "chat", "spawned_by": "par-peer"},
+        )
+
+        assert r.status_code == 200, r.text
+        created = [payload["thread"] for _, payload in emitted if payload["type"] == "thread_created"]
+        assert len(created) == 1
+        assert created[0]["id"] == r.json()["thread_id"]
+        assert created[0]["spawned_by"] is None
+        assert created[0]["parent_thread_id"] == "par-peer"
 
     @pytest.mark.parametrize("body", [{"thread_kind": "chat"}, {"title": "T", "model": "  "}, {"model": None}])
     def test_missing_or_blank_model_is_422_and_creates_nothing(self, client, deleg_db, monkeypatch, body):
@@ -223,7 +252,7 @@ class TestCreateThread:
         assert "register or discover the exact model" in detail.lower()
         # The doomed thread must not be persisted. (The fixture seeds a
         # 'sender-self' thread for attributed sends, so assert on the doomed
-        # title specifically rather than a global session count.)
+        # title specifically rather than a global thread count.)
         row = deleg_db.execute(
             "SELECT COUNT(*) AS c FROM threads WHERE title = 'Doomed'"
         ).fetchone()

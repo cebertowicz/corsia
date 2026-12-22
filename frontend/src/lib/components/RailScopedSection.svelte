@@ -157,7 +157,7 @@
 		try {
 			await saveThreadTitle(id, title);
 		} catch {
-			toasts.show("Couldn't rename Agent", 'error');
+			toasts.show("Couldn’t rename Agent", 'error');
 		}
 	}
 </script>

@@ -124,7 +124,7 @@ describe('the owner and supervisor row on a tab return', () => {
 		await returnToNotes();
 		expect(ownerLabel()).toBe('Owner: Release planning');
 		failNotes!();
-		await vi.waitFor(() => expect(host.textContent).toContain("Couldn't open notes.md."));
+		await vi.waitFor(() => expect(host.textContent).toContain("Couldn’t open notes.md."));
 		expect(ownerLabel()).toBe('Owner: Release planning');
 		const buttons = [...host.querySelectorAll<HTMLButtonElement>('[data-ownership-row] button.item')];
 		expect(buttons.length).toBeGreaterThan(0);

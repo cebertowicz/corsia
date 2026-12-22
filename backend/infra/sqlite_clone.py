@@ -22,10 +22,17 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import errno
+import logging
 import os
 import sqlite3
 import sys
+import tempfile
 from pathlib import Path
+
+from infra import startup_progress
+from infra.fs_durability import fsync_file
+
+log = logging.getLogger(__name__)
 
 #: Linux ``FICLONE`` ioctl request number (``_IOW(0x94, 9, int)``).
 _FICLONE = 0x40049409
@@ -81,13 +88,22 @@ def _clone_file(source: Path, target: Path) -> None:
     os.close(descriptor)
 
 
-def _flush(path: Path) -> None:
-    """Push the file's written pages down before cloning, whichever process wrote them."""
-    descriptor = os.open(path, os.O_RDONLY)
+def can_clone_beside(source: Path) -> bool:
+    """Whether ``source``'s folder can clone, found by cloning a one-byte file there and removing it.
+
+    A check that fails for any other reason also answers no, and logs why: the folder may well clone.
+    """
     try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+        with tempfile.TemporaryDirectory(prefix=f".{source.name}.clone-check-", dir=source.parent) as folder:
+            original = Path(folder, "original")
+            original.write_bytes(b"x")
+            _clone_file(original, Path(folder, "clone"))
+    except CloneUnsupported:
+        return False
+    except OSError:
+        log.warning("Could not check whether %s can clone; assuming it cannot", source.parent, exc_info=True)
+        return False
+    return True
 
 
 def clone_database(source: Path, target: Path, *, expected_user_version: int) -> None:
@@ -99,9 +115,10 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
     """
     wal = source.with_name(f"{source.name}-wal")
     has_wal = wal.exists() and wal.stat().st_size > 0
-    _flush(source)
+    # Push the written pages down before cloning, whichever process wrote them.
+    fsync_file(source)
     if has_wal:
-        _flush(wal)
+        fsync_file(wal)
     _clone_file(source, target)
     target_wal = target.with_name(f"{target.name}-wal")
     try:
@@ -115,7 +132,10 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
                     f"cloned database reads user_version {version}, expected {expected_user_version}"
                 )
             if has_wal:
-                busy, _frames, _moved = snapshot.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                # The fold makes no VM callbacks and writes only the clone's files, which no other
+                # observer watches; on a large database it can run for minutes inside the write hold.
+                with startup_progress.database_writes(snapshot):
+                    busy, _frames, _moved = snapshot.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 if busy:
                     raise sqlite3.OperationalError("could not fold the cloned WAL into the backup")
         finally:

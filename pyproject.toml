@@ -14,6 +14,12 @@ include = ["backend/**/*.py", "tools/**/*.py"]
 select = ["E9", "F"]
 ignore = ["F401", "F811", "F821", "F841"]
 
+[tool.ruff.lint.per-file-ignores]
+# The Structured Plans facade: code outside backend/plans reaches plans only
+# through it (backend/tests/test_plans_public_boundary.py), so every import
+# here is a re-export by design.
+"backend/plans/public.py" = ["F401"]
+
 [tool.mypy]
 # Lenient baseline — the gate captures type-check regressions in new code
 # without requiring the ~289 pre-existing errors to be resolved first.

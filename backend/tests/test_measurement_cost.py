@@ -58,9 +58,18 @@ def test_current_subscription_identities_price_at_their_published_rates():
     # Each bucket at one million tokens, so the result is the sum of the four published rates.
     million = (1_000_000,) * 4
     assert api_equivalent("claude-code/claude-fable-5-2", *million) == pytest.approx(8 + 40 + 10 + 0.20)
+    assert api_equivalent("claude-code/claude-opus-5-6", *million) == pytest.approx(4 + 20 + 5 + 0.20)
+    assert api_equivalent("claude-code/claude-sonnet-5-6", *million) == pytest.approx(2 + 10 + 2.5 + 0.10)
     assert api_equivalent("claude-code/claude-sonnet-5-5", *million) == pytest.approx(2 + 10 + 2.5 + 0.10)
     assert api_equivalent("codex/gpt-6.1-terra", *million) == pytest.approx(1 + 5 + 1.25 + 0.05)
     assert api_equivalent("codex/gpt-6.1-terra", *million, long_context=True) == pytest.approx(2 + 7.5 + 2.5 + 0.10)
+    assert api_equivalent("codex/gpt-6.2-sol", *million) == pytest.approx(2 + 10 + 2.5 + 0.10)
+    assert api_equivalent("codex/gpt-6.2-sol", *million, long_context=True) == pytest.approx(4 + 15 + 5 + 0.20)
+    assert api_equivalent("codex/gpt-6.3-astra", *million) == pytest.approx(8 + 40 + 10 + 0.40)
+    assert api_equivalent("codex/gpt-6.3-astra", *million, long_context=True) == pytest.approx(16 + 60 + 20 + 0.80)
+    assert api_equivalent("codex/gpt-5.6-sol", *million) == pytest.approx(5 + 30 + 6.25 + 0.50)
+    # Sonnet 4.6 bills its whole 1M window at one rate, so its [1m] selector prices flat.
+    assert api_equivalent("claude-code/claude-sonnet-4-6[1m]", *million) == pytest.approx(3 + 15 + 3.75 + 0.30)
     haiku = "claude-code/claude-haiku-5-5"
     assert api_equivalent(haiku, *million) == pytest.approx(0.10 + 0.50 + 0.125 + 0.01)
     assert api_equivalent(haiku, *million, long_context=True) == pytest.approx(0.50 + 2.50 + 0.625 + 0.05)
@@ -409,6 +418,15 @@ RECEIPT_ID = "0123456789abcdef01234567"  # the 24-hex shape of turn-usage and ch
         ("8f3a9c1e-b2d", "gpt-5", CODEX, 0, "contract_unproven"),  # a Codex-source row stays unproven whatever its model
         ("8f3a9c1e-b2d", "claude-code/claude-sonnet-5-5", "host_access_action_review", 5, "ok"),  # reviewer copied disjoint buckets since its first row
         ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "host_access_application_review", 5, "ok"),  # a fully reported Codex reviewer row is from_codex
+        ("8f3a9c1e-b2d", "claude-code/claude-sonnet-5-5", "thread_title", 5, "ok"),  # chat naming shares the reviewer's capture
+        ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "thread_title", 5, "ok"),
+        ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "thread_title", 0, "ok"),
+        (RECEIPT_ID, "claude-code/claude-sonnet-5-5", "artifact_review", 5, "ok"),  # document reviews are proven beside checkpoint
+        (RECEIPT_ID, "codex/gpt-6.1-sol", "artifact_review", 5, "ok"),  # the review-fork writer gives every call a 24-hex id
+        ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "artifact_review", 5, "contract_unproven"),  # an id the writer never makes proves nothing
+        (RECEIPT_ID, "claude-code/claude-sonnet-5-5", "comment_side_run", 5, "ok"),  # comment side runs share that writer
+        (RECEIPT_ID, "codex/gpt-6.1-sol", "comment_side_run", 5, "ok"),
+        ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "comment_side_run", 5, "contract_unproven"),
         ("8f3a9c1e-b2d", "claude-code/claude-sonnet-5-5", "conversation", 5, "contract_unproven"),
         ("0123456789ABCDEF01234567", "codex/gpt-6.1-sol", CODEX, 0, "contract_unproven"),  # not a lowercase hex digest
         ("0123456789ABCDEF01234567", "codex/gpt-6.1-sol", "checkpoint", 0, "contract_unproven"),

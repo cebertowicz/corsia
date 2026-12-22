@@ -202,27 +202,6 @@ def codex_thread_registration(
     )
 
 
-def codex_thread_reasoning_effort(
-    thread_id: str,
-    provider_id: str,
-    registered_effort: str | None,
-    selected_effort: str,
-) -> str:
-    """Resolve the effort that launched the exact registered provider thread."""
-    live = _LIVE.get(thread_id)
-    session = live.session if live is not None else _APP_SESSIONS.get(thread_id)
-    session_thread = getattr(live, "codex_thread_id", None) or getattr(
-        session, "codex_thread_id", None
-    )
-    if (
-        session_thread == provider_id
-        and getattr(session, "returncode", None) is None
-        and hasattr(session, "effort")
-    ):
-        return str(session.effort or "").strip()
-    return registered_effort if registered_effort is not None else selected_effort
-
-
 async def restore_thread_id(
     thread_id: str,
     db,
@@ -247,7 +226,7 @@ async def restore_thread_id(
     codex_thread_id = await run_in_db(_lookup)
     if codex_thread_id:
         log.info(
-            "codex_runtime: restored thread_id=%s from registry for session=%s",
+            "codex_runtime: restored codex_thread=%s from registry for corsia_thread=%s",
             codex_thread_id,
             thread_id,
         )

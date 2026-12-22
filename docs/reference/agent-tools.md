@@ -65,6 +65,8 @@ Pack: `artifacts`
 | `artifact_relocate` | Move an artifact's file, keeping its identity |
 | `artifact_resolve` | Look up an artifact by id, path or external id |
 | `artifact_update` | Change an artifact's description, visibility or pin |
+| `draft_withdraw` | Take back an unsent draft you saved, so the person no longer sees it as an ask |
+| `keep_file` | Keep a file or folder from cleanup |
 | `promote_artifact` | Move a working file into shared/ and register it |
 
 ## Document comments
@@ -199,6 +201,7 @@ Pack: `web`
 | Tool | Description |
 |---|---|
 | `browser_run_steps` | Run setup steps from a System or installed skill |
+| `browser_upload` | Attach files to a page's file upload field |
 | `web_fetch` | Fetch a URL as readable text |
 | `web_search` | Search the web |
 

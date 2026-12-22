@@ -79,7 +79,7 @@ async def list_daemon_models(server_id: str, server: dict) -> dict:
             api_base, mgmt_base, None, server_id,
         )
     except Exception as exc:
-        log.debug("list_models canonical fetch failed: %s", exc)
+        log.warning("list_models canonical fetch failed for server %s: %r", server_id, exc.__cause__ or exc)
         canonical_models = []
 
     # Only a pinned model that isn't loaded can be on its way, so the health call waits for one.
@@ -108,8 +108,8 @@ async def list_daemon_models(server_id: str, server: dict) -> dict:
         if not m.get("loaded")
     ]
     provider = server.get("provider", "")
-    await run_in_db(add_catalog_ids, loaded, provider)
-    await run_in_db(add_catalog_ids, available, provider)
+    await run_in_db(add_catalog_ids, loaded, provider, server_id)
+    await run_in_db(add_catalog_ids, available, provider, server_id)
     return {"loaded": loaded, "available": available}
 
 

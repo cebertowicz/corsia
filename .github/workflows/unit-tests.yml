@@ -4,9 +4,21 @@ on:
   pull_request:
     branches: [main, dev]
   workflow_dispatch:
+  # Also on a dev commit that can change the source-built wheels or the pip cache, to save them under dev.
+  # A PR reads caches from its own ref and its base branch only, so without a copy on dev
+  # each new PR compiles the same wheels again (about 14 minutes on macOS).
+  push:
+    branches: [dev]
+    paths:
+      - backend/requirements.lock
+      - backend/requirements.txt
+      - backend/requirements-test.txt
+      - backend/requirements_314t.py
+      - .github/workflows/unit-tests.yml
 
 concurrency:
-  group: unit-${{ github.ref }}
+  # One group per dev commit, so a later merge never cancels an earlier one's cache save.
+  group: unit-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 # The relevance pattern names every path the unit tests read or import, not
@@ -94,7 +106,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ci-314t-wheelhouse
-          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt') }}
+          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt', '.github/workflows/unit-tests.yml') }}
 
       - name: Report source-wheel cache restore
         run: echo "Source-wheel cache hit=${{ steps.source-wheels.outputs.cache-hit }} restore=$(( $(date +%s) - WHEEL_CACHE_START ))s"
@@ -126,7 +138,9 @@ jobs:
 
       - name: Install managed Python
         run: |
-          uv venv --python 3.14t --managed-python --seed .venv
+          # Temporary: 3.14.11t bundles SQLite 3.55.0, which four backend tests
+          # do not yet handle (#3875). Lift once they pass on the newer runtime.
+          uv venv --python 3.14.10t --managed-python --seed .venv
           .venv/bin/python -c 'import sqlite3, sys; print(sys.version.split()[0], "SQLite", sqlite3.sqlite_version)'
           .venv/bin/python -c 'import sys, sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED") and not sys._is_gil_enabled()'
           .venv/bin/pip install --upgrade pip
@@ -396,9 +410,9 @@ jobs:
     name: Backend unit tests (macOS-only files)
     # Run platform-specific files separately on the platform they exercise.
     runs-on: macos-15
-    # 6m45s tests plus 18m03s of cold setup (run 47144874464: a PR's first
-    # run has no wheel cache, since caches saved under one PR's merge ref are
-    # not visible to another PR) and about 5m headroom.
+    # 6m45s tests plus 18m03s of cold setup (run 47144874464) and about 5m
+    # headroom. Setup is cold when dev holds no wheels for this key: a changed
+    # pin, an edit to this file, or an evicted cache.
     timeout-minutes: 30
     env:
       CORSIA_ANALYTICS_DISABLE: '1'
@@ -427,7 +441,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ci-314t-wheelhouse
-          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt') }}
+          key: source-wheels-${{ runner.os }}-py3.14t-${{ hashFiles('.ci-314t-source-builds.txt', '.github/workflows/unit-tests.yml') }}
 
       # The jailed-export cases require the real Safehouse sandbox.
       - name: Install Safehouse
@@ -435,7 +449,9 @@ jobs:
 
       - name: Install deps
         run: |
-          uv venv --python 3.14t --managed-python --seed .venv
+          # Temporary pin, same as the Linux job (#3875).
+          uv venv --python 3.14.10t --managed-python --seed .venv
+          .venv/bin/python -c 'import sqlite3, sys; print(sys.version.split()[0], "SQLite", sqlite3.sqlite_version)'
           .venv/bin/python -c 'import sys, sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED") and not sys._is_gil_enabled()'
           .venv/bin/pip install --upgrade pip
           if [ '${{ steps.source-wheels.outputs.cache-hit }}' != 'true' ]; then

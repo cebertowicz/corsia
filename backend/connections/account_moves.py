@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import uuid
 
-from connections.account_policy import AccountAdmissionError
+from connections.account_policy import AccountAdmissionError, admit_account, thread_project_scopes
 from connections.vendor_accounts import get_account
 from infra.time import utc_now_iso
 from infra.write_effects import after_commit, after_commit_merged
@@ -182,7 +182,6 @@ def apply_pending_accounts(thread_id: str, *, db) -> None:
     rows = [row for row in rows if row['provider'] == running]
     if not rows or not movable_thread(thread_id, db=db):
         return
-    from connections.account_policy import admit_account, thread_project_scopes
 
     for row in rows:
         try:
@@ -200,7 +199,7 @@ async def _post_effects(receipt) -> None:
     # The move already retired the old provider session and advanced the context
     # epoch in its transaction. Feed replaces an old-epoch live under its lock.
     # A delayed blanket retire can instead kill the Turn claimed by that move.
-    emit_context_boundary_changed(
+    await emit_context_boundary_changed(
         receipt['thread_id'], user_id=receipt['user_id'], reason='vendor_account_changed',
         effects={'cc_stopped': False, 'codex_retired': False})
     await post_account_switch_effects(receipt)

@@ -30,10 +30,10 @@ subsystems:
 mode: functional_behavior
 
 pre_conditions:
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_omlx_introspect
-      session_id: sess_s6_introspect
+      thread_id: sess_s6_introspect
   - fixture: mock_llm_replies
     args:
       replies:
@@ -47,11 +47,11 @@ pre_conditions:
 steps:
   - action: user_send
     args:
-      session_id: sess_s6_introspect
+      thread_id: sess_s6_introspect
       content: "Resolve inference params for an omlx model with introspection unavailable."
   - action: wait_for_event
     args:
-      session_id: sess_s6_introspect
+      thread_id: sess_s6_introspect
       event: turn_completed
       timeout_ms: 5000
 

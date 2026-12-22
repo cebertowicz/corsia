@@ -29,7 +29,7 @@ def thread_available_sql(
     *,
     include_explicit_archives: bool = False,
 ) -> str:
-    """Return the canonical SQL predicate for a usable session row.
+    """Return the canonical SQL predicate for a usable thread row.
 
     Purged rows are never usable. Explicit archives (the person's own, and a
     worker its delegator stopped; ``EXPLICIT_ARCHIVE_REASONS``) are excluded
@@ -47,42 +47,42 @@ def thread_available_sql(
     return "(" + " AND ".join(clauses) + ")"
 
 
-def thread_unavailable_reason(session: Any | None) -> str | None:
-    """Classify why a session cannot be opened, woken, or sent input."""
-    if session is None:
+def thread_unavailable_reason(thread_row: Any | None) -> str | None:
+    """Classify why a thread cannot be opened, woken, or sent input."""
+    if thread_row is None:
         return "thread does not exist"
-    state = _row_value(session, "lifecycle_state") or "active"
+    state = _row_value(thread_row, "lifecycle_state") or "active"
     if state == "purged":
         return "thread has been purged"
-    if state == "archived" and _row_value(session, "archived_reason") in EXPLICIT_ARCHIVE_REASONS:
+    if state == "archived" and _row_value(thread_row, "archived_reason") in EXPLICIT_ARCHIVE_REASONS:
         return "thread is archived"
     return None
 
 
-def thread_gone_for_good(session: Any | None) -> bool:
+def thread_gone_for_good(thread_row: Any | None) -> bool:
     """Whether a missing or purged thread cannot return from archive."""
-    return session is None or _row_value(session, "lifecycle_state") == "purged"
+    return thread_row is None or _row_value(thread_row, "lifecycle_state") == "purged"
 
 
-def thread_is_available(session: Any | None) -> bool:
-    return thread_unavailable_reason(session) is None
+def thread_is_available(thread_row: Any | None) -> bool:
+    return thread_unavailable_reason(thread_row) is None
 
 
-def thread_is_temporary(session: Any) -> bool:
+def thread_is_temporary(thread_row: Any) -> bool:
     """Whether a spawned thread remains a temporary worker rather than an agent."""
-    return _row_value(session, "spawned_by") is not None and not _row_value(session, "agent_enabled")
+    return _row_value(thread_row, "spawned_by") is not None and not _row_value(thread_row, "agent_enabled")
 
 
-def thread_is_explicitly_archived(session: Any | None) -> bool:
+def thread_is_explicitly_archived(thread_row: Any | None) -> bool:
     return (
-        session is not None
-        and (_row_value(session, "lifecycle_state") or "active") == "archived"
-        and _row_value(session, "archived_reason") in EXPLICIT_ARCHIVE_REASONS
+        thread_row is not None
+        and (_row_value(thread_row, "lifecycle_state") or "active") == "archived"
+        and _row_value(thread_row, "archived_reason") in EXPLICIT_ARCHIVE_REASONS
     )
 
 
 def get_thread(thread_id: str, db=None) -> Any | None:
-    """Fetch a session by ID. Returns the row or None."""
+    """Fetch a thread by ID. Returns the row or None."""
     _db = db or get_db()
     row = _db.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
     if not db:
@@ -103,10 +103,10 @@ def load_thread_row(thread_id: str) -> dict:
 
 
 def thread_is_openable(thread_id: str, db=None) -> bool:
-    """True when a session exists and is not archived — safe to open/navigate to.
+    """True when a thread exists and is not archived — safe to open/navigate to.
 
     Resolves a conductor designation to an openable thread: the designation can
-    dangle (the session was deleted) or point at an archived thread, and the
+    dangle (the thread was deleted) or point at an archived thread, and the
     Conductor nav must fall back to the landing in both cases.
     """
     row = get_thread(thread_id, db=db)
@@ -114,7 +114,7 @@ def thread_is_openable(thread_id: str, db=None) -> bool:
 
 
 def get_thread_for_user(thread_id: str, user_id: str, db=None) -> Any | None:
-    """Fetch a session by ID, scoped to a user. Returns the row or None.
+    """Fetch a thread by ID, scoped to a user. Returns the row or None.
 
     Used in HTTP routes and WebSocket handlers to validate ownership.
     """
@@ -129,7 +129,7 @@ def get_thread_for_user(thread_id: str, user_id: str, db=None) -> Any | None:
 
 
 def user_in_project(project_id: str, user_id: str, db=None) -> bool:
-    """True iff this user has any session in this project.
+    """True iff this user has any thread in this project.
 
     The one project-membership rule. Authorization predicates that need it —
     plan scope mutation, and an external raise about a project-owned artifact —
@@ -237,6 +237,7 @@ def _insert_delivered_message(
     metadata: dict | None,
     created_at: str | None,
 ) -> None:
+    from infra.message_link_keep import keep_linked_files
     from thread.transcript_order import draw_transcript_position
 
     sequence = draw_transcript_position(db, thread_id)
@@ -260,6 +261,7 @@ def _insert_delivered_message(
 
         record_assistant(db, message_id, thread_id, created_at)
     place_answers(db, message_id, thread_id, role, content, sequence, created_at, metadata)
+    keep_linked_files(db, thread_id, message_id)
 
 
 def _require_turn_provenance(message_id: str, role: str, metadata: dict | None) -> None:
@@ -328,19 +330,6 @@ def get_project(project_id: str, db=None) -> Any | None:
     if not db:
         _db.close()
     return row
-
-
-def get_project_doc_roots(project_id: str, db=None) -> list[dict]:
-    """Read a project's registered document roots."""
-    _db = db or get_db()
-    row = _db.execute(
-        "SELECT doc_roots FROM projects WHERE id = ?", (project_id,)
-    ).fetchone()
-    if not db:
-        _db.close()
-    if not row or not row["doc_roots"]:
-        return []
-    return json.loads(row["doc_roots"])
 
 
 def message_transcript_seq(thread_id: str, message_id: str, db=None) -> int | None:

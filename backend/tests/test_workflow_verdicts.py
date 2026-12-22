@@ -195,6 +195,17 @@ def test_unknown_cost_makes_cost_per_outcome_unknown_never_zero(new) -> None:
     assert (call.call, call.reason, call.values) == ("unknown", "cost_unknown", (None, None))
 
 
+def test_a_run_priced_without_its_local_calls_keeps_cost_per_outcome_unknown() -> None:
+    """A mixed run shows its cloud dollars in the table, but its verdict cost stays unknown: local calls are not $0."""
+    measure = PlannedMeasure(COST, "spend", "lower", "builtin", 0)
+    mixed = [replace(run, cost=0.5, cost_without_local=True) for run in runs("v2", 1, count=1)]
+    call = measure_call(measure, runs("v2", 1, count=19) + mixed, runs("v1", 1), minimum=20, now=NOW, seed=1)
+    assert (call.call, call.reason, call.values) == ("unknown", "cost_unknown", (None, None))
+    whole = [replace(run, cost=0.5) for run in runs("v2", 1, count=1)]
+    assert measure_call(measure, runs("v2", 1, count=19) + whole, runs("v1", 1), minimum=20, now=NOW,
+                        seed=1).reason != "cost_unknown"  # the same run, fully priced, is compared
+
+
 def test_failed_runs_count_in_the_total_but_never_as_outcomes() -> None:
     new = runs("v2", 1, count=15) + runs("v2", 1, count=5, state="failed")
     call = corrections_call(new, runs("v1", 1))
@@ -291,13 +302,13 @@ def test_changed_again_is_never_stored_so_a_version_back_in_use_is_still_judged(
     during_v1 = [runs("v1", 1, started=40, ended=30), runs("v2", 1, count=4, started=20, ended=15),
                  runs("v1", 1, count=3, started=12, ended=10)]
     early = next(e for e in compute(Snapshot(NOW.isoformat(), (history(*during_v1),))) if e.plan.version == "v2")
-    assert early.verdict.word == "changed_early" and evaluator.write_verdicts(db, [early]) == 0
+    assert early.verdict.word == "changed_early" and evaluator.write_verdicts(db, [early]).recorded == 0
     # Clearly worse once back, so look 1 settles it (a no-gain version would wait for look 3).
     back = history(*during_v1, runs("v2", 2, count=20, started=9, ended=5))
     assert back.successor("v2") is None
     later = next(e for e in compute(Snapshot(NOW.isoformat(), (back,), {early.plan.subject: early.plan}))
                  if e.plan.version == "v2")
-    assert later.verdict.word in {"keep", "revert"} and evaluator.write_verdicts(db, [later]) == 1
+    assert later.verdict.word in {"keep", "revert"} and evaluator.write_verdicts(db, [later]).recorded == 1
 
 
 def test_frozen_plan_is_the_same_at_every_later_evaluation_time() -> None:
@@ -564,8 +575,8 @@ def test_reached_verdict_does_not_flip_on_new_data(monkeypatch) -> None:
     flipped = history(runs("v1", 2, started=40, ended=30), runs("v2", 1))
     second = Evaluation(frozen.subject, "owner", frozen, decide(flipped, frozen, NOW), False)
     assert second.verdict.word == "keep"
-    assert evaluator.write_verdicts(db, [first]) == 1
-    assert evaluator.write_verdicts(db, [second]) == 0
+    assert evaluator.write_verdicts(db, [first]).recorded == 1
+    assert evaluator.write_verdicts(db, [second]).recorded == 0
     (row,) = db.execute("SELECT attributes FROM outcome_events WHERE event_name='measurement.verdict.reached'").fetchall()
     assert '"quality_worse"' in row["attributes"]
     (planned,) = db.execute("SELECT attributes FROM outcome_events WHERE event_name='measurement.verdict.planned'").fetchall()
@@ -601,15 +612,15 @@ def test_a_reached_verdict_wakes_its_owner_once(monkeypatch) -> None:
     frozen = plan_for(source)
     reached = Evaluation(frozen.subject, "owner", frozen, decide(source, frozen, NOW), True)
 
-    assert evaluator.write_verdicts(db, [reached]) == 1
+    assert evaluator.write_verdicts(db, [reached]).recorded == 1
     assert evaluator.wake_owners(db) == 1
-    assert evaluator.write_verdicts(db, [reached]) == 0
+    assert evaluator.write_verdicts(db, [reached]).recorded == 0
     assert evaluator.wake_owners(db) == 0
     logged: list[str] = []
     sink = logger.add(logged.append, level="WARNING", format="{message}")
     orphan = history(runs("v1", 1, started=40, ended=30), runs("v3", 2))
     unowned = plan_for(orphan, "v3")
-    assert evaluator.write_verdicts(db, [Evaluation(unowned.subject, None, unowned, decide(orphan, unowned, NOW), True)]) == 1
+    assert evaluator.write_verdicts(db, [Evaluation(unowned.subject, None, unowned, decide(orphan, unowned, NOW), True)]).recorded == 1
     assert evaluator.wake_owners(db) == 0
     logger.remove(sink)
     assert [line.strip() for line in logged] == [f"verdict_wake: no owner to wake for {unowned.subject}"]
@@ -642,7 +653,7 @@ def test_a_refused_wake_keeps_every_verdict_and_reaches_the_owner_once_fixed(mon
         batch.append(Evaluation(plan.subject, owner, plan, decide(source, plan, NOW), True))
     logged: list[str] = []
     sink = logger.add(logged.append, level="WARNING", format="{message}")
-    assert evaluator.write_verdicts(db, batch) == 4
+    assert evaluator.write_verdicts(db, batch).recorded == 4
     assert evaluator.wake_owners(db) == 1
     capped.clear()  # the person raises the cap; the next night's run reaches that owner
     assert evaluator.wake_owners(db) == 1
@@ -651,6 +662,83 @@ def test_a_refused_wake_keeps_every_verdict_and_reaches_the_owner_once_fixed(mon
     assert [line.strip() for line in logged] == [
         f"verdict_wake: owner capped refused for {batch[0].subject}: model's cap can't fit a checkpoint"]
     assert [wake[0] for wake in wakes] == ["owner", "capped"]
+
+
+def test_a_plan_too_long_for_its_record_skips_only_its_own_subject() -> None:
+    db = _wake_db(("owner", "active", None))
+    batch = []
+    for version in ("v2", "v3", "v4"):
+        source = history(runs("v1", 1, started=40, ended=30), runs(version, 2))
+        plan = plan_for(source, version)
+        batch.append(Evaluation(plan.subject, "owner", plan, decide(source, plan, NOW), True))
+    wide_mdc = {f"measure_{i:02d}": (0.123456789012345,) * 3 for i in range(40)}
+    batch[1] = replace(batch[1], plan=replace(batch[1].plan, mdc=wide_mdc))  # fits once its MDC is dropped
+    batch[2] = replace(batch[2], plan=replace(batch[2].plan, mdc=wide_mdc,
+                                              refusals=tuple((f"kpi_{i:03d}", "") for i in range(300))))
+    logged: list[str] = []
+    sink = logger.add(logged.append, level="WARNING", format="{message}")
+    assert evaluator.write_verdicts(db, batch) == (2, 1)
+    logger.remove(sink)
+
+    planned = {row[0]: json.loads(row[1])["plan"] for row in db.execute(
+        "SELECT subject_key, attributes FROM outcome_events WHERE event_name='measurement.verdict.planned'")}
+    reached = {row[0] for row in db.execute(
+        "SELECT subject_key FROM outcome_events WHERE event_name='measurement.verdict.reached'")}
+    assert set(planned) == reached == {batch[0].subject, batch[1].subject}
+    assert FrozenPlan.decoded(planned[batch[0].subject]) == batch[0].plan
+    assert FrozenPlan.decoded(planned[batch[1].subject]) == replace(batch[1].plan, mdc={})
+    assert [line.split(":")[0] + ": " + line.split(" ")[1] for line in logged] == [
+        f"verdict_plan: {batch[1].subject}", f"verdict_plan: {batch[2].subject}"]
+    assert "stored without its MDC" in logged[0] and "not recorded" in logged[1]
+
+
+def test_a_long_run_of_skipped_versions_still_records_the_plan_and_its_verdict() -> None:
+    db = _wake_db(("owner", "active", None))
+    # 40 revisions, each with too few runs to be a baseline, between the baseline and the version judged.
+    revisions = [f"{i:064x}" for i in range(40)]
+    source = history(runs("v0", 1, started=40, ended=30),
+                     *(runs(rev, 1, count=5, started=29 - i * 0.2, ended=21) for i, rev in enumerate(revisions)),
+                     runs("v9", 2))
+    plan = freeze_plan(source, "v9")
+    assert plan.baseline == "v0" and len(plan.skipped) == 40 and len(plan.skipped[0]) == 64
+    reached = decide(source, plan, NOW)
+    logged: list[str] = []
+    sink = logger.add(logged.append, level="WARNING", format="{message}")
+    assert evaluator.write_verdicts(db, [Evaluation(plan.subject, "owner", plan, reached, True)]) == (1, 0)
+    logger.remove(sink)
+
+    (text,) = [json.loads(row[0])["plan"] for row in db.execute(
+        "SELECT attributes FROM outcome_events WHERE event_name='measurement.verdict.planned'")]
+    stored = FrozenPlan.decoded(text)
+    listed = len(stored.skipped)
+    assert len(text) <= 2_000 and 0 < listed < 40 and stored.skipped == plan.skipped[:listed]
+    assert stored == replace(plan, mdc={}, skipped=plan.skipped[:listed], skipped_more=40 - listed)
+    assert decide(source, stored, NOW).inputs["skipped_more"] == 40 - listed
+    assert "skipped_more" not in reached.inputs
+    (line,) = logged
+    assert f"without its MDC and {40 - listed} oldest skipped versions" in line
+
+    # The nightly path decides a new plan in its stored form, so the reached record keeps the inputs it decided on.
+    # Measurement's reads call compute too and store nothing, so compute logs nothing; the store logs the trim once.
+    nightly = _wake_db(("owner", "active", None))
+    logged.clear()
+    sink = logger.add(logged.append, level="WARNING", format="{message}")
+    (first,) = [e for e in compute(Snapshot(NOW.isoformat(), (source,))) if e.plan.version == "v9"]
+    assert first.plan_is_new and first.plan.fitted() == stored and logged == []
+    assert evaluator.write_verdicts(nightly, [first]) == (1, 0)
+    logger.remove(sink)
+    assert len(logged) == 1 and "stored without its MDC" in logged[0]
+    (detail,) = [json.loads(json.loads(row[0])["detail"]) for row in nightly.execute(
+        "SELECT attributes FROM outcome_events WHERE event_name='measurement.verdict.reached'")]
+    assert detail["inputs"]["baseline"] == "v0" and detail["inputs"]["skipped_more"] == 40 - listed
+
+
+def test_a_skipped_count_alone_still_reads_as_earlier_versions_not_a_first_version() -> None:
+    from api.measurement_workflow_copy import summary
+
+    inputs = {"minimum": 20, "skipped": [], "skipped_more": 3}
+    lines = summary({"word": "not_enough_data", "reason": "no_baseline", "inputs": inputs}, {}, False)
+    assert lines[0] == "No earlier version has enough settled runs to compare yet."
 
 
 def test_each_look_is_judged_at_its_obrien_fleming_confidence() -> None:

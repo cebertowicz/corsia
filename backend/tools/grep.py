@@ -10,10 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from infra.constants import GREP_OUTPUT_CHAR_CAP
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.filesystem_effects import bound_path_kind, open_bound_text, walk_bound_files
 from tools.filesystem_gate import _resolve_path_for_action
-from tools.grep_content import SEPARATOR, GrepLine, SourceLines, context_ranges, render
+from tools.grep_content import SEPARATOR, GrepLine, SourceLines, context_ranges, no_matches, render
 from tools.grep_python import iter_python_files
 from tools.grep_ripgrep import search_ripgrep
 from tools.grep_schema import DESCRIPTION, PARAMETERS
@@ -45,19 +46,20 @@ def _add_right_stripped(
 
 
 def _render_reviewed(pattern, output_mode, max_results, counts, results, safe, output_cap):
+    # Paths, counts and match lines never report failure, whatever they say.
     if output_mode == "files":
         if not counts:
-            return f"No matches for pattern '{pattern}'"
-        return "\n".join(sorted(counts)[:max_results])
+            return no_matches(pattern)
+        return ToolResultText("\n".join(sorted(counts)[:max_results]), failed=False)
     if output_mode == "count":
         if not counts:
-            return f"No matches for pattern '{pattern}'"
-        return "\n".join(
+            return no_matches(pattern)
+        return ToolResultText("\n".join(
             f"{path}:{count}"
             for path, count in sorted(counts.items())[:max_results]
-        )
+        ), failed=False)
     if not results:
-        return f"No matches for pattern '{pattern}'"
+        return no_matches(pattern)
     return render(results, safe, output_cap)
 
 
@@ -77,9 +79,9 @@ def _python_counts(files, search_dir, regex, max_results, fence):
                 counts[rel] = c
         except (PermissionError, OSError):
             continue
-    return "\n".join(
+    return ToolResultText("\n".join(
         f"{f}:{c}" for f, c in sorted(counts.items())[:max_results]
-    )
+    ), failed=False)
 
 
 class GrepTool(Tool):
@@ -124,7 +126,7 @@ class GrepTool(Tool):
             return f"Error: {exc}"
         search_dir, fence, current_thread_id, all_threads = await self._search_setup(authorized, kwargs, all_threads)
         if not keep_path(search_dir, current_thread_id, all_threads):
-            return fence.notice(f"No matches for pattern '{pattern}'\n{THREADS_NOTICE}")
+            return fence.notice(ToolResultText(f"No matches for pattern '{pattern}'\n{THREADS_NOTICE}", failed=False))
 
         if authorized.reviewed:
             try:
@@ -145,7 +147,7 @@ class GrepTool(Tool):
                     fence,
                 )
                 return fence.notice(result)
-            except PermissionError as exc:
+            except (FileNotFoundError, PermissionError) as exc:
                 return f"Error: {exc}"
 
         if not search_dir.exists():
@@ -386,13 +388,13 @@ class GrepTool(Tool):
 
         if output_mode == "files":
             if not files_matched:
-                return f"No matches for pattern '{pattern}'"
-            return "\n".join(sorted(files_matched)[:max_results])
+                return no_matches(pattern)
+            return ToolResultText("\n".join(sorted(files_matched)[:max_results]), failed=False)
         elif output_mode == "count":
             if not files_matched:
-                return f"No matches for pattern '{pattern}'"
+                return no_matches(pattern)
             return _python_counts(files, search_dir, regex, max_results, fence)
         else:
             if not results:
-                return f"No matches for pattern '{pattern}'"
+                return no_matches(pattern)
             return render(results, safe, self.OUTPUT_CHAR_CAP)

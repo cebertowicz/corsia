@@ -10,7 +10,7 @@ from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
 from registry import models, service, view
-from registry.registration_writer import origin_from_tool_context
+from registry.registration_origin import origin_from_tool_context
 from registry.removal_events import broadcast_artifact_removal_event
 from tools.artifact_register_ops import register_for_tool
 from tools.artifact_update import apply_artifact_update
@@ -200,11 +200,11 @@ class ArtifactUpdateTool(Tool):
             return f"Error: {exc}"
         if result is None:
             return "Error: Artifact not found"
-        row, surfacing_changed, event = result
+        row, surfacing_changed, event, notice = result
         if surfacing_changed and event is not None:
             broadcast_artifact_removal_event(event)
         service.notify_changed(row)
-        return to_json({"artifact": row})
+        return to_json({"artifact": row, **({"notice": notice} if notice else {})})
 
 
 class ArtifactReconcileTool(Tool):
