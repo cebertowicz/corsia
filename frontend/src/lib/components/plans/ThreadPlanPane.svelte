@@ -20,7 +20,7 @@
 	import type { OperatorArtifactLink, OperatorNode, OperatorNodeAction } from '$lib/api/plans';
 	import type { OperatorKey } from '$lib/stores/planKeys';
 	import { registerNodeFocus } from '$lib/planNodeFocus';
-	import { openPlanAsk, openPlanDecisionLeaf } from '$lib/planLeafReturn';
+	import { openPlanAsk, openPlanQueueRow } from '$lib/planLeafReturn';
 
 	let {
 		threadId,
@@ -181,9 +181,9 @@
 		void decisionNote.keepFocus(slot);
 	}
 
-	function openDecisionHere(externalId: string, title: string): void {
-		beforeDecisionOpens(() => openPlanDecisionLeaf(threadId, externalId, title));
-	}
+	/** `lane` is the chat pressed in: a read can outlast it, and no decision opens over another chat. */
+	const openRow = (item: AttentionQueueItem, lane: string) =>
+		openPlanQueueRow(item, lane, (open) => { if (threadId === lane) beforeDecisionOpens(open); });
 
 	/** A decision is answered where it was raised: its own tab in this lane's pane, beside the chat it came from. */
 	async function openDecision(item: AttentionQueueItem): Promise<void> {
@@ -191,9 +191,10 @@
 		decisionBusy = true;
 		decisionNote.clear();
 		const index = activeDecisionItems.findIndex((row) => row.external_id === item.external_id);
+		const lane = threadId;
 		const outcome = await checkDecision(item.external_id);
 		decisionBusy = false;
-		if (outcome === 'live') openDecisionHere(item.external_id, item.detail.title);
+		if (outcome === 'live') openRow(item, lane);
 		showDecisionOutcome(outcome, item.external_id, Math.max(0, index));
 	}
 
@@ -203,15 +204,14 @@
 		decisionNote.clear();
 		// The note takes the count's place, or with no count shown, the top row's: the one this press opens.
 		const slot = countShown ? COUNT_SLOT : activeDecisionItems[0]?.external_id ?? COUNT_SLOT;
+		const lane = threadId;
 		const outcome = await checkDecision();
 		decisionBusy = false;
 		if (outcome === 'live') {
-			// The plan widget never takes the person to Activity: this plan's own top decision opens here, and with
-			// none of its own a direct child's does too, since it was raised from this plan's work. A row this client
-			// cannot tie to the plan at all — a deeper descendant's, say — has no lane here to open in, so that one
-			// case still goes to Activity.
+			// This plan's own top row, else a direct child's, raised from its work: a decision opens here. A row the
+			// client cannot tie to the plan (a deeper descendant's, say) has no lane here, so Activity opens.
 			const first = activeDecisionItems[0] ?? countedDecisions[0];
-			if (first) openDecisionHere(first.external_id, first.detail.title);
+			if (first) openRow(first, lane);
 			else openActivity();
 		}
 		showDecisionOutcome(outcome, slot, 0);

@@ -3,7 +3,9 @@ import { isPaneDrawer, paneOpen } from '$lib/stores/paneOpen';
 import { activeThreadId } from '$lib/stores/threads';
 import { focusPlanNode } from '$lib/planNodeFocus';
 import { requestDecisionOpen } from '$lib/decisionLeafFocus';
+import { openActivity } from '$lib/stores/activityOpen';
 import { openArtifactTab, openBrowserPane, openDecisionTab, openLegacyDiscussionArchiveTab, openSubagentConversationTab } from '$lib/stores/artifactWorkspace';
+import type { AttentionQueueItem } from '$lib/api/attentionQueue';
 import type { OperatorArtifactLink } from '$lib/api/plans';
 import type { ArtifactTab } from '$lib/artifactTabTypes';
 
@@ -48,7 +50,7 @@ export function openPlanSubagentLeaf(
  * every other artifact opener does. The decision's leaf takes focus once it shows, whether the press
  * opened it or found it already open.
  */
-export function openPlanDecisionLeaf(
+function openPlanDecisionLeaf(
 	threadId: string | null,
 	externalId: string,
 	title: string,
@@ -57,6 +59,19 @@ export function openPlanDecisionLeaf(
 	requestDecisionOpen(threadId, externalId);
 	openDecisionTab(threadId, { externalId, title });
 	if (isPaneDrawer()) paneOpen.set(false);
+}
+
+/**
+ * Opens one of the queue rows a plan lists on its one surface: a decision as a tab in `lane`, opened
+ * through `step`; anything else, such as a held reply, in Activity, where it can be acted on.
+ */
+export function openPlanQueueRow(
+	row: AttentionQueueItem,
+	lane: string,
+	step: (open: () => void) => void,
+): void {
+	if (row.renderer !== 'decision') return openActivity(row.external_id);
+	step(() => openPlanDecisionLeaf(lane, row.external_id, row.detail.title));
 }
 
 /** Opens a plan ask in its one canonical surface. */

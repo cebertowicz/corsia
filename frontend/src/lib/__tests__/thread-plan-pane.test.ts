@@ -12,7 +12,7 @@ import { activeThreadId } from "$lib/stores/threads";
 import { threadWorkspaces } from "$lib/stores/artifactWorkspace";
 import type { OperatorEnvelope } from "$lib/api/plans";
 import type { AttentionQueueItem } from "$lib/api/attentionQueue";
-import { SOURCE, decisionItem, queueBody } from "./fixtures/attentionQueue";
+import { SOURCE, decisionItem, heldReplyItem, queueBody } from "./fixtures/attentionQueue";
 import { EMPTY_DISTRIBUTION, operatorNode, planDisplay } from "./fixtures/operatorPlan";
 import {
   blockedPlanTree,
@@ -720,6 +720,35 @@ describe("ThreadPlanPane", () => {
       ["decision", "decision-child"],
     ]);
     expect(get(activityOpenRequest)).toBeNull();
+    activityOpenRequest.set(null);
+    __reset();
+  });
+
+  it.each([
+    { from: "row", selector: ".decision-row", awaiting: 1 },
+    { from: "count", selector: ".decision-indicator", awaiting: 2 },
+  ])("opens a held reply pressed by its $from in Activity, where it can be sent", async ({ selector, awaiting }) => {
+    const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
+    const { activityOpenRequest } = await import("$lib/stores/activityOpen");
+    __reset();
+    activityOpenRequest.set(null);
+    activeThreadId.set("t1");
+    const held = heldReplyItem({ id: "held-reply-1", source: { ...SOURCE, thread_id: "t1", thread_label: "This thread" } });
+    const payload = envelope("t1");
+    payload.attention = { awaiting_count: awaiting };
+    queue.set(queueBody(held, 1, [held]));
+    routedFetch({
+      "/api/plans/operator": () => ok(payload, '"r1"'),
+      "/api/attention/queue": () => ok(queueBody(held, 1, [held])),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+
+    host.querySelector<HTMLButtonElement>(selector)!.click();
+    await settle();
+
+    expect(get(activityOpenRequest)).toEqual({ externalId: "held-reply-1" });
+    expect(get(threadWorkspaces)["t1"]?.tabs ?? []).toEqual([]);
     activityOpenRequest.set(null);
     __reset();
   });
