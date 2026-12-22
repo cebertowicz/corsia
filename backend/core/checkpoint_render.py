@@ -34,6 +34,9 @@ def usable_result(raw_body: str) -> bool:
 
 
 INCOMPLETE_UPDATE = "[Incomplete checkpoint update]\n"
+#: The header the installed checkpoint's narrative section carries; the
+#: restart-holds audit read measures the section by it, so it has one home.
+CHECKPOINT_NARRATIVE_HEADER = "[CORSIA checkpoint narrative]\n"
 PARTIAL_UPDATE_END = (
     "[End of incomplete update. It stopped before it was finished: work done after "
     "this point is not recorded here. Before saying something is complete, approved "
@@ -107,7 +110,7 @@ def render_installed_checkpoint(checkpoint: CheckpointRecord) -> str:
     rendered = (
         warning
         + render_checkpoint_dates(checkpoint.through_at, checkpoint.captured_at)
-        + "[CORSIA checkpoint narrative]\n"
+        + CHECKPOINT_NARRATIVE_HEADER
         + raw_body
         + "\n" + CONTINUITY_ENTRIES_HEADER
         + render_continuity_entries(snapshot)

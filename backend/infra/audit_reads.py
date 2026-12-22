@@ -14,6 +14,7 @@ from infra.checkpoint_queries import current_installed_through_seq
 from infra.config import DB_PATH
 from infra.product_events import emit_product_event
 from infra.queries import thread_available_sql
+from infra.audit_stored_messages import STORED_MESSAGES_SQL
 from infra.sqlite_deadline import Deadline, DeadlineConnection, DeadlineExpired
 from llm.error_cause import harness_cause_kind
 from infra.audit_checkpoint_health import checkpoint_health
@@ -24,7 +25,7 @@ from infra.audit_set_aside import set_aside
 AUDIT_METRICS = (
     "checkpoint_health", "lease_reviews", "plan_activity", "seat_usage", "stored_message_pressure",
     "agent_hours", "agent_day_levels", "usage_by_kind", "review_rounds", "tool_results",
-    "cache_gaps",
+    "cache_gaps", "restart_holds",
     "limit_stops", "set_aside"
 )
 MAX_WINDOW = timedelta(days=7)
@@ -40,7 +41,7 @@ _WINDOWED_READERS = {
 #: metric name and both scopes; the rest take the caller's user alone.
 _HOURS_READER_METRICS = ("agent_hours", "agent_day_levels")
 _READER_METRICS = _HOURS_READER_METRICS + ("usage_by_kind", "review_rounds", "tool_results",
-                                           "cache_gaps")
+                                           "cache_gaps", "restart_holds")
 MAX_ROWS = 50
 TOP_PRESSURE_ROWS = 10
 MAX_BYTES = 16 * 1024
@@ -183,16 +184,15 @@ def _query(db: sqlite3.Connection, metric: str, user_id: str, project_id: str,
                 raise _timeout_error(metric, since)
             through_seq = current_installed_through_seq(thread["id"], db=db)
             counts = db.execute(
-                "SELECT count(*) AS stored_messages, "
-                "coalesce(sum(length(content)),0)/4 AS approx_stored_tokens "
-                "FROM messages WHERE thread_id=? AND seq>?",
+                STORED_MESSAGES_SQL,
                 (thread["id"], through_seq if through_seq is not None else 0),
             ).fetchone()
             if counts["stored_messages"]:
                 rows.append({
                     "thread_id": thread["id"],
                     "checkpoint_state": "installed" if through_seq is not None else "no_checkpoint",
-                    **dict(counts),
+                    "stored_messages": counts["stored_messages"],
+                    "approx_stored_tokens": counts["chars"] // 4,
                 })
                 rows.sort(key=lambda row: (-row["approx_stored_tokens"], row["thread_id"]))
                 del rows[TOP_PRESSURE_ROWS:]
@@ -233,10 +233,11 @@ def _metric_rows(
         if reader is None:
             raise AuditReadError("unavailable", "This metric's reader was not supplied by the "
                                   "caller; report it as a defect. A host lease will not fix it.")
-        # The hours metrics also take the metric name and the project scope.
+        # Hours metrics also take the metric name; restart_holds takes the project scope.
         rows = (reader(db, metric, actor["user_id"], actor["project_id"], start, end,
                        MAX_ROWS + 1) if hours_metric else
-                reader(db, actor["user_id"], start, end, MAX_ROWS + 1))
+                reader(db, actor["user_id"], *((actor["project_id"],)
+                       if metric == "restart_holds" else ()), start, end, MAX_ROWS + 1))
         if len(rows) > MAX_ROWS:
             raise AuditReadError("result_limit", "Audit result exceeds the fixed row limit; narrow the window.")
         return rows
