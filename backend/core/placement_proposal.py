@@ -123,6 +123,35 @@ def p3_problem(text: str, entry_text: str, user_names: list[str]) -> str | None:
     return None
 
 
+def unpublishable(
+    db: sqlite3.Connection, thread_id: str, entry_text: str, *, text: str, rationale: str,
+) -> str | None:
+    """Why this proposal may not be published, said so its author can act on it.
+
+    The worker runs the same checks before filing; said at the answer, the
+    author rephrases or picks another home in the same call instead of the
+    lesson silently going nowhere. Whether the repository is private needs
+    GitHub, so only the worker checks that.
+    """
+    if is_local_only(db, thread_id):
+        return (
+            "this chat or its project is Local only, and a project or everywhere "
+            "lesson is proposed as a GitHub issue, so it can't be proposed from "
+            "here. Answer q1 agent to write it to this thread's own file, or "
+            "leave the entry as it is"
+        )
+    names = thread_user_names(db, thread_id)
+    for part, words in (("text", text), ("rationale", rationale)):
+        problem = p3_problem(words, entry_text, names)
+        if problem:
+            return (
+                f"a proposal is published, and its {part} may not name a person "
+                f"or copy the lesson: {problem}. Rephrase it as an impersonal "
+                "rule and call again"
+            )
+    return None
+
+
 def names_in(text: str, entry_text: str, user_names: list[str]) -> set[str]:
     """The person-name words ``text`` carries, by the rule ``p3_problem`` applies."""
     words = {_bare(word) for word in _WORD.findall(text)}
