@@ -24,7 +24,7 @@
 
 	import Sidebar from './Sidebar.svelte';
 	import Header from './Header.svelte';
-	import StatusBanners from './StatusBanners.svelte';
+	import StatusNotices from './StatusNotices.svelte';
 	import ThreadSettingsView from './ThreadSettingsView.svelte';
 	import ChatPanel from './ChatPanel.svelte';
 	import ChatArtifactSplit from './ChatArtifactSplit.svelte';
@@ -251,7 +251,7 @@
 		ontouchcancel={mainDrawer.onTouchEnd}
 	>
 		<Header onToggleSidebar={onToggleSidebar} onTogglePane={onTogglePane} onRightControlsWidth={(width) => { headerRightControlsInset = width; }} {onMeasurement} {activeView} {conductorThreadId} hasPane={viewHasPane} {artifactHeaderInset} />
-		<StatusBanners actionsCovered={drawerCoversMain} />
+		<StatusNotices actionsCovered={drawerCoversMain} />
 		{#if $threadSettingsOpen && ($activeThread || (conductorThreadId != null && $activeThreadId === conductorThreadId))}
 			<ThreadSettingsView
 				conductor={conductorThreadId != null && $activeThreadId === conductorThreadId}

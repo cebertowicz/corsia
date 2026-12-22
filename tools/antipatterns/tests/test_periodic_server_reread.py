@@ -185,7 +185,7 @@ def test_known_poller_paths_are_excluded(run_engine):
     excluded = [
         "frontend/src/lib/homeLifecycle.ts",
         "frontend/src/lib/components/VersionOverlay.svelte",
-        "frontend/src/lib/components/StatusBanners.svelte",
+        "frontend/src/lib/components/StatusNotices.svelte",
         "frontend/src/lib/components/v7/ProviderModelsBody.svelte",
         "frontend/src/lib/components/HostAccessLeaseControl.svelte",
     ]

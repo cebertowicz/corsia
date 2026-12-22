@@ -1,9 +1,9 @@
 import type { DrainStatus, SecurityAlert } from '$lib/stores/connection';
 
 /**
- * The app-wide status notices, one line per kind, top to bottom: the connection or restart line (only one of the
- * two; restart wins), then security. A line whose button needs the server (security's Dismiss) hides while the connection or restart line shows and
- * comes back when it clears. Several conditions of one kind fold into one line that names the count.
+ * The app shows at most one status notice: restart first, then connection, then security.
+ * Security's Dismiss needs the server, so the security line returns when the restart or connection line clears.
+ * Several conditions of one kind fold into one line that names the count.
  */
 export type StatusNoticeLine =
 	| { kind: 'restart'; countdown: number; text: string }
@@ -58,7 +58,7 @@ function securityLine(alert: Exclude<SecurityAlert, null>): StatusNoticeLine {
 export function statusNoticeLines({ connectionInterrupted, drain, updateOwnsDrain, security }: StatusNoticeInputs): StatusNoticeLine[] {
 	const lines: StatusNoticeLine[] = [];
 	if (drain?.active && !updateOwnsDrain) lines.push(restartLine(drain));
-	else if (connectionInterrupted) lines.push({ kind: 'connection', text: 'You’re offline. Reconnecting…' });
+	else if (connectionInterrupted) lines.push({ kind: 'connection', text: 'Not connected. Reconnecting…' });
 	const linkDown = lines.length > 0;
 	if (security && !linkDown) lines.push(securityLine(security));
 	return lines;

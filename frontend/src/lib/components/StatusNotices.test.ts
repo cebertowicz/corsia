@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import StatusBanners from './StatusBanners.svelte';
+import StatusNotices from './StatusNotices.svelte';
 import {
 	connectionInterrupted,
 	connectionState,
@@ -12,6 +12,7 @@ import {
 } from '$lib/stores/connection';
 import type { DrainStatus } from '$lib/stores/connection';
 import { token } from '$lib/stores/auth';
+import { toasts } from '$lib/stores/toast';
 import { toastTop } from '$lib/stores/toastTop';
 import { get } from 'svelte/store';
 import { resetUpdateStoreForTests, updateStatus } from '$lib/update/store';
@@ -43,6 +44,7 @@ afterEach(() => {
 	resetUpdateStoreForTests();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 });
 
 const drain = (overrides: Partial<Exclude<DrainStatus, null>> = {}): Exclude<DrainStatus, null> => ({
@@ -59,10 +61,10 @@ const alert = { date: '2026-10-14', vulns: 2, errors: 1, report: '/state/securit
 const kinds = () => [...host.querySelectorAll('.notice-stack > .notice:not(.leaving):not([inert])')].map((n) => n.classList[1]);
 const text = (selector: string) => host.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim();
 
-describe('StatusBanners', () => {
+describe('StatusNotices', () => {
 	it('names the one task a restart waits for by its title, never its id', () => {
 		drainStatus.set(drain({ activeProcesses: 1, activeTurns: 1, blockingTurns: [turn('Inspect Batch 2 history/tool storage', 1)] }));
-		component = mount(StatusBanners, { target: host });
+		component = mount(StatusNotices, { target: host });
 		flushSync();
 
 		expect(text('.notice.restart .notice-lead')).toBe('Restart waits for');
@@ -76,7 +78,7 @@ describe('StatusBanners', () => {
 			activeProcesses: 5, activeTurns: 2, ownedProcessGroups: 1, browserCommands: 2,
 			blockingTurns: [turn('Inspect Batch 2 history/tool storage', 1), turn('Other turn', 2)],
 		}));
-		component = mount(StatusBanners, { target: host });
+		component = mount(StatusNotices, { target: host });
 		flushSync();
 
 		expect(host.querySelectorAll('.notice')).toHaveLength(1);
@@ -101,7 +103,7 @@ describe('StatusBanners', () => {
 			available: true, checked_at: 1, error: null,
 			operation: { operation_id: 'update-1', kind: 'update', status: 'in_flight', phase: 'draining' },
 		});
-		component = mount(StatusBanners, { target: host });
+		component = mount(StatusNotices, { target: host });
 		flushSync();
 		expect(host.querySelector('.notice.restart')).toBeNull();
 
@@ -121,7 +123,7 @@ describe('StatusBanners', () => {
 		}));
 		drainStatus.set(drain({ activeProcesses: 1, activeTurns: 1, blockingTurns: [turn('Old blocker', 4)] }));
 
-		component = mount(StatusBanners, { target: host });
+		component = mount(StatusNotices, { target: host });
 		await vi.advanceTimersByTimeAsync(1000);
 		flushSync();
 
@@ -136,7 +138,7 @@ describe('StatusBanners', () => {
 		const report = '/Users/alice/Library/Application Support/CORSIA/state/security/audit-2026-07-22.md';
 		securityAlert.set({ vulns: 2, errors: 1, report, date: '2026-07-22' });
 
-		component = mount(StatusBanners, { target: host });
+		component = mount(StatusNotices, { target: host });
 		flushSync();
 
 		expect(text('.notice.security .notice-text')).toBe('Security audit found 3 problems');
@@ -168,18 +170,18 @@ describe('StatusBanners', () => {
 	it('says CORSIA is reconnecting, after a lost or a failed socket alike, with a Retry', () => {
 		connectionInterrupted.set(true);
 		connectionState.set('disconnected');
-		component = mount(StatusBanners, { target: host });
+		component = mount(StatusNotices, { target: host });
 		flushSync();
 		const notice = host.querySelector('.notice.connection');
 		expect(notice?.getAttribute('role')).toBe('status');
 		expect(notice?.getAttribute('aria-live')).toBe('polite');
-		expect(text('.notice.connection .notice-text')).toBe('You’re offline. Reconnecting…');
+		expect(text('.notice.connection .notice-text')).toBe('Not connected. Reconnecting…');
 		expect(notice?.querySelector('button')?.textContent).toBe('Retry');
 
 		connectionInterrupted.set(true);
 		connectionState.set('error');
 		flushSync();
-		expect(text('.notice.connection .notice-text')).toBe('You’re offline. Reconnecting…');
+		expect(text('.notice.connection .notice-text')).toBe('Not connected. Reconnecting…');
 
 		connectionState.set('connecting');
 		flushSync();
@@ -192,11 +194,11 @@ describe('StatusBanners', () => {
 	});
 
 	// APP-MAP B6: one line per kind, the connection or restart line first, then security.
-	it('stacks the connection or restart line above security, with restart winning over connection', () => {
+	it('shows one notice at a time, giving restart priority over connection and security', () => {
 		connectionInterrupted.set(true);
 		connectionState.set('disconnected');
 		drainStatus.set(drain({ countdown: 5 }));
-		component = mount(StatusBanners, { target: host });
+		component = mount(StatusNotices, { target: host });
 		flushSync();
 		expect(kinds()).toEqual(['restart']);
 
@@ -215,7 +217,7 @@ describe('StatusBanners', () => {
 
 	it('hides security, whose Dismiss needs the server, while the connection or restart line shows, and brings it back after', () => {
 		securityAlert.set(alert);
-		component = mount(StatusBanners, { target: host });
+		component = mount(StatusNotices, { target: host });
 		flushSync();
 		expect(kinds()).toEqual(['security']);
 
@@ -235,7 +237,9 @@ describe('StatusBanners', () => {
 		expect(kinds()).toEqual(['security']);
 	});
 
-	it('keeps Dismiss on 503, coalesces pending presses and restores keyboard focus on success', async () => {
+	it('reports a refused Dismiss, coalesces pending presses and restores keyboard focus on retry', async () => {
+		const toast = vi.spyOn(toasts, 'show').mockReturnValue('toast');
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		token.set('test-session');
 		securityAlert.set(alert);
 		const composer = document.createElement('div');
@@ -245,7 +249,7 @@ describe('StatusBanners', () => {
 		let respond!: (response: Response) => void;
 		const request = vi.fn(() => new Promise<Response>((resolveResponse) => { respond = resolveResponse; }));
 		vi.stubGlobal('fetch', request);
-		component = mount(StatusBanners, { target: host });
+		component = mount(StatusNotices, { target: host });
 		flushSync();
 		const button = host.querySelector<HTMLButtonElement>('.notice.security button')!;
 		const matches = button.matches.bind(button);
@@ -257,7 +261,9 @@ describe('StatusBanners', () => {
 		button.click();
 		expect(request).toHaveBeenCalledTimes(1);
 		respond(new Response(null, { status: 503 }));
-		await vi.waitFor(() => expect(get(securityAlert)).toBe(alert));
+		await vi.waitFor(() => expect(toast).toHaveBeenCalledExactlyOnceWith('Couldn’t dismiss the security notice. Try again.', 'error'));
+		expect(warn).toHaveBeenCalledExactlyOnceWith('[security] notice dismissal failed', expect.objectContaining({ message: expect.stringContaining('503') }));
+		expect(get(securityAlert)).toBe(alert);
 		expect(document.activeElement).toBe(button);
 		button.click();
 		expect(request).toHaveBeenCalledTimes(2);
@@ -266,10 +272,47 @@ describe('StatusBanners', () => {
 		expect(get(securityAlert)).toBeNull();
 	});
 
+	it('reports a thrown Dismiss request and keeps the notice', async () => {
+		const toast = vi.spyOn(toasts, 'show').mockReturnValue('toast');
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const failure = new TypeError('Failed to fetch');
+		vi.stubGlobal('fetch', vi.fn().mockRejectedValue(failure));
+		token.set('test-session');
+		securityAlert.set(alert);
+		component = mount(StatusNotices, { target: host });
+		flushSync();
+
+		host.querySelector<HTMLButtonElement>('.notice.security button')!.click();
+		await vi.waitFor(() => expect(toast).toHaveBeenCalledExactlyOnceWith('Couldn’t dismiss the security notice. Try again.', 'error'));
+		expect(warn).toHaveBeenCalledExactlyOnceWith('[security] notice dismissal failed', failure);
+		expect(get(securityAlert)).toBe(alert);
+	});
+
+	it.each(['refused', 'rejected'] as const)('keeps a %s Dismiss silent after the session changes', async (result) => {
+		const toast = vi.spyOn(toasts, 'show').mockReturnValue('toast');
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const request = Promise.withResolvers<Response>();
+		vi.stubGlobal('fetch', vi.fn().mockReturnValue(request.promise));
+		token.set('old-session');
+		securityAlert.set(alert);
+		component = mount(StatusNotices, { target: host });
+		flushSync();
+
+		host.querySelector<HTMLButtonElement>('.notice.security button')!.click();
+		token.set('new-session');
+		if (result === 'refused') request.resolve(new Response(null, { status: 503 }));
+		else request.reject(new TypeError('Failed to fetch'));
+		await request.promise.catch(() => {});
+
+		expect(toast).not.toHaveBeenCalled();
+		expect(warn).not.toHaveBeenCalled();
+		expect(get(securityAlert)).toBe(alert);
+	});
+
 	it('keeps the notice for the computed 0.12 second exit animation', async () => {
 		vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
 		securityAlert.set(alert);
-		component = mount(StatusBanners, { target: host });
+		component = mount(StatusNotices, { target: host });
 		flushSync();
 		const notice = host.querySelector<HTMLElement>('.notice.security')!;
 		// jsdom does not load the component CSS. These are the values Chrome reads from the built CSS.
@@ -287,7 +330,7 @@ describe('StatusBanners', () => {
 	// A notice is a compact capsule on the elevated surface, never a full-width tinted bar. jsdom cannot paint,
 	// so read the rule from the component's own style.
 	it('draws each notice as an elevated capsule and lets the headline wrap when needed', () => {
-		const source = readFileSync(resolve(__dirname, 'StatusBanners.svelte'), 'utf8');
+		const source = readFileSync(resolve(__dirname, 'StatusNotices.svelte'), 'utf8');
 		const rule = source.match(/\.notice \{([^}]*)\}/)?.[1] ?? '';
 		expect(rule).toMatch(/background:\s*var\(--bg-elevated\);/);
 		expect(rule).toMatch(/border-radius:\s*var\(--radius-pill\);/);
@@ -299,7 +342,7 @@ describe('StatusBanners', () => {
 	});
 
 	it('floats the notices over the column, above the header band that reaches down behind them', () => {
-		const source = readFileSync(resolve(__dirname, 'StatusBanners.svelte'), 'utf8');
+		const source = readFileSync(resolve(__dirname, 'StatusNotices.svelte'), 'utf8');
 		const rule = source.match(/\.status-notices \{([^}]*)\}/)?.[1] ?? '';
 		expect(rule).toMatch(/position:\s*absolute;/);
 		expect(rule).toMatch(/z-index:\s*10;/);
@@ -312,7 +355,7 @@ describe('StatusBanners', () => {
 
 	it('announces only the restart state, never the countdown that changes every second', () => {
 		drainStatus.set(drain({ countdown: 7 }));
-		component = mount(StatusBanners, { target: host });
+		component = mount(StatusNotices, { target: host });
 		flushSync();
 
 		const notice = host.querySelector('.notice.restart');
@@ -341,7 +384,7 @@ describe('StatusBanners', () => {
 		});
 		connectionInterrupted.set(true);
 		connectionState.set('error');
-		component = mount(StatusBanners, { target: host });
+		component = mount(StatusNotices, { target: host });
 		flushSync();
 
 		expect(host.querySelector('.status-notices .notice.connection')).not.toBeNull();

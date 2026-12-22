@@ -120,14 +120,17 @@ export async function dismissSecurityAlert(beforeClear?: () => void): Promise<bo
 	const alert = get(securityAlert);
 	if (!session || !alert || dismissingSession === session) return false;
 	dismissingSession = session;
+	const isCurrent = () => get(token) === session && get(securityAlert) === alert;
 	try {
 		const response = await apiFetch('/api/security/alert', { sessionInAddress: true, method: 'DELETE' });
-		if (!response.ok || get(token) !== session || get(securityAlert) !== alert) return false;
+		if (!isCurrent()) return false;
+		if (!response.ok) throw new Error(`security notice dismissal request failed: ${response.status}`);
 		beforeClear?.();
 		securityAlert.set(null);
 		return true;
-	} catch {
-		return false;
+	} catch (error) {
+		if (!isCurrent()) return false;
+		throw error;
 	} finally {
 		if (dismissingSession === session) dismissingSession = null;
 	}

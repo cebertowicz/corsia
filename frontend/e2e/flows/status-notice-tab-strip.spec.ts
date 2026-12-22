@@ -8,7 +8,7 @@ import { createThread, loginByUrl, saveEvidenceScreenshot, sidebarThread, waitFo
  * The strip lives in the shared header band and the notice floats just under it. The pane's content makes room
  * for the notice at its top, and a toast lands under the notice once its entrance ends.
  */
-test.describe('@flow:status-banner-tab-strip tab strip stays in the header band', () => {
+test.describe('@flow:status-notice-tab-strip tab strip stays in the header band', () => {
 	test('the Reconnecting notice sits below the open tab pill and above the content and toasts', async ({ page, request }, testInfo) => {
 		test.skip((page.viewportSize()?.width ?? 0) <= 1024, 'the expanded strip is a desktop surface');
 		const title = `banner-strip-${Date.now()}`;
@@ -62,6 +62,6 @@ test.describe('@flow:status-banner-tab-strip tab strip stays in the header band'
 		await expect(page.locator('.toast').first()).toBeVisible();
 		const containerTop = (await toastBox.boundingBox())!.y;
 		expect(Math.abs(containerTop - (noticeBottom + 8))).toBeLessThan(1);
-		await saveEvidenceScreenshot(page, testInfo, 'status-banner-tab-strip');
+		await saveEvidenceScreenshot(page, testInfo, 'status-notice-tab-strip');
 	});
 });

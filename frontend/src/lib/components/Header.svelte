@@ -220,7 +220,7 @@
 		-webkit-app-region: drag; app-region: drag;
 	}
 	/* The header's band. With a status notice showing it reaches down behind the notices to the lowest one's bottom
-	   plus --space-2 (--status-notices-height, StatusBanners.svelte), so nothing under it shows between the header and
+	   plus --space-2 (--status-notices-height, StatusNotices.svelte), so nothing under it shows between the header and
 	   a notice. Its fade, half the header tall with no notice, shortens to --space-2 under the lowest notice. */
 	.shell-header::before {
 		content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;

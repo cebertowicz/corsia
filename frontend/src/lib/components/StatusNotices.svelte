@@ -5,6 +5,7 @@
 	import { reconnectNow } from '$lib/ws';
 	import { updateOperation } from '$lib/update/store';
 	import { holdsNewWork } from '$lib/update/model';
+	import { toasts } from '$lib/stores/toast';
 	import { toastTopSurface } from '$lib/stores/toastTop';
 	import { statusNoticeLayout } from '$lib/stores/statusNotices';
 	import { focusableElements } from '$lib/actions/focusTrap';
@@ -43,7 +44,7 @@
 	let visibleCount = 0;
 	let holdOnShrink = false;
 	let dismissed = false;
-	// Publish a complete clear alongside the outro. A stacked strip changes height when its box is measured.
+	// Publish a complete clear alongside the outro. While a notice shows, use the strip's measured height.
 	$: publishLayout(lines.length ? stripHeight : 0, lines.length);
 	onDestroy(() => statusNoticeLayout.set({ height: 0, holdOnShrink: false }));
 
@@ -73,8 +74,13 @@
 		return { duration };
 	}
 
-	function dismiss() {
-		void dismissSecurityAlert(() => { dismissed = lines.some((line) => line.kind === 'security'); });
+	async function dismiss() {
+		try {
+			await dismissSecurityAlert(() => { dismissed = lines.some((line) => line.kind === 'security'); });
+		} catch (error) {
+			console.warn('[security] notice dismissal failed', error);
+			toasts.show('Couldn’t dismiss the security notice. Try again.', 'error');
+		}
 	}
 
 	// Read focus before Svelte makes the outgoing notice inert.
@@ -132,9 +138,8 @@
 	}
 </script>
 
-<!-- Notices float over the top of the column, just under the header, whose band reaches down behind them. The stack
-     registers as one toast-top surface: its box is laid out without the capsules' entrance transform and ends at the
-     lowest capsule, so toasts land under the final position. -->
+<!-- The notice floats under the header. The wrapper registers as the toast-top surface so toasts land
+     below the notice's settled position while it animates in. -->
 <div class="status-notices" class:shown={lines.length > 0} bind:clientHeight={stripHeight} bind:this={strip}>
 <div class="notice-stack" use:toastTopSurface>
 {#each lines as line (line.kind)}

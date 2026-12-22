@@ -2,6 +2,12 @@
 const SCROLLERS = '[data-reading-scroller], [data-notice-scroll]';
 const INSET = '--status-reading-height';
 
+// Older WebKit lacks scrollend. CSSOM View dispatches scroll events in rendering updates; WebKit's
+// regular Low Power Mode rate is 30 Hz (~33 ms per update, bug 168837). Four missed updates fit inside
+// 150 ms, so use that quiet period to infer settling. An early release preserves the reading position
+// through compensation, but writing scrollTop can stop momentum.
+export const SCROLL_SETTLE_MS = 150;
+
 type Layout = { height: number; holdOnShrink: boolean; view: string };
 type Position = { top: number; remainder: number };
 
@@ -86,10 +92,9 @@ export function preserveNoticeScroll(probe: HTMLElement, layout: Layout) {
 		scrolling.add(reader);
 		if (!('onscrollend' in reader)) {
 			clearTimeout(settleTimer);
-			// Older WebKit has no scrollend event. The scroll stream must go quiet before we move the inset.
 			settleTimer = setTimeout(() => {
 				for (const scroller of scrolling) settle(scroller);
-			}, 150);
+			}, SCROLL_SETTLE_MS);
 		}
 	}
 
