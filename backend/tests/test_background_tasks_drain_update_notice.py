@@ -113,19 +113,22 @@ async def test_drain_cancels_a_resumed_thread_drive(drained) -> None:
 @pytest.mark.asyncio
 async def test_drain_cancel_after_delivery_leaves_the_failed_update_unmarked(isolated_db, drained, monkeypatch) -> None:
     """Cancelled after delivery and before the mark: the row stays failed and un-told."""
+    from functools import partial
+
     from automation import self_restart
     from automation.update_failure_notice import tell_conductor_detached
     from core import agent_roster_queries
     from events import delivery
     from infra.database import get_db
+    from infra.db_async import run_in_db
 
-    operation_id = self_restart.try_acquire(
-        None, "steve", None, None, "update", kind="update", trigger="manual"
-    )
+    operation_id = await run_in_db(partial(
+        self_restart.try_acquire, None, "steve", None, None, "update", kind="update", trigger="manual",
+    ))
     assert operation_id is not None
-    assert self_restart.abort_operation(
-        operation_id, error="build summary", failure_code="build_failed"
-    )
+    assert await run_in_db(partial(
+        self_restart.abort_operation, operation_id, error="build summary", failure_code="build_failed",
+    ))
     monkeypatch.setattr(
         agent_roster_queries, "corsia_agent_contact", lambda _user, _db: ({"id": "conductor"}, None)
     )
