@@ -1,6 +1,4 @@
 import { apiFetch } from './request';
-import { get } from 'svelte/store';
-import { token } from '$lib/stores/sessionToken';
 /**
  * The one user-global attention queue.
  *
@@ -128,35 +126,6 @@ export interface AttentionQueue {
 	count: number;
 	/** The same order, capped; `items[0]` is `current`. */
 	items: AttentionQueueItem[];
-}
-
-/** `live`: it waits, with the row the queue would carry for it. `gone`: it does not wait on this person. `unavailable`: the read failed. */
-export type DecisionRead =
-	| { status: 'live'; row: AttentionQueueItem }
-	| { status: 'gone' }
-	| { status: 'unavailable' };
-
-/**
- * Reads one decision by its id, from the decision's own record. Whether a named decision still waits is this read's
- * answer and never the queue's membership: the queue is ranked, cut to a cap, and leaves out a paused plan's
- * decisions, which stay answerable. The server answers alike for a decision that was answered or withdrawn, is not
- * this person's, or does not exist. A read that outlasts the session it began in counts as failed, so one person's
- * decision is never shown to the next.
- */
-export async function readDecision(id: string): Promise<DecisionRead> {
-	const identity = get(token);
-	if (!identity) return { status: 'unavailable' };
-	try {
-		const response = await apiFetch(`/api/attention/decisions/${encodeURIComponent(id)}`);
-		if (!response.ok) return { status: 'unavailable' };
-		const row = await response.json() as AttentionQueueItem | null;
-		if (get(token) !== identity) return { status: 'unavailable' };
-		if (row === null) return { status: 'gone' };
-		if (row.renderer !== 'decision' || row.external_id !== id || !row.detail) return { status: 'unavailable' };
-		return { status: 'live', row };
-	} catch {
-		return { status: 'unavailable' };
-	}
 }
 
 /** The backend supplies the item list; it is not reconstructed client-side. */

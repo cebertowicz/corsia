@@ -311,16 +311,17 @@ async def _delivered_after_removal() -> dict:
 @pytest.mark.asyncio
 async def test_process_exit_removal_releases_a_hold_written_before_it(isolated_db) -> None:
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     live = _active_live(THREAD, _make_mock_app_session("provider-writer"), pending_tool=False)
-    real_retire = codex_runtime._retire_exited_generation
+    real_retire = codex_turn_settlement._retire_exited_generation
 
     def retire_after_a_refused_successor(thread_id, exited, session):
         _refuse_successor_while_registered()  # between the terminal commit and the removal
         real_retire(thread_id, exited, session)
 
-    with patch.object(codex_runtime, "_retire_exited_generation", retire_after_a_refused_successor):
-        settlement, _error = await codex_runtime._settle_exited_generation(
+    with patch.object(codex_turn_settlement, "_retire_exited_generation", retire_after_a_refused_successor):
+        settlement, _error = await codex_turn_settlement._settle_exited_generation(
             THREAD, live, live.session, 1, "provider died", lambda *_a, **_k: None,
         )
     assert settlement is not None

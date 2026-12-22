@@ -99,7 +99,6 @@ from plans.attention_detail import (
 )
 from plans.activity_projection import (
     counted_plan_ids as activity_counted_plan_ids,
-    visible_plan_ids_and_paused as activity_visible_plan_ids_and_paused,
     read_project as read_activity_project,
     read_workspace as read_activity_workspace,
 )

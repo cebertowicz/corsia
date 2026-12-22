@@ -3,8 +3,8 @@
 	import Button from '$lib/components/ui/Button.svelte';
 	import PlanTree from './PlanTree.svelte';
 	import PlanDrillView from './PlanDrillView.svelte';
-	import type { DecisionCheck } from '$lib/stores/attentionQueueState.svelte';
-	import { openCounted, openQueueRow, openStepDecision, type Press } from './decisionOpening';
+	import { checkDecision, type DecisionCheck } from '$lib/stores/attentionQueueState.svelte';
+	import { openActivity } from '$lib/stores/activityOpen';
 	import { createChildExpansion } from './childExpansion.svelte';
 	import { createPaneView } from './paneView.svelte';
 	import { COUNT_SLOT, createDecisionNote } from './decisionNote.svelte';
@@ -20,7 +20,7 @@
 	import type { OperatorArtifactLink, OperatorNode, OperatorNodeAction } from '$lib/api/plans';
 	import type { OperatorKey } from '$lib/stores/planKeys';
 	import { registerNodeFocus } from '$lib/planNodeFocus';
-	import { openPlanAsk } from '$lib/planLeafReturn';
+	import { openPlanAsk, openPlanQueueRow } from '$lib/planLeafReturn';
 
 	let {
 		threadId,
@@ -151,7 +151,7 @@
 			return;
 		}
 		// A person step opens its document or browser, as its row and its chat chip do.
-		if (openStep(threadId, doTarget(node), node.title, (externalId) => { void openOwnDecision(externalId, node.title); })) return;
+		if (openStep(threadId, doTarget(node), node.title, () => { void openDecisions(); })) return;
 		const forThread = threadId;
 		drillRootId = null;
 		await tick();
@@ -171,7 +171,7 @@
 	}
 
 	function openAsk(artifact: OperatorArtifactLink, nodeTitle: string): void {
-		openPlanAsk(threadId, artifact, nodeTitle, (externalId) => { void openOwnDecision(externalId, nodeTitle); });
+		openPlanAsk(threadId, artifact, nodeTitle, () => { void openDecisions(); });
 	}
 
 	function showDecisionOutcome(outcome: DecisionCheck, slot: string, index: number): void {
@@ -181,37 +181,40 @@
 		void decisionNote.keepFocus(slot);
 	}
 
-	/** One press at a time. Gives what the press found, unless the pane moved to another chat while it read. */
-	async function pressDecision<T>(open: (press: Press) => Promise<T>): Promise<T | undefined> {
-		if (decisionBusy) return undefined;
-		decisionBusy = true;
-		decisionNote.clear();
-		const lane = threadId;
-		try {
-			const found = await open({ lane, stillHere: () => threadId === lane, before: beforeDecisionOpens });
-			return threadId === lane ? found : undefined;
-		} finally {
-			decisionBusy = false;
-		}
-	}
+	/** `lane` is the chat pressed in: a read can outlast it, and no decision opens over another chat. */
+	const openRow = (item: AttentionQueueItem, lane: string, from: 'row' | 'count') =>
+		openPlanQueueRow(item, lane, from, (open) => { if (threadId === lane) beforeDecisionOpens(open); });
 
 	/** A decision is answered where it was raised: its own tab in this lane's pane, beside the chat it came from. */
 	async function openDecision(item: AttentionQueueItem): Promise<void> {
+		if (decisionBusy) return;
+		decisionBusy = true;
+		decisionNote.clear();
 		const index = activeDecisionItems.findIndex((row) => row.external_id === item.external_id);
-		const outcome = await pressDecision((press) => openQueueRow(item, press));
-		if (outcome) showDecisionOutcome(outcome, item.external_id, Math.max(0, index));
+		const lane = threadId;
+		const outcome = await checkDecision(item.external_id);
+		decisionBusy = false;
+		if (outcome === 'live') openRow(item, lane, 'row');
+		showDecisionOutcome(outcome, item.external_id, Math.max(0, index));
 	}
 
 	async function openDecisions(): Promise<void> {
-		const outcome = await pressDecision((press) => openCounted(() => activeDecisionItems[0] ?? countedDecisions[0], press));
-		if (outcome) showDecisionOutcome(outcome, COUNT_SLOT, 0);
-	}
-
-	/** A step row's Open on the step's own decision: the tab says what it found, so nothing is noted here. */
-	async function openOwnDecision(externalId: string, stepTitle: string): Promise<void> {
-		const found = await pressDecision((press) => openStepDecision(externalId, stepTitle, () => childThreadIds, press));
-		// The step still offered a decision that no longer waits, so the plan read is behind: read it again.
-		if (found === 'gone') query.retry();
+		if (decisionBusy) return;
+		decisionBusy = true;
+		decisionNote.clear();
+		// The note takes the count's place, or with no count shown, the top row's: the one this press opens.
+		const slot = countShown ? COUNT_SLOT : activeDecisionItems[0]?.external_id ?? COUNT_SLOT;
+		const lane = threadId;
+		const outcome = await checkDecision();
+		decisionBusy = false;
+		if (outcome === 'live') {
+			// This plan's own top row, else a direct child's, raised from its work: a decision opens here. A row the
+			// client cannot tie to the plan (a deeper descendant's, say) has no lane here, so Activity opens.
+			const first = activeDecisionItems[0] ?? countedDecisions[0];
+			if (first) openRow(first, lane, 'count');
+			else openActivity();
+		}
+		showDecisionOutcome(outcome, slot, 0);
 	}
 
 	/**

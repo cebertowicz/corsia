@@ -104,10 +104,6 @@ beforeEach(async () => {
 		if (url.includes('/api/attention/queue')) {
 			return new Promise((resolve) => heldReads.push(() => resolve(reply(waiting()))));
 		}
-		// A press reads its decision by id, with the queue beside it: a case holds both until it says the read answered.
-		if (url.includes('/api/attention/decisions/')) {
-			return new Promise((resolve) => heldReads.push(() => resolve(reply(decision))));
-		}
 		if (url.includes('/api/plans/operator')) return Promise.resolve(reply(envelope(url.includes('t2') ? 't2' : 't1')));
 		return Promise.resolve(reply(null));
 	}));

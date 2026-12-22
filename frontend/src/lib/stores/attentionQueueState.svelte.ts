@@ -68,15 +68,13 @@ export type DecisionCheck = "live" | "empty" | "unavailable";
 
 /**
  * Re-reads the queue and says whether a decision still waits (with no id, whether any does), so a plan row that
- * opens Activity at it can say it closed instead. `unavailable`: the read failed, or it carries only part of the
- * queue (`items` is capped, `count` is not) and the decision is not in that part, so it cannot say it closed.
+ * opens Activity at it can say it closed instead. `unavailable`: the read failed.
  */
 export async function checkDecision(itemId?: string): Promise<DecisionCheck> {
   await reload();
   const items = get(visibleQueue);
   const current = itemId ? items.items.find((item) => item.external_id === itemId) ?? null : items.current;
-  const cutShort = itemId !== undefined && items.items.length < items.count;
-  if (!current) return get(stale) || cutShort ? "unavailable" : "empty";
+  if (!current) return get(stale) ? "unavailable" : "empty";
   return "live";
 }
 

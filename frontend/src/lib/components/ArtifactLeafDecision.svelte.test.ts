@@ -10,7 +10,6 @@ import {
 } from '$lib/stores/artifactWorkspace';
 import { tabViewState } from '$lib/stores/tabViewState';
 import { connectionState } from '$lib/stores/connection';
-import { token } from '$lib/stores/auth';
 import type { AttentionQueue, AttentionQueueItem } from '$lib/api/attentionQueue';
 
 const sendAnswer = vi.hoisted(() => vi.fn());
@@ -101,17 +100,12 @@ beforeEach(() => {
 	host = document.createElement('div');
 	document.body.appendChild(host);
 	connectionState.set('connected');
-	token.set('test-session');
 	props.threadId = 't1';
 	shared.next = null;
 	visibleQueue.set(queueBody(rows()[0], 3, rows()));
 	sendAnswer.mockReset();
 	sendAnswer.mockResolvedValue({ status: 'ok' });
-	vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
-		ok: true, status: 200,
-		json: async () => (shared.next ?? get(visibleQueue)).items.find((item) => item.external_id === decodeURIComponent(url.split('/').pop()!)) ?? null,
-		headers: { get: () => null },
-	})));
+	vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => null, headers: { get: () => null } })));
 });
 
 afterEach(() => {
