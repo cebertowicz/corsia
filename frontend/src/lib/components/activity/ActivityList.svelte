@@ -121,10 +121,7 @@
 		rows[to]?.focus();
 	}
 
-	/**
-	 * Puts focus where the person's next move is after an act: the row now open, or the list itself when no row is
-	 * open — the last one left, so focus never falls to the page and the next arrow key still works.
-	 */
+	/** After an act, focuses the row now open, or the list itself when none is, so focus never falls to the page. */
 	export function focusOpen() {
 		const row = listEl?.querySelector<HTMLElement>('[data-activity-row][aria-current="true"]');
 		(row ?? listEl ?? panelEl)?.focus();
@@ -179,7 +176,7 @@
 			>{label}{#if count !== null}<span class="count">{count}</span>{/if}</button>
 		{/each}
 	</div>
-	<!-- `tabindex` only so focus can land here once the last row is gone; it stays out of the tab order. -->
+	<!-- `tabindex` here and on the list only so focus can land once no row is open; both stay out of the tab order. -->
 	<div class="panel" id="activity-panel" role="tabpanel" aria-labelledby="activity-tab-{tab}" tabindex="-1" bind:this={panelEl}>
 		{#if stale}<p class="by" role="status">Showing last known items.</p>{/if}
 		{#if failure !== null}
@@ -212,7 +209,6 @@
 					{/each}
 				</div>
 			{:else}
-				<!-- `tabindex` only so focus can land here when the last row leaves; it stays out of the tab order. -->
 				<ol class="rows" class:notes={tab === 'notifications'} bind:this={listEl} tabindex="-1" aria-label={tab === 'tasks' ? 'Your tasks' : 'Notifications'}>
 					{#each todayRows as item, index (item.key)}
 						{@render taskRow(item, index, false)}
