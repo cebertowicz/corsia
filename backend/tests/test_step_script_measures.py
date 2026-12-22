@@ -77,7 +77,18 @@ class World:
              workflows=owners_module.thread_workflow_owners(agent, self.db))
         return folder
 
-    async def step(self, folder: Path, *events: str) -> None:
+    def shared(self, owner: str | None) -> Path:
+        """A workflow in the shared skills folder, with ``owner`` in its owner key."""
+        folder = self.root / "skills" / "shared-review"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\nname: shared-review\ndescription: A workflow.\n{POINTER}---\n# shared-review\n")
+        (folder / "corsia.yaml").write_text(STEPS + (f"  owner: {owner}\n" if owner else ""))
+        return folder
+
+    def place(self, thread: str, user: str, project: str | None) -> None:
+        self.db.execute("UPDATE threads SET user_id=?, project_id=? WHERE id=?", (user, project, thread))
+
+    async def step(self, folder: Path, *events: str, project: str | None = None) -> None:
         """The lead registers a script kept in ``folder``; one step run of it prints a record per event."""
         async def run(*args, **kwargs):
             lines = [{"measure": {"event.name": event, "attributes": {"item": "i1"}}} for event in events]
@@ -91,10 +102,10 @@ class World:
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / "settle.py"
         path.write_text("pass")
-        store.create_script(LEAD, "__workspace__", script_path=path, script_sha256=store.file_sha256(path),
+        store.create_script(LEAD, project or "__workspace__", script_path=path, script_sha256=store.file_sha256(path),
                             cadence_seconds=None, series=[], timeout_seconds=5, now=NOW, db=self.db, settle_name="post")
         with write_transaction(self.db, scope="test") as conn:
-            public.start_step_script(conn, settle_name="post", project_id=None, node_id="n", attempt_id="a1", stdin=b"")
+            public.start_step_script(conn, settle_name="post", project_id=project, node_id="n", attempt_id="a1", stdin=b"")
         [(schedule, step_run)] = step_script_runs.claim(NOW, 1, set(), self.db)
         await script_runner.run_claimed(schedule, NOW, db=self.db, step_run=step_run)
 
@@ -147,6 +158,17 @@ async def test_a_step_script_cannot_record_another_agents_event_or_its_registran
 
 
 @pytest.mark.asyncio
+async def test_a_failed_workflow_lookup_of_any_kind_never_costs_the_step_its_verdict(world: World) -> None:
+    def broken(*_args):
+        raise KeyError("a kind of failure nobody listed")
+
+    world.monkeypatch.setattr(owners_module, "script_workflow_stamp", broken)
+    await world.step(world.gate, "lead.done", "gate.done")
+    assert world.rows() == [("lead.done", LEAD, None, None)]
+    assert world.settled[0]["verdict"] == "pass"
+
+
+@pytest.mark.asyncio
 async def test_a_step_script_kept_in_no_workflow_records_as_its_registrant(world: World) -> None:
     await world.step(world.root / ".threads" / LEAD / "scripts", "lead.done", "gate.done")
     assert world.rows() == [("lead.done", LEAD, None, None)]
@@ -158,13 +180,45 @@ async def test_a_step_script_kept_in_no_workflow_records_as_its_registrant(world
 async def test_a_step_script_in_a_shared_workflow_records_for_the_owner_that_workflow_names(
     world: World, owner: str | None, recorder: str, ref: str | None,
 ) -> None:
-    folder = world.root / "skills" / "shared-review"
-    folder.mkdir(parents=True)
-    (folder / "SKILL.md").write_text(f"---\nname: shared-review\ndescription: A workflow.\n{POINTER}---\n# shared-review\n")
-    (folder / "corsia.yaml").write_text(STEPS + (f"  owner: {owner}\n" if owner else ""))
-    await world.step(folder, "gate.done", "lead.done")
+    await world.step(world.shared(owner), "gate.done", "lead.done")
     assert world.rows() == [("gate.done" if owner else "lead.done", recorder, ref, f"{ref}-v1" if ref else None)]
     assert world.refused() == [("namespace_not_owned", recorder, 1)]
+
+
+@pytest.mark.asyncio
+async def test_an_owner_in_the_schedules_own_project_records(world: World) -> None:
+    for thread in (LEAD, GATE):
+        world.place(thread, "user", "p1")
+    await world.step(world.shared(GATE), "gate.done", project="p1")
+    assert world.rows() == [("gate.done", GATE, "shared-review", "shared-review-v1")]
+    assert world.db.execute("SELECT project_id FROM outcome_events").fetchone()[0] == "p1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user,owner_project,project", [
+    pytest.param("user", "p2", "p1", id="another project"),
+    pytest.param("someone-else", "p1", "p1", id="another user in the project"),
+    pytest.param("someone-else", None, None, id="another user in the workspace"),
+    pytest.param("user", None, "p1", id="a workspace agent, for a project's step"),
+    pytest.param("user", "p1", None, id="a project's agent, for a workspace step"),
+])
+async def test_an_owner_key_naming_an_agent_outside_the_schedules_scope_puts_nothing_on_that_agent(
+    world: World, user: str, owner_project: str | None, project: str | None,
+) -> None:
+    world.place(LEAD, "user", project)
+    world.place(OTHER, user, owner_project)
+    await world.step(world.shared(OTHER), "other.done", "nobody.done", "lead.done", project=project)
+    assert world.rows() == [("lead.done", LEAD, None, None)]
+    counted = world.db.execute("SELECT DISTINCT agent_thread_id FROM outcome_event_counters").fetchall()
+    assert [row[0] for row in counted] == [LEAD]
+    assert set(REGISTRY.refusals) == {LEAD}
+    assert world.settled[0]["verdict"] == "pass"
+
+
+@pytest.mark.asyncio
+async def test_an_owner_key_naming_no_thread_records_as_the_registrant(world: World) -> None:
+    await world.step(world.shared("agent-gone"), "lead.done")
+    assert world.rows() == [("lead.done", LEAD, None, None)]
 
 
 @pytest.mark.asyncio

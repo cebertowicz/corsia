@@ -67,7 +67,8 @@ class RunReport:
     # schedule names no workflow or its owner no longer owns it.
     workflow_stamp: tuple[str, str | None] | None = None
     # (owner, workflow_ref, workflow_version) of the workflow a step's script is kept in: its measure
-    # lines are that owner's, not the registrant's. None for any other run.
+    # lines are that owner's, not the registrant's. None for any other run, and when no owner in the
+    # schedule's scope was found: the lines are then the registrant's.
     step_workflow: tuple[str, str, str | None] | None = None
     # Why the run had no GitHub login (``ScriptRun.github_locked``); a rule run's explain shows it.
     github_locked: str | None = None

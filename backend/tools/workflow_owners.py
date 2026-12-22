@@ -59,14 +59,19 @@ def workflow_stamp(
     return workflow, _workflow_version(owners[workflow].skill)
 
 
-def script_workflow_stamp(script_path: str, registrant: str, db: Any) -> tuple[str, str, str | None] | None:
+def script_workflow_stamp(
+    script_path: str, registrant: str, project_id: str | None, db: Any,
+) -> tuple[str, str, str | None] | None:
     """The (owner, workflow_ref, workflow_version) of the workflow whose folder holds a step's script.
 
     The scope's coordinator registers every step script, so the registrant doesn't say whose
     workflow it serves; the folder the pinned file is kept in does. A file in a thread's own folder
     is looked up among that thread's workflows, any other among the registrant's. None when no owned
-    workflow holds it, or it sits in more than one thread's folder. ``script_path`` is the resolved
-    path the registration pinned. Reads Git.
+    workflow holds it, it sits in more than one thread's folder, or the owner is outside the
+    schedule's scope: registering pins the file, not the workflow's ``owner`` key, so the key can
+    name only a thread of the registrant's user in ``project_id`` (None: the workspace, whose rows
+    a project's agent would never read). ``script_path`` is the resolved path the registration
+    pinned. Reads Git.
     """
     path = Path(script_path)
     trays = thread_tray_owners(path)
@@ -75,5 +80,9 @@ def script_workflow_stamp(script_path: str, registrant: str, db: Any) -> tuple[s
     owners = thread_workflow_owners(trays[0] if trays else registrant, db)
     for name, entry in owners.items():
         if entry.owner and path.is_relative_to(entry.skill_dir.resolve()) and not workflow_problem(owners, entry.owner, name):
-            return entry.owner, name, _workflow_version(entry.skill)
+            in_scope = db.execute(
+                "SELECT 1 FROM threads o JOIN threads r ON r.user_id=o.user_id WHERE o.id=? AND r.id=? AND o.project_id IS ?",
+                (entry.owner, registrant, project_id),
+            ).fetchone()
+            return (entry.owner, name, _workflow_version(entry.skill)) if in_scope else None
     return None

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import sqlite3
 import uuid
 from functools import partial
 from pathlib import Path
@@ -198,6 +197,8 @@ async def _stamped(schedule: Schedule, report: RunReport, *, step: bool = False)
     if not (report.measures or report.events) or not (workflow or step):
         return report
 
+    project = None if schedule.scope_id == WORKSPACE_SCOPE else schedule.scope_id
+
     def resolve():
         from tools.workflow_owners import script_workflow_stamp, workflow_stamp
 
@@ -205,14 +206,14 @@ async def _stamped(schedule: Schedule, report: RunReport, *, step: bool = False)
         try:
             return {
                 "workflow_stamp": workflow_stamp(schedule.thread_id, str(workflow), db) if workflow else None,
-                "step_workflow": script_workflow_stamp(schedule.script_path or "", schedule.thread_id, db) if step else None,
+                "step_workflow": script_workflow_stamp(schedule.script_path or "", schedule.thread_id, project, db) if step else None,
             }
         finally:
             db.close()
 
     try:
         return dataclasses.replace(report, **await run_off_db(resolve))
-    except (OSError, RuntimeError, ValueError, sqlite3.Error):  # unresolved: unversioned, never a failed run
+    except Exception:  # noqa: BLE001 - unresolved: unversioned, never a failed run or a step's lost verdict
         logger.exception("script schedule {} could not resolve its workflow {}", schedule.id, workflow or "folder")
         return report
 

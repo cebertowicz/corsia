@@ -58,8 +58,8 @@ def settle_measures(db: sqlite3.Connection, schedule: Schedule, report: RunRepor
 
     A workflow step's script is registered by the scope's coordinator whoever wrote it, so its
     lines are admitted, stamped, counted and refused as those of the owner of the workflow its
-    file is kept in (``report.step_workflow``). That is still one owner per run: the script can
-    record neither its registrant's events nor anyone else's.
+    file is kept in, as resolved after the run (``report.step_workflow``), or with none as the
+    registrant's. Either way one agent per run: a line for any other agent's event is refused.
     """
     if report.measures and report.run_id is None:
         raise ValueError("a run report with measure lines needs the runner's run_id")
