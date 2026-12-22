@@ -663,10 +663,15 @@ def test_deferring_a_document_ask_keeps_its_hold(db):
 
     attention.clear_attention(
         ask, outcome="defer",
-        condition={"type": "deadline", "value": "2026-10-01T16:00:00+00:00"}, db=db,
+        condition={"type": "deadline", "value": "2026-10-01T16:00:00+00:00"}, db=db, by_person=True,
     )
 
-    assert attention.get_attention_state(ask, db=db) == "deferred"
+    # Setting it aside only moves it to the person's Later; the ask itself stays raised.
+    assert attention.get_attention_state(ask, db=db) == "raised"
+    place = db.execute(
+        "SELECT person_place, person_until FROM ask_places WHERE ask_key=?", (f"review:{ask}",),
+    ).fetchone()
+    assert tuple(place) == ("later", "2026-10-01")
     assert _open_holds(db, node.id) == 1
     assert admission.project(node.id, db=db)["condition"] == "blocked"
 

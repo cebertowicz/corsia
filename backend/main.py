@@ -95,6 +95,7 @@ from api import (
     plans_folded_router,
 )
 from api.attention import router as attention_router
+from api.activity_places import router as activity_places_router
 from api.held_replies import router as held_replies_router
 from api.email_drafts import router as email_drafts_router
 from api.system_perf import router as system_perf_router
@@ -250,6 +251,7 @@ app.include_router(registry_router)
 app.include_router(registry_pane_router)
 app.include_router(registry_ownership_router)
 app.include_router(attention_router)
+app.include_router(activity_places_router)
 app.include_router(held_replies_router)
 app.include_router(email_drafts_router)
 app.include_router(cc_attach_router)
