@@ -19,6 +19,7 @@ from github_notifications_fixtures import (
     webhook_issue_comment,
     webhook_review_comment,
 )
+from tests.background_tasks_helpers import webhook_dispatch_tasks
 from tests.event_routing_helpers import mk_thread, register_pr
 from webhook_ingress_fixtures import WEBHOOK_SECRET, _make_signature
 
@@ -58,10 +59,8 @@ class _Delivered:
 
 
 async def _settle_dispatch() -> None:
-    from events.connectors.github_webhook import _BG_DISPATCH
-
-    while _BG_DISPATCH:
-        await asyncio.gather(*list(_BG_DISPATCH), return_exceptions=True)
+    while webhook_dispatch_tasks():
+        await asyncio.gather(*webhook_dispatch_tasks(), return_exceptions=True)
         await asyncio.sleep(0)  # allow task-removal callbacks to run
 
 
