@@ -734,6 +734,40 @@ async def test_cancelled_tool_report_stops_its_query_and_frees_the_bulk_lane(
 
 
 @pytest.mark.asyncio
+async def test_second_cancellation_does_not_abandon_a_running_tool_report(report_target, monkeypatch):
+    """Cancelling again while the worker winds down still waits for that worker."""
+    from core import lesson_report_access, lesson_report_pool
+    from infra import agent_pool_route
+
+    _db, _app, tool = report_target
+    interrupted, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_to_stop(*, cancellation_event=None, **_kwargs):
+        assert cancellation_event.wait(timeout=30)
+        interrupted.set()
+        release.wait(timeout=30)
+        finished.set()
+        raise lesson_report_access.LessonReportCollectionCancelled("stopped")
+
+    monkeypatch.setattr(lesson_report_access, "collect_for_identity", slow_to_stop)
+    monkeypatch.setattr(agent_pool_route, "enabled", lambda: False)
+    call = asyncio.create_task(lesson_report_pool.report_for_tool(
+        workspace=tool.workspace, caller_thread_id="owner", scope="all", range="all"))
+    try:
+        await asyncio.sleep(0.3)
+        call.cancel()
+        assert await asyncio.to_thread(interrupted.wait, 10), "the running report was not told to stop"
+        call.cancel()
+        await asyncio.sleep(0.1)
+        assert not call.done(), "the second cancellation abandoned the running report"
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(call, 10)
+    assert finished.is_set()
+
+
+@pytest.mark.asyncio
 async def test_cancelled_tool_report_still_queued_does_not_wait_for_the_bulk_lane(report_target, monkeypatch):
     """A cancelled call whose job no worker has started is withdrawn, not held until the lane frees."""
     from core import lesson_report_access, lesson_report_pool

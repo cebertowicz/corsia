@@ -43,6 +43,8 @@ async def _server_report(**kwargs: Any) -> dict[str, Any]:
     task, which withdraws a job still waiting for a lane worker.
     """
     from core.lesson_report_access import report_for_identity
+    from subagents.runtime_guard import join_task_through_cancellation
+
     cancellation = Event()
     report = asyncio.create_task(report_for_identity(cancellation_event=cancellation, **kwargs))
     try:
@@ -50,11 +52,7 @@ async def _server_report(**kwargs: Any) -> dict[str, Any]:
     except asyncio.CancelledError:
         cancellation.set()
         report.cancel()
-        while not report.done():
-            try:
-                await asyncio.wait([report])
-            except asyncio.CancelledError:
-                continue  # Repeated cancellation still cannot abandon the running task.
+        await join_task_through_cancellation(report)
         if not report.cancelled():
             report.exception()  # Read, so it is not reported later as never retrieved.
         raise
