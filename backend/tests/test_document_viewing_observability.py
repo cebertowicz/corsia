@@ -12,6 +12,7 @@ import pytest
 
 from delegation_fixtures import deleg_db  # noqa: F401
 from tests.test_document_viewing_context import KEY, SCOPE_LINE, _admit, viewed_doc  # noqa: F401
+from tests.test_move_events_off_loop import analytics  # noqa: F401
 
 TARGET_KEY = "viewing_document_target"
 
@@ -36,19 +37,10 @@ async def _send(db, input_id, target):
     from infra.send_service import send_thread_input
 
     thread = dict(db.execute("SELECT * FROM threads WHERE id='sender-self'").fetchone())
-    sent = await send_thread_input(
+    return await send_thread_input(
         "sender-self", thread, "Review this section", native_mode="ws", ws=AsyncMock(),
         delivery_intent="queue_after_turn", input_id=input_id, metadata={KEY: target},
     )
-    await _reports_written()
-    return sent
-
-
-async def _reports_written():
-    from infra import input_preparation
-
-    # The send does not wait for its report, so the test does.
-    await asyncio.gather(*input_preparation._pending_reports)
 
 
 def _outcomes(mock_emit):
@@ -129,42 +121,45 @@ async def test_a_duplicate_that_resolved_a_fresh_note_reports_nothing(
         "sender-self", role="user", message_id="m-raced",
         metadata={KEY: {"artifact_id": artifact_id, "heading_anchor": 3}}, db=deleg_db,
     )
-    await _reports_written()
 
     assert _outcomes(mock_emit) == []
 
 
 @pytest.mark.asyncio
-async def test_the_send_returns_without_waiting_for_its_report(deleg_db, viewed_doc, monkeypatch):
-    from infra import input_preparation
+async def test_the_send_does_not_wait_for_its_report_but_flush_does(deleg_db, viewed_doc, analytics):  # noqa: F811
+    from infra import product_events
 
     _path, artifact_id = viewed_doc
     _admit(deleg_db, "busy")
-    release, reported = threading.Event(), []
+    held, let_go = threading.Event(), threading.Event()
+    freed_by_loop: list[bool] = []
 
-    def slow_report(thread_id, outcome):
-        release.wait(timeout=10)
-        reported.append((thread_id, outcome))
+    def hold() -> None:
+        with analytics.connection():
+            held.set()
+            freed_by_loop.append(let_go.wait(60))  # a hang guard: the send sets the time
 
-    from infra.send_service import send_thread_input
-
-    monkeypatch.setattr(input_preparation, "_report", slow_report)
-    thread = dict(deleg_db.execute("SELECT * FROM threads WHERE id='sender-self'").fetchone())
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert await asyncio.to_thread(held.wait, 5)
     try:
-        await send_thread_input(
-            "sender-self", thread, "Review this section", native_mode="ws", ws=AsyncMock(),
-            delivery_intent="queue_after_turn", input_id="m-slow",
-            metadata={KEY: {"artifact_id": artifact_id, "heading_anchor": 3}},
-        )
-        # The send is back, its row stored, while the report is still being written.
+        await _send(deleg_db, "m-slow", {"artifact_id": artifact_id, "heading_anchor": 3})
+        # The send is back, its row stored, while the report still waits for the store.
         assert deleg_db.execute("SELECT 1 FROM messages WHERE id='m-slow'").fetchone()
-        assert reported == [] and len(input_preparation._pending_reports) == 1
+        flushing = asyncio.create_task(asyncio.to_thread(product_events.flush))
+        finished, _ = await asyncio.wait({flushing}, timeout=0.05)
+        assert not finished
     finally:
-        release.set()
-    await _reports_written()
+        let_go.set()
+        holder.join()
+    await flushing
 
-    assert reported == [("sender-self", "path_only")]
-    assert not input_preparation._pending_reports
+    assert freed_by_loop == [True]
+    with analytics.connection() as conn:
+        assert conn.execute(
+            "SELECT thread_id, json_extract_string(properties, '$.outcome') FROM product_events "
+            "WHERE category = 'document' AND action = 'viewing_note'"
+        ).fetchall() == [("sender-self", "path_only")]
 
 
 def test_the_editor_sends_no_longer_a_heading_line_than_the_server_compares():
