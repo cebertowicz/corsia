@@ -74,6 +74,17 @@ describe('HostAccessReviewSetting fallback', () => {
 		expect(host.textContent).toContain('Auto-approve');
 	});
 
+	it('calls a chosen reviewer missing from the list unavailable only when it cannot review', () => {
+		models.set([]);
+		render();
+		const chosen = () => host.querySelector('#host-access-reviewer-model option[value="review-sonnet"]')?.textContent;
+		expect(chosen()).toBe('Claude Sonnet');
+
+		coreSettings.set({ ...fixed, host_access_reviewer_status: 'unavailable' });
+		flushSync();
+		expect(chosen()).toBe('Claude Sonnet (unavailable)');
+	});
+
 	it('names the chosen reviewer in the fallback row, off by default', () => {
 		render();
 
