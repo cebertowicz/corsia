@@ -28,7 +28,7 @@ from tools.protected_path_rules import DENIED_EXECUTABLES
 from tools.host_sandbox_floor import PROCESS_INSPECTION_RULES
 from tools.repo_worktree_guidance import branch_pinned_worktree_guidance
 from tools.shell_argv import command_tokens, direct_argv
-from tools.shell_control_plane import runs_control_plane_operation
+from tools.shell_control_plane import first_simple_command, runs_control_plane_operation
 from tools.sandbox_config import (
     get_allowed_dirs_ro,
     get_allowed_dirs_rw,
@@ -293,11 +293,11 @@ def check_worktree_targets(command: str, cwd: str) -> str | None:
 
 
 def _nonliteral_git_error(command: str, cwd: str) -> str | None:
-    """Give direct-command guidance for an obvious ungrantable Git form."""
-    try:
-        argv = shlex.split(command)
-    except ValueError:
-        return None
+    """Give direct-command guidance for an obvious ungrantable Git form.
+
+    Operators, redirections and later commands are not its arguments.
+    """
+    argv = first_simple_command(command)
     if len(argv) < 2 or Path(argv[0]).name != "git":
         return None
     if (

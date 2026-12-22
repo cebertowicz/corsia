@@ -80,6 +80,19 @@ def runs_control_plane_operation(command: str, depth: int = 0) -> bool:
     )
 
 
+def first_simple_command(command: str) -> list[str]:
+    """Words of the first simple command, without its redirections.
+
+    Empty when the command does not lex.
+    """
+    try:
+        words = shell_words(command)
+    except ValueError:
+        return []
+    plain = plain_word_indices(command, words) or frozenset(range(len(words)))
+    return next(iter(_segments(words, plain)), [])
+
+
 def _segments(
     words: Sequence[str], plain: frozenset[int]
 ) -> list[list[str]]:

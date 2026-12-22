@@ -238,7 +238,12 @@ def test_unterminated_quote_gets_no_guidance(monkeypatch, tmp_path):
         "./git switch x && true",
         "/usr/bin/git pull && true",
         "git symbolic-ref HEAD refs/heads/x; true",
+        "git symbolic-ref HEAD refs/heads/x 2>/dev/null",
+        "git symbolic-ref >/dev/null HEAD refs/heads/x",
+        "git symbolic-ref -d HEAD; true",
         "git branch new-branch && true",
+        "git branch new-branch\ntrue",
+        "git pull; true",
     ],
 )
 def test_composed_branch_mutation_on_pinned_base_gets_branch_pinned_guidance(
@@ -257,6 +262,26 @@ def test_composed_branch_mutation_on_pinned_base_gets_branch_pinned_guidance(
     [
         "git branch --list && true",
         "git status && true",
+        *(
+            f"{read}{rest}"
+            for read in (
+                "git symbolic-ref HEAD",
+                "git symbolic-ref --short HEAD",
+                "git branch",
+                "git branch --show-current",
+            )
+            for rest in (
+                " && true",
+                " || true",
+                " | cat",
+                " ; true",
+                "; true",
+                " & true",
+                "\ntrue",
+                " 2>/dev/null",
+                " 2>&1 | cat",
+            )
+        ),
     ],
 )
 def test_composed_read_only_commands_on_pinned_base_get_no_guidance(
