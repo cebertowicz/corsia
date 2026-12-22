@@ -22,6 +22,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import errno
+import logging
 import os
 import sqlite3
 import sys
@@ -30,6 +31,8 @@ from pathlib import Path
 
 from infra import startup_progress
 from infra.fs_durability import fsync_file
+
+log = logging.getLogger(__name__)
 
 #: Linux ``FICLONE`` ioctl request number (``_IOW(0x94, 9, int)``).
 _FICLONE = 0x40049409
@@ -86,13 +89,19 @@ def _clone_file(source: Path, target: Path) -> None:
 
 
 def can_clone_beside(source: Path) -> bool:
-    """Whether ``source``'s folder can clone, found by cloning a one-byte file there and removing it."""
+    """Whether ``source``'s folder can clone, found by cloning a one-byte file there and removing it.
+
+    A check that fails for any other reason also answers no, and logs why: the folder may well clone.
+    """
     try:
         with tempfile.TemporaryDirectory(prefix=f".{source.name}.clone-check-", dir=source.parent) as folder:
             original = Path(folder, "original")
             original.write_bytes(b"x")
             _clone_file(original, Path(folder, "clone"))
-    except (CloneUnsupported, OSError):
+    except CloneUnsupported:
+        return False
+    except OSError:
+        log.warning("Could not check whether %s can clone; assuming it cannot", source.parent, exc_info=True)
         return False
     return True
 

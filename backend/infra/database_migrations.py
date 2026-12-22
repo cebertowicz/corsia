@@ -1095,15 +1095,20 @@ def backup_room(source: Path) -> tuple[int, int]:
 
 
 def _backup_room_error(
-    source: Path, from_version: int, required: int, free: int,
+    source: Path, from_version: int, required: int, free: int, *, clone: bool = False,
 ) -> BackupRoomError:
     """Describe a shared preflight or migration refusal with operator recovery steps."""
     needed = _database_bytes(source)
+    # Either figure can be far below the database's own size, so the sentence says why.
+    basis = (
+        "The backup would share the database's disk blocks, so it needs little room of its own"
+        if clone else "Older backups the migration would delete are already taken off that figure"
+    )
     return BackupRoomError(
         f"not enough free space for the pre-migration backup of schema "
         f"v{from_version}: {free / 1e9:.2f} GB free, {required / 1e9:.2f} GB "
         f"required to back up a {needed / 1e9:.2f} GB database and keep a "
-        f"{_BACKUP_FREE_FLOOR_BYTES / 1e9:.2f} GB reserve. Free space on the "
+        f"{_BACKUP_FREE_FLOOR_BYTES / 1e9:.2f} GB reserve. {basis}. Free space on the "
         f"disk that holds {source.parent}, then start again; the database is "
         f"unchanged.",
         required,
@@ -1125,6 +1130,7 @@ def require_backup_room(source: Path, from_version: int) -> None:
         required = _clone_room(source)
         if free >= required:
             return
+        raise _backup_room_error(source, from_version, required, free, clone=True)
     raise _backup_room_error(source, from_version, required, free)
 
 

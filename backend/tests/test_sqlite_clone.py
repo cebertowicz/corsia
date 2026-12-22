@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import shutil
@@ -434,6 +435,8 @@ def test_with_room_for_neither_backup_the_refusal_names_the_real_figures(tmp_pat
 
     assert refused.value.free_bytes == 10**9 + wal_bytes - 1
     assert refused.value.needed_bytes == 10**9 + (wal_bytes if clones else copy_bytes)
+    assert ("share the database's disk blocks" in str(refused.value)) is clones
+    assert ("already taken off that figure" in str(refused.value)) is not clones
     assert superseded.exists()
 
 
@@ -463,10 +466,17 @@ def test_a_clone_that_fails_after_the_check_never_copies_without_room(tmp_path, 
     assert not [p for p in tmp_path.iterdir() if ".pre-migration-" in p.name]
 
 
-def test_the_clone_check_says_no_where_the_file_system_refuses(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure, logged", [
+    (CloneUnsupported("test file system"), False),
+    (OSError(errno.ENOSPC, "No space left on device"), True),
+])
+def test_the_clone_check_says_no_and_logs_only_a_real_failure(tmp_path, monkeypatch, caplog, failure, logged):
+    """A check that failed is not a file system that cannot clone, so its cause must reach the log."""
     def refuse(_source, _target):
-        raise CloneUnsupported("test file system")
+        raise failure
 
     monkeypatch.setattr(sqlite_clone, "_clone_file", refuse)
-    assert sqlite_clone.can_clone_beside(tmp_path / "live.db") is False
+    with caplog.at_level(logging.WARNING, logger=sqlite_clone.__name__):
+        assert sqlite_clone.can_clone_beside(tmp_path / "live.db") is False
+    assert [record.exc_info[1] for record in caplog.records] == ([failure] if logged else [])
     assert list(tmp_path.iterdir()) == []
