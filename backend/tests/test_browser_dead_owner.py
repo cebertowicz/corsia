@@ -338,6 +338,34 @@ def test_a_real_helper_that_ignores_sigterm_is_killed_after_its_leader_exits():
         leader.stdout.close()
 
 
+LEADER_IGNORES_TERM = """
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print("ready", flush=True)
+time.sleep(60)
+"""
+
+
+def test_a_real_leader_that_ignores_sigterm_and_stops_answering_its_check_is_killed():
+    """The leader is a recorded member too: once proven ours, a later unreadable check does not spare it."""
+    leader = subprocess.Popen([sys.executable, "-c", LEADER_IGNORES_TERM], start_new_session=True,
+                              stdout=subprocess.PIPE, text=True)
+    reaper = threading.Thread(target=leader.wait, daemon=True)
+    try:
+        assert leader.stdout.readline().strip() == "ready"
+        if leader.pid not in group_probe.group_member_births(leader.pid):
+            pytest.skip("this sandbox refuses the process list the backend reads")
+        reaper.start()
+        answers = iter((True, None))
+        assert REAL_STOP(leader.pid, lambda: next(answers), ignore_zombie_leader=True) == "stopped"
+        reaper.join()
+        assert leader.returncode == -signal.SIGKILL
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(leader.pid, signal.SIGKILL)
+        leader.stdout.close()
+
+
 def test_a_stale_record_never_signals_the_process_now_holding_its_pid(tmp_path, monkeypatch, caplog):
     """A record outlives its Chrome. Its birth time keeps the sweep off whatever holds the pid now."""
     root = tmp_path / "sockets"

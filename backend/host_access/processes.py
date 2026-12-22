@@ -216,7 +216,7 @@ def _process_creation_fingerprint(pid: int) -> str:
 def stop_orphan_group(pgid: int, still_ours: Callable[[], bool | None], *,
                       on_signal: Callable[[], None] | None = None,
                       ignore_zombie_leader: bool = False) -> Literal["stopped", "already_gone", "unverified"]:
-    """Stop a verified orphan group, preserving the durable recovery contract."""
+    """Stop a verified orphan group; ``holds_recorded_member`` says when each signal is allowed."""
     if pgid <= 1:
         return "unverified"
     signalled = False

@@ -68,7 +68,11 @@ def group_member_births(pgid: int) -> dict[int, float]:
 
 
 def holds_recorded_member(pgid: int, births: dict[int, float]) -> bool:
-    """Whether a member recorded earlier is still in the group.
+    """Whether a member recorded earlier, the leader included, is still in the group.
+
+    ``stop_orphan_group`` sends SIGTERM only when the caller's check answers True.
+    If the group outlives the 2-second grace, SIGKILL needs True again, or None (the
+    check can't tell) and this proof. False never signals.
 
     A leader can exit on SIGTERM while a helper lives on, and then nothing about
     the leader can be checked (#2504). The kernel does not reuse a group id while
