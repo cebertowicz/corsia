@@ -175,9 +175,7 @@ def _entry_tokens(db, thread_id: str = "thread-1") -> list[int]:
     ]
 
 
-def test_batch_fills_oldest_first_and_stops_at_the_first_entry_that_does_not_fit(
-    setup,
-) -> None:
+def test_batch_fills_oldest_first_and_offers_nothing_when_no_entry_fits(setup) -> None:
     from core.placement_review import _fixed_text, review_block
     from core.token_estimation import _text_tokens
 
@@ -196,6 +194,86 @@ def test_batch_fills_oldest_first_and_stops_at_the_first_entry_that_does_not_fit
     assert [item["entry_id"] for item in two] == ids[:2]
     assert none is None
     assert any("placement.review_skipped" in m and "reason=no-room" in m for m in messages)
+
+
+def test_an_entry_that_does_not_fit_never_holds_back_the_ones_behind_it(setup) -> None:
+    from core.placement_review import _fixed_text, review_block
+    from core.token_estimation import _text_tokens
+
+    _, db = setup
+    large = _add(db, "facts", _lesson("large " + "word " * 700))
+    small = [_add(db, "facts", _lesson(f"small {n}")) for n in range(2)]
+    for position, entry in enumerate((large, *small)):
+        _stamp(db, entry, f"2025-01-{position + 1:02d}T00:00:00+00:00")
+    _open(db)
+    each = _entry_tokens(db)
+    fixed = _text_tokens(_fixed_text(db, "thread-1", True), None)
+    messages, sink = _logs()
+    try:
+        offered = _offered(review_block("cp-1", "thread-1", fixed + each[0] - 1, db=db))
+    finally:
+        logger.remove(sink)
+
+    assert [item["entry_id"] for item in offered] == small
+    batch = [m for m in messages if "placement.review_batch" in m]
+    assert len(batch) == 1 and "entries=2" in batch[0] and "passed_over=1" in batch[0]
+
+
+def test_no_history_search_runs_for_an_entry_too_long_on_its_own(
+    setup, monkeypatch
+) -> None:
+    from core.placement_review import _fixed_text, review_block
+    from core.token_estimation import _text_tokens
+
+    _, db = setup
+    large = _add(db, "active_constraints", _lesson("large " + "word " * 700))
+    small = _add(db, "active_constraints", _lesson("small"))
+    for position, entry in enumerate((large, small)):
+        _stamp(db, entry, f"2025-01-{position + 1:02d}T00:00:00+00:00")
+    _open(db)
+    searched: list[int] = []
+    monkeypatch.setattr(
+        "core.placement_answer.history",
+        lambda _db, _thread, offer: searched.append(offer["entry_id"]) or [],
+    )
+    room = _text_tokens(_fixed_text(db, "thread-1", True), None) + 300
+
+    offered = _offered(review_block("cp-1", "thread-1", room, db=db))
+
+    assert [item["entry_id"] for item in offered] == [small]
+    assert searched == [small]
+
+
+def test_an_entry_passed_over_is_offered_first_at_the_next_checkpoint(
+    setup, monkeypatch
+) -> None:
+    from core.placement_review import _fixed_text, review_block
+    from core.token_estimation import _text_tokens
+
+    path, db = setup
+    first = _add(db, "facts", _lesson("first " + "word " * 100))
+    large = _add(db, "facts", _lesson("large " + "word " * 700))
+    last = _add(db, "facts", _lesson("last"))
+    for position, entry in enumerate((first, large, last)):
+        _stamp(db, entry, f"2025-01-{position + 1:02d}T00:00:00+00:00")
+    _open(db)
+    # Room for the large entry on its own, but not after the first one.
+    room = _text_tokens(_fixed_text(db, "thread-1", True), None) + _entry_tokens(db)[1]
+    one = _offered(review_block("cp-1", "thread-1", room, db=db))
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+    for entry in (first, last):
+        continuity._run(
+            "thread-1", "review",
+            {"entry_id": entry, "verdict": "reaffirm", "reason": "still true"}, "cp-1",
+        )
+    db = _connect(str(path))
+    _install(db, "cp-1")
+    _open(db, "cp-2")
+    two = _offered(review_block("cp-2", "thread-1", room, db=db))
+
+    assert [item["entry_id"] for item in one] == [first, last]
+    assert [item["entry_id"] for item in two] == [large]
 
 
 def test_batch_never_passes_the_token_cap_however_much_room_there_is(

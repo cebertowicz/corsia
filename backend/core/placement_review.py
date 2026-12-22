@@ -98,8 +98,8 @@ def review_block(
 
     ``room_tokens`` is the instruction room left for the whole block. Its fixed
     text and destination files come off it first; entries then fill the rest,
-    oldest first, up to ``REVIEW_BATCH_TOKENS``, and the batch stops at the
-    first entry that does not fit. With no room for even one, nothing is offered.
+    oldest first, up to ``REVIEW_BATCH_TOKENS``. One that does not fit is passed
+    over and keeps its place in the queue. With no room for any, nothing is offered.
     """
     from core.token_estimation import _text_tokens
     from infra.placement_marks import OUTSTANDING_CAP, REVIEW_BATCH_TOKENS, outstanding_count
@@ -117,7 +117,7 @@ def review_block(
         writes = outstanding_count(connection) < OUTSTANDING_CAP
         fixed = _fixed_text(connection, thread_id, writes)
         budget = min(REVIEW_BATCH_TOKENS, room_tokens - _text_tokens(fixed, None))
-        entries = _fill(connection, thread_id, due, budget)
+        entries, passed_over = _fill(connection, thread_id, due, budget)
     finally:
         if db is None:
             connection.close()
@@ -127,9 +127,11 @@ def review_block(
     kinds = Counter(entry["kind"] for entry in entries)
     offered = json.dumps(entries, ensure_ascii=False, sort_keys=True)
     logger.info(
-        "placement.review_batch thread={} checkpoint={} entries={} tokens={} room={} kinds={}",
-        thread_id, checkpoint_id, len(entries), _text_tokens(fixed + offered, None),
-        room_tokens, ",".join(f"{kind}={kinds[kind]}" for kind in sorted(kinds)),
+        "placement.review_batch thread={} checkpoint={} entries={} passed_over={} "
+        "tokens={} room={} kinds={}",
+        thread_id, checkpoint_id, len(entries), passed_over,
+        _text_tokens(fixed + offered, None), room_tokens,
+        ",".join(f"{kind}={kinds[kind]}" for kind in sorted(kinds)),
     )
     return fixed + offered
 
@@ -174,21 +176,27 @@ def _due_entries(
     return due
 
 
+def _own_text(entry: dict[str, Any]) -> dict[str, Any]:
+    """One entry with its kept reason, before any search for earlier history."""
+    from infra.placement_marks import FIELD_KIND
+
+    offer: dict[str, Any] = {
+        "entry_id": int(entry["entry_id"]), "field": entry["field"],
+        "kind": FIELD_KIND[entry["field"]], **entry["body"],
+    }
+    if entry["kept_reason"]:
+        offer["kept_before"] = entry["kept_reason"]
+    return offer
+
+
 def _offer(
     connection: sqlite3.Connection, thread_id: str, entry: dict[str, Any]
 ) -> dict[str, Any]:
     """One entry as the fork sees it, with its kept reason and earlier history."""
     from core.placement_answer import history
-    from infra.placement_marks import FIELD_KIND
 
-    kind = FIELD_KIND[entry["field"]]
-    offer: dict[str, Any] = {
-        "entry_id": int(entry["entry_id"]), "field": entry["field"],
-        "kind": kind, **entry["body"],
-    }
-    if entry["kept_reason"]:
-        offer["kept_before"] = entry["kept_reason"]
-    if kind in _CHECKED_KINDS:
+    offer = _own_text(entry)
+    if offer["kind"] in _CHECKED_KINDS:
         offer["earlier_history"] = [
             {**hit, "statement": str(hit.get("statement") or "")[:_HISTORY_CHARS]}
             for hit in history(connection, thread_id, offer)
@@ -201,20 +209,30 @@ def _fill(
     thread_id: str,
     due: list[dict[str, Any]],
     budget_tokens: int,
-) -> list[dict[str, Any]]:
-    """Offers off the front of the queue while they fit; stops at the first that does not."""
+) -> tuple[list[dict[str, Any]], int]:
+    """Every offer that fits, front of the queue first, and how many were passed over.
+
+    An entry passed over gets no verdict, so it is nearer the front next time and
+    never holds back the ones behind it. One whose own text is already too long
+    is passed over before its history search, which costs two full-text queries.
+    """
     from core.token_estimation import _text_tokens
 
+    def tokens(offer: dict[str, Any]) -> int:
+        return _text_tokens(json.dumps(offer, ensure_ascii=False, sort_keys=True), None)
+
     entries: list[dict[str, Any]] = []
-    spent = 0
+    left = budget_tokens
     for entry in due:
+        if tokens(_own_text(entry)) > left:
+            continue
         offer = _offer(connection, thread_id, entry)
-        tokens = _text_tokens(json.dumps(offer, ensure_ascii=False, sort_keys=True), None)
-        if spent + tokens > budget_tokens:
-            break
+        size = tokens(offer)
+        if size > left:
+            continue
         entries.append(offer)
-        spent += tokens
-    return entries
+        left -= size
+    return entries, len(due) - len(entries)
 
 
 async def attach_review(request):
