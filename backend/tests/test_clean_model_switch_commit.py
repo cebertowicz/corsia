@@ -73,27 +73,22 @@ def _switch_preparation(db, monkeypatch):
     )
 
 
-def _commit_racer_before_admission(monkeypatch, path, racer: Callable[[], None]) -> None:
-    """Serve the commit a connection whose write admission first commits one competing writer.
+@pytest.fixture
+def race_commit(monkeypatch, use_database):
+    """``race_commit(path, racer)``: the commit's write admission first commits one competing writer.
 
     The racer lands after the unlocked validation and before the writer lock:
     FIFO admission lets a writer in this process commit only then, and at
     BEGIN IMMEDIATE it would be a refused second outermost write on this thread.
 
-    The opener is never replaced (#4385): the database path points at this test's
-    file, and the connections the code opens are recorded through the pool's
-    connection factory instead. A module first imported during the test can only
-    keep the real get_db, which resolves the factory and this patch at call time;
-    both are undone with the test, so nothing carries into a later test.
+    The connections the code opens are recorded through the pool's connection factory.
+    A race that never ran proves nothing, so teardown fails the test when it did not.
     """
     from infra import database, write_admission
 
-    monkeypatch.setattr("infra.config.DB_PATH", path)
-    monkeypatch.setattr("infra.database.DB_PATH", path)
-
     admit = write_admission.admit
     opened: list[sqlite3.Connection] = []
-    pending = [racer]
+    pending: list[Callable[[], None]] = []
     make_connection = database._make_connection
 
     def observed_make_connection(target: str) -> sqlite3.Connection:
@@ -109,8 +104,15 @@ def _commit_racer_before_admission(monkeypatch, path, racer: Callable[[], None])
             pending.pop()()
         return admit(db, scope)
 
-    monkeypatch.setattr(database, "_make_connection", observed_make_connection)
-    monkeypatch.setattr(write_admission, "admit", admit_after_racer)
+    def race(path, racer: Callable[[], None]) -> None:
+        use_database(path)
+        pending.append(racer)
+        monkeypatch.setattr(database, "_make_connection", observed_make_connection)
+        monkeypatch.setattr(write_admission, "admit", admit_after_racer)
+
+    yield race
+
+    assert not pending, "the competing write never ran"
 
 
 def _file_switch(tmp_path, monkeypatch, *, add_tool: bool = False):
@@ -135,7 +137,7 @@ def _file_switch(tmp_path, monkeypatch, *, add_tool: bool = False):
 
 
 def test_prepared_commit_uses_execution_epoch_without_legacy_retarget(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, use_database,
 ) -> None:
     """The guarded public commit consumes the clean pending switch row."""
     from thread.model_commit import _commit_model_switch_transaction
@@ -147,9 +149,7 @@ def test_prepared_commit_uses_execution_epoch_without_legacy_retarget(
         opened.row_factory = sqlite3.Row
         return opened
 
-    # Point the real opener at this database; never replace get_db (#4385).
-    monkeypatch.setattr("infra.config.DB_PATH", path)
-    monkeypatch.setattr("infra.database.DB_PATH", path)
+    use_database(path)
     _commit_model_switch_transaction(
         preparation,
         user_id="user-1",
@@ -176,15 +176,13 @@ def test_prepared_commit_uses_execution_epoch_without_legacy_retarget(
 
 
 def test_prepared_commit_keeps_render_and_fit_validation_before_write_lock(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, use_database,
 ) -> None:
     """Only the shared transcript witness is repeated under the writer lock."""
     from thread import model_commit, model_source
     path, preparation = _file_switch(tmp_path, monkeypatch)
 
-    # Point the real opener at this database; never replace get_db (#4385).
-    monkeypatch.setattr("infra.config.DB_PATH", path)
-    monkeypatch.setattr("infra.database.DB_PATH", path)
+    use_database(path)
     observed: list[tuple[str, bool]] = []
     project_input = model_commit.read_model_switch_fit_input
     resolve_target = model_source._execution_target
@@ -226,7 +224,7 @@ def test_prepared_commit_keeps_render_and_fit_validation_before_write_lock(
 
 @pytest.mark.parametrize("race", ["edited_input", "cancelled_input", "retention_stub", "replaced_switch"])
 def test_prepared_commit_rejects_transcript_change_before_cas(
-    tmp_path, monkeypatch, race: str,
+    tmp_path, monkeypatch, race_commit, race: str,
 ) -> None:
     """The writer-side CAS rejects FIFO changes and in-place retention rewrites."""
     from infra.input_admission import accept_thread_input
@@ -259,7 +257,7 @@ def test_prepared_commit_rejects_transcript_change_before_cas(
         finally:
             competing.close()
 
-    _commit_racer_before_admission(monkeypatch, path, mutate_transcript)
+    race_commit(path, mutate_transcript)
 
     with pytest.raises(ModelSwitchSequencingRequired):
         _commit_model_switch_transaction(
@@ -268,7 +266,7 @@ def test_prepared_commit_rejects_transcript_change_before_cas(
         )
 
 
-def test_later_queued_arrival_does_not_invalidate_the_prepared_prefix(tmp_path, monkeypatch):
+def test_later_queued_arrival_does_not_invalidate_the_prepared_prefix(tmp_path, monkeypatch, race_commit):
     """A later unaccepted suffix must not inflate or starve this selected call."""
     from infra.input_admission import accept_thread_input
     from thread.model_commit import _commit_model_switch_transaction
@@ -286,7 +284,7 @@ def test_later_queued_arrival_does_not_invalidate_the_prepared_prefix(tmp_path, 
         finally:
             competing.close()
 
-    _commit_racer_before_admission(monkeypatch, path, append_suffix)
+    race_commit(path, append_suffix)
     _commit_model_switch_transaction(
         preparation, user_id="user-1", now="2026-08-25T12:00:01",
         reason=None, actor_thread_id=None, actor_title=None,
@@ -296,7 +294,7 @@ def test_later_queued_arrival_does_not_invalidate_the_prepared_prefix(tmp_path, 
         assert checked.execute("SELECT content,delivery_state,active_turn_id FROM messages WHERE id='later'").fetchone() == ("later suffix", "queued", None)
 
 
-def test_prepared_commit_rejects_destination_change_before_cas(tmp_path, monkeypatch) -> None:
+def test_prepared_commit_rejects_destination_change_before_cas(tmp_path, monkeypatch, race_commit) -> None:
     """Destination availability remains part of the writer-side CAS."""
     from thread import model_source
     from thread.model_commit import _commit_model_switch_transaction
@@ -336,7 +334,7 @@ def test_prepared_commit_rejects_destination_change_before_cas(tmp_path, monkeyp
             competing.close()
 
     monkeypatch.setattr(model_source, "_execution_target", resolve_target)
-    _commit_racer_before_admission(monkeypatch, path, change_destination)
+    race_commit(path, change_destination)
 
     with pytest.raises(ModelSwitchConflict, match="destination changed"):
         _commit_model_switch_transaction(
@@ -373,7 +371,7 @@ async def test_model_switch_broadcasts_the_exact_committed_transcript_row(
 
 @pytest.mark.asyncio
 async def test_public_switch_accepts_a_running_turn_without_opening_checkpoint(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, use_database,
 ) -> None:
     """Busy is a durable pending switch, not a checkpoint or a rejection."""
     from infra.input_writes import begin_batch_write, settle_batch_write
@@ -416,9 +414,7 @@ async def test_public_switch_accepts_a_running_turn_without_opening_checkpoint(
         opened.row_factory = sqlite3.Row
         return opened
 
-    # Point the real opener at this database; never replace get_db (#4385).
-    monkeypatch.setattr("infra.config.DB_PATH", path)
-    monkeypatch.setattr("infra.database.DB_PATH", path)
+    use_database(path)
     result = await switch_model(
         "thread-1",
         "native/target",

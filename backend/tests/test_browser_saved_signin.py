@@ -351,7 +351,9 @@ async def test_a_launch_still_starts_when_its_applied_sign_ins_cannot_be_cleared
     await fake.owner.shutdown()
 
 
-async def test_production_browser_route_uses_profile_only_for_resolved_owners(synthetic_browser, chrome154, monkeypatch, tmp_path):
+async def test_production_browser_route_uses_profile_only_for_resolved_owners(
+    synthetic_browser, chrome154, monkeypatch, tmp_path, use_database,
+):
     from host_access.processes import ProcessOwner
     from infra import database
     from tools import browser_runtime
@@ -370,11 +372,7 @@ async def test_production_browser_route_uses_profile_only_for_resolved_owners(sy
     db.commit()
     db.close()
     monkeypatch.setattr(browser_launch, "_owner_key", _REAL_OWNER_KEY)
-    # Point the real opener at this database; never replace get_db: a module
-    # first imported during a test would keep a replacement after the patch
-    # is undone (#4385).
-    monkeypatch.setattr("infra.config.DB_PATH", db_path)
-    monkeypatch.setattr("infra.database.DB_PATH", db_path)
+    use_database(db_path)
     monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
     process_owner = ProcessOwner.__new__(ProcessOwner)
     process_owner._browser_owner = synthetic_browser.owner

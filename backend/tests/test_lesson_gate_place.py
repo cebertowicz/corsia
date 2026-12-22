@@ -40,8 +40,7 @@ class Env:
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch) -> Env:
-    import infra.database as database
+def env(tmp_path, monkeypatch, use_database) -> Env:
     from core import placement_worker
 
     workspace = _repo(tmp_path)
@@ -51,19 +50,7 @@ def env(tmp_path, monkeypatch) -> Env:
     _seed_thread(db, THREAD)
     db.execute("UPDATE threads SET title='Lane', agent_enabled=1 WHERE id=?", (THREAD,))
     db.commit()
-    # As the shared test database does: a running server's file is already in write-ahead
-    # logging, and the switch cannot happen inside a tool's write.
-    db.execute("PRAGMA journal_mode=WAL")
-
-    def reconfigure() -> None:
-        # Point the real opener at this database; never replace infra.database.get_db.
-        # A module first imported during a test binds whatever get_db is then and keeps
-        # it after the patch is undone: a replacement that opens this test's temporary
-        # file fails every later test in the process that reaches that module (#4385).
-        monkeypatch.setattr("infra.config.DB_PATH", path)
-        monkeypatch.setattr("infra.database.DB_PATH", path)
-
-    database.shutdown_pool(reconfigure)
+    use_database(path)
     monkeypatch.setattr(
         "core.context_source_paths.append_context_source_change", lambda *a, **k: None,
     )

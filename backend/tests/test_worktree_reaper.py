@@ -1161,7 +1161,7 @@ async def test_router_hook_neither_blocks_nor_raises(monkeypatch, isolated):
 
 
 @pytest.fixture
-def run_db(tmp_path, monkeypatch):
+def run_db(tmp_path, monkeypatch, use_database):
     path = tmp_path / "nightly-runs.db"
     with sqlite3.connect(path) as db:
         db.execute(
@@ -1169,11 +1169,7 @@ def run_db(tmp_path, monkeypatch):
             "status TEXT NOT NULL DEFAULT 'ok', result_json TEXT, ran_at TEXT NOT NULL)"
         )
 
-    # Point the real opener at this one-table database; never replace get_db:
-    # nightly binds it at module level, so a replacement a module first imported
-    # during a test keeps would carry into later tests (#4385).
-    monkeypatch.setattr("infra.config.DB_PATH", path)
-    monkeypatch.setattr("infra.database.DB_PATH", path)
+    use_database(path)
     # These reaper tests isolate nightly status in a one-table DB; managed-process
     # retirement is an unrelated maintenance stage with its own schema and tests.
     monkeypatch.setattr("automation.managed_process_events.drain_retirements", lambda: ())
