@@ -9,6 +9,7 @@ cap counts only writes, and every skip has its own logged reason.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -659,3 +660,225 @@ async def test_a_window_that_is_not_known_skips_the_review_and_says_so(
 
     assert attached.instruction == request.instruction
     assert any("reason=no-window" in m for m in messages)
+
+
+# -- the bootloader left out of a warm review -----------------------------------
+
+
+def _tray(tmp_path) -> Path:
+    return tmp_path / ".threads" / "thread-1"
+
+
+def _bootloader(tmp_path, text: str) -> Path:
+    """The thread's bootloader file, as an agent tray holds one."""
+    context = _tray(tmp_path) / "context"
+    context.mkdir(parents=True, exist_ok=True)
+    responsibility = context / "RESPONSIBILITY.md"
+    responsibility.write_text(text)
+    return responsibility
+
+
+def _active_turn(db) -> None:
+    db.execute(
+        "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,"
+        "started_at,boot_epoch) VALUES ('turn-1','thread-1',0,'m','running','t0','b')"
+    )
+    db.commit()
+
+
+def _deliver(db_path, responsibility: Path, monkeypatch) -> str:
+    """Record one real delivery manifest through the production recorder."""
+    from core.effective_context import (
+        ContextSourceEntry, build_effective_context_snapshot,
+    )
+    from core.guidance_manifest import (
+        ManifestHeader, record_turn_manifest, stamp_raw_versions,
+    )
+
+    text = responsibility.read_text()
+    source = ContextSourceEntry(
+        source_id="thread:bootloader", origin_section="thread",
+        label="RESPONSIBILITY.md", stable_reference=str(responsibility),
+        freshness="fresh", inclusion="included", reason="file",
+        owner_surface="document-viewer",
+        prompt_content=f"## RESPONSIBILITY.md\n\n{text}",
+        metadata={"path": str(responsibility)},
+    )
+    stamp_raw_versions([source])
+    snapshot = build_effective_context_snapshot(
+        thread_id="thread-1", reason="test", scope_facts={}, agent_facts={},
+        harness_model_facts={"harness": "native", "model": "m"},
+        cwd=None, source_root=None, sources=[source], history=[],
+        current_user_content="hi",
+    )
+    monkeypatch.setattr("infra.config.DB_PATH", str(db_path))
+    monkeypatch.setattr("infra.database.DB_PATH", str(db_path))
+    manifest_id = record_turn_manifest(
+        "thread-1", "turn-1", SimpleNamespace(snapshot=snapshot),
+        ManifestHeader("native", None, None, None),
+    )
+    assert manifest_id is not None
+    return manifest_id
+
+
+def test_warm_and_unchanged_leaves_the_bootloader_out_and_offers_entries(
+    setup, monkeypatch
+) -> None:
+    from core.placement_review import review_block
+
+    path, db = setup
+    responsibility = _bootloader(
+        path.parent, "# Responsibility\n\nA bootloader rule that stayed.\n",
+    )
+    fact = _add(db, "facts", _lesson("a fact"))
+    _open(db)
+    _active_turn(db)
+    _deliver(path, responsibility, monkeypatch)
+    messages, sink = _logs()
+    try:
+        block = review_block("cp-1", "thread-1", 20_000, db=db, warm=True)
+    finally:
+        logger.remove(sink)
+
+    assert [item["entry_id"] for item in _offered(block)] == [fact]
+    assert "A bootloader rule that stayed." not in block
+    assert '"bootloader"' not in block
+    assert any(
+        "placement.review_batch" in m and "bootloader=left-out" in m for m in messages
+    )
+
+
+def test_warm_after_an_edit_keeps_the_bootloader(setup, monkeypatch) -> None:
+    """The manifest is recorded through the production recorder, then the file changes."""
+    from core.placement_review import review_block
+
+    path, db = setup
+    responsibility = _bootloader(path.parent, "# Responsibility\n\nThe old rule.\n")
+    fact = _add(db, "facts", _lesson("a fact"))
+    _open(db)
+    _active_turn(db)
+    _deliver(path, responsibility, monkeypatch)
+    responsibility.write_text("# Responsibility\n\nA rule edited since delivery.\n")
+    messages, sink = _logs()
+    try:
+        block = review_block("cp-1", "thread-1", 20_000, db=db, warm=True)
+    finally:
+        logger.remove(sink)
+
+    assert [item["entry_id"] for item in _offered(block)] == [fact]
+    assert "A rule edited since delivery." in block
+    assert '"bootloader"' in block
+    assert any("placement.review_batch" in m and "bootloader=edited" in m for m in messages)
+
+
+def test_warm_with_no_recorded_delivery_keeps_the_bootloader(setup, monkeypatch) -> None:
+    from core.placement_review import review_block
+
+    path, db = setup
+    responsibility = _bootloader(path.parent, "# Responsibility\n\nA rule.\n")
+    fact = _add(db, "facts", _lesson("a fact"))
+    _open(db)
+    messages, sink = _logs()
+    try:
+        block = review_block("cp-1", "thread-1", 20_000, db=db, warm=True)
+    finally:
+        logger.remove(sink)
+
+    assert [item["entry_id"] for item in _offered(block)] == [fact]
+    assert "A rule." in block
+    assert any(
+        "placement.review_batch" in m and "bootloader=no-record" in m for m in messages
+    )
+    assert responsibility.exists()
+
+
+def test_cold_keeps_the_bootloader_even_after_a_matching_delivery(
+    setup, monkeypatch
+) -> None:
+    from core.placement_review import review_block
+
+    path, db = setup
+    responsibility = _bootloader(path.parent, "# Responsibility\n\nA rule.\n")
+    fact = _add(db, "facts", _lesson("a fact"))
+    _open(db)
+    _active_turn(db)
+    _deliver(path, responsibility, monkeypatch)
+    messages, sink = _logs()
+    try:
+        block = review_block("cp-1", "thread-1", 20_000, db=db)
+    finally:
+        logger.remove(sink)
+
+    assert [item["entry_id"] for item in _offered(block)] == [fact]
+    assert "A rule." in block
+    assert any(
+        "placement.review_batch" in m and "bootloader=cold" in m for m in messages
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_measured_capacity_case_offers_entries_once_warm(
+    setup, monkeypatch
+) -> None:
+    """A 15,900-character bootloader and 25 skills at a 262,144 window.
+
+    Carried as today the fixed text fills the room and nothing is offered; with
+    the bootloader left out the entries fill it. The reserve is the production
+    one: the real window, output tokens and tool round trip.
+    """
+    from dataclasses import replace
+
+    from core.placement_review import attach_review
+
+    monkeypatch.setattr("core.placement_answer.history", lambda *_: [])
+    path, db = setup
+    marker = "Capacity bootloader marker. "
+    responsibility = _bootloader(
+        path.parent, marker + "x" * (15_900 - len(marker)),
+    )
+    for number in range(25):
+        name = f"skill-{number:02d}"
+        skill = _tray(path.parent) / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Use when running task {number:02d}"
+            f" of the set.\n---\n\n# {name}\n"
+        )
+    for field, text in (
+        ("decisions", "prefer small commits"),
+        ("decisions", "gate every merge on checks"),
+        ("decisions", "keep logs out of the tree"),
+        ("active_constraints", "no force-pushes"),
+        ("active_constraints", "one worker per lane"),
+        ("facts", "the suite runs in two minutes"),
+        ("facts", "the release cadence is weekly"),
+        ("facts", "the tray holds the skills"),
+        ("blockers", "waiting on the review"),
+        ("blockers", "waiting on the credential"),
+        ("next_actions", "run the next test"),
+        ("next_actions", "file the follow-up"),
+    ):
+        body = _lesson(f"{text} " + "word " * 40)
+        if field == "decisions":
+            body = {**body, "rationale": "a reason"}
+        _add(db, field, body)
+    _open(db)
+    _active_turn(db)
+    _deliver(path, responsibility, monkeypatch)
+    db.close()
+    request = _checkpoint_request(262_144)
+    messages, sink = _logs()
+    try:
+        cold = await attach_review(request)
+        warm = await attach_review(replace(request, warm_source=object()))
+    finally:
+        logger.remove(sink)
+
+    # The bootloader carried, as every path other than a proven warm one does.
+    assert cold.instruction == request.instruction
+    assert any("reason=no-room" in m and "bootloader=" in m for m in messages)
+    # Left out, the same checkpoint offers its entries.
+    assert marker not in warm.instruction
+    assert '"bootloader"' not in warm.instruction
+    offered = _offered(warm.instruction[len(request.instruction):])
+    assert 0 < len(offered) <= 12

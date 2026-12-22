@@ -132,20 +132,26 @@ def trial_lesson(trial: TrialDelivery) -> dict[str, str]:
     }
 
 
-def _context_paths(db: sqlite3.Connection, thread_id: str) -> set[str]:
-    """Files from the latest dispatched manifest, including a completed turn.
+def latest_manifest_id(db: sqlite3.Connection, thread_id: str) -> str | None:
+    """The list one of the thread's latest dispatched Turns delivered, if any.
 
     A task can start outside an active turn; loaded_targets only reads a running
     turn and would miss that prior context (test_context_paths_read_the_threads_latest_manifest).
     """
-    from core.correction_learning import manifest_paths
-
     row = db.execute(
         """SELECT context_manifest_id FROM active_turns
            WHERE thread_id=? AND context_manifest_id IS NOT NULL ORDER BY started_at DESC LIMIT 1""",
         (thread_id,),
     ).fetchone()
-    return set() if row is None else set(manifest_paths(db, row[0]))
+    return None if row is None else row[0]
+
+
+def _context_paths(db: sqlite3.Connection, thread_id: str) -> set[str]:
+    """Files from the latest dispatched manifest, including a completed turn."""
+    from core.correction_learning import manifest_paths
+
+    manifest_id = latest_manifest_id(db, thread_id)
+    return set() if manifest_id is None else set(manifest_paths(db, manifest_id))
 
 
 def target_omission(trial: TrialDelivery, text: str | None = None) -> str | None:
