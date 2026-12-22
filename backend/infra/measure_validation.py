@@ -1,6 +1,7 @@
 """Sync-time checks for a ``measures.yaml`` declaration file (Agent KPIs design §4.2, §5)."""
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from functools import partial
@@ -296,6 +297,7 @@ def _declarations(data: dict[str, Any], kind: str, key: str, context: _Context) 
         if kind == "kpi":
             _check_operand_keys(str(name), spec, context)
             _check_kpi(str(name), spec, context)
+            _check_kpi_fields(str(name), spec, context)
         items.append((kind, str(name), spec))
     return items
 
@@ -347,6 +349,29 @@ def _check_kpi(name: str, spec: dict[str, Any], context: _Context) -> None:
         if context.quality > 2:
             ordinal = "the third" if context.quality == 3 else f"number {context.quality}"
             raise fail(context.lines, where, f"kpi {name} can_decide: true with decides_as quality is {ordinal} in workflow {context.workflow}; a workflow may have two. Set can_decide: false on one, or set decides_as: spend if it measures cost.")
+
+
+# The KPI contract's top-level fields, and the alert values that need review and better: the moves
+# job skips a KPI outside them in silence, so sync refuses it here. infra must not import jobs.
+_KPI_FIELDS = ("title", "unit", "better", "formula", "num", "den", "min_n", "coverage", "target", "review", "settle_days", "alert", "can_decide", "decides_as")
+_ALERTING = ("wake", "digest")
+
+
+def _check_kpi_fields(name: str, spec: dict[str, Any], context: _Context) -> None:
+    """Refuse the KPI fields the moves job reads, which skips a KPI outside them in silence."""
+    path = ("kpis", name)
+    for field in spec:
+        if field not in _KPI_FIELDS:
+            raise fail(context.lines, path + (field,), f"kpi {name} has an unknown field {field}; use {', '.join(_KPI_FIELDS[:-1])} or {_KPI_FIELDS[-1]}.")
+    alert, better, review = spec.get("alert"), spec.get("better"), spec.get("review")
+    for field, value, allowed in (("alert", alert, _ALERTING + ("off",)), ("better", better, ("higher", "lower"))):
+        if value is not None and value not in allowed:
+            raise fail(context.lines, path + (field,), f"kpi {name} {field} {value!r} is not one of {', '.join(allowed)}. Use {', '.join(allowed[:-1])} or {allowed[-1]}.")
+    if review is not None and (isinstance(review, bool) or not isinstance(review, (int, float)) or not math.isfinite(review)):
+        raise fail(context.lines, path + ("review",), f"kpi {name} review {review!r} is not a finite number. Use a number, or remove review.")
+    for field in ("review", "better"):
+        if alert in _ALERTING and spec.get(field) is None:
+            raise fail(context.lines, path, f"kpi {name} has alert: {alert} but no {field} line. Add {field}: <value>, or set alert: off.")
 
 
 def deciding_refusal(name: str, spec: dict[str, Any], events: dict[str, dict[str, Any]], workflow: str | None,
