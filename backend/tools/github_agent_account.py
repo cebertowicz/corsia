@@ -11,6 +11,7 @@ import json
 from typing import Any
 
 from infra.db_async import run_in_db, run_off_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 ACTIONS = ("status", "install", "connect", "check", "sign_out")
@@ -18,6 +19,8 @@ _PROMPT_SECONDS = 15.0
 _ACCOUNT_NAME = "Agents"
 _PROMPT_NEXT = "retry connect; if it repeats, update GitHub CLI or report its prompt format"
 _LOGIN_FAILURE_NEXT = "retry connect; if it exits again, check the GitHub CLI installation"
+# A connect whose sign-in could not start, or ended without signing in.
+_SIGNIN_FAILED = frozenset({"failed", "unavailable", "refused"})
 
 
 def _signin_with_next(signin: dict[str, Any]) -> dict[str, Any]:
@@ -28,6 +31,13 @@ def _signin_with_next(signin: dict[str, Any]) -> dict[str, Any]:
     if cause == "vendor_login_failed":
         return signin | {"next": _LOGIN_FAILURE_NEXT}
     return signin
+
+
+def _failed(action: str, result: dict[str, Any]) -> bool:
+    """Whether the action did not do its job; status, check and sign_out report state and never fail here."""
+    if action == "install":
+        return result.get("state") == "failed"
+    return action == "connect" and result.get("signin", {}).get("status") in _SIGNIN_FAILED
 
 
 def _account_row(account_id: str | None) -> dict | None:
@@ -121,6 +131,9 @@ async def _sign_out() -> dict[str, Any]:
 class GitHubAgentAccountTool(Tool):
     """Read and drive the agents' own GitHub account through the product's sign-in."""
 
+    # A failed install or connect names its own next step (its cause, ``next``, or skill github).
+    self_describing_errors = True
+
     @property
     def name(self) -> str:
         return "github_agent_account"
@@ -165,4 +178,4 @@ class GitHubAgentAccountTool(Tool):
             result = await handlers[action]()
         except AccountError as exc:
             return f"Error: {exc}"
-        return json.dumps(result, sort_keys=True)
+        return ToolResultText(json.dumps(result, sort_keys=True), failed=_failed(action, result))
