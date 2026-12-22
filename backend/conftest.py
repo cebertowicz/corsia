@@ -41,6 +41,11 @@ def _cleanup_ephemeral_roots(paths: tuple[str, ...]) -> None:
 atexit.register(_cleanup_ephemeral_roots, tuple(_ephemeral_roots))
 os.environ.setdefault("CORSIA_TEST_MODE", "1")
 os.environ.setdefault("CORSIA_ANALYTICS_DISABLE", "1")
+# LiteLLM fetches its price list over the network the first time it is imported,
+# and in tests that first import can happen inside a SQLite write transaction
+# (input admission estimating tokens), holding the writer for the whole download.
+# Tests use the bundled list, as backend/main.py does for its own import.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 
 # Every SQLite connection a test opens refuses an aggregate-input write to
 # ``plan_nodes`` outside the sanctioned writers (#731); installed before any
