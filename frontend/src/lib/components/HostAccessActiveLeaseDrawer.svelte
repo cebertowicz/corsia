@@ -25,7 +25,7 @@
 
 <!-- The drawer's own head carries the kind and Done; the body opens on the agent's name, then the same
      §0.1 rows as the request sheets: a section label over plain text. -->
-<div class="active-drawer" class:fill={lease.kind === 'fill'}>
+<div class="active-drawer">
 	<div class="active-drawer-body">
 		<HostAccessOwnerLine name={owner(lease)} />
 		{#if lease.kind === 'fill'}
@@ -120,9 +120,5 @@
 		border-top: 1px solid var(--border-subtle);
 		background: var(--bg-secondary);
 	}
-	/* As on the sheet that asked for it: a long agent name can make this sheet taller than a short screen, and
-	   Revoke then comes after the duration and the time left instead of pinning over them. Host access keeps
-	   Revoke pinned, since its purpose can be any length. */
-	.active-drawer.fill .active-drawer-actions { position: static; }
 	.active-drawer-actions :global(.blocked-line) { align-self: stretch; }
 </style>
