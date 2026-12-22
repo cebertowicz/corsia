@@ -164,15 +164,10 @@ def _many_facts(db, count: int) -> list[int]:
 
 
 def _entry_tokens(db, thread_id: str = "thread-1") -> list[int]:
-    from core.placement_review import _due_entries, _offer
-    from core.token_estimation import _text_tokens
+    from core.placement_review import _due_entries, _offer, _offer_tokens
 
     due = _due_entries(db, "cp-1", thread_id)
-    return [
-        _text_tokens(json.dumps(_offer(db, thread_id, entry), ensure_ascii=False,
-                                sort_keys=True), None)
-        for entry in due
-    ]
+    return [_offer_tokens(_offer(db, thread_id, entry)) for entry in due]
 
 
 def test_batch_fills_oldest_first_and_offers_nothing_when_no_entry_fits(setup) -> None:
@@ -278,6 +273,94 @@ def test_every_searched_entry_is_offered_with_the_history_that_fits(
     assert "earlier_history" not in bare[0] and bare_cut == 1
     assert batch and searched == [item["entry_id"] for item in batch]
     assert len(searched) < len(due)
+
+
+def _equal_facts(db, count: int, pad: int) -> tuple[int, int]:
+    """``count`` due entries of one length; the fixed text's tokens and a full batch's.
+
+    One length, at each remainder of the estimate's rounding, is the hardest case:
+    every entry then loses the same fraction of a token.
+    """
+    from core.placement_review import _fixed_text
+    from core.token_estimation import _text_tokens
+
+    for n in range(count):
+        _add(db, "facts", _lesson(f"fact {n:02d} " + "x" * pad))
+    _open(db)
+    fixed = _text_tokens(_fixed_text(db, "thread-1", True), None)
+    return fixed, sum(_entry_tokens(db)[:17])
+
+
+_REMAINDERS = pytest.mark.parametrize("pad", range(3))
+_COUNTS = pytest.mark.parametrize("count", [1, 40])
+
+
+@_REMAINDERS
+@_COUNTS
+def test_the_finished_text_never_passes_its_room_or_the_cap(
+    setup, monkeypatch, count, pad
+) -> None:
+    """Rounding and separators add up over a batch, so the whole text is measured."""
+    from core.placement_review import review_block
+    from core.token_estimation import _text_tokens
+
+    _, db = setup
+    fixed, full = _equal_facts(db, count, pad)
+    cap = "infra.placement_marks.REVIEW_BATCH_TOKENS"
+    for spare in range(full, full + 8):
+        monkeypatch.setattr(cap, 1_000_000)
+        block = review_block("cp-1", "thread-1", fixed + spare, db=db)
+        assert _text_tokens(block, None) <= fixed + spare
+        monkeypatch.setattr(cap, spare)
+        offered = _offered(review_block("cp-1", "thread-1", 1_000_000, db=db))
+        assert _text_tokens(json.dumps(offered, ensure_ascii=False), None) <= spare
+
+
+@pytest.mark.asyncio
+@_REMAINDERS
+@_COUNTS
+async def test_the_instruction_with_its_review_never_passes_the_forks_room(
+    setup, monkeypatch, count, pad
+) -> None:
+    from core.placement_review import attach_review
+    from core.token_estimation import _text_tokens
+
+    path, db = setup
+    fixed, full = _equal_facts(db, count, pad)
+    db.close()
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
+    reviewed = 0
+    for dots in range(3):
+        request = _checkpoint_request(200_000, "Summarize." + "." * dots)
+        own = _text_tokens(request.instruction, None)
+        for room in range(own + fixed + full, own + fixed + full + 8):
+            monkeypatch.setattr(
+                "core.checkpoint_room.fork_instruction_room", lambda *_args, room=room: room)
+            result = await attach_review(request)
+            reviewed += result.instruction != request.instruction
+            assert _text_tokens(result.instruction, None) <= room
+    assert reviewed
+
+
+def test_a_search_that_found_nothing_always_says_so_and_is_not_counted_as_cut(
+    setup, monkeypatch
+) -> None:
+    from core.placement_review import _fill, _offer_tokens, _own_text
+
+    _, db = setup
+    monkeypatch.setattr("core.placement_answer.history", lambda *_args: [])
+    due = [{"entry_id": 1, "field": "active_constraints", "body": _lesson("rule"),
+            "kept_reason": None}]
+    most = _offer_tokens({**_own_text(due[0]), "earlier_history": []})
+
+    offered = []
+    for budget in range(most - 15, most + 1):
+        entries, cut = _fill(db, "thread-1", due, budget)
+        assert cut == 0
+        offered += entries
+
+    assert offered and all(entry["earlier_history"] == [] for entry in offered)
 
 
 def test_an_entry_passed_over_is_offered_first_at_the_next_checkpoint(

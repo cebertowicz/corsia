@@ -177,7 +177,7 @@ def _due_entries(
 
 
 def _own_text(entry: dict[str, Any]) -> dict[str, Any]:
-    """One entry with its kept reason, before any search for earlier history."""
+    """One entry with its kept reason, as offered when a search finds nothing earlier."""
     from infra.placement_marks import FIELD_KIND
 
     offer: dict[str, Any] = {
@@ -186,6 +186,8 @@ def _own_text(entry: dict[str, Any]) -> dict[str, Any]:
     }
     if entry["kept_reason"]:
         offer["kept_before"] = entry["kept_reason"]
+    if offer["kind"] in _CHECKED_KINDS:
+        offer["earlier_history"] = []
     return offer
 
 
@@ -204,10 +206,20 @@ def _offer(
     return offer
 
 
-def _offer_tokens(offer: dict[str, Any]) -> int:
+def _part_tokens(text: str) -> int:
+    """What ``text`` costs as part of a longer text, rounded up.
+
+    The estimate rounds down, so parts counted with it can add up to less than
+    the text they make, and a batch filled to that sum would pass its room.
+    """
     from core.token_estimation import _text_tokens
 
-    return _text_tokens(json.dumps(offer, ensure_ascii=False, sort_keys=True), None)
+    return _text_tokens(text, None) + 1
+
+
+def _offer_tokens(offer: dict[str, Any]) -> int:
+    """What one offer adds to the block, with the separator that follows it."""
+    return _part_tokens(json.dumps(offer, ensure_ascii=False, sort_keys=True) + ", ")
 
 
 def _fit_history(offer: dict[str, Any], left: int) -> dict[str, Any]:
@@ -264,7 +276,6 @@ async def attach_review(request):
     error or a block with no room leaves the request as it was.
     """
     from core.checkpoint_room import fork_instruction_room
-    from core.token_estimation import _text_tokens
     from infra.db_async import run_in_db
 
     window = request.target.context_window
@@ -274,7 +285,7 @@ async def attach_review(request):
     try:
         room = fork_instruction_room(
             window, request.max_output_tokens,
-        ) - _text_tokens(request.instruction, None)
+        ) - _part_tokens(request.instruction + "\n\n")
         block = await run_in_db(
             review_block, request.fork_id, request.thread_id, room,
         )
