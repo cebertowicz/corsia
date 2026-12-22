@@ -102,9 +102,6 @@ def github(worker_env):
     return sent, answer
 
 
-_SEARCHES = [["issue", "list"], ["issue", "list"]]
-
-
 def _select_proposal(select) -> int:
     return select(
         {**_lesson("prefer small commits"), "rationale": "r"},
@@ -168,7 +165,7 @@ async def test_nothing_is_filed_in_a_repository_not_reported_private(
 
     await _drain(worker)
 
-    assert [args[:2] for args, _ in sent] == [*_SEARCHES, ["repo", "view"]]
+    assert [args[:2] for args, _ in sent] == [["issue", "list"], ["repo", "view"]]
     assert _RULE not in json.dumps(sent)
     marked = _mark(db, entry)
     assert (marked["state"], marked["placement_state"]) == ("active", "stays")
@@ -185,7 +182,7 @@ async def test_an_unreadable_repository_gets_nothing_and_the_lesson_is_offered_a
 
     await _drain(worker)
 
-    assert [args[:2] for args, _ in sent] == [*_SEARCHES, ["repo", "view"]]
+    assert [args[:2] for args, _ in sent] == [["issue", "list"], ["repo", "view"]]
     assert _RULE not in json.dumps(sent)
     marked = _mark(db, entry)
     assert (marked["state"], marked["placement_state"]) == ("active", None)
@@ -198,7 +195,7 @@ async def test_a_private_repository_gets_the_rule_and_no_thread_id(worker_env, g
 
     await _drain(worker)
 
-    assert [args[:2] for args, _ in sent] == [*_SEARCHES, ["repo", "view"], ["issue", "create"]]
+    assert [args[:2] for args, _ in sent] == [["issue", "list"], ["repo", "view"], ["issue", "create"]]
     assert not any(name.startswith("db") for name in answer["workers"])
     assert _RULE in sent[-1][1]
     assert "thread-1" not in json.dumps(sent)
@@ -207,10 +204,9 @@ async def test_a_private_repository_gets_the_rule_and_no_thread_id(worker_env, g
 
 
 @pytest.mark.parametrize("visibility", ["PRIVATE", "PUBLIC"])
-@pytest.mark.parametrize("named", ["issue_marker", "marker"])
-async def test_a_lesson_already_filed_keeps_its_issue(worker_env, github, named, visibility) -> None:
-    """Under either marker, and also once the repository is no longer private."""
-    from core import placement_proposal
+async def test_a_lesson_already_filed_keeps_its_issue(worker_env, github, visibility) -> None:
+    """Also once the repository is no longer private."""
+    from core.placement_proposal import issue_marker
 
     worker, db, _, _, select, _ = worker_env
     sent, answer = github
@@ -219,15 +215,14 @@ async def test_a_lesson_already_filed_keeps_its_issue(worker_env, github, named,
     revision = db.execute(
         "SELECT revision FROM continuity_entries WHERE entry_id=?", (entry,)
     ).fetchone()[0]
-    mark = getattr(placement_proposal, named)
     answer["issues"] = [
-        {"url": f"https://x/{owner}", "body": f"Rule.\n\n{mark(owner, entry, revision)}\n"}
+        {"url": f"https://x/{owner}", "body": f"Rule.\n\n{issue_marker(owner, entry, revision)}\n"}
         for owner in ("thread-10", "thread-1")
     ]
 
     await _drain(worker)
 
-    assert {tuple(args[:2]) for args, _ in sent} == {("issue", "list")}
+    assert [args[:2] for args, _ in sent] == [["issue", "list"]]
     assert "thread-1" not in json.dumps(sent)
     marked = _mark(db, entry)
     assert (marked["placement_state"], marked["placement_detail"]) == ("proposed", "https://x/thread-1")

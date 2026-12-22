@@ -47,10 +47,7 @@ class ProposalResult:
 
 
 def marker(thread_id: str, entry_id: int, revision: int) -> str:
-    """The local commit trailer naming one placed entry revision; never sent anywhere.
-
-    Issues filed before #4444 end with it, so ``_filed`` still recognizes it.
-    """
+    """The local commit trailer naming one placed entry revision; never sent anywhere."""
     return f"Placement: {thread_id}/{entry_id}@{revision}"
 
 
@@ -296,37 +293,6 @@ def _github_repo(path: Path) -> str | None:
     return match.group(1) if match else None
 
 
-def _filed(
-    repo: str, thread_id: str, entry_id: int, revision: int,
-) -> tuple[bool, str | None]:
-    """Whether GitHub could be searched, and the address of this entry's issue if it has one.
-
-    A filed lesson stays active and comes round for review again, so this is the
-    normal second visit, not only a restart. An issue filed before #4444 ends
-    with ``marker``, which holds the thread id: it is matched here and never sent.
-    Those issues are found by words every proposal carries, oldest first, so the
-    ones filed since can't push them past the limit.
-    """
-    from connections.github_run import run_gh
-
-    current = issue_marker(thread_id, entry_id, revision)
-    earlier = marker(thread_id, entry_id, revision)
-    for search, limit, mark in (
-        (f'"{current}" in:body', "5", current),
-        ('"Proposed rule for" in:body sort:created-asc', "1000", earlier),
-    ):
-        found = run_gh([
-            "issue", "list", "--repo", repo, "--state", "all", "--limit", limit,
-            "--search", search, "--json", "url,body",
-        ])
-        if found.returncode != 0:
-            return False, None
-        for issue in json.loads(found.stdout or "[]"):
-            if mark in map(str.strip, str(issue.get("body") or "").splitlines()):
-                return True, issue["url"]
-    return True, None
-
-
 def file_issue(
     *,
     repo: str,
@@ -343,15 +309,24 @@ def file_issue(
 
     The search comes first: an issue that already exists keeps its address even
     if the repository is no longer private. It sends no lesson text and writes
-    nothing; the rule is sent only after the visibility read passes.
+    nothing; the rule is sent only after the visibility read passes. A filed
+    lesson stays active and comes round for review again, so finding its issue
+    is the normal second visit, not only a restart.
     """
     from connections.github_run import run_gh
 
-    searched, existing = _filed(repo, thread_id, entry_id, revision)
-    if not searched:
+    mark = issue_marker(thread_id, entry_id, revision)
+    # One match is expected: the marker names one entry revision, and is only
+    # ever filed when this search finds none.
+    found = run_gh([
+        "issue", "list", "--repo", repo, "--state", "all", "--limit", "5",
+        "--search", f'"{mark}" in:body', "--json", "url,body",
+    ])
+    if found.returncode != 0:
         return ProposalResult("deferred", "deferred-github-unavailable")
-    if existing is not None:
-        return ProposalResult("proposed", "proposed-existing", existing)
+    for issue in json.loads(found.stdout or "[]"):
+        if mark in str(issue.get("body") or ""):
+            return ProposalResult("proposed", "proposed-existing", issue["url"])
     seen = run_gh(["repo", "view", repo, "--json", "visibility", "--jq", ".visibility"])
     if seen.returncode != 0:
         return ProposalResult("deferred", "deferred-github-unavailable")
@@ -365,7 +340,7 @@ def file_issue(
         "Source: a lesson saved on the CORSIA install that filed this issue. The "
         "chat it came from is left out on purpose, so judge the rule on its own "
         "before accepting it.\n\n"
-        f"{issue_marker(thread_id, entry_id, revision)}\n"
+        f"{mark}\n"
     )
     created = run_gh(
         [
