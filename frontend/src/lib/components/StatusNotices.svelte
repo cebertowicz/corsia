@@ -187,16 +187,15 @@
 </div>
 
 <style>
-	/* Laid over the column like the header, and above it, so the header's band (Header.svelte) reaches down behind the
-	   capsules. Views reserve the strip's height in their top padding. The strip itself lets taps through; only the
-	   capsules take them. Its gaps above and below the capsules are padding, so an empty strip is 0 tall. */
+	/* The strip floats above the column and feeds its live height to the header band.
+	   The capsule takes taps. Strip padding supplies the gaps above and below the active capsule. */
 	.status-notices {
 		position: absolute; z-index: 10;
 		top: var(--header-bottom); left: 0; right: 0;
 		pointer-events: none;
 	}
 	.status-notices.shown { padding: var(--space-2) 0; }
-	.notice-stack { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); }
+	.notice-stack { display: flex; flex-direction: column; align-items: center; }
 	/* One compact capsule per notice: a floating card on the elevated surface, never a tinted fill. Every capsule is
 	   as tall as an action's tap area plus its inset and border, with or without an action. */
 	.notice {

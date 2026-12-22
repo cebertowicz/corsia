@@ -110,7 +110,7 @@
 </script>
 
 <div class="settings-view">
-	<nav class="desktop-nav" data-notice-scroll aria-label="Settings">
+	<nav class="desktop-nav" data-notice-scroll="list" aria-label="Settings">
 		<div class="nav-header">
 			<span class="nav-title">Settings</span>
 			{#if onClose}
@@ -134,7 +134,7 @@
 		{/each}
 	</nav>
 
-	<div class="settings-content" data-notice-scroll class:mobile-section={mobileOpen} use:toastAnchorSurface>
+	<div class="settings-content" data-notice-scroll={`${section}:${project ?? ''}`} class:mobile-section={mobileOpen} use:toastAnchorSurface>
 		<!-- A phone hides this content until a section is open, so the section mounts only then: an anchored element
 			 consumes its request at mount, and a mount in hidden content has no box to scroll to. -->
 		{#if !$isMobile || mobileOpen}

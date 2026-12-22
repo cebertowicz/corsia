@@ -352,7 +352,6 @@
 		border-left: none;
 		background: var(--bg-primary);
 	}
-	.leaf.canvas { padding-top: calc(var(--header-bottom) + var(--status-notices-height, 0px)); }
 	.leaf.compact { flex: 1; border-left: none; }
 	/* Expanded tabs occupy the canvas segment of the shared header. They are out of
 	   leaf flow, so the document begins directly below the header with no second band. */

@@ -217,8 +217,7 @@
 		}
 	}}
 >
-	<div class="app-content" inert={$updateScreenVisible} style:--status-notices-height="{$statusNoticeLayout.height}px">
-	<div class="notice-height-probe" aria-hidden="true" use:preserveNoticeScroll={{ ...$statusNoticeLayout, view: readingView }}></div>
+	<div class="app-content" inert={$updateScreenVisible} style:--status-notices-height="{$statusNoticeLayout.height}px" use:preserveNoticeScroll={{ ...$statusNoticeLayout, view: readingView }}>
 	<Sidebar
 		bind:open={sidebarOpen}
 		onNewChat={onNewChat}
@@ -309,10 +308,7 @@
 
 <style>
 	.app { position: fixed; inset: 0; display: flex; overflow: hidden; background: transparent; }
-	/* The reading inset can outlast the live strip during an automatic clear. */
-	@property --status-reading-height { syntax: '<length>'; inherits: true; initial-value: 0px; }
-	.app-content { flex: 1; display: flex; min-width: 0; transition-property: --status-notices-height, --status-reading-height; transition-duration: var(--dur-tight); transition-timing-function: var(--ease-entrance); }
-	.notice-height-probe { position: absolute; height: var(--status-reading-height); visibility: hidden; pointer-events: none; }
+	.app-content { flex: 1; display: flex; min-width: 0; transition-property: --status-notices-height; transition-duration: var(--dur-tight); transition-timing-function: var(--ease-entrance); }
 	.app-content :global([data-notice-shifting]) { overflow-anchor: none; }
 	/* Short views need enough scroll room to absorb an arriving notice's inset. */
 	.app-content :global([data-notice-room]) { position: relative; }

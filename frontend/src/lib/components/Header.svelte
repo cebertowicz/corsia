@@ -219,9 +219,9 @@
 		box-shadow: var(--glass-rim);
 		-webkit-app-region: drag; app-region: drag;
 	}
-	/* The header's band. With a status notice showing it reaches down behind the notices to the lowest one's bottom
-	   plus --space-2 (--status-notices-height, StatusNotices.svelte), so nothing under it shows between the header and
-	   a notice. Its fade, half the header tall with no notice, shortens to --space-2 under the lowest notice. */
+	/* The header band reaches below the active notice by --space-2 (--status-notices-height, StatusNotices.svelte)
+	   and covers the space between the header and the notice. Its fade is half the header height with no notice
+	   and --space-2 below an active notice. */
 	.shell-header::before {
 		content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
 		bottom: calc(-1 * var(--status-notices-height, 0px));
@@ -242,8 +242,8 @@
 		--band-mask: linear-gradient(180deg, var(--mask-solid) 0%, var(--mask-header) calc(var(--header-height) / 2), var(--mask-header) var(--band-step), var(--band-below) calc(var(--band-step) + var(--band-ramp, 0px)), var(--band-below) calc(100% - var(--band-fade)), var(--mask-half) calc(100% - 0.4 * var(--band-fade)), transparent 100%);
 		-webkit-mask-image: var(--band-mask); mask-image: var(--band-mask);
 	}
-	/* Behind notices the band turns opaque over the strip's top gap under the header (a ramp, so no line shows), so no
-	   glyph of the view shows beside them; the ramp starts higher while the strip eases in, so it moves smoothly. */
+	/* The band ramps to opaque across the top gap so content stays hidden beside the notice.
+	   The ramp starts higher while the band grows. */
 	@media (min-width: 769px) {
 		.shell-header.with-notices::before { --band-step: min(var(--header-height), 100% - var(--band-fade)); --band-below: var(--mask-solid); --band-ramp: var(--space-2); }
 	}
