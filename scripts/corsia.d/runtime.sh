@@ -75,16 +75,23 @@ else:
 # The health check before update, restart and stop drains gets the window
 # decided for this fix, shorter than the 60-second drain cap.
 DRAIN_HEALTH_WINDOW_SECONDS=30
-is_backend_running() { curl -sf --max-time "${1:-3}" "http://127.0.0.1:$BACKEND_PORT/api/health" > /dev/null 2>&1; }
+probe_backend_health() {
+    curl -sf --noproxy '*' --max-time "${1:-3}" "http://127.0.0.1:$BACKEND_PORT/api/health" > /dev/null 2>&1
+}
+
+is_backend_running() { probe_backend_health "$@"; }
 
 backend_listener_state() {
     local rc
-    if curl -sf --max-time "${1:-3}" "http://127.0.0.1:$BACKEND_PORT/api/health" > /dev/null 2>&1; then
+    if probe_backend_health; then
         printf 'healthy\n'
     else
         rc=$?
-        # Curl 7 means it could not connect; other failures do not establish that.
-        if [ "$rc" -eq 7 ]; then printf 'down\n'; else printf 'unhealthy\n'; fi
+        if [ -n "$(backend_pids)" ] || [ "$rc" -eq 28 ]; then
+            printf 'unhealthy\n'
+        else
+            printf 'down\n'
+        fi
     fi
 }
 
@@ -762,8 +769,12 @@ start_backend() {
         ok "Backend already running on :$BACKEND_PORT"
         return 0
     elif [ "$listener_state" = unhealthy ]; then
-        warn "Backend on :$BACKEND_PORT is running but not answering health"
-        return 0
+        if [ -n "$(backend_pids)" ]; then
+            fail "CORSIA is running on :$BACKEND_PORT but not answering. Nothing was started; use corsia restart to replace it."
+        else
+            fail "The health check on :$BACKEND_PORT timed out. Nothing was started; check the process on that port before using corsia restart."
+        fi
+        return 1
     fi
     bind="$(resolve_bind_host)" || return 1
     local port_wait=0
@@ -928,6 +939,9 @@ stop_backend() {
             return 1
         fi
         warn "Backend force-killed"
+    elif [ "$(backend_listener_state)" != down ]; then
+        fail "The process on :$BACKEND_PORT could not be found; stop it by hand before restarting."
+        return 1
     else
         warn "Backend not running"
     fi

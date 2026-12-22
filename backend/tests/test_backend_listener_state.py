@@ -1,7 +1,13 @@
 """CLI lifecycle decisions distinguish a stalled listener from a refused connection."""
 from pathlib import Path
+import errno
 import os
+import select
+import socket
 import subprocess
+import threading
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
@@ -21,7 +27,7 @@ backend_pids() { :; }
 '''
 
 
-@pytest.mark.parametrize(('code', 'state'), [(0, 'healthy'), (7, 'down'), (22, 'unhealthy'), (28, 'unhealthy'), (52, 'unhealthy'), (56, 'unhealthy')])
+@pytest.mark.parametrize(('code', 'state'), [(0, 'healthy'), (7, 'down'), (22, 'down'), (28, 'unhealthy'), (52, 'down'), (56, 'down')])
 def test_probe_classifies_curl_exit_codes(code, state):
     result = run_bash(PREAMBLE + 'backend_listener_state\n', env={'CURL_RC': str(code)})
     assert result.returncode == 0
@@ -32,21 +38,162 @@ def test_probe_classifies_curl_exit_codes(code, state):
 def test_start_does_not_replace_a_stalled_backend(tmp_path: Path, code: int):
     result = run_bash(PREAMBLE + r'''
 require_port_served_by_this_checkout() { :; }
+backend_pids() { printf 123; }
 resolve_bind_host() { printf 127.0.0.1; }
 kill() { printf 'KILL\n'; }
 env() { printf 'START\n'; }
 BACKEND_DIR="$TEST_DIR"
 BACKEND_LOG="$TEST_DIR/backend.log"
+service_installed() { return 1; }
+wait_for_backend_health() { printf 'Starting CORSIA...\n'; return 0; }
+start_server
+''', env={'CURL_RC': str(code), 'TEST_DIR': str(tmp_path)})
+    assert result.returncode != 0, result.stderr
+    assert 'running on :9999 but not answering' in result.stdout
+    assert 'Nothing was started' in result.stdout and 'corsia restart' in result.stdout
+    assert 'Starting CORSIA' not in result.stdout
+    assert not (tmp_path / 'backend.log').exists()
+    assert 'KILL' not in result.stdout
+
+
+def test_full_accept_queue_is_unhealthy_with_owned_pid():
+    # Fill the actual queue: kernels may round the requested backlog up.
+    # Linux leaves an extra connection pending; macOS may reject or reset it.
+    with ExitStack() as stack:
+        listener = stack.enter_context(socket.socket())
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        for _ in range(socket.SOMAXCONN + 2):
+            client = stack.enter_context(socket.socket())
+            client.setblocking(False)
+            rc = client.connect_ex(listener.getsockname())
+            if rc in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY):
+                _, writable, _ = select.select([], [client], [], 3)
+                if not writable or client.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR):
+                    break
+            elif rc != 0:
+                break
+        else:
+            pytest.fail('listener accept queue did not fill')
+        result = run_bash(r'''
+source scripts/corsia.d/runtime.sh
+BACKEND_PORT="$PORT"
+backend_pids() { printf '123\n'; }
+backend_listener_state
+''', env={'PORT': str(port)})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == 'unhealthy'
+
+
+def test_other_app_404_still_attempts_start(tmp_path: Path):
+    class NotFound(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_error(404)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(('127.0.0.1', 0), NotFound)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = run_bash(r'''
+source scripts/corsia.d/runtime.sh
+BACKEND_PORT="$PORT"
+BACKEND_DIR="$TEST_DIR"
+BACKEND_LOG="$TEST_DIR/backend.log"
+backend_pids() { :; }
+require_port_served_by_this_checkout() { :; }
+resolve_bind_host() { printf 127.0.0.1; }
+lifecycle_say() { :; }
+env() { printf 'bind failure\n'; }
 start_backend
 wait
-''', env={'CURL_RC': str(code), 'TEST_DIR': str(tmp_path)})
+''', env={'PORT': str(server.server_port), 'TEST_DIR': str(tmp_path)})
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
     assert result.returncode == 0, result.stderr
-    if code == 28:
-        assert 'running but not answering health' in result.stdout
-        assert not (tmp_path / 'backend.log').exists()
-        assert 'KILL' not in result.stdout
-    else:
-        assert (tmp_path / 'backend.log').read_text() == 'START\n'
+    assert (tmp_path / 'backend.log').read_text() == 'bind failure\n'
+
+
+@pytest.mark.parametrize('action', ['start_backend', 'stop_direct_backend', 'bounce_server'])
+def test_foreign_python_404_is_refused_before_lifecycle_action(tmp_path: Path, action: str):
+    class NotFound(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_error(404)
+
+        def log_message(self, *args):
+            pass
+
+    foreign = tmp_path / 'foreign'
+    checkout = tmp_path / 'checkout'
+    foreign.mkdir()
+    checkout.mkdir()
+    server = HTTPServer(('127.0.0.1', 0), NotFound)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = run_bash(r'''
+source scripts/corsia.d/runtime.sh
+BACKEND_PORT="$PORT"
+BACKEND_DIR="$CHECKOUT"
+FORCE=true
+backend_pids() { printf '%s\n' "$TEST_PID"; }
+backend_pid_working_directory() { printf '%s\n' "$FOREIGN"; }
+service_installed() { return 1; }
+service_is_loaded() { return 1; }
+fail() { printf 'FAIL %s\n' "$*"; }
+kill() { printf 'KILL\n'; }
+env() { printf 'START\n'; }
+''' + action + '\n', env={'PORT': str(server.server_port), 'CHECKOUT': str(checkout),
+                              'FOREIGN': str(foreign), 'TEST_PID': str(os.getpid())})
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result.returncode != 0
+    assert 'another checkout' in result.stdout
+    assert 'CORSIA is running' not in result.stdout
+    assert 'KILL' not in result.stdout and 'START' not in result.stdout
+
+
+def test_health_probe_bypasses_http_proxy():
+    class Proxy(BaseHTTPRequestHandler):
+        calls = 0
+
+        def do_GET(self):
+            type(self).calls += 1
+            self.send_error(502)
+
+        def log_message(self, *args):
+            pass
+
+    proxy = HTTPServer(('127.0.0.1', 0), Proxy)
+    thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Select a port proven free immediately before probing it.
+        with socket.socket() as closed:
+            closed.bind(('127.0.0.1', 0))
+            port = closed.getsockname()[1]
+        result = run_bash(r'''
+source scripts/corsia.d/runtime.sh
+BACKEND_PORT="$PORT"
+backend_pids() { :; }
+backend_listener_state
+''', env={'PORT': str(port),
+          'http_proxy': f'http://127.0.0.1:{proxy.server_port}',
+          'HTTP_PROXY': f'http://127.0.0.1:{proxy.server_port}',
+          'no_proxy': '', 'NO_PROXY': ''})
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        thread.join()
+    assert result.returncode == 0 and result.stdout.strip() == 'down'
+    assert Proxy.calls == 0
 
 
 @pytest.mark.parametrize('code', [7, 28])
@@ -80,13 +227,34 @@ BACKEND_LOG="$TEST_DIR/backend.log"
 service_installed() { return 1; }
 resolve_bind_host() { printf 127.0.0.1; }
 sleep() { :; }
-wait_for_backend_health() { return 1; }
+wait_for_backend_health() { printf 'HEALTH WAIT\n'; return 0; }
 env() { printf 'STARTED\n'; }
 bounce_server
 ''', env={'CURL_RC': '28', 'TEST_DIR': str(tmp_path)})
     assert result.returncode != 0
     assert not (tmp_path / 'backend.log').exists()
     assert 'STARTED' not in result.stdout
+    assert 'HEALTH WAIT' not in result.stdout
+    assert 'could not be found' in result.stdout and 'stop it by hand' in result.stdout
+
+
+def test_failed_stop_releases_drain_hold_when_pid_missing():
+    result = run_bash(PREAMBLE + r'''
+FORCE=false
+service_installed() { return 1; }
+require_port_served_by_this_checkout() { return 0; }
+resolve_bind_host() { printf 127.0.0.1; }
+is_backend_running() { return 0; }
+read_backend_start_iso() { printf 'before'; }
+drain_and_wait() { printf 'DRAIN\n'; }
+current_drain_url() { printf 'hold'; }
+cancel_failed_drain() { printf 'RELEASE %s\n' "$1"; }
+wait_for_backend_health() { printf 'WAIT\n'; }
+bounce_server
+''', env={'CURL_RC': '28'})
+    assert result.returncode != 0
+    assert 'DRAIN' in result.stdout and 'RELEASE hold' in result.stdout
+    assert 'WAIT' not in result.stdout
 
 
 def test_source_restart_stops_owned_stalled_backend(tmp_path: Path):
@@ -118,7 +286,38 @@ wait
     assert (tmp_path / 'backend.log').read_text() == 'STARTED\n'
 
 
-@pytest.mark.parametrize(('code', 'message'), [(0, 'CORSIA backend :'), (7, 'CORSIA backend not running'), (28, 'running but not answering health')])
+@pytest.mark.parametrize(('owner', 'message'), [
+    ('own', 'CORSIA is running on :9999 but not answering'),
+    ('foreign', 'in use by a process that is not answering CORSIA'),
+])
+def test_status_identifies_unhealthy_process_owner(tmp_path: Path, owner: str, message: str):
+    checkout = fake_checkout(tmp_path / 'checkout')
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    for name, script in {
+        'curl': 'exit 22',
+        'ps': "printf 'python\\n'",
+        'lsof': '''case "$*" in
+            *"-d cwd"*) printf 'n%s\\n' "$PID_CWD" ;;
+            *) printf '4242\\n' ;;
+        esac''',
+    }.items():
+        executable = bin_dir / name
+        executable.write_text('#!/bin/sh\n' + script + '\n')
+        executable.chmod(0o755)
+    foreign = tmp_path / 'foreign'
+    foreign.mkdir()
+    env = {**os.environ, 'PATH': f'{bin_dir}:/usr/bin:/bin', 'HOME': str(tmp_path),
+           'CORSIA_WORKSPACE': str(tmp_path / 'workspace'), 'CORSIA_STATE_DIR': str(tmp_path / 'state'),
+           'CORSIA_TEST_MODE': '1', 'CORSIA_ANALYTICS_DISABLE': '1', 'BACKEND_PORT': '9999',
+           'PID_CWD': str(checkout / 'backend' if owner == 'own' else foreign)}
+    result = subprocess.run(['bash', str(checkout / 'scripts/corsia'), 'status'], env=env,
+                            text=True, capture_output=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stderr
+    assert message in result.stdout
+
+
+@pytest.mark.parametrize(('code', 'message'), [(0, 'CORSIA backend :'), (7, 'CORSIA backend not running'), (28, 'health check on :9999 timed out')])
 def test_status_reports_listener_state(tmp_path: Path, code: int, message: str):
     checkout = fake_checkout(tmp_path / 'checkout')
     bin_dir = tmp_path / 'bin'

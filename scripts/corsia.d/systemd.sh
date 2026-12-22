@@ -105,7 +105,7 @@ service_install() {
         return 0
     fi
     if [ "$(backend_listener_state)" != down ] || [ -n "$(backend_pids)" ]; then
-        fail "A backend already owns :$BACKEND_PORT; stop it before installing the service"
+        fail "Port :$BACKEND_PORT may be in use or did not answer CORSIA's health check; check it before installing the service"
         return 1
     fi
     mkdir -p "$(dirname "$unit")" "$(dirname "$BACKEND_LOG")"
@@ -129,7 +129,7 @@ service_start() {
     systemctl --user enable "$(service_label).service" || return 1
     if service_is_loaded; then return 0; fi
     if [ "$(backend_listener_state)" != down ] || [ -n "$(backend_pids)" ]; then
-        fail "A backend already owns :$BACKEND_PORT; stop it before starting the service"
+        fail "Port :$BACKEND_PORT may be in use or did not answer CORSIA's health check; check it before starting the service"
         return 1
     fi
     systemctl --user start "$(service_label).service"
