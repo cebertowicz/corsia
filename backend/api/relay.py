@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from loguru import logger
 
 import infra.relay_key as relay_key
-from infra import relay_client
+from infra import relay_client, relay_settings
 from infra.auth import is_person_session, owns_thread, require_user_header_only
 from infra.database import get_db
 from infra.db_async import run_off_db, run_in_db, run_read
@@ -38,7 +38,7 @@ async def _allowed(user: dict = Depends(require_user_header_only)) -> dict:
     raise HTTPException(403, _REFUSAL, headers={"X-Corsia-Agent-Remedy": _REFUSAL})
 
 
-def _audit(action: str, user: dict, connection: relay_client.Connection | None) -> None:
+def _audit(action: str, user: dict, connection: relay_settings.Connection | None) -> None:
     who = f"person {user['id']}" if is_person_session(user) else f"agent {user['thread_id']}"
     logger.info("relay connection {} by {}: address={} agent={}", action, who,
                 connection and connection.address, connection and connection.agent_thread_id)
@@ -51,7 +51,7 @@ def _public_key() -> str | None:
         return None
 
 
-async def _view(connection: relay_client.Connection | None) -> dict[str, object]:
+async def _view(connection: relay_settings.Connection | None) -> dict[str, object]:
     if connection is None:
         return {"configured": False}
     return {
@@ -62,27 +62,27 @@ async def _view(connection: relay_client.Connection | None) -> dict[str, object]
 
 @router.get("/connection")
 async def get_connection(user: dict = Depends(_allowed)) -> dict[str, object]:
-    return await _view(await run_read(relay_client.saved))
+    return await _view(await run_read(relay_settings.saved))
 
 
 @router.put("/connection")
 async def put_connection(body: dict, user: dict = Depends(_allowed)) -> dict[str, object]:
     """Save the connection and start it. The reply's ``public_key`` is what the relay's operator enrols."""
     address, agent = body.get("address"), body.get("agent_thread_id")
-    if (problem := relay_client.address_problem(address)) is not None:
+    if (problem := relay_settings.address_problem(address)) is not None:
         raise HTTPException(400, problem)
     if not isinstance(agent, str) or not await run_read(lambda: owns_thread(agent, user["id"], db=get_db())):
         raise HTTPException(400, "agent_thread_id must name one of your agents")
-    connection = relay_client.Connection(address, agent, user["id"])
+    connection = relay_settings.Connection(address, agent, user["id"])
     async with _changing:
-        configured = await run_read(relay_client.saved) is not None
+        configured = await run_read(relay_settings.saved) is not None
         try:
             # A key that went missing from a saved connection is never quietly replaced: the relay
             # knows only the old one, and its loss should be seen.
             await run_off_db(relay_key.load if configured else relay_key.create)
         except relay_key.KeyUnusable as error:
             raise HTTPException(409, str(error)) from None
-        await run_in_db(relay_client.save, connection)
+        await run_in_db(relay_settings.save, connection)
         _audit("saved", user, connection)
         await relay_client.client.start(connection)
     return await _view(connection)
@@ -92,9 +92,9 @@ async def put_connection(body: dict, user: dict = Depends(_allowed)) -> dict[str
 async def delete_connection(user: dict = Depends(_allowed)) -> dict[str, object]:
     """Stop the connection, forget it and delete its key. The relay's operator removes the public half there."""
     async with _changing:
-        connection = await run_read(relay_client.saved)
+        connection = await run_read(relay_settings.saved)
         await relay_client.client.stop()
-        await run_in_db(relay_client.forget)
+        await run_in_db(relay_settings.forget)
         await run_off_db(relay_key.remove)
         _audit("removed", user, connection)
     return await _view(None)

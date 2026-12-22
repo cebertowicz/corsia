@@ -6,11 +6,14 @@ import base64
 import json
 import os
 import secrets
+import socket
 import sqlite3
+import ssl
 import time
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -21,9 +24,10 @@ from websockets.asyncio.server import serve
 
 import infra.relay_key as relay_key
 from automation import update_failure_notice
-from infra import config, otlp_batch, otlp_state, relay_client
+from infra import config, otlp_batch, otlp_state, relay_client, relay_settings
 from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
+from infra.devices_identity import ensure_host_key
 from infra.measure_registry import REGISTRY, sync
 from infra.measure_status import status
 from tests.event_routing_helpers import mk_thread
@@ -177,7 +181,7 @@ async def world(install):
     relay, client = StandInRelay(), relay_client.RelayClient()
     async with serve(relay.handle, "127.0.0.1", 0) as server:
         relay.port = server.sockets[0].getsockname()[1]
-        yield relay, client, relay_client.Connection(relay.address, OWNER, PERSON)
+        yield relay, client, relay_settings.Connection(relay.address, OWNER, PERSON)
         await client.stop()
 
 
@@ -376,7 +380,7 @@ async def test_a_redirect_is_refused_with_nothing_signed(world, monkeypatch) -> 
 
     async with serve(relay.handle, "127.0.0.1", 0, process_request=redirect) as other:
         port = other.sockets[0].getsockname()[1]
-        await client.start(relay_client.Connection(f"ws://127.0.0.1:{port}/v1/connect", OWNER, PERSON))
+        await client.start(relay_settings.Connection(f"ws://127.0.0.1:{port}/v1/connect", OWNER, PERSON))
         await until(lambda: client.state == "waiting")
         await client.stop()
     assert relay.reached == 0
@@ -404,7 +408,7 @@ async def test_proxy_settings_on_the_machine_are_not_used(world, monkeypatch) ->
 
 async def test_a_signature_names_the_configured_host(world) -> None:
     relay, client, _ = world
-    await client.start(relay_client.Connection(relay.address.replace("127.0.0.1", "localhost"), OWNER, PERSON))
+    await client.start(relay_settings.Connection(relay.address.replace("127.0.0.1", "localhost"), OWNER, PERSON))
     await until(lambda: client.state == "waiting")
     assert relay.signed_in == 0 and "doesn't know this key" in client.detail
 
@@ -417,19 +421,94 @@ async def test_a_missing_key_stops_the_connection_and_makes_no_new_one(world, to
     assert "missing" in client.detail and not relay_key._path().exists() and relay.reached == 0
     [(user, text)] = told
     assert user == PERSON and OWNER in text and client.detail in text and str(relay_key._path()) not in text
-    assert "no measurements are arriving over the relay" in notes()
+    assert "measurements over the relay are missing or late" in notes()
 
 
-async def test_a_key_the_relay_does_not_know_is_reported_once_the_quick_tries_are_used_up(world, told, monkeypatch) -> None:
+@pytest.mark.parametrize("cause, said", [
+    ("unknown key", "doesn't know this key"),
+    ("certificate", "SSLCertVerificationError"),
+    ("host name", "gaierror"),
+    ("relay is down", "can't reach the relay"),
+    ("answers 403", "answered 403"),
+    ("answers 503", "answered 503"),
+    ("unreadable frame", "doesn't understand"),
+    ("closes cleanly", "the relay closed the connection"),
+    ("held batch", "can't be stored yet"),
+    ("failing batch", "wait at the relay: 1"),
+])
+async def test_whatever_the_cause_trouble_that_lasts_is_reported_once(world, told, monkeypatch, tmp_path, cause, said) -> None:
     relay, client, connection = world
-    monkeypatch.setattr(relay_client, "LONGEST_WAIT", 4.0)
-    relay.refuse = True
+    monkeypatch.setattr(relay_client, "LOOK_SECONDS", 0.05)
+    monkeypatch.setattr(relay_client, "TELL_AFTER", 0.3)
+    where = relay.address
+    options: dict[str, Any] = {}
+    if cause == "unknown key":
+        relay.refuse = True
+    elif cause == "certificate":  # the same relay, behind a certificate nobody vouches for
+        key, cert = ensure_host_key(tmp_path)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        options = {"ssl": tls}
+    elif cause == "host name":
+        def unknown_name(*_args, **_kwargs):
+            raise socket.gaierror(socket.EAI_NONAME, "no such host")
+        monkeypatch.setattr(socket, "getaddrinfo", unknown_name)  # no real lookup, whatever network this runs on
+        where = "wss://relay.invalid/v1/connect"
+    elif cause == "relay is down":
+        where = "ws://127.0.0.1:9/v1/connect"
+    elif cause.startswith("answers"):
+        code = HTTPStatus(int(cause.split()[1]))
+        options = {"process_request": lambda ws, _request: ws.respond(code, "")}
+    elif cause == "unreadable frame":
+        relay.first_frame = "not a frame"
+    elif cause == "closes cleanly":
+        monkeypatch.setattr(client, "_session", lambda _connection: asyncio.sleep(0))
+    else:
+        _failing(monkeypatch, *[_busy() if cause == "held batch" else KeyError("a bug") for _ in range(50)])
+        relay.put(batch(rec("a")))
+    async with serve(relay.handle, "127.0.0.1", 0, **options) as other:
+        if options:
+            where = where.replace(str(relay.port), str(other.sockets[0].getsockname()[1]))
+            where = where.replace("ws:", "wss:") if "ssl" in options else where
+        await client.start(relay_settings.Connection(where, OWNER, PERSON))
+        await until(lambda: told)
+        await asyncio.sleep(0.5)  # longer than the first report took: a second one would be here by now
+        await client.stop()
+    [(user, text)] = told
+    assert user == PERSON and OWNER in text and said in text and "missing or late" in notes()
+
+
+async def test_a_working_connection_is_never_reported(world, told, monkeypatch) -> None:
+    relay, client, connection = world
+    monkeypatch.setattr(relay_client, "LOOK_SECONDS", 0.02)
+    relay.put(batch(rec("a")))
     await client.start(connection)
-    await until(lambda: relay.reached == 2)
-    assert not told  # someone setting it up may still be enrolling the key
-    await until(lambda: relay.reached == 8)
-    [(_, text)] = told
-    assert "doesn't know this key" in text
+    await until(lambda: relay.acks)
+    monkeypatch.setattr(relay_client, "TELL_AFTER", 0)  # from here, any look that finds trouble would tell
+    await asyncio.sleep(0.5)
+    assert client.state == "connected" and not told
+
+
+async def test_trouble_is_told_after_four_hours_and_again_only_after_it_was_well(told, monkeypatch) -> None:
+    client, clock = relay_client.RelayClient(), [0.0]
+    told_at: list[float] = []
+    down, well = ("waiting", "can't reach the relay"), ("connected", None)
+    spells = [(3.5, down), (0.5, well), (3.5, down), (0.5, well), (30, down), (1, well), (5, down)]  # hours of each
+    looks = [now for hours, now in spells for _ in range(int(hours * 3600 / relay_client.LOOK_SECONDS))]
+
+    async def sleep(seconds: float) -> None:
+        told_at.extend(clock[0] / 3600 for _ in told[len(told_at):])
+        if not looks:
+            raise asyncio.CancelledError
+        clock[0] += seconds
+        client.state, client.detail = looks.pop(0)
+
+    monkeypatch.setattr(relay_client, "asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(relay_client, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    with pytest.raises(asyncio.CancelledError):
+        await client._watch(relay_settings.Connection("wss://relay.example.com/", OWNER, PERSON))
+    assert told_at == [8 + 4, 39 + 4]
+    assert "hasn't worked properly for 4 hours: can't reach the relay" in told[0][1]
 
 
 async def test_the_report_reaches_the_corsia_agent(world, monkeypatch) -> None:
@@ -449,22 +528,6 @@ async def test_the_report_reaches_the_corsia_agent(world, monkeypatch) -> None:
     await until(lambda: len(sent) == 2)
     assert {thread for thread, _ in sent} == {"corsia-1"}
     assert "[EVENT: system.relay_connection_stuck]" in sent[0][1] and "key file is missing" in sent[0][1]
-
-
-async def test_a_relay_that_is_down_is_retried_and_nobody_is_told(world, told, monkeypatch) -> None:
-    _, client, connection = world
-    monkeypatch.setattr(relay_client, "LONGEST_WAIT", 1.0)
-    tries = []
-    real = client._session
-
-    async def session(where):
-        tries.append(where)
-        await real(where)
-
-    monkeypatch.setattr(client, "_session", session)
-    await client.start(relay_client.Connection("ws://127.0.0.1:9/v1/connect", OWNER, PERSON))
-    await until(lambda: len(tries) == 5)
-    assert client.state == "waiting" and not told
 
 
 def test_the_key_sits_where_every_sandbox_profile_is_closed(install) -> None:
@@ -516,9 +579,9 @@ async def test_a_key_enrolled_to_send_stops_and_a_strange_frame_is_never_logged(
     "wss://relay.example.com:99999/", "wss://relay.exa\nmple.com/", "wss://relay.example.com/ x", "wss://rel\u0430y.example.com/",
 ])
 def test_addresses_that_are_refused(address) -> None:
-    assert relay_client.address_problem(address)
+    assert relay_settings.address_problem(address)
 
 
 def test_addresses_that_are_taken() -> None:
-    assert relay_client.address_problem("wss://relay.example.com/v1/connect") is None
-    assert relay_client.address_problem("ws://127.0.0.1:8080/v1/connect") is None
+    assert relay_settings.address_problem("wss://relay.example.com/v1/connect") is None
+    assert relay_settings.address_problem("ws://127.0.0.1:8080/v1/connect") is None

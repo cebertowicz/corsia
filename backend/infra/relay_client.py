@@ -21,7 +21,7 @@ import sqlite3
 import time
 import traceback
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -39,9 +39,8 @@ from infra.drain import is_draining
 from infra.measure_admission import refuse_line
 from infra.measure_registry import REGISTRY
 from infra.product_events import emit_product_event
-from infra.settings import get_setting, set_setting
+from infra.relay_settings import Connection, saved
 
-SETTING = "relay_connection"
 CONTEXT = b"corsia-relay-v1\0"
 # The protocol's largest batch frame: a 64 KB body, of which JSON writes any one byte as at most six (a control
 # character as \u0000), and under 1 KB of frame around it.
@@ -60,27 +59,22 @@ WORKED_SECONDS = 2 * PING_SECONDS
 CLOSE_SECONDS = 2
 # Waits double up to this, so a relay that is down for days is still tried every few minutes.
 LONGEST_WAIT = 300
+# How long the connection may go without being healthy before someone is told, whatever the cause. An ordinary outage
+# ends by itself sooner, and the relay keeps a batch for days longer. A restart starts the count again, so it is hours.
+TELL_AFTER = 4 * 3600
+LOOK_SECONDS = 300
 # The same wait the measure receiver gives its senders while CORSIA is restarting.
 RESTART_WAIT = 5.0
 # How a database says "not now": busy, locked, out of memory, read-only, interrupted, I/O error, damaged,
 # full, can't open, lock protocol. The batch is fine, and those behind it would meet the same, so it is held.
 _NOT_NOW = {5, 6, 7, 8, 9, 10, 11, 13, 14, 15}
-# Closed for a reason that lasts until someone changes something.
+# What the relay's own close codes mean.
 _CLOSED = {
     1009: "the relay sent a batch larger than the protocol allows",
     4401: "the relay doesn't know this key; enrol the public key there",
     4408: "another connection with this key took over",
     4409: "another connection is already using this key",
 }
-
-
-@dataclass(frozen=True)
-class Connection:
-    """One configured relay: where it is, and the agent and person its measurements belong to."""
-
-    address: str
-    agent_thread_id: str
-    user_id: str
 
 
 class Stopped(Exception):
@@ -96,44 +90,6 @@ class _connect_here(connect):
 
     def process_redirect(self, exc: Exception) -> Exception:
         return exc
-
-
-def address_problem(address: object) -> str | None:
-    """Why ``address`` can't be a relay's, or None. Plain ``ws`` is for this machine only."""
-    try:
-        # urlsplit quietly drops line breaks and tabs, so what it approves could differ from what is saved.
-        parts = urlsplit(address) if (
-            isinstance(address, str) and address.isascii() and address.isprintable() and " " not in address
-        ) else None
-        port_ok = parts is not None and (parts.port is None or parts.port > 0)
-    except ValueError:
-        port_ok = False
-        parts = None
-    if (parts is None or not port_ok or not parts.hostname
-            or parts.username is not None or parts.query or parts.fragment):
-        return "address must look like wss://relay.example.com/v1/connect"
-    if parts.scheme == "wss" or (parts.scheme == "ws" and parts.hostname == "127.0.0.1"):
-        return None
-    return "address must start with wss://"
-
-
-def saved() -> Connection | None:
-    """The configured connection. One this version can't read counts as none, so it can be set up or removed."""
-    value = get_setting(SETTING, db=get_db())
-    try:
-        return Connection(**value) if value else None
-    except TypeError:
-        logger.error("the saved relay connection isn't in a form this version knows")
-        return None
-
-
-def save(connection: Connection) -> None:
-    set_setting(SETTING, asdict(connection))
-
-
-def forget() -> None:
-    with write_transaction(None, scope="forget_relay_connection") as db:
-        db.execute("DELETE FROM settings WHERE key=?", (SETTING,))
 
 
 def _owner_present(connection: Connection) -> bool:
@@ -249,53 +205,72 @@ class RelayClient:
             await asyncio.gather(task, return_exceptions=True)
         self._reset("off")
 
-    def _report(self, connection: Connection, detail: str) -> None:
-        """Tell the CORSIA agent, who can change the connection, and note it for the agent whose measurements stopped."""
+    def _report(self, connection: Connection, problem: str) -> None:
+        """Tell the CORSIA agent, who can change the connection, and note it for the agent whose measurements it carries."""
         from automation.update_failure_notice import tell_relay_stuck_detached
 
-        REGISTRY.note(connection.agent_thread_id, f"no measurements are arriving over the relay: {detail}.")
+        REGISTRY.note(connection.agent_thread_id, f"measurements over the relay are missing or late: the connection {problem}.")
         tell_relay_stuck_detached(
             connection.user_id,
-            f"The measurement relay connection isn't working and won't recover by itself: {detail}. Until it is fixed, "
-            f"no measurements reach agent {connection.agent_thread_id} over it. GET /api/relay/connection shows its state; "
-            "PUT saves it again and restarts it, and DELETE removes it with its key.",
+            f"The measurement relay connection {problem}. Until that is fixed, measurements for agent "
+            f"{connection.agent_thread_id} are missing or late, and any the relay holds past its own limit are lost. "
+            "GET /api/relay/connection shows its state; PUT saves it again and restarts it, and DELETE removes it with its key.",
             delivery_id=f"relay-connection-stuck:{uuid.uuid4().hex}",
         )
 
-    async def _run(self, connection: Connection) -> None:
-        wait, reported = 1.0, False
+    def _trouble(self) -> str | None:
+        """What keeps measurements from arriving now, or None while all is well."""
+        if self.state != "connected" or self.detail:
+            return self.detail or self.state
+        return f"batches that failed here and wait at the relay: {self.failed_batches}" if self.failed_batches else None
+
+    async def _watch(self, connection: Connection) -> None:
+        """Report trouble that lasts, once until all is well again. It asks how long, never why, so no cause is missed."""
+        well_at, told = time.monotonic(), False
         while True:
-            began, stuck = time.monotonic(), False  # stuck: it stays like this until someone changes something
+            await asyncio.sleep(LOOK_SECONDS)
+            if (trouble := self._trouble()) is None:
+                well_at, told = time.monotonic(), False
+            elif not told and time.monotonic() - well_at >= TELL_AFTER:
+                self._report(connection, f"hasn't worked properly for {TELL_AFTER // 3600} hours: {trouble}")
+                told = True
+
+    async def _run(self, connection: Connection) -> None:
+        watch = asyncio.create_task(self._watch(connection), name="relay-connection-watch")
+        try:
+            await self._stay_connected(connection)
+        finally:
+            watch.cancel()
+
+    async def _stay_connected(self, connection: Connection) -> None:
+        wait = 1.0
+        while True:
+            began = time.monotonic()
             try:
                 await self._session(connection)
                 detail = "the relay closed the connection"
             except (Stopped, relay_key.KeyUnusable) as error:
                 self._now("stopped", str(error))
                 logger.error("relay connection stopped: {}", error)
-                self._report(connection, str(error))
+                self._report(connection, f"has stopped and won't start again by itself: {error}")
                 return
             except ConnectionClosed as error:
                 closed = error.rcvd or error.sent
-                lasting = _CLOSED.get(closed.code) if closed else None
-                detail, stuck = lasting or "the connection was lost", lasting is not None
+                detail = _CLOSED.get(closed.code if closed else 0, "the connection was lost")
             except InvalidStatus as error:
                 detail = f"the address answered {error.response.status_code} instead of connecting"
-                stuck = error.response.status_code < 500
             except _BadFrame:
-                detail, stuck = "the relay sent something this version doesn't understand", True
+                detail = "the relay sent something this version doesn't understand"
             except (OSError, TimeoutError, WebSocketException) as error:
                 detail = f"can't reach the relay ({type(error).__name__})"
             except Exception as error:  # noqa: BLE001 - a bug here must not end the connection for good
-                detail, stuck = f"an unexpected error ({type(error).__name__})", True
+                detail = f"an unexpected error ({type(error).__name__})"
                 logger.error("relay connection failed: {}", _where(error))
             if detail != self.detail:
                 logger.warning("relay connection: {}; trying again", detail)
             self._now("waiting", detail)
             if time.monotonic() - began > WORKED_SECONDS:
-                wait, reported = 1.0, False
-            if stuck and not reported and wait == LONGEST_WAIT:  # the quick tries are used up
-                self._report(connection, detail)
-                reported = True
+                wait = 1.0
             await asyncio.sleep(wait * random.uniform(0.5, 1.0))
             wait = min(wait * 2, LONGEST_WAIT)
 

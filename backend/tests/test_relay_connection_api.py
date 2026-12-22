@@ -10,7 +10,7 @@ from loguru import logger
 from api.relay import router
 from auth_fixtures import OTHER_USER, OWNER_USER
 import infra.relay_key as relay_key
-from infra import accounts, config, relay_client
+from infra import accounts, config, relay_client, relay_settings
 from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
 from infra.internal_principal import internal_request
@@ -55,7 +55,7 @@ async def test_a_person_sets_up_reads_and_removes_the_connection(api) -> None:
     again = (await api.put(URL, headers=who, json=BODY)).json()
     assert again["public_key"] == made["public_key"]
     assert (await api.delete(URL, headers=who)).json() == {"configured": False}
-    assert not relay_key._path().exists() and relay_client.saved() is None and relay_client.client.state == "off"
+    assert not relay_key._path().exists() and relay_settings.saved() is None and relay_client.client.state == "off"
     for word in ("saved", "removed"):
         assert f"relay connection {word} by person {OWNER_USER}: address={BODY['address']} agent={AGENT}" in "".join(logged)
     logger.remove(sink)
@@ -73,7 +73,7 @@ async def test_the_corsia_agent_may_and_every_other_caller_may_not(api) -> None:
         assert (await api.request(method, URL, json=BODY)).status_code == 401
         in_url = bearer()["Authorization"].removeprefix("Bearer ")
         assert (await api.request(method, URL, json=BODY, params={"token": in_url})).status_code == 401
-    assert relay_client.saved().agent_thread_id == AGENT
+    assert relay_settings.saved().agent_thread_id == AGENT
 
 
 @pytest.mark.parametrize("change", [
@@ -82,7 +82,7 @@ async def test_the_corsia_agent_may_and_every_other_caller_may_not(api) -> None:
 ])
 async def test_a_bad_address_or_someone_elses_agent_saves_nothing(api, change) -> None:
     assert (await api.put(URL, headers=bearer(), json={**BODY, **change})).status_code == 400
-    assert relay_client.saved() is None and not relay_key._path().exists()
+    assert relay_settings.saved() is None and not relay_key._path().exists()
 
 
 async def test_a_lost_key_is_reported_and_never_replaced(api) -> None:
@@ -100,7 +100,7 @@ async def test_a_lost_key_is_reported_and_never_replaced(api) -> None:
 async def test_a_saved_form_this_version_does_not_know_can_be_removed(api) -> None:
     from infra.settings import get_setting, set_setting
 
-    set_setting(relay_client.SETTING, {"other": 1})
+    set_setting(relay_settings.SETTING, {"other": 1})
     assert (await api.get(URL, headers=bearer())).json() == {"configured": False}
     assert (await api.delete(URL, headers=bearer())).status_code == 200
-    assert get_setting(relay_client.SETTING) is None
+    assert get_setting(relay_settings.SETTING) is None
