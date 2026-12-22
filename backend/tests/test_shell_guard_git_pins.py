@@ -289,6 +289,10 @@ def test_unterminated_quote_gets_no_guidance(monkeypatch, tmp_path):
         "git symbolic-ref HEAD && git branch",
         "git symbolic-ref HEAD && git branch --list",
         "git symbolic-ref HEAD && git branch --show-current -a",
+        # bash's printf can set a variable that later commands depend on.
+        "git symbolic-ref HEAD && printf x",
+        "git symbolic-ref HEAD && printf -v name x && cat a",
+        "git symbolic-ref HEAD | cat && printf %n name",
         # Not known to be a read, so the guidance stays.
         "git symbolic-ref HEAD && git some-alias",
         "git symbolic-ref HEAD && make",

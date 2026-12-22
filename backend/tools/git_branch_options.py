@@ -76,10 +76,12 @@ _LINE_PIECE_RE = re.compile(
     """,
     re.VERBOSE,
 )
-# Programs that neither write a file nor run another program.
+# Programs that write no file, run no other program and set no shell variable
+# (cd sets only PWD and OLDPWD), whatever their arguments. bash's printf can
+# set any variable, so it is not one of them.
 _READING_PROGRAMS: frozenset[str] = frozenset({
-    "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "printf",
-    "pwd", "tail", "tr", "true", "wc",
+    "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "pwd",
+    "tail", "tr", "true", "wc",
 })
 
 
