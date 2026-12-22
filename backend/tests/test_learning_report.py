@@ -12,7 +12,7 @@ from events.platform import DIGESTED, DUPLICATE, WOKE
 from infra.conductor import set_project_conductor
 from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 def _count(value=1, refs=None):
@@ -57,7 +57,7 @@ def _notes(thread):
 
 @pytest.fixture
 def workspace(isolated_db):
-    thread = mk_session("corsia-agent")
+    thread = mk_thread("corsia-agent")
     assert set_corsia_agent(thread)
     return thread
 
@@ -69,7 +69,7 @@ def project(isolated_db):
                "VALUES ('proj-1','P','t','t')")
     db.commit()
     db.close()
-    thread = mk_session("project-conductor")
+    thread = mk_thread("project-conductor")
     assert set_project_conductor("proj-1", thread)
     return thread
 

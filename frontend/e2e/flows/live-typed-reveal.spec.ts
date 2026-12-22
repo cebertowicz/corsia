@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
 import { setDeliveryPreference } from '../support/heldComments';
 import { editorPlace, inEditorView, openLiveDocument, type LiveDocument } from '../support/liveDocument';
 import { agentCreatesSharedDocument, demoteAgent, designateConductor } from '../support/sharedLiveDocument';
@@ -35,7 +35,7 @@ test.afterEach(async ({ request }) => {
 
 /** A second page on the agent's own thread, ready to send its one scripted turn. */
 async function openAgent(request: APIRequestContext, viewer: Page, title: string): Promise<Agent> {
-	const id = await createSession(request, title);
+	const id = await createThread(request, title);
 	promoted.push(id);
 	const page = await viewer.context().newPage();
 	await loginByUrl(page);

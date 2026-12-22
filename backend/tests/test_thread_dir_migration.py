@@ -198,11 +198,11 @@ def test_nested_configured_path_move_and_repoint_agree(tmp_path):
     from core.thread_dir_migration import (
         _repoint_entry,
         migrate_scope,
-        session_working_relpaths,
+        thread_working_relpaths,
     )
 
     entries = ["/ws/working/sess/sub/foo.md"]
-    durable = session_working_relpaths(entries, "sess")
+    durable = thread_working_relpaths(entries, "sess")
     assert durable == {"sub/foo.md"}  # configured => durable at any depth
 
     _write(tmp_path, "working/sess/sub/foo.md", "nested config")
@@ -220,10 +220,10 @@ def test_nested_configured_path_move_and_repoint_agree(tmp_path):
 def test_skills_prefixed_configured_move_and_repoint_agree(tmp_path):
     """A configured entry under working/{id}/skills/ takes skills precedence in
     BOTH the move and the repoint (shared router) — no context/skills divergence."""
-    from core.thread_dir_migration import _repoint_entry, migrate_scope, session_working_relpaths
+    from core.thread_dir_migration import _repoint_entry, migrate_scope, thread_working_relpaths
 
     entries = ["/ws/working/sess/skills/foo.md"]
-    durable = session_working_relpaths(entries, "sess")
+    durable = thread_working_relpaths(entries, "sess")
     assert durable == {"skills/foo.md"}
 
     _write(tmp_path, "working/sess/skills/foo.md", "cfg under skills")
@@ -254,12 +254,12 @@ def test_target_from_body_thread_root_workspace_and_project(monkeypatch, tmp_pat
     conn.execute("INSERT INTO projects (id, name, path) VALUES ('p1', 'CORSIA', ?)", (project_ref("corsia"),))
 
     # Workspace-scoped thread (no project).
-    monkeypatch.setattr(cb, "get_thread_for_user", lambda sid, uid, db=None: {"project_id": None})
+    monkeypatch.setattr(cb, "get_thread_for_user", lambda thread_id, uid, db=None: {"project_id": None})
     ws_target = cb._target_from_body({"scope": "thread", "thread_id": "sw"}, conn, "u")
     assert ws_target.root == config.WORKSPACE / ".threads" / "sw" / "context"
 
     # Project-scoped thread → under the project planning dir (projects/corsia).
-    monkeypatch.setattr(cb, "get_thread_for_user", lambda sid, uid, db=None: {"project_id": "p1"})
+    monkeypatch.setattr(cb, "get_thread_for_user", lambda thread_id, uid, db=None: {"project_id": "p1"})
     pj_target = cb._target_from_body({"scope": "thread", "thread_id": "sp"}, conn, "u")
     assert pj_target.root == project / ".threads" / "sp" / "context"
     conn.close()
@@ -276,15 +276,15 @@ def test_target_from_body_rejects_unresolved_project_thread(monkeypatch, tmp_pat
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(cb.config, "WORKSPACE", workspace)
-    monkeypatch.setattr(cb, "get_thread_for_user", lambda sid, uid, db=None: {"project_id": "p1"})
+    monkeypatch.setattr(cb, "get_thread_for_user", lambda thread_id, uid, db=None: {"project_id": "p1"})
 
     with pytest.raises(HTTPException, match="unresolved"):
         cb._target_from_body({"scope": "thread", "thread_id": "sp"}, conn, "u")
     conn.close()
 
 
-def test_repoint_session_bootloader_paths_targets_context(tmp_path):
-    from core.thread_dir_migration import repoint_session_bootloader_paths
+def test_repoint_thread_bootloader_paths_targets_context(tmp_path):
+    from core.thread_dir_migration import repoint_thread_bootloader_paths
 
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -303,13 +303,13 @@ def test_repoint_session_bootloader_paths_targets_context(tmp_path):
             ),
         ),
     )
-    # A different session's path must not be rewritten under this row.
+    # A different thread's path must not be rewritten under this row.
     conn.execute(
         "INSERT INTO threads (id, bootloader_files) VALUES (?, ?)",
         ("sess2", json.dumps(["/ws/working/sess/foreign.md"])),
     )
 
-    rewritten = repoint_session_bootloader_paths(conn)
+    rewritten = repoint_thread_bootloader_paths(conn)
     assert rewritten == 1
 
     row = conn.execute("SELECT bootloader_files FROM threads WHERE id='sess'").fetchone()

@@ -2,12 +2,12 @@ import { test } from './support/test';
 import { expect } from '@playwright/test';
 import {
 	chatComposer,
-	createSession,
+	createThread,
 	openAppByUrl,
 	saveEvidenceScreenshot,
 	sendButton,
 	TEST_TOKEN,
-	watchSessionSubscriptions,
+	watchThreadSubscriptions,
 } from './support/corsia';
 import { seedMockResponses } from './support/mock';
 
@@ -28,8 +28,8 @@ test.describe('@surface:chat image attachment classification', () => {
 		});
 
 		const title = `Image attachment ${testInfo.project.name} ${Date.now()}`;
-		const threadId = await createSession(request, title);
-		const subscriptions = watchSessionSubscriptions(page);
+		const threadId = await createThread(request, title);
+		const subscriptions = watchThreadSubscriptions(page);
 		await openAppByUrl(page);
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();

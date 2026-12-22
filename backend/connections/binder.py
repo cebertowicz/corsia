@@ -287,7 +287,6 @@ def bind_owner(envelope: EventEnvelope, *, repair_owner: str | None = None,
 # ── Rules that follow a designation ──────────────────────────────────────────
 
 DESIGNATION_PREFIX = "designation:"
-WORKSPACE_DESIGNATION_SCOPE = DESIGNATION_PREFIX + "workspace"
 
 
 def ensure_designation_rule(

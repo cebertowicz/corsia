@@ -218,10 +218,10 @@ async def test_an_agent_write_names_the_call_its_preview_was_keyed_by(tmp_path):
     from doceditor.live_operation import TextEdit
     from doceditor.live_publication_record import WriteActor
     from infra.database import get_db
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
     from tests.test_document_live_lane import open_lane
 
-    thread_id = make_session(get_db(), title="Agent Alpha")
+    thread_id = make_thread(get_db(), title="Agent Alpha")
     live, lane = await open_lane(tmp_path)
     seen = []
     live.update_changed = lambda update, sender, author=None: seen.append(author)

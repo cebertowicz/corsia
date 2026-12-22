@@ -876,3 +876,49 @@ describe('BrowserLeaf letterbox input', () => {
 		await vi.waitFor(() => expect(socket.sent.at(-1)).toEqual({ type: 'input_mouse', eventType: 'mouseWheel', x: 50, y: 25, deltaX: 0, deltaY: 120, id: expect.any(Number) }));
 	});
 });
+
+describe('BrowserLeaf file dialog: whose press it follows', () => {
+	const DIALOG = { type: 'file_chooser', id: 'c1', multiple: false, domain: 'example.org', accept: '', field: { x: 10, y: 10, width: 40, height: 10 } };
+	const offered = () => host.querySelector('input[type=file]') !== null;
+	let clock = 0;
+
+	beforeEach(() => {
+		// Each press and each agent action reads its own later time, so their order never ties.
+		clock = 0;
+		vi.spyOn(performance, 'now').mockImplementation(() => ++clock);
+	});
+
+	it('offers the dialog after the person presses on the page', async () => {
+		const { canvas, socket } = render();
+		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+		canvas.dispatchEvent(pointer('pointerdown', 50, 50));
+		socket.receive(DIALOG);
+		flushSync();
+		expect(offered()).toBe(true);
+	});
+
+	it('offers the dialog after the person presses a key in the pane', () => {
+		const { socket } = render();
+		host.querySelector<HTMLTextAreaElement>('textarea.pane-keys')!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));
+		socket.receive(DIALOG);
+		flushSync();
+		expect(offered()).toBe(true);
+	});
+
+	it('leaves alone a dialog the agent opened after the person last pressed', async () => {
+		const { canvas, socket } = render();
+		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+		canvas.dispatchEvent(pointer('pointerdown', 50, 50));
+		socket.receive({ type: 'browser_agent', age_ms: 0, field: null, label: null });
+		socket.receive(DIALOG);
+		flushSync();
+		expect(offered()).toBe(false);
+	});
+
+	it('leaves alone a dialog with no press of the person\'s before it', () => {
+		const { socket } = render();
+		socket.receive(DIALOG);
+		flushSync();
+		expect(offered()).toBe(false);
+	});
+});

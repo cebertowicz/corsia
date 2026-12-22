@@ -1,14 +1,14 @@
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN, watchSessionSubscriptions } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN, watchThreadSubscriptions } from '../support/corsia';
 import { closeComments, openResolved, resolvedList, expectCommentsShown, openComments } from '../support/commentDrawer';
 
 test('@flow:document-comment-save preserves the visible editor viewport', async ({ page, request }, testInfo) => {
 	test.setTimeout(60_000);
 	if (testInfo.project.name === 'chromium-mobile') await page.setViewportSize({ width: 393, height: 852 });
 	const title = `comment-scroll-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const token = TEST_TOKEN;
 	const rootsResponse = await request.get(`/api/files/tree?token=${encodeURIComponent(token)}`);
 	expect(rootsResponse.ok()).toBeTruthy();
@@ -45,7 +45,7 @@ test('@flow:document-comment-save preserves the visible editor viewport', async 
 			threads: { [threadId]: { tabs: [{ instanceId: 'scroll-tab', artifactId: null, path: docPath, title, loadedRevision: null, latestRevision: null, status: 'loading' }], activeTabId: 'scroll-tab', visible: true, activeSurface: 'artifact' } }, splitWidth: 420,
 		}));
 	}, { threadId, docPath, title });
-	const subscriptions = watchSessionSubscriptions(page);
+	const subscriptions = watchThreadSubscriptions(page);
 	// Do not let the generic login helper select a new empty thread: this flow
 	// must open the synthetic document's owning thread through the normal list.
 	await loginByUrl(page, { waitForComposer: false });

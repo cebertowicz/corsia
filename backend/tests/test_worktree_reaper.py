@@ -30,6 +30,7 @@ from infra import (
     worktree_reaper_store,
 )
 import infra.worktree_reaper_pr as worktree_reaper_pr
+from infra.background_tasks import background_tasks
 from infra.project_repo_policy import RepoPolicy
 from infra.bulletins import PUBLIC_REPOSITORY
 from infra.worktree_reaper import RepoReport, emit_report, reap
@@ -1148,7 +1149,10 @@ async def test_router_hook_neither_blocks_nor_raises(monkeypatch, isolated):
          "pull_request": {"merged": True}},
     )
     assert time.monotonic() - started < 1.0
-    pending = list(worktree_reaper_pr._PENDING)
+    loop = asyncio.get_running_loop()
+    pending = [task for task in background_tasks
+               if task.get_name() == "worktree_reaper_pr:merged_pr_reap"
+               and task.get_loop() is loop]
     assert len(pending) == 1
     release.set()
     await asyncio.gather(*pending)

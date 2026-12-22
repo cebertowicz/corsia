@@ -281,9 +281,3 @@ async def request_json(
 
 async def get_json(account_id: str, url: str, *, params: dict[str, Any] | None = None) -> Any:
     return await request_json("GET", url, account_id=account_id, params=params)
-
-
-async def post_json(
-    account_id: str, url: str, body: dict[str, Any], *, params: dict[str, Any] | None = None,
-) -> Any:
-    return await request_json("POST", url, account_id=account_id, params=params, body=body)

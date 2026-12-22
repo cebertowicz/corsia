@@ -1,4 +1,4 @@
-"""Session metadata, model-selection, and destructive-deletion routes."""
+"""Thread metadata, model-selection, and destructive-deletion routes."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from infra.local_only import (
     require_local_only_model,
     write_family_local_only,
 )
+from infra.model_switch_types import PERSON_SWITCH_REASON
 from infra.passive_changes import append_agent_roster_transition
 from infra.product_events import emit_product_event
 from infra.queries import get_thread_for_user
@@ -23,6 +24,7 @@ from infra.time import utc_now_iso
 from infra.thread_titles import write_thread_title
 from llm.catalog import dispatch_form_error, is_dispatchable_model
 from plans import public
+from plans.public import rehome
 from thread import runtime_boundary
 from thread.model import switch_model
 from thread.model_state import (
@@ -88,7 +90,7 @@ async def _patch_model(thread_id: str, user_id: str, body: dict):
             user_id=user_id,
             actor_kind="user",
             actor_id=user_id,
-            reason="harness_model_switch",
+            reason=PERSON_SWITCH_REASON,
             checkpoint_override=checkpoint_choice,
             **({"account_id": body["account_id"]} if body.get("account_id") is not None else {}),
         )
@@ -124,7 +126,6 @@ async def _patch_model(thread_id: str, user_id: str, body: dict):
 def _write_project_patch(db, thread_id, project_id, old_project_id, now):
     """Commit project truth, binding holds and plan rehome together."""
     from connections.account_holds import refresh_thread_holds
-    from plans.public import rehome
 
     if project_id and not db.execute("SELECT id FROM projects WHERE id=?", (project_id,)).fetchone():
         return {"error": "bad_project_id", "detail": f"Project not found: {project_id}"}
@@ -251,7 +252,7 @@ async def set_local_only(
             },
         )
     emit_product_event(
-        "session",
+        "thread",
         "local_only.changed",
         thread_id=thread_id,
         user_id=user["id"],
@@ -275,11 +276,11 @@ async def _patch_metadata(thread_id: str, user_id: str, body: dict):
         raise HTTPException(status_code, result["detail"])
     if result.get("context_boundary_changed"):
         await runtime_boundary.post_context_boundary_effects(
-            thread_id, user_id=user_id, reason="session_context_changed"
+            thread_id, user_id=user_id, reason="thread_context_changed"
         )
     if title:
         emit_product_event(
-            "session",
+            "thread",
             "renamed",
             thread_id=thread_id,
             user_id=user_id,
@@ -287,7 +288,7 @@ async def _patch_metadata(thread_id: str, user_id: str, body: dict):
         )
     if body.get("archived") and result.get("archive_changed"):
         emit_product_event(
-            "session",
+            "thread",
             "ended",
             thread_id=thread_id,
             user_id=user_id,
@@ -324,8 +325,8 @@ async def delete_thread(thread_id: str, token: str):
     if status == "thread_not_found":
         raise HTTPException(404)
     if status == "turn_raced":
-        raise HTTPException(409, "A successor turn raced session deletion")
+        raise HTTPException(409, "A successor turn raced thread deletion")
     emit_product_event(
-        "session", "deleted", thread_id=thread_id, user_id=user["id"]
+        "thread", "deleted", thread_id=thread_id, user_id=user["id"]
     )
     return {"ok": True}

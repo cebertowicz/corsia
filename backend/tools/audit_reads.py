@@ -6,8 +6,10 @@ import json
 from typing import Any
 
 from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
+from infra import audit_reads as audit_metric_reads
 from infra.audit_reads import AUDIT_METRICS, MAX_ROWS, AuditReadError, read_audit_metric
 from infra.db_async import run_in_db
+from infra.sqlite_deadline import interrupt_at
 from tools.base import Tool
 
 
@@ -178,6 +180,28 @@ _STORED_MESSAGE_PRESSURE = (
     "exact rendered provider tail. "
 )
 
+_RESTART_HOLDS = (
+    "restart_holds measures what a restart -- the first call after a checkpoint -- holds, per kind "
+    "of thread (temporary_worker, persistent_agent, other_chat), over installed checkpoints whose "
+    "started_at is in the UTC window. Per part it gives rendered bytes and approx_tokens "
+    "(characters/4), each with median, p90 and total: summary (the narrative as rendered), "
+    "saved_entries (rendered from the frozen snapshot; five fields in full, other entries one "
+    "index line, so smaller than stored), plan_status, files_list, and kept_messages (the "
+    "stored_message_pressure measure per checkpoint's boundary: messages after it and up to its "
+    "install -- the tail the restart actually carried). A NULL snapshot column counts under "
+    "not_captured and an off-contract one under "
+    "unreadable, never as zero bytes. Instructions and tool definitions are token estimates not "
+    "from the checkpoint (every call carries them), labelled not_from_checkpoint and estimate: "
+    "instructions sum the restart Turn's guidance manifest; tool definitions are the first "
+    "terminal receipt's tool_def_tokens after the boundary, which for claude-code and codex "
+    "counts only the CORSIA MCP tools, and native threads return null with a reason, never 0. "
+    "Saved entries' life, over the scope's whole history -- all time, not the "
+    "window: entry_survival gives the count, median, p90 and max of how many of the thread's "
+    "own installed checkpoints each entry revision rode, and reviewed_at_age buckets each "
+    "active entry's last-review age with never_reviewed its own bucket. No entry text or ids "
+    "leave the read. "
+)
+
 _SCOPE_AND_LIMITS = (
     "The backend includes only this thread's user and project (seat_usage, plan_activity, "
     "agent_hours, agent_day_levels, usage_by_kind, cache_gaps, review_rounds and tool_results: user; limit_stops: the install's accounts; "
@@ -205,6 +229,7 @@ _DESCRIPTIONS = (
     _LIMIT_STOPS,
     _SET_ASIDE,
     _STORED_MESSAGE_PRESSURE,
+    _RESTART_HOLDS,
     _SCOPE_AND_LIMITS,
 )
 
@@ -254,16 +279,21 @@ class AuditReadTool(Tool):
             usage_rollup.schedule_refresh()
 
         try:
-            result = await run_in_db(
-                lambda: read_audit_metric(
-                    thread_id,
-                    None,
-                    kwargs["metric"],
-                    since=kwargs.get("since"),
-                    until=kwargs.get("until"),
-                    readers=READERS,
+            # The loop's own timer interrupts the read when the deadline passes, so a read whose
+            # steps are slow stops near the deadline instead of running on (#4049). The timeout
+            # is read from the module that owns it, so one value governs the read and its timer.
+            async with interrupt_at(audit_metric_reads.TIMEOUT_SECONDS) as deadline:
+                result = await run_in_db(
+                    lambda: read_audit_metric(
+                        thread_id,
+                        None,
+                        kwargs["metric"],
+                        since=kwargs.get("since"),
+                        until=kwargs.get("until"),
+                        readers=READERS,
+                        deadline=deadline,
+                    )
                 )
-            )
         except AuditReadError as exc:
             return json.dumps(
                 {"error": exc.category, "next": exc.detail}, separators=(",", ":")

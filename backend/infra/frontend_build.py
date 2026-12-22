@@ -8,7 +8,6 @@ activation so startup cannot create a second frontend lifecycle authority.
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import subprocess
 import sys
 

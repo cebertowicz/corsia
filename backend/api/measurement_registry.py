@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from core.measurement_scope import Grain
 from core.machinery_cost import METRICS as MACHINERY_METRICS
 
 

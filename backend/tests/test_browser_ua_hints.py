@@ -1,0 +1,205 @@
+"""The headless browser's version details (#3897): what is filled, and that a held page is always released."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+
+import pytest
+
+from host_access import browser_chrome, browser_ua_hints
+from host_access.browser_ua_hints import HintKeeper
+
+BRANDS = [{"brand": "Not?A_Brand", "version": "24"}, {"brand": "Google Chrome", "version": "159"},
+          {"brand": "Chromium", "version": "159"}]
+
+
+class _Chrome:
+    """A browser-level CDP socket that answers the keeper's calls and records every message sent.
+
+    Its throwaway page is slow, as real Chrome's can be: it reads as blank (no brands) until the keeper has the answer
+    to Page.navigate.
+    """
+
+    def __init__(self, *, fail_on: str | None = None) -> None:
+        self.sent: list[dict] = []
+        self.inbox: asyncio.Queue[str] = asyncio.Queue()
+        self.fail_on = fail_on
+        self.opening = 0  # the id of Page.navigate
+        self.in_place = False
+        self.closed = False
+
+    def push(self, message: dict) -> None:
+        self.inbox.put_nowait(json.dumps(message))
+
+    async def send(self, raw: str) -> None:
+        message = json.loads(raw)
+        if message["method"] == self.fail_on:
+            raise RuntimeError("send failed")
+        self.sent.append(message)
+        if "sessionId" in message and message["method"] not in ("Page.navigate", "Runtime.evaluate"):
+            return  # page-session sends: the keeper never waits for these answers
+        method, ident = message["method"], message["id"]
+        if method == "Page.navigate":
+            self.opening = ident
+        if method == "Target.attachToTarget":
+            self.push({"method": "Target.attachedToTarget", "params": {"sessionId": "throwaway", "waitingForDebugger": False}})
+        if method == "Target.setAutoAttach":
+            self.push({"method": "Target.attachedToTarget", "params": {"sessionId": "open-tab", "waitingForDebugger": False}})
+        self.push({"id": ident, "result": {
+            "Target.createBrowserContext": {"browserContextId": "ctx"},
+            "Target.createTarget": {"targetId": "t"},
+            "Target.attachToTarget": {"sessionId": "throwaway"},
+            "Runtime.evaluate": {"result": {"value": json.dumps(BRANDS if self.in_place else None)}},
+            "Browser.getVersion": {"product": "Chrome/159.0.8154.59"},
+        }.get(method, {})})
+
+    async def recv(self) -> str:
+        raw = await self.inbox.get()
+        self.in_place = self.in_place or json.loads(raw).get("id") == self.opening
+        return raw
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> str:
+        return await self.inbox.get()
+
+    async def close(self) -> None:
+        self.closed = True
+
+    def to(self, session: str) -> list[str]:
+        return [message["method"] for message in self.sent if message.get("sessionId") == session]
+
+
+@pytest.fixture
+def chrome(monkeypatch):
+    holder: dict[str, _Chrome] = {}
+
+    async def enter(client):
+        client.socket = holder["socket"]
+        return client
+    monkeypatch.setattr(browser_ua_hints.CdpClient, "__aenter__", enter)
+    monkeypatch.setattr(browser_ua_hints.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(browser_ua_hints.platform, "mac_ver", lambda: ("26.1", ("", "", ""), "arm64"))
+    monkeypatch.setattr(browser_ua_hints.platform, "machine", lambda: "arm64")
+    return holder
+
+
+def test_os_version_has_three_numeric_parts():
+    assert browser_ua_hints.os_version("26.1") == "26.1.0"
+    assert browser_ua_hints.os_version("6.8.0-1017-azure") == "6.8.0"
+    assert browser_ua_hints.os_version("") == "0.0.0"
+
+
+def test_architecture_names_arm_or_x86():
+    assert [browser_ua_hints.architecture(m) for m in ("arm64", "aarch64", "x86_64", "AMD64")] == ["arm", "arm", "x86", "x86"]
+
+
+def test_metadata_gives_the_full_version_to_brands_at_the_major(chrome):
+    details = browser_ua_hints.metadata(BRANDS, "159.0.8154.59")
+    assert details["fullVersionList"] == [{"brand": "Not?A_Brand", "version": "24.0.0.0"},
+                                          {"brand": "Google Chrome", "version": "159.0.8154.59"},
+                                          {"brand": "Chromium", "version": "159.0.8154.59"}]
+    assert (details["platform"], details["platformVersion"], details["architecture"]) == ("macOS", "26.1.0", "arm")
+    assert details["brands"] == BRANDS and details["mobile"] is False
+    assert details["fullVersion"] == "159.0.8154.59" and details["formFactors"] == ["Desktop"]
+
+
+def test_metadata_names_the_system_it_runs_on(monkeypatch):
+    monkeypatch.setattr(browser_ua_hints.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(browser_ua_hints.platform, "release", lambda: "6.8.0-1017-azure")
+    details = browser_ua_hints.metadata(BRANDS, "159.0.8154.59")
+    assert (details["platform"], details["platformVersion"]) == ("Linux", "6.8.0")
+
+
+async def test_every_new_page_is_filled_then_released(chrome):
+    socket = chrome["socket"] = _Chrome()
+    keeper = await HintKeeper.start("ws://browser", "UA")
+    assert keeper is not None
+    # The page open before start is filled but was never held; the throwaway page is left alone.
+    assert socket.to("open-tab") == ["Emulation.setUserAgentOverride", "Target.setAutoAttach"]
+    assert socket.to("throwaway") == ["Page.navigate", "Runtime.evaluate"]
+    socket.push({"method": "Target.attachedToTarget", "params": {"sessionId": "popup", "waitingForDebugger": True}})
+    socket.push({"method": "Target.attachedToTarget", "sessionId": "popup",
+                 "params": {"sessionId": "frame", "waitingForDebugger": True}})
+    for _ in range(50):
+        if socket.to("frame"):
+            break
+        await asyncio.sleep(0.01)
+    await keeper.stop()
+    held = ["Emulation.setUserAgentOverride", "Target.setAutoAttach", "Runtime.runIfWaitingForDebugger"]
+    assert socket.to("popup") == held and socket.to("frame") == held
+    override = next(m for m in socket.sent if m.get("sessionId") == "popup")["params"]
+    assert override["userAgent"] == "UA" and override["userAgentMetadata"]["platformVersion"] == "26.1.0"
+    assert socket.closed
+
+
+async def test_a_held_page_is_released_when_setting_the_details_fails(chrome):
+    socket = chrome["socket"] = _Chrome(fail_on="Emulation.setUserAgentOverride")
+    keeper = HintKeeper(browser_ua_hints.CdpClient("ws://browser"), "UA", {})
+    keeper._cdp.socket = socket  # type: ignore[assignment]
+    with pytest.raises(RuntimeError):
+        await keeper._fill({"sessionId": "held", "waitingForDebugger": True})
+    assert socket.to("held") == ["Runtime.runIfWaitingForDebugger"]
+
+
+async def test_start_fails_open_with_one_warning(chrome, caplog):
+    socket = chrome["socket"] = _Chrome(fail_on="Target.createBrowserContext")
+    with caplog.at_level(logging.WARNING, logger=browser_ua_hints.__name__):
+        assert await HintKeeper.start("ws://browser", "UA") is None
+    assert [r.getMessage() for r in caplog.records] == ["browser version details not filled (RuntimeError)"]
+    assert socket.closed
+
+
+class _Silent(_Chrome):
+    """A browser that stops answering once the throwaway page is open: no reply to the read or to the clean-up."""
+
+    async def send(self, raw: str) -> None:
+        if json.loads(raw)["method"] in ("Runtime.evaluate", "Target.disposeBrowserContext"):
+            self.sent.append(json.loads(raw))
+            return
+        await super().send(raw)
+
+
+async def test_a_browser_that_stops_answering_cannot_hold_the_start(chrome, monkeypatch, caplog):
+    monkeypatch.setattr(browser_ua_hints, "BROWSER_CALL_TIMEOUT", 0.05)
+    socket = chrome["socket"] = _Silent()
+    with caplog.at_level(logging.WARNING, logger=browser_ua_hints.__name__):
+        assert await asyncio.wait_for(HintKeeper.start("ws://browser", "UA"), 2) is None
+    assert "Target.disposeBrowserContext" in [m["method"] for m in socket.sent]  # tried, then given up on
+    assert [r.getMessage() for r in caplog.records] == ["browser version details not filled (TimeoutError)"]
+    assert socket.closed
+
+
+async def test_a_reader_that_stops_closes_the_connection_and_says_so(chrome, caplog):
+    socket = chrome["socket"] = _Chrome()
+    keeper = await HintKeeper.start("ws://browser", "UA")
+    assert keeper is not None and not socket.closed
+    with caplog.at_level(logging.WARNING, logger=browser_ua_hints.__name__):
+        socket.inbox.put_nowait("not json")
+        await asyncio.wait_for(asyncio.shield(keeper._reader), 1)  # type: ignore[arg-type]
+    # Closing releases anything still held for this connection; the stop is in the log, by type only.
+    assert socket.closed
+    assert [r.getMessage() for r in caplog.records] == ["browser version details stopped (JSONDecodeError)"]
+    await keeper.stop()
+
+
+async def test_closing_the_browser_stops_its_keeper(monkeypatch):
+    class _Gone:
+        pid, returncode = 4244, 0
+
+        async def wait(self) -> int:
+            return 0
+
+    stopped = []
+
+    class _Keeper:
+        async def stop(self) -> None:
+            stopped.append(True)
+
+    monkeypatch.setattr(browser_chrome.os, "killpg", lambda *_: (_ for _ in ()).throw(ProcessLookupError()))
+    owned = browser_chrome.ChromeProcess(_Gone(), 0, 0, None, None)  # type: ignore[arg-type]
+    owned.hints = _Keeper()  # type: ignore[assignment]
+    await owned.close()
+    assert stopped == [True] and owned.hints is None

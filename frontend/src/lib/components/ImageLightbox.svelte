@@ -307,7 +307,7 @@
 
 	{#if failure !== null}
 		<div class="load-error" role="alert">
-			<p>Couldn't load this image.</p>
+			<p>Couldn’t load this image.</p>
 			{#if failure !== FAILED_IMAGE}<code>{alt ? `${alt} · ${failure}` : failure}</code>{/if}
 			<button type="button" class="control" onclick={retry}>Retry</button>
 		</div>

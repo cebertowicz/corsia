@@ -476,7 +476,7 @@ def test_seed_worktree_db_never_invents_missing_context_window(tmp_path, monkeyp
 
 def test_seed_worktree_db_end_to_end_synthetic_run(tmp_path, monkeypatch):
     """Full main() pass: settings, oMLX model, reviewer model, and the
-    smoke project/session, with zero home-bootstrap dependency."""
+    smoke project/thread, with zero home-bootstrap dependency."""
     home = tmp_path / "home"
     target_state = tmp_path / "target-state"
     target_workspace = tmp_path / "target-workspace"
@@ -509,7 +509,7 @@ def test_seed_worktree_db_end_to_end_synthetic_run(tmp_path, monkeypatch):
     project = conn.execute(
         "SELECT * FROM projects WHERE name='Test Project'"
     ).fetchone()
-    session = conn.execute(
+    thread = conn.execute(
         "SELECT * FROM threads WHERE title='Smoke Test'"
     ).fetchone()
     conn.close()
@@ -518,8 +518,8 @@ def test_seed_worktree_db_end_to_end_synthetic_run(tmp_path, monkeypatch):
     assert model is not None
     assert model["available"] == 1
     assert project is not None
-    assert session is not None
-    assert session["user_id"] == _SEED_OWNER
+    assert thread is not None
+    assert thread["user_id"] == _SEED_OWNER
 
 
 def test_seed_worktree_db_refuses_without_an_account(tmp_path, monkeypatch):

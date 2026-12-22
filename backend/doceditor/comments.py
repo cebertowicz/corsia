@@ -138,11 +138,6 @@ def _check_existing_identity(row: dict, artifact_id: str, author: str, cid: str)
 _ACCEPTED_INSERTION = {"insert_after": 1, "decision": "accepted"}
 
 
-def is_accepted_insertion(row: dict) -> bool:
-    """One predicate for accepted insertion siblings in single and batch decisions."""
-    return all(row.get(field) == value for field, value in _ACCEPTED_INSERTION.items())
-
-
 def accepted_insertions(artifact_id: str, anchor_texts: list[str], *, db) -> dict[str, list[dict]]:
     """Accepted insertion siblings on one artifact for each quoted text, oldest first, read in one query.
 

@@ -20,7 +20,7 @@ async function open(page: Page, request: Parameters<typeof seedImageDocument>[1]
 	fs.writeFileSync(seeded.imagePath, syntheticPng(image.width, image.height));
 	await loginByUrl(page);
 	if (size.w <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-	await page.getByText(seeded.sessionTitle).first().click();
+	await page.getByText(seeded.threadTitle).first().click();
 	await expect(docImage(page)).toBeVisible();
 	await expect.poll(() => docImage(page).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(image.width);
 	await enterDocumentEdit(page);
@@ -145,7 +145,7 @@ test.describe('commenting on an image taller than the window', () => {
 			await page.route(/screen\.png/, async (route) => { await new Promise((resolve) => setTimeout(resolve, 2500)); await route.continue(); });
 			await loginByUrl(page);
 			if (size.w <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-			await page.getByText(seeded.sessionTitle).first().click();
+			await page.getByText(seeded.threadTitle).first().click();
 			await expect(page.getByText('Paragraph 1:').first()).toBeVisible();
 			await openComments(page);
 			await page.getByText('Line 1:').first().click();

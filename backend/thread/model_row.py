@@ -11,6 +11,7 @@ from infra.queries import insert_message
 from thread.model_state import (
     ModelSwitchConflict,
     ModelSwitchOutcome,
+    ModelSwitchPreparationError,
 )
 
 
@@ -273,7 +274,6 @@ def select_first_model(
     """
     from infra.model_switch_inputs import adopt_first_model
     from llm.resolution import resolve_execution_target
-    from thread.model_state import ModelSwitchPreparationError
 
     with write_transaction(None, scope="model_first_selection") as db:
         row = db.execute(

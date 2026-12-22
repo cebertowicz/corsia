@@ -15,19 +15,6 @@ WebhookReplayPoison = WebhookDispatchPoison
 _BOOT_OWNER_TOKEN = uuid.uuid4().hex
 
 
-def held_webhook_count(*, db=None) -> int:
-    connection = db or get_db()
-    try:
-        return int(connection.execute(
-            "SELECT COUNT(*) FROM webhook_deliveries WHERE "
-            "status IN ('held_restart','retryable_restart') "
-            "OR status LIKE 'replaying_restart:%'"
-        ).fetchone()[0])
-    finally:
-        if db is None:
-            connection.close()
-
-
 def _replay_candidates() -> list[dict]:
     connection = get_db()
     try:

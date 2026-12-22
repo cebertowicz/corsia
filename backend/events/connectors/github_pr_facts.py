@@ -69,7 +69,7 @@ async def _read(runner: Any, repo: str, path: str) -> Any:
     from events.connectors import github_repo_activity as poller
 
     try:
-        response, _reason = await asyncio.shield(poller.gated_read(runner, repo, path))  # counted even if cancelled
+        response, _reason = await poller.gated_read(runner, repo, path)  # counted even if cancelled
     except Exception:
         log.warning("github-pr-facts: read failed for %s", path, exc_info=True)
         return None

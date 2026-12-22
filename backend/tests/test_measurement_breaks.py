@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 
 import pytest
@@ -370,12 +371,14 @@ def test_one_recorded_rater_skips_the_history_wide_rating_read(isolated_db, monk
             _accepted(db, node, when)
             _rating(db, node, "rater-a")
         db.commit()
-        plan = " ".join(str(row[-1]) for row in db.execute("EXPLAIN QUERY PLAN " + measurement_breaks._TWO_RATERS_SQL))
+        plan = [str(row[-1]) for row in db.execute("EXPLAIN QUERY PLAN " + measurement_breaks._TWO_RATERS_SQL)]
         monkeypatch.setattr(measurement_breaks, "counted_raters", lambda db: (_ for _ in ()).throw(AssertionError("read")))
         breaks = derive_breaks(db, ("estimated_human_hours_per_active_hour",), _grain())
     finally:
         db.close()
-    assert plan.count("USING INDEX idx_measurement_size_rater") == 2
+    # Both probes must seek the index. SQLite 3.55 labels the same seek COVERING; a SCAN fails.
+    seek = re.compile(r"SEARCH outcome_events USING (COVERING )?INDEX idx_measurement_size_rater \(<expr>>\?\)")
+    assert sum(bool(seek.fullmatch(step)) for step in plan) == 2, plan
     assert [item["kind"] for item in breaks["estimated_human_hours_per_active_hour"]] == ["start"]
 
 

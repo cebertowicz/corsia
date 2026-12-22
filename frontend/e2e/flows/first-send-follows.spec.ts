@@ -91,7 +91,7 @@ test.describe('first send follows the live first-run opening', () => {
 		await socket;
 		await seedMockResponses(request, [{ content: 'FIRST_RUN_MOCK_REPLY', finish_reason: 'stop' }, { content: 'FIRST_SEND_MOCK_REPLY', finish_reason: 'stop' }]);
 		const chip = page.locator('button.model-chip');
-		await expect(chip).toContainText('Select Model');
+		await expect(chip).toContainText('Select model');
 		await chip.click();
 		await page.locator('button.model-list-item', { hasText: 'Vendor default' }).click();
 		await expect(page.locator('.assistant-msg .typewriter-text')).toContainText('Hi', { timeout: 20_000 });

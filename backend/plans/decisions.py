@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 
+import plans.ask_due as ask_due
 import plans.decision_authz as authz
 import plans.decision_delivery as decision_delivery
 import plans.decision_fields as decision_fields
@@ -32,7 +33,6 @@ from plans.decision_writes import (
     _commit,
     _create,
     _perform,
-    _touch_plan,
     create_raised,
     raise_decision,
 )
@@ -55,6 +55,8 @@ __all__ = [
 def draft(plan_id: str, *, source_node_id, mutation_id: str, actor, provenance,
           db, **fields) -> notifications.DeferredMutation:
     """Draft one structured decision against an accessible thread plan node."""
+    dated = {field: fields[field] for field in ask_due.FIELDS if field in fields}
+    asked = ask_due.lift(fields)
     content = decision_fields.content(fields)
     mutation_id = authz.required_mutation_id(mutation_id)
     changed = False
@@ -70,7 +72,7 @@ def draft(plan_id: str, *, source_node_id, mutation_id: str, actor, provenance,
         authz.require_author(db, plan, source, bound)
         author, _reviewer = authz.tiers(db, plan)
         fingerprint = receipts.request_fingerprint(
-            "decision_draft", {"source_node_id": source["id"], **content},
+            "decision_draft", {"source_node_id": source["id"], **content, **dated},
         )
         replay = receipts.load(
             db, plan_id=plan["id"], mutation_id=mutation_id,
@@ -82,6 +84,7 @@ def draft(plan_id: str, *, source_node_id, mutation_id: str, actor, provenance,
         else:
             result = _create(db, plan, source, author, content, bound, provenance)
             result["next"] = _draft_next(author, _reviewer)
+            ask_due.on_decision(db, plan, result, asked)
             receipts.record(
                 db, plan_id=plan["id"], mutation_id=mutation_id,
                 actor_id=bound.audit_id, operation="decision_draft",
@@ -141,11 +144,15 @@ def withdraw_offer(db, decision_id: str, *, provenance: str) -> bool:
 def update(decision_id: str, *, expected_revision, mutation_id, actor, provenance,
            db, **patch) -> notifications.DeferredMutation:
     """Rewrite decision content, returning it to draft for a fresh review (E5)."""
+    dated = {field: patch[field] for field in ask_due.FIELDS if field in patch}
+    asked = ask_due.lift(patch)
 
     def apply(db, plan, decision, source, bound):
         authz.require_author_or_reviewer(db, plan, source, bound)
         authz.require_revision(decision, expected_revision)
         authz.require_state(decision, MUTABLE_STATES)
+        if dated and not patch:  # only its asker's date changes: the decision stays where it is
+            return ask_due.on_decision(db, plan, {"decision": read(decision["id"], db=db)}, asked)
         content = decision_fields.patched(decision, patch)
         if decision["state"] == "raised":
             attention.clear_attention(
@@ -157,10 +164,11 @@ def update(decision_id: str, *, expected_revision, mutation_id, actor, provenanc
                 provenance=provenance, db=db,
             )
         body = _body_from(decision, state="draft", raised_at=None, **content)
-        return _commit(db, decision, body, "decision_updated", bound, provenance,
-                       payload={"fields": sorted(patch)})
+        return ask_due.on_decision(db, plan, _commit(
+            db, decision, body, "decision_updated", bound, provenance, payload={"fields": sorted(patch)},
+        ), asked)
 
-    return _perform(decision_id, "decision_update", {"patch": sorted(patch.items())},
+    return _perform(decision_id, "decision_update", {"patch": sorted({**patch, **dated}.items())},
                     mutation_id=mutation_id, actor=actor, provenance=provenance,
                     db=db, apply=apply)
 
@@ -211,7 +219,7 @@ def raise_to_user(decision_id: str, *, expected_revision, mutation_id, actor,
         authz.require_reviewer(db, plan, source, bound)
         authz.require_revision(decision, expected_revision)
         authz.require_reviewed_for_raise(decision)
-        return raise_decision(db, decision, bound, provenance)
+        return ask_due.on_decision(db, plan, raise_decision(db, decision, bound, provenance), None)
 
     return _perform(decision_id, "decision_raise", {}, mutation_id=mutation_id,
                     actor=actor, provenance=provenance, db=db, apply=apply)

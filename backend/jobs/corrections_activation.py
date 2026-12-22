@@ -9,6 +9,9 @@ from loguru import logger
 from core.corrections_recording import (
     ACTIVATIONS_SETTING, ACTIVE_VERSION_SETTING, ClassifierVersion, version_attributes, version_key,
     version_match_sql,
+    CORRECTION_EVENT,
+    LABEL_CORRECTION,
+    MESSAGE_SUBJECT_PREFIX,
 )
 from infra.db_async import run_in_db
 
@@ -54,7 +57,6 @@ def weekly_correction_figure(version: ClassifierVersion, *, since: str, weeks: i
     Chat messages alone count, so two versions compare like for like even when
     the newer one has read comments and decision answers the older never did.
     """
-    from core.corrections_recording import CORRECTION_EVENT, LABEL_CORRECTION, MESSAGE_SUBJECT_PREFIX
     from infra.database import get_db
 
     version_filter, version_params = version_match_sql("e", version)

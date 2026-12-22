@@ -2,7 +2,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { createSession, loginByUrl, replacePreviousFixtureThread, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, replacePreviousFixtureThread, sidebarThread, TEST_TOKEN } from '../support/corsia';
 import { isolatedDb } from '../support/heldComments';
 import { enterDocumentEdit } from '../support/documentReading';
 
@@ -55,7 +55,7 @@ async function reloadComments(page: Page, artifactId: string) {
 
 async function openDocument(page: Page, request: APIRequestContext, label: string, unread: boolean, anchor: 'last' | 'first' = 'last') {
 	const title = `Bottom notices ${label} ${Date.now().toString(36)}`;
-	const thread = await createSession(request, title);
+	const thread = await createThread(request, title);
 	await replacePreviousFixtureThread(request, thread);
 	const params = { token: TEST_TOKEN };
 	const roots = (await (await request.get('/api/files/tree', { params })).json()).roots as Array<{ kind: string; path: string }>;

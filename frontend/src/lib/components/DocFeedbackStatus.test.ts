@@ -501,7 +501,7 @@ describe('DocFeedbackStatus', () => {
 		flushSync();
 		host.querySelector<HTMLButtonElement>('button')!.click();
 
-		await vi.waitFor(() => expect(get(toasts).map((toast) => toast.message)).toContain("Couldn't send your comments — try again"));
+		await vi.waitFor(() => expect(get(toasts).map((toast) => toast.message)).toContain("Couldn’t send your comments — try again"));
 		expect(host.textContent).toContain('Send 1 comment');
 		component!.sync('artifact-1', { open_count: 0, owner_label: null, undelivered_batches: [] });
 	});

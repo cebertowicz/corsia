@@ -15,6 +15,7 @@ import json
 import re
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs
 
@@ -24,6 +25,7 @@ from host_access import browser_cdp, browser_item_fill, browser_login_page as pa
 from infra import key_store, saved_item_fills
 from tests.test_browser_frame_password_real import CHROME, _chrome, _until
 from tests.test_browser_login_fill_e2e import _admit_fixture, _agent, browser  # noqa: F401 - browser is a fixture
+from tools.private_runtime_files import BROWSER_STAGING_DIR, private_mkdtemp
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(not CHROME, reason="set CORSIA_TEST_CHROME to a Chrome binary")]
 
@@ -182,8 +184,10 @@ async def _on(run, title: str) -> bool | None:
 
 @pytest.mark.asyncio
 async def test_a_screenshot_of_a_page_that_shows_a_filled_item_is_refused_and_of_one_that_doesnt_is_taken(
-        browser, monkeypatch, tmp_path):  # noqa: F811 - the imported fixture
-    with _echo_site() as origin:
+        browser, monkeypatch):  # noqa: F811 - the imported fixture
+    # browser_screenshot's own shape: the browser writes into a folder in the private browser staging folder.
+    with _echo_site() as origin, private_mkdtemp(BROWSER_STAGING_DIR, prefix="corsia-browser-screenshot-") as folder:
+        shots = Path(folder).resolve(strict=True)
         site_origin = _admit_fixture(monkeypatch, origin)
         key_store.add_entry(NAME, LABEL, "", added_by_thread_id=None, added_by_name=None)
         key_store.set_value(NAME, browser.sentinel)
@@ -198,12 +202,12 @@ async def test_a_screenshot_of_a_page_that_shows_a_filled_item_is_refused_and_of
             assert button, browser.outputs[-1]
             await _agent(browser, "click", f"@{button.group(1)}")
             await _until(lambda: _on(browser, "Saved"))
-            shown = tmp_path / "shown.png"
+            shown = shots / "shown.png"
             refused = await _agent(browser, "screenshot", str(shown))
             assert browser_saved_fills.SCREENSHOT_SHOWS_SAVED_VALUE in refused, refused
             assert not shown.exists()
             await _agent(browser, "open", f"{origin}/plain.html")
-            plain = tmp_path / "plain.png"
+            plain = shots / "plain.png"
             taken = await _agent(browser, "screenshot", str(plain))
             assert not taken.startswith("Error"), taken
             assert plain.exists() and plain.stat().st_size > 0

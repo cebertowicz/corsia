@@ -1,6 +1,7 @@
 import type {
 	ArtifactTab,
 	OpenBrowserInput,
+	OpenDecisionInput,
 	OpenLegacyDiscussionInput,
 	OpenSubagentInput,
 	ThreadArtifactWorkspace,
@@ -59,6 +60,45 @@ export function openSubagentTab(
 		threadId: input.threadId,
 		sourceNodeId: input.sourceNodeId,
 		sourceStepId: input.sourceStepId,
+		loadedRevision: null,
+		latestRevision: null,
+		status: 'ready',
+	};
+	return {
+		...ws,
+		tabs: [...ws.tabs, tab],
+		activeTabId: tab.instanceId,
+		visible: true,
+		activeSurface: 'artifact',
+	};
+}
+
+/** Adds or selects a decision the person opened from the plan pane of the lane that raised it. */
+export function openDecisionTab(
+	ws: ThreadArtifactWorkspace,
+	input: OpenDecisionInput,
+	newInstanceId: InstanceIdFactory,
+): ThreadArtifactWorkspace {
+	const existing = ws.tabs.findIndex((tab) => tab.kind === 'decision' && tab.externalId === input.externalId);
+	if (existing >= 0) {
+		const tabs = ws.tabs.slice();
+		tabs[existing] = { ...tabs[existing], title: input.title };
+		return {
+			...ws,
+			tabs,
+			activeTabId: tabs[existing].instanceId,
+			visible: true,
+			activeSurface: 'artifact',
+		};
+	}
+	const tab: ArtifactTab = {
+		kind: 'decision',
+		instanceId: newInstanceId(),
+		artifactId: null,
+		path: `decision:${input.externalId}`,
+		title: input.title,
+		threadId: null,
+		externalId: input.externalId,
 		loadedRevision: null,
 		latestRevision: null,
 		status: 'ready',

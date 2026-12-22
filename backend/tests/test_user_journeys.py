@@ -93,7 +93,7 @@ async def test_j1_1_the_context_chip_reads_before_the_user_has_sent_anything(
     estimate must exist BEFORE any turn, name where its tokens came from, and
     be backed by a real inventory of sources rather than an empty list.
     """
-    thread_id = await journeys.create_session("J1 cold open")
+    thread_id = await journeys.create_thread("J1 cold open")
 
     preview = await journeys.context_preview(thread_id)
 
@@ -119,7 +119,7 @@ async def test_j1_3_to_1_5_one_send_lands_once_and_leaves_the_thread_idle_clean(
     second copy beside the optimistic echo — and the thread must be idle-clean:
     nothing queued, no turn the composer would still offer Stop for.
     """
-    thread_id = await journeys.create_session("J1 first send")
+    thread_id = await journeys.create_thread("J1 first send")
     await journeys.seed_replies([{"content": "COLD_OK", "finish_reason": "stop"}])
 
     frames = await one_turn(journeys, thread_id, "what is on my plate today?")
@@ -146,16 +146,16 @@ async def test_j1_6_reopening_the_thread_shows_the_same_transcript_and_no_stop(
     in the same order, with the same timestamps — and the fresh subscription
     must not hand the client a turn to keep a Stop button for.
     """
-    thread_id = await journeys.create_session("J1 reload")
+    thread_id = await journeys.create_thread("J1 reload")
     await journeys.seed_replies([{"content": "RELOAD_OK", "finish_reason": "stop"}])
     await one_turn(journeys, thread_id, "before the reload")
     before = await journeys.messages(thread_id)
 
     async with TurnDriver(journeys.backend) as reopened:
         snapshot = await reopened.collect(
-            thread_id, until=("session_snapshot",), timeout=1,
+            thread_id, until=("thread_snapshot",), timeout=1,
         )
-        assert snapshot == [], "a socket that never subscribed received session state"
+        assert snapshot == [], "a socket that never subscribed received thread state"
         await reopened.subscribe(thread_id)
         after = await journeys.messages(thread_id)
 
@@ -184,7 +184,7 @@ async def test_j2_a_tool_turn_binds_its_result_and_leaves_nothing_running(
     keep spinning against.
     """
     (journeys.backend.workspace / "journey-probe.txt").write_text("PROBE PAYLOAD")
-    thread_id = await journeys.create_session("J2 tools")
+    thread_id = await journeys.create_thread("J2 tools")
     await journeys.seed_replies([
         {"tool_calls": [{"id": "tc_0", "name": "read_file",
                          "arguments_json": json.dumps({"path": "journey-probe.txt"})}],
@@ -216,7 +216,7 @@ async def test_j2_past_stopping_mid_tool_ends_the_turn_and_the_thread_answers(
     behind, and the thread takes the next message with no repair.
     """
     (journeys.backend.workspace / "journey-probe2.txt").write_text("SECOND PROBE")
-    thread_id = await journeys.create_session("J2 stop mid-tool")
+    thread_id = await journeys.create_thread("J2 stop mid-tool")
     await journeys.seed_replies([
         {"tool_calls": [{"id": "tc_0", "name": "read_file",
                          "arguments_json": json.dumps({"path": "journey-probe2.txt"})}],
@@ -256,7 +256,7 @@ async def test_j3_a_queued_input_holds_no_place_until_it_earns_one(
     takes a sequence AFTER the reply it waited for — not the place it would
     have had if it had never waited.
     """
-    thread_id = await journeys.create_session("J3 queue")
+    thread_id = await journeys.create_thread("J3 queue")
     await journeys.seed_replies([
         {"content": "FIRST_ANSWER", "completion_gate": GATE, "finish_reason": "stop"},
         {"content": "SECOND_ANSWER", "finish_reason": "stop"},
@@ -308,7 +308,7 @@ async def test_j3_past_the_drained_queue_does_not_come_back_on_the_next_turn(
     a delay. One more ordinary turn on the same thread must leave the drained
     input exactly where it landed, still delivered, still in the same place.
     """
-    thread_id = await journeys.create_session("J3 non-recurrence")
+    thread_id = await journeys.create_thread("J3 non-recurrence")
     await journeys.seed_replies([
         {"content": "HOLD_ONE", "completion_gate": GATE, "finish_reason": "stop"},
         {"content": "HOLD_TWO", "finish_reason": "stop"},
@@ -350,7 +350,7 @@ async def test_j6_a_steer_sent_mid_turn_lands_in_order_behind_the_running_step(
     PAST (P3, P9): the steer is delivered — not parked, not dropped — and both
     inputs read in the order they were typed, with neither duplicated.
     """
-    thread_id = await journeys.create_session("J6 steer")
+    thread_id = await journeys.create_thread("J6 steer")
     await journeys.seed_replies([
         {"content": "ANSWER_ONE", "completion_gate": GATE, "finish_reason": "stop"},
         {"content": "ANSWER_TWO", "finish_reason": "stop"},

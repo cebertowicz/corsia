@@ -17,7 +17,7 @@ import pytest
 
 from infra.conductor import WORKSPACE_SCOPE, set_scope_coordinator
 from infra.database import get_db
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -29,11 +29,11 @@ def actors(isolated_db):
             "VALUES ('alpha','Alpha','t','t')"
         )
         db.commit()
-        agent = make_session(db, prefix="agent")
-        conductor = make_session(db, prefix="conductor", project_id="alpha")
-        ordinary = make_session(db, prefix="ordinary")
-        workspace_target = make_session(db, prefix="ws-target")
-        project_target = make_session(db, prefix="p-target", project_id="alpha")
+        agent = make_thread(db, prefix="agent")
+        conductor = make_thread(db, prefix="conductor", project_id="alpha")
+        ordinary = make_thread(db, prefix="ordinary")
+        workspace_target = make_thread(db, prefix="ws-target")
+        project_target = make_thread(db, prefix="p-target", project_id="alpha")
         assert set_corsia_agent(agent, db=db)
         assert set_project_conductor("alpha", conductor, db=db)
         return {

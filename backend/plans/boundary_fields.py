@@ -42,6 +42,7 @@ _CREATE = {
     "depends_on_node_id",
     "instructions_artifact_id",
     "later",
+    "due", "clear_due",  # the asker's day for a user task (plans.ask_due)
     # What the agent said about how the work runs and what it hands over: kept on the
     # node_created event only (``stated_fields``); the tool layer decides when they're required.
     "no_workflow_reason",
@@ -72,7 +73,7 @@ OPERATION_FIELDS = {
     "resume": {"expected_revision"},
     "insert": _CREATE | {"before_node_id"},
     "edit": {
-        "node_id", "node_ids", "parent_id", "title", "description",
+        "node_id", "node_ids", "parent_id", "title", "description", "due", "clear_due",
         "acceptance_criteria", "intent", "watchdog_budget_seconds",
         "difficulty_rerated", "size", "later", "reason", "expected_revision",
     },
@@ -110,7 +111,7 @@ OPERATION_FIELDS = {
     "resume_node": {"node_id", "hold_id", "expected_revision"},
     "block_node": {
         "node_id", "reason_key", "reason", "owner_kind", "owner_id",
-        "condition", "ask_artifact_id", "expected_revision",
+        "condition", "ask_artifact_id", "expected_revision", "due", "clear_due",
     } | _NEXT,
     "resolve_blocker": {"node_id", "hold_id", "expected_revision"},
     "request_review": {

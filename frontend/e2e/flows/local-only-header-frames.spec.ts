@@ -49,7 +49,7 @@ async function serve(page: Page, state: { current: FrameState }) {
 				// The synthetic review thread is not persisted by the disposable backend.
 				// Its HTTP reads are already mocked below, so its subscription must not
 				// prompt a server-side \"thread not found\" error in the empty transcript.
-				if (payload.type === 'subscribe_session' && payload.thread_id === 'local-only-review') return;
+				if (payload.type === 'subscribe_thread' && payload.thread_id === 'local-only-review') return;
 			}
 			server.send(message);
 		});

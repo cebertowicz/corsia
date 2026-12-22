@@ -6,7 +6,6 @@ import sqlite3
 import uuid
 
 from automation.continuation.models import (
-    LIVE_STATES,
     REASONS,
     TERMINAL_STATES,
     Trigger,

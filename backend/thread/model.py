@@ -22,7 +22,7 @@ from thread.model_state import (
     ModelSwitchPreparationError,
     _model_switch_gate,
 )
-from thread.model_runtime import post_model_switch_effects
+from thread.model_runtime import post_model_switch_effects, publish_first_model_selection
 
 log = logging.getLogger(__name__)
 
@@ -208,7 +208,6 @@ async def _apply_first_selection(
     """Commit a thread's first model directly, then publish and wake it."""
     from infra.db_async import run_in_db
     from infra.thread_execution import drive_thread
-    from thread.model_runtime import publish_first_model_selection
 
     first_run_wake = await _inline_first_run_wake(thread_id, destination_model.strip())
     async with _model_switch_gate(thread_id):

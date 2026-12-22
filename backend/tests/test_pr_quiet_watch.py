@@ -26,7 +26,7 @@ from events.connectors import github_pr_quiet_rows as rows
 from events.connectors import github_pr_quiet_unfound as unfound
 from events.connectors import github_pr_quiet_watch as watch
 from infra.settings import get_setting, set_setting
-from tests.event_routing_helpers import mk_session, register_pr
+from tests.event_routing_helpers import mk_thread, register_pr
 
 REPO = "o/r"
 H = "a" * 40
@@ -183,7 +183,7 @@ def _logged_without_suite_id(at: datetime) -> None:
 
 
 def _owner(number: int, tag: str = "owner") -> str:
-    thread = mk_session(f"{tag}-{number}")
+    thread = mk_thread(f"{tag}-{number}")
     register_pr(REPO, number, thread)
     return thread
 
@@ -236,7 +236,7 @@ def _failed_wake_setup(number: int, gh: FakeGitHub, monkeypatch) -> tuple[str, s
     from infra.database import write_transaction
 
     _webhook()
-    owner, parent = _owner(number), mk_session(f"quiet-parent-{number}")
+    owner, parent = _owner(number), mk_thread(f"quiet-parent-{number}")
     with write_transaction(None, scope="test_quiet_parent") as db:
         db.execute("UPDATE threads SET parent_thread_id=? WHERE id=?", (parent, owner))
     gh.pr(number)

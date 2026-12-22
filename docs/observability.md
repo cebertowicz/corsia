@@ -47,14 +47,14 @@ once and exercised by tests.
 
 Event names are `<category>.<action>`. Lowercase, dot-separated, no spaces.
 
-### Session lifecycle
+### Thread lifecycle
 
 | Event | When it fires | Surface |
 |---|---|---|
-| `session.started` | New conversation created (or first message into a fresh shell) | backend |
-| `session.ended` | Conversation closed / archived | backend |
-| `session.renamed` | Title updated (user or auto) | backend |
-| `session.deleted` | Conversation hard-deleted | backend |
+| `thread.started` | New conversation created (or first message into a fresh shell) | backend |
+| `thread.ended` | Conversation closed / archived | backend |
+| `thread.renamed` | Title updated (user or auto) | backend |
+| `thread.deleted` | Conversation hard-deleted | backend |
 | `delegate_stop.stopped` | An agent stopped a worker with `delegate_stop`. `workers` is how many workers the call covered (the worker and those beneath it), `mid_turn` how many had a running turn, `not_stopped` how many of those turns didn't end as `stopped`, `standing_skipped` how many standing agents beneath it were left running, and `by_spawner` whether the caller spawned the worker itself | backend |
 
 ### Turn lifecycle
@@ -205,7 +205,8 @@ All six onboarding events are backend-only lifecycle observations. They contain 
 | `activity.tab_opened` | A person switches Activity tabs | frontend |
 | `activity.dismissed` | A notification is dismissed | frontend |
 | `activity.marked_all_read` | Mark all read succeeds | frontend |
-| `activity.acted` | A press in Activity's band (answer, send, don't send, done) succeeds, is refused, or fails | frontend |
+| `activity.acted` | A press in an item's band (answer, send, don't send, done), in Activity or on a decision opened beside its chat, succeeds, is refused, or fails | frontend |
+| `plan.decision_opened` | A press on a plan's decision row or count opens or focuses that decision beside the chat | frontend |
 
 ### Documents
 
@@ -342,7 +343,8 @@ Caller-supplied properties merge with defaults. Caller properties win on key col
 | `activity.tab_opened` | `tab` ∈ `tasks \| notifications` |
 | `activity.dismissed` | No properties. |
 | `activity.marked_all_read` | `count` (documents marked read) |
-| `activity.acted` | `kind`; `action` ∈ `answer \| send \| dont_send \| done`; `outcome` ∈ `succeeded \| refused \| failed`; `reason` on refusal: `gone \| changed \| rejected \| unavailable \| forbidden \| signed_out`, or the server's not-sent reason code |
+| `activity.acted` | `kind`; `surface` ∈ `activity \| lane` (`lane`: a decision opened beside its chat); `action` ∈ `answer \| send \| dont_send \| done`; `outcome` ∈ `succeeded \| refused \| failed`; `reason` on refusal: `gone \| changed \| rejected \| unavailable \| forbidden \| signed_out`, or the server's not-sent reason code |
+| `plan.decision_opened` | `from` ∈ `row \| count`; no title, id, key or thread |
 | `navigation.thread_open` | `click_to_first_page_ms`, `click_to_settled_ms` (null when the open never reached it); `outcome` ∈ `settled \| abandoned \| error`; `source` ∈ `sidebar \| link \| history \| other`; `artifacts_awaited` (whether the open waited on an artifact pane's list); `message_count_bucket` ∈ `0 \| 1-50 \| 51-500 \| 500+` (what the open actually loaded). No thread id, title, or content. |
 | `navigation.artifact_open` | `click_to_content_ms` (null on error or abandonment); `outcome` ∈ `settled \| abandoned \| error`; `kind` (artifact type only, e.g. `document`) |
 | `plan_dispatch.*` | `tool` (except `terminal_unknown`); `reason` ∈ `no_turn \| no_selection` (`unrecorded`); `outcome` ∈ `succeeded \| refused \| failed \| unknown` (`settled`, `settle_failed`); `count` (`terminal_unknown`) |

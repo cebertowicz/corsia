@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from shared_send_fixtures import _insert_session
+from shared_send_fixtures import _insert_thread
 
 SID = "thread-stranded"
 
@@ -33,7 +33,7 @@ def _insert_rows(db, rows: list[dict]) -> None:
 
 def _seed_stranded_thread(db, *, turn_status: str = "error") -> None:
     """User + assistant declaring one call + stranded provisional result."""
-    _insert_session(SID, model="native-test-model", spawned_by=None)
+    _insert_thread(SID, model="native-test-model", spawned_by=None)
     db.execute(
         "INSERT INTO active_turns "
         "(id,thread_id,execution_epoch,model,status,started_at,boot_epoch) "

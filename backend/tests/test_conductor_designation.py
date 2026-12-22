@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 
-def _insert_session(db, thread_id: str) -> None:
+def _insert_thread(db, thread_id: str) -> None:
     db.execute(
         "INSERT INTO threads "
         "(id,user_id,title,created_at,updated_at) VALUES (?,?,?,?,?)",
@@ -170,7 +170,7 @@ def test_set_conductor_change_invalidates_old_and_new_epochs_only(
     db = get_db()
     try:
         for thread_id in ("old", "new", "other"):
-            _insert_session(db, thread_id)
+            _insert_thread(db, thread_id)
         _insert_project(db, "project-a", "Project A", "/workspace/projects/a")
         if scope == "workspace":
             db.execute(
@@ -224,8 +224,8 @@ def test_set_conductor_rolls_back_designation_when_epoch_invalidation_fails(
 
     db = get_db()
     try:
-        _insert_session(db, "old")
-        _insert_session(db, "new")
+        _insert_thread(db, "old")
+        _insert_thread(db, "new")
         _insert_project(db, "project-a", "Project A", "/workspace/projects/a")
         if scope == "workspace":
             db.execute(

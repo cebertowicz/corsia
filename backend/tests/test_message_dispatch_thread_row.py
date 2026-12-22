@@ -64,8 +64,6 @@ async def test_native_dispatch_fetches_and_forwards_thread_row(monkeypatch):
         "get_thread_for_user_fn": get_thread_for_user,
         "touch_thread_fn": lambda *_args, **_kwargs: None,
         "send_thread_input_fn": send_thread_input,
-        "handle_cc_main_message_fn": lambda *_args, **_kwargs: None,
-        "handle_codex_main_message_fn": lambda *_args, **_kwargs: None,
     }
 
     await message_dispatch.handle_message(

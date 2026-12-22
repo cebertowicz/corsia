@@ -19,7 +19,7 @@ import pytest
 from fastapi import HTTPException
 
 from cache_warm_fixtures import (
-    _fake_session_row,
+    _fake_thread_row,
     _clear_warm_state,  # noqa: F401  (autouse: clears the warm task map)
     install_cache_warm_isolation,
     install_replay_candidates,
@@ -112,14 +112,14 @@ def test_a_running_turn_still_suppresses(fresh_install):
 # --- test 3: route ----------------------------------------------------------
 
 
-def _route_session(monkeypatch, bound_model: str):
+def _route_thread(monkeypatch, bound_model: str):
     from api import thread_cache_warm as api_runtime
     from llm.resolution import ModelUnavailableError
 
     install_resolved_omlx_session(monkeypatch, api_runtime, MODEL)
     monkeypatch.setattr(
         api_runtime, "get_thread_for_user",
-        lambda *_a, **_k: _fake_session_row(bound_model),
+        lambda *_a, **_k: _fake_thread_row(bound_model),
     )
     resolved: list[str] = []
     real = api_runtime.resolve_thread_target
@@ -138,21 +138,21 @@ def _route_session(monkeypatch, bound_model: str):
 
 
 def test_route_accepts_a_model_for_a_model_less_thread(monkeypatch):
-    api_runtime, resolved = _route_session(monkeypatch, "")
+    api_runtime, resolved = _route_thread(monkeypatch, "")
     loaded = api_runtime._load_warm_target("t", "steve", MODEL)
     assert not isinstance(loaded, dict)
     assert resolved == [MODEL]
 
 
 def test_route_accepts_the_bound_model_like_an_omitted_one(monkeypatch):
-    api_runtime, resolved = _route_session(monkeypatch, MODEL)
+    api_runtime, resolved = _route_thread(monkeypatch, MODEL)
     assert not isinstance(api_runtime._load_warm_target("t", "steve", MODEL), dict)
     assert not isinstance(api_runtime._load_warm_target("t", "steve", None), dict)
     assert resolved == [MODEL, MODEL]
 
 
 def test_route_refuses_a_model_that_differs_from_the_bound_one(monkeypatch):
-    api_runtime, resolved = _route_session(monkeypatch, MODEL)
+    api_runtime, resolved = _route_thread(monkeypatch, MODEL)
     with pytest.raises(HTTPException) as refused:
         api_runtime._load_warm_target("t", "steve", "omlx@srv-1/other")
     assert refused.value.status_code == 409
@@ -160,7 +160,7 @@ def test_route_refuses_a_model_that_differs_from_the_bound_one(monkeypatch):
 
 
 def test_route_without_a_model_on_a_model_less_thread_keeps_todays_answer(monkeypatch):
-    api_runtime, _ = _route_session(monkeypatch, "")
+    api_runtime, _ = _route_thread(monkeypatch, "")
     loaded = api_runtime._load_warm_target("t", "steve", None)
     assert loaded["ok"] is False
 
@@ -169,7 +169,7 @@ def test_route_without_a_model_on_a_model_less_thread_keeps_todays_answer(monkey
 async def test_route_refuses_a_model_that_is_not_omlx(monkeypatch):
     from llm.resolution import ExecutionTarget
 
-    api_runtime, _ = _route_session(monkeypatch, "")
+    api_runtime, _ = _route_thread(monkeypatch, "")
     cloud = ExecutionTarget(
         catalog_id="claude-code/sonnet", harness="claude-code", provider="anthropic",
         backend="api", transport_model="claude-code/sonnet",

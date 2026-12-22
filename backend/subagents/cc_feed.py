@@ -17,7 +17,7 @@ from subagents.cc_accept import (
 from subagents.cc_destination import build_cc_user_frame
 from subagents.cc_feed_transition import CCFeedTransition, replace_if_required
 from subagents.cc_resume_redelivery import DeferredFinish as _DeferredFinish, redeliver_rejected_resume
-from subagents.cc_runtime_errors import CCLiveTurnBusy, ResumeVerdictOwnsWrite
+from subagents.cc_runtime_errors import ResumeVerdictOwnsWrite
 from subagents.cc_runtime_helpers import _default_broadcast
 from subagents.cc_runtime_state import Broadcast, _LIVE, _Live
 from subagents.cc_fence_exit import accept_then_retire_deferred_exit

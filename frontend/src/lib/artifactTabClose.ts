@@ -39,7 +39,7 @@ export async function requestArtifactTabClose(
 		await sendDocFeedback(tab.artifactId);
 	} catch (error) {
 		if (!(error instanceof DocFeedbackError && error.status === 404)) {
-			toasts.show("Couldn't send your comments. Reopen the document to send them.", 'error');
+			toasts.show("Couldn’t send your comments. Reopen the document to send them.", 'error');
 		}
 	}
 }

@@ -17,7 +17,7 @@ _EXCLUDED = {
     # Its own file (otel_logs.db) with one flock-guarded writer thread; never
     # corsia.db, whose lock-holder census write_transaction reports.
     "backend/infra/otel_logs/store.py",
-    "backend/eval/fixtures/blank_session.py",  # Fixture setup/teardown only.
+    "backend/eval/fixtures/blank_thread.py",  # Fixture setup/teardown only.
     "backend/e2e_mock.py",
     "backend/e2e_mock_catalog.py",
     "backend/e2e_app.py",

@@ -7,7 +7,7 @@ import sys
 import pytest
 from loguru import logger
 
-from app_startup_runtime import log_darwin_resource_policy
+from infra.darwin_resource_policy import log_darwin_resource_policy
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS resource APIs")

@@ -9,7 +9,7 @@ from typing import Any
 
 from core.lesson_files import raw_sha256, read_capture, read_trial
 from core.lesson_trials import parse_instant
-from core.skill_validation import validate_skill_text
+from core.skill_validation import validate_skill_text, parse_frontmatter
 
 Identity = tuple[str, str, str]
 
@@ -40,8 +40,6 @@ def source_record(text: str, path: str, *, with_statement: bool = False) -> dict
         return record
     capture = read_capture(text)
     if capture:
-        from core.skill_validation import parse_frontmatter
-
         metadata, _ = parse_frontmatter(text)
         block = metadata["corsia"]["capture"]
         record = {

@@ -8,7 +8,7 @@ from typing import Any
 
 from host_access.credential_sanitizer import sanitize_credential_text
 from tools.result_sanitizer import sanitize_result
-from infra.tool_result_errors import is_error_result
+from infra.tool_result_errors import carry_failure, is_error_result
 from tools.base import Tool
 from tools.tool_store import ToolStore
 from tools.mcp_stamp import ConnectedAppResult, restamp, with_connected_app_stamp
@@ -65,8 +65,9 @@ class ToolRegistry(ToolStore):
             if isinstance(result, ConnectedAppResult):
                 from registry.tool_result_observation import observe_in_db
                 result = await observe_in_db(result, resolve_dispatch(name, params)[1])
-            # The reminder only touches plain text, so a stamped result earns it as text.
-            plain = str(result) if isinstance(result, ConnectedAppResult) else result
+            # The reminder only touches plain text, so a stamped result earns it as text
+            # that keeps the tool's own verdict.
+            plain = carry_failure(result, str(result)) if isinstance(result, ConnectedAppResult) else result
             result = restamp(result, await remind_current_turn(plain, name, params))
         except CompletedToolFailure as failure:
             # Retained output answers the provider's own call: a dispatched
@@ -283,7 +284,7 @@ class ToolRegistry(ToolStore):
                 tool, name, model_params, execution_params, thread_context,
             )
             if is_error_result(result):
-                return result + _hint_suffix
+                return carry_failure(result, result + _hint_suffix)
             set_attrs(_tool_span, {
                 "tool.result_size_chars": len(result) if isinstance(result, str) else 0,
             })
@@ -351,7 +352,7 @@ class ToolRegistry(ToolStore):
             context, turn_is_active = await run_in_db(_load)
         except Exception:
             log.exception(
-                "tool execution identity lookup failed for session_id=%r",
+                "tool execution identity lookup failed for thread_id=%r",
                 thread_id,
             )
             context = None

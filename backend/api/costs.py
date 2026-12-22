@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from connections import fact_memo
 from infra.auth import authenticate
 from infra.database import get_db
-from infra.db_async import run_bulk, run_in_db
+from infra.db_async import run_bulk
 from infra.time import utc_now
 from core.cost_identity import IDENTITY_GROUP, IdentityResolver, identity_columns, identity_join
 from api.model_groups import group_spend

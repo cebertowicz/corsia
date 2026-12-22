@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '../support/test';
-import { createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage, releaseMockGate, seedMockResponses } from '../support/mock';
 import { closeCommentThread, commentEditor, commentOnMessage, openCommentThread, postedComments } from '../support/chatComments';
 import { selectPhrase } from '../support/chatCommentFrames';
@@ -51,7 +51,7 @@ async function chatWithHeldAnswer(page: Page, request: APIRequestContext, width:
 	const narrow = width <= 768;
 	await page.setViewportSize({ width, height: narrow ? 852 : 900 });
 	const title = `Read on click ${width} ${crypto.randomUUID()}`;
-	const thread = await createSession(request, title);
+	const thread = await createThread(request, title);
 	await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.\n\n'.repeat(24), metadata: { for_user: true } }, TEST_TOKEN);
 	const id = await injectMessage(request, thread, { role: 'assistant', content: 'A selected phrase for a comment.', metadata: { for_user: true } }, TEST_TOKEN);
 	// A cid names the input's admission order, the same on every fresh instance; the read after posting proves it.

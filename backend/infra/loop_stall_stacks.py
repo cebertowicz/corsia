@@ -32,9 +32,10 @@ STALL_SECONDS = 5.0
 # the loop one attribute write and the watcher one timed wait, so the value only trades detection
 # delay against wake-ups of an idle thread; 1 s keeps the delay small next to the 5 s bar.
 TICK_SECONDS = 1.0
-# Basis: the service log is not rotated. faulthandler limits each dump to 100 threads x 100 frames,
-# and this caps how many dumps one process (one launch) can add; 50 is over five times the most
-# freezes seen in the worst day measured (9).
+# Basis: faulthandler limits each dump to 100 threads x 100 frames, and this caps how many dumps
+# one process (one launch) can add; 50 is over five times the most freezes seen in the worst day
+# measured (9). The service log rotates at a size cap (infra.service_log_rotation), so this is a
+# per-launch budget rather than the only bound on what the log holds.
 MAX_DUMPS = 50
 
 

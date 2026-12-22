@@ -12,7 +12,7 @@ async def _ignore_broadcast(_payload: dict) -> None:
     return None
 
 
-def _seed_session(thread_id: str) -> None:
+def _seed_thread(thread_id: str) -> None:
     from infra.database import get_db
 
     db = get_db()
@@ -54,7 +54,7 @@ async def test_native_assistant_row_uses_bound_turn_over_spoofed_extra_meta(
 
     thread_id = "native-assistant-turn-binding"
     turn_id = "11111111-1111-4111-8111-111111111111"
-    _seed_session(thread_id)
+    _seed_thread(thread_id)
     handler = StepHandler(
         thread_id=thread_id,
         model_info={"model": "test/model", "model_name": "Test"},
@@ -80,7 +80,7 @@ async def test_native_tool_batch_rows_use_bound_turn_over_spoofed_extra_meta(
 
     thread_id = "native-tool-turn-binding"
     turn_id = "22222222-2222-4222-8222-222222222222"
-    _seed_session(thread_id)
+    _seed_thread(thread_id)
     handler = StepHandler(
         thread_id=thread_id,
         model_info={"model": "test/model", "model_name": "Test"},
@@ -140,7 +140,7 @@ def test_live_child_persistence_stores_one_turn_id_across_all_roles(isolated_db)
 
     thread_id = "external-live-turn-binding"
     turn_id = "33333333-3333-4333-8333-333333333333"
-    _seed_session(thread_id)
+    _seed_thread(thread_id)
     try:
         record_user_frame(thread_id, "question", turn_id=turn_id)
         persist_assistant_text(thread_id, "checking", turn_id=turn_id)

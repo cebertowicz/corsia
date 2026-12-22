@@ -32,6 +32,13 @@ _TOP_LANDED_LATER = (
 )
 #: The add went past the cap and lower items made room.
 _TOP_MOVED_LATER = " To keep {cap} items waiting to start, this moved to Later: {titles}."
+#: An edit that named the cut moved the rest of the item with the task it named.
+_TOP_MOVED_WITH_IT = (
+    "Also moved {side} with it: {titles}, the other open tasks of '{item}'. Later"
+    " takes or releases a whole item: an edit with later true or false on any one of"
+    " its tasks moves all of them. To move one task alone, first edit it with"
+    " parent_id null so it becomes an item of its own."
+)
 #: Digest change kinds for an add or move by someone other than the owner.
 TOP_ADDED_KIND = "plan.added_by_other"
 TOP_MOVED_KIND = "plan.moved_by_other"
@@ -76,6 +83,21 @@ def top_landing(
 def top_made_room(titles: Sequence[str], *, cap: int) -> str:
     """The line a pull back from Later gets when lower items moved to Later to make room."""
     return _TOP_MOVED_LATER.format(cap=cap, titles="; ".join(f"'{title}'" for title in titles)).lstrip()
+
+
+def top_moved_with_it(moved: Sequence[tuple[str, Sequence[str]]], *, later: bool) -> str:
+    """The line an edit naming the cut gets: the tasks each item's edit moved with it.
+
+    One item's tasks move together (``plans.later_fields``), so the sentence is written
+    once per item the call touched, in the order the items were first named.
+    """
+    side = "to Later" if later else "out of Later"
+    return " ".join(
+        _TOP_MOVED_WITH_IT.format(
+            side=side, item=item, titles="; ".join(f"'{title}'" for title in titles),
+        )
+        for item, titles in moved
+    )
 
 
 def top_added_by(

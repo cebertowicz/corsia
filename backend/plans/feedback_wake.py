@@ -8,7 +8,7 @@ from typing import Any
 
 from core.corrections_recording import SOURCE_KIND_DOC_COMMENT
 from plans import person_input
-from plans.feedback_items import batch_value, wake_key
+from plans.feedback_items import batch_value, wake_key, artifact_row
 from plans.feedback_nodes import item_blocks
 
 
@@ -95,7 +95,6 @@ def wake_page_review(db, node_id: str, request: Any, *, lead: str = "") -> str |
     Returns the wake's input id, or None when the task has no one to wake. Never a cancelled or failed
     wake: the review goes out again in a re-wake named by it (``_rewake``).
     """
-    from plans.feedback_items import artifact_row
     from plans.review_request_framing import REVIEW_PROVENANCE, description
 
     artifact = artifact_row(db, str(request["artifact_id"]))
