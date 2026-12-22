@@ -1,38 +1,26 @@
-"""Schema 229 -> 230: stored session-named objects take thread names.
+"""Schema 229 -> 230: session-named indexes take thread names.
 
 A CORSIA conversation is a thread: the tables and columns that hold one say so, and ``session``
-is kept for a genuine provider, browser, sign-in or document session. A few stored object names
-still say session where they mean thread. This step converts them, one function per table, so a
-database upgraded today carries the names a fresh one declares. Seven such objects exist at 229:
-the ``llm_usage`` index ``idx_llm_usage_session``, which keys on ``thread_id``; the
-``artifact_reconcile_receipts`` index ``idx_artifact_reconcile_receipts_session``, which keys on
-``thread_id`` and ``created_at``; the ``active_turns`` index ``idx_active_turns_session``, which
-keys on ``thread_id``; the ``messages`` indexes ``idx_messages_session``,
-``idx_messages_session_seq`` and ``idx_messages_id_session``, which key on ``thread_id``; and
-the ``corsia_agent_thread_id`` settings row, whose stored JSON names the designated thread under
-``session_id`` where a fresh install writes ``thread_id``.
+is kept for a genuine provider, browser, sign-in or document session. Six indexes over a
+``thread_id`` column still say session at 229. This step renames them, one function per table, so
+a database upgraded today carries the names a fresh one declares: ``idx_llm_usage_session`` on
+``llm_usage``; ``idx_artifact_reconcile_receipts_session`` on ``artifact_reconcile_receipts``;
+``idx_active_turns_session`` on ``active_turns``; and ``idx_messages_session``,
+``idx_messages_session_seq`` and ``idx_messages_id_session`` on ``messages``.
 
 SQLite has no ``RENAME INDEX``, so a rename drops the old name and creates the new one on the
 same columns. That writes no table row, but building an index reads its whole table, so the time
-this step takes grows with ``messages`` and ``llm_usage``. The settings conversion reads and
-rewrites exactly that one row and no other.
+this step takes grows with ``messages`` and ``llm_usage``.
 
 Runs inside the runner's transaction; it never commits or rolls back.
 """
 
 from __future__ import annotations
 
-import json
 import sqlite3
 
 OLD_INDEX = "idx_llm_usage_session"
 INDEX = "idx_llm_usage_thread"
-#: The settings row whose stored JSON object this step re-keys. The key itself is not renamed;
-#: only the JSON inside the value changes, from the ``session_id`` form to ``thread_id``.
-#: The frozen literals are the shapes ``infra.corsia_agent`` wrote and reads at 229/230.
-SETTINGS_KEY = "corsia_agent_thread_id"
-OLD_JSON_KEY = "session_id"
-NEW_JSON_KEY = "thread_id"
 #: The statement ``infra.usage_schema`` declares, frozen here as literal text rather than imported:
 #: a step must keep writing what it wrote the day it landed, whatever the live schema text becomes
 #: later. The layout is the declaration's own, and
@@ -121,43 +109,8 @@ def rename_messages_thread_indexes(conn: sqlite3.Connection) -> None:
         conn.execute(create)
 
 
-def convert_corsia_agent_thread_key(conn: sqlite3.Connection) -> None:
-    """The CORSIA agent designation's stored JSON, under the key it carries from 230 on.
-
-    This is the stored form a fresh install's writer produces, not an edit of the designation:
-    the row keeps its key, its thread and its ``updated_at``. Only the one shape the writer used
-    at 229 is rewritten -- a JSON object whose only key is ``session_id`` holding a non-blank
-    string or null. Any other value (malformed JSON, not an object, other or extra keys, a
-    non-string or blank id, or the new form already) is left byte for byte, so the decoder still
-    raises on corrupt values instead of the migration laundering them. Idempotent: a converted
-    row is in the new form and is left alone.
-    """
-    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "settings" not in tables:
-        return
-    row = conn.execute(
-        "SELECT value FROM settings WHERE key=?", (SETTINGS_KEY,)
-    ).fetchone()
-    if row is None:
-        return
-    try:
-        value = json.loads(row[0])
-    except (TypeError, ValueError):
-        return
-    if not isinstance(value, dict) or set(value) != {OLD_JSON_KEY}:
-        return
-    thread_id = value[OLD_JSON_KEY]
-    if thread_id is not None and (not isinstance(thread_id, str) or not thread_id.strip()):
-        return
-    conn.execute(
-        "UPDATE settings SET value=? WHERE key=?",
-        (json.dumps({NEW_JSON_KEY: thread_id}), SETTINGS_KEY),
-    )
-
-
 def migrate_229_to_230(conn: sqlite3.Connection) -> None:
     rename_llm_usage_thread_index(conn)
-    convert_corsia_agent_thread_key(conn)
     rename_artifact_receipts_thread_index(conn)
     rename_active_turns_thread_index(conn)
     rename_messages_thread_indexes(conn)

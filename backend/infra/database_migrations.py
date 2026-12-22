@@ -411,8 +411,7 @@ MIGRATIONS: dict[int, MigrationStep] = {}
 
 ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229})
 """From-versions proven to only create tables or indexes, add nullable columns
-without references, or create or replace triggers, and never branch on data, apart from
-the one settings-row rewrite in 229 described below.
+without references, or create or replace triggers, and never branch on data.
 
 A trigger writes no row when it is created or dropped; one may only refuse a later
 change (214 refuses a change to ``host_access_leases.saved_items``) or write on a
@@ -423,14 +422,6 @@ An index rename writes no row either: 229 drops ``idx_llm_usage_session`` and cr
 ``idx_llm_usage_thread`` over the same columns, and renames the thread indexes on
 ``messages``, ``active_turns`` and ``artifact_reconcile_receipts`` the same way, so
 nothing it touches can gain a foreign-key violation.
-
-229 also makes the only data write an additive step makes. When the
-``corsia_agent_thread_id`` row in ``settings`` still has its old JSON shape, 229 rewrites
-that one row. Three things make this safe: it touches exactly one row; ``settings``
-declares no foreign key and no table references it, so the rewrite cannot create a
-violation that the narrowed check would miss; and the additive path still takes the
-pre-migration backup. The authorizer proof allows exactly that UPDATE, for 229 only.
-Any other data write in an additive step has to make the same case.
 
 A table a step creates may declare a foreign key into an existing one: it is
 created empty, and the additive path checks foreign keys for newly created

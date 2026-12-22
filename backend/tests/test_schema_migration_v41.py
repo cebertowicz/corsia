@@ -82,7 +82,7 @@ def test_startup_migration_heals_scopes_with_membership_safe_owner(tmp_path):
             db.execute(
                 "SELECT value FROM settings WHERE key='corsia_agent_thread_id'"
             ).fetchone()["value"]
-        )["thread_id"]
+        )["session_id"]
         assert dict(
             db.execute(
                 "SELECT user_id, title, project_id FROM threads WHERE id=?",

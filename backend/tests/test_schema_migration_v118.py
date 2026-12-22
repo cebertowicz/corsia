@@ -169,5 +169,5 @@ def test_runner_upgrades_a_117_database_in_one_transaction(tmp_path):
     assert result.migrated is True
     assert (result.from_version, result.to_version) == (117, 230)
     assert version == 230
-    assert [(k, json.loads(v)["thread_id"]) for k, v in rows] == [(NEW_KEY, "ws")]
+    assert [(k, json.loads(v)["session_id"]) for k, v in rows] == [(NEW_KEY, "ws")]
     assert title == "CORSIA"

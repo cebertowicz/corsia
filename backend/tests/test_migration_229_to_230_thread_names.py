@@ -1,26 +1,21 @@
-"""Schema 229 -> 230: stored session-named objects carry thread names on every database.
+"""Schema 229 -> 230: session-named indexes carry thread names on every database.
 
 ``infra.usage_schema`` declares ``idx_llm_usage_thread`` and ``infra.schema`` declares
 ``idx_artifact_reconcile_receipts_thread``, ``idx_active_turns_thread`` and, with
 ``infra.delivery_foundation_schema``, the three ``messages`` thread indexes; a database built
 before 230 carries each of them under a ``session`` name. SQLite has no ``RENAME INDEX``, so the step
-drops the old name and creates the new one. The ``corsia_agent_thread_id`` settings row likewise
-stores its designation under ``session_id`` at 229 where a fresh install writes ``thread_id``, and
-the step re-keys that one row. These cases hold that a fresh database declares each new index name
-and not the old one, that an upgraded database ends with the fresh index's own stored text, that a
-second run changes nothing, that a database without the table is left alone, that a canonical dev
-schema taken through the ladder ends with the same indexes a fresh database has on the ledger and
-on the receipts and messages tables, that the reads which force one of these indexes by name still
-seek it after the upgrade, and that the designation row is re-keyed for the shapes the 229 writer
-produced, left byte for byte for every other value, and readable by the decoder after the run.
+drops the old name and creates the new one. These cases hold that a fresh database declares each
+new index name and not the old one, that an upgraded database ends with the fresh index's own
+stored text, that a second run changes nothing, that a database without the table is left alone,
+that a canonical dev schema taken through the ladder ends with the same indexes a fresh database
+has on the ledger and on the receipts and messages tables, and that the reads which force one of
+these indexes by name still seek it after the upgrade.
 
-The names and the stored shapes are written out here rather than imported from the step or the
-writer: a test that reads them from the modules it tests follows those modules' mistakes instead
-of failing on them.
+The names are written out here rather than imported from the step: a test that reads them from the
+module it tests follows that module's mistakes instead of failing on them.
 """
 from __future__ import annotations
 
-import json
 import sqlite3
 from contextlib import closing
 
@@ -28,7 +23,6 @@ import pytest
 
 from api.audit_tool_results import read_tool_results
 from infra.audit_plan_activity import _activity_daily
-from infra.corsia_agent import CorsiaAgentSettingError, get_corsia_agent
 from infra.database_migrations import migrate_to_current
 from infra.migration_229_to_230_thread_names import migrate_229_to_230
 from infra.schema import SCHEMA_SQL, SCHEMA_VERSION
@@ -320,79 +314,3 @@ def test_messages_the_reads_that_force_an_index_refuse_the_old_name_and_seek_the
     for sql in forced:
         detail = " ".join(str(row[3]) for row in db.execute("EXPLAIN QUERY PLAN " + sql))
         assert "USING INDEX idx_messages_thread (thread_id=?" in detail, detail
-
-
-SETTING = "corsia_agent_thread_id"
-
-
-def _designation_db(stored: str | None) -> sqlite3.Connection:
-    """A fresh database as 229 left it, holding one designation row (or none).
-
-    The row factory is the one ``infra.corsia_agent`` reads settings with.
-    """
-    db = _fresh()
-    db.row_factory = sqlite3.Row
-    if stored is not None:
-        db.execute(
-            "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?)",
-            (SETTING, stored, "t"),
-        )
-    return db
-
-
-def _stored_setting(db: sqlite3.Connection) -> str | None:
-    row = db.execute("SELECT value FROM settings WHERE key=?", (SETTING,)).fetchone()
-    return None if row is None else row["value"]
-
-
-def test_corsia_agent_a_designated_thread_is_rekeyed_and_readable() -> None:
-    db = _designation_db(json.dumps({"session_id": "agent-1"}))
-    with closing(db):
-        migrate_229_to_230(db)
-        assert _stored_setting(db) == json.dumps({"thread_id": "agent-1"})
-        assert get_corsia_agent(db=db) == "agent-1"
-
-
-def test_corsia_agent_a_cleared_row_is_rekeyed_and_reads_as_none() -> None:
-    db = _designation_db(json.dumps({"session_id": None}))
-    with closing(db):
-        migrate_229_to_230(db)
-        assert _stored_setting(db) == json.dumps({"thread_id": None})
-        assert get_corsia_agent(db=db) is None
-
-
-def test_corsia_agent_a_missing_row_stays_missing() -> None:
-    db = _designation_db(None)
-    with closing(db):
-        migrate_229_to_230(db)
-        assert _stored_setting(db) is None
-
-
-@pytest.mark.parametrize(
-    "stored",
-    [
-        pytest.param("not json", id="malformed-json"),
-        pytest.param("[1]", id="non-object-json"),
-        pytest.param(json.dumps({"session_id": 5}), id="non-string-id"),
-        pytest.param(json.dumps({"session_id": "  "}), id="blank-id"),
-        pytest.param(json.dumps({"session_id": "a", "x": 1}), id="extra-key"),
-    ],
-)
-def test_corsia_agent_an_invalid_shape_is_left_byte_for_byte_and_still_raises(
-    stored: str,
-) -> None:
-    db = _designation_db(stored)
-    with closing(db):
-        migrate_229_to_230(db)
-        assert _stored_setting(db) == stored
-        with pytest.raises(CorsiaAgentSettingError, match="CORSIA agent"):
-            get_corsia_agent(db=db)
-
-
-def test_corsia_agent_a_second_run_changes_nothing() -> None:
-    db = _designation_db(json.dumps({"session_id": "agent-1"}))
-    with closing(db):
-        migrate_229_to_230(db)
-        before = list(db.iterdump())
-        migrate_229_to_230(db)
-        assert list(db.iterdump()) == before
