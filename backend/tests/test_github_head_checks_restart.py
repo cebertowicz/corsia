@@ -277,3 +277,27 @@ async def test_rearm_pending_heads_is_off_in_test_mode(monkeypatch):
     await pending.remember("o/r", "abc", None, None)
     assert await checks.rearm_pending_heads() == 0
     await pending.forget("o/r", "abc")
+
+
+@pytest.mark.asyncio
+async def test_heads_rearm_only_after_every_other_startup_step(monkeypatch):
+    """Webhooks are accepted once startup yields: a re-arm started before a slow step could read too early."""
+    from fastapi import FastAPI
+
+    import app_lifecycle
+    from infra import usage_summary
+    from test_app_lifecycle_shutdown import _isolate_lifespan
+
+    _isolate_lifespan(monkeypatch)
+    order, rearmed = [], asyncio.Event()
+
+    async def rearm():
+        order.append("rearm")
+        rearmed.set()
+        return 0
+
+    monkeypatch.setattr(checks, "rearm_pending_heads", rearm)
+    monkeypatch.setattr(usage_summary, "record_current_install_week", lambda: order.append("last step"))
+    async with app_lifecycle.lifespan(FastAPI()):
+        await asyncio.wait_for(rearmed.wait(), 30)
+    assert order == ["last step", "rearm"]
