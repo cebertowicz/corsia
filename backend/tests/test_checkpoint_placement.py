@@ -95,7 +95,7 @@ def test_migration_40_staging_copy_matches_the_live_schema_while_current() -> No
     from infra.migration_39_to_40_placement_marks import STAGING_40_DDL
     from infra.schema import SCHEMA_VERSION
 
-    if SCHEMA_VERSION == 228:
+    if SCHEMA_VERSION == 229:
         assert STAGING_40_DDL == STAGING_SCHEMA_SQL
 
 
@@ -556,6 +556,31 @@ def test_destination_mapping_never_leaves_the_tray_or_reference(tmp_path) -> Non
     assert (escape.kind, escape.reason) == ("stays", "no-agent-reference")
     assert map_destination(place, _decision(q1="project")).kind == "proposal"
     assert map_destination(place, _decision(q1="thread")).kind == "stays"
+
+
+@pytest.mark.parametrize("placeholder", ["none", "null", " None "])
+def test_a_null_placeholder_is_no_skill_name(tmp_path, placeholder) -> None:
+    """A model's stand-in for JSON null is refused like null, never used as a name."""
+    from core.placement_decide import InvalidDecision, map_destination
+
+    place = _place_for(tmp_path)
+    assert _decision(skill_name=placeholder).skill_name is None
+    with pytest.raises(InvalidDecision, match="skill_name must be a lowercase-hyphenated name"):
+        map_destination(place, _decision(q2="task_start", skill_name=placeholder))
+    assert not (place.tray / "skills").exists()
+
+
+def test_a_skill_filed_under_a_null_placeholder_is_not_offered_as_a_destination(tmp_path) -> None:
+    """The model is never shown a skill name it would be refused for choosing."""
+    from core.placement_decide import destination_texts
+
+    place = _place_for(tmp_path)
+    for name in ("none", "null", "pr-checks"):
+        (place.tray / "skills" / name).mkdir(parents=True)
+        (place.tray / "skills" / name / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Use when checking a PR.\n---\n\n# {name}\n"
+        )
+    assert [skill["name"] for skill in destination_texts(place)["skills"]] == ["pr-checks"]
 
 
 def test_append_lesson_counts_lessons_in_its_own_section() -> None:

@@ -289,6 +289,7 @@ def _application_loop_per_test(request, monkeypatch):
     if "integration_client" in request.fixturenames:
         loop = request.getfixturevalue("integration_client").application_loop
     monkeypatch.setattr(app_loop, "_LOOP", loop)
+    monkeypatch.setattr(app_loop, "_ENDING", None)
 
 
 @pytest.fixture(autouse=True)
