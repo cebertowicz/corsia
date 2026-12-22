@@ -238,11 +238,156 @@ async def test_descendant_thread_in_the_lease_lineage_is_reviewed(
     assert result["review"]["verdict"] == "allow"
 
 
-def _parse(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
+def _assert_lease_ended(supervisor, active: dict) -> None:
+    from infra.host_access_leases import get_lease
+
+    ended = get_lease(active["id"])
+    assert ended["state"] == "blocked"
+    assert ended["terminal_reason"] == "action_reviewer_failure"
+    assert active["id"] not in supervisor._owners
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed",
+    [{"version": 2}, {"tool": "read_file"}],
+    ids=["other-version", "bound-to-another-tool"],
+)
+async def test_descriptor_with_an_invalid_binding_ends_the_lease_before_review(
+    isolated_db,
+    monkeypatch,
+    changed,
+):
+    from host_access import supervisor
+
+    _seed_thread("root")
+    active = await _activate(monkeypatch, supervisor, "root")
+    reviews: list[dict] = []
+
+    async def review_action(_target, _application, action):
+        reviews.append(action)
+        return _action_review()
+
+    monkeypatch.setattr(supervisor, "_invoke_action_review", review_action)
+
+    with pytest.raises(
+        supervisor.HostAccessSupervisorError,
+        match="action descriptor binding is invalid",
+    ):
+        await supervisor.review_host_action(
+            active["id"],
+            thread_id="root",
+            tool_name="bash",
+            action_hash=HASH_A,
+            redacted_descriptor={**_descriptor(), **changed},
+        )
+
+    assert reviews == []
+    _assert_lease_ended(supervisor, active)
+    assert await supervisor.resolve_active_host_access_lease("root") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("moment", "message", "reviewed"),
+    [
+        ("before-review", "supervisor identity is stale", False),
+        ("while-resolving-the-reviewer", "supervisor identity is stale", False),
+        ("while-the-reviewer-answers", "reviewer identity is stale", True),
+        ("while-recording-the-review", "changed before permit handoff", True),
+    ],
+)
+async def test_lineage_change_around_a_review_ends_the_lease(
+    isolated_db,
+    monkeypatch,
+    moment,
+    message,
+    reviewed,
+):
+    from host_access import supervisor
+
+    _seed_thread("root")
+    _seed_thread("child", spawned_by="root")
+    active = await _activate(monkeypatch, supervisor, "root")
+    owner = supervisor._owners[active["id"]]
+    resolve = supervisor.reviewer_target.resolve_reviewer_target
+    record = supervisor.record_action_review
+    reviews: list[dict] = []
+
+    def reach(current: str) -> None:
+        if current == moment:
+            owner.lineages.pop("child", None)
+
+    async def resolve_target(*args, **kwargs):
+        reach("while-resolving-the-reviewer")
+        return await resolve(*args, **kwargs)
+
+    async def review_action(_target, _application, action):
+        reviews.append(action)
+        reach("while-the-reviewer-answers")
+        return _action_review()
+
+    def record_review(*args, **kwargs):
+        row = record(*args, **kwargs)
+        reach("while-recording-the-review")
+        return row
+
+    monkeypatch.setattr(
+        supervisor.reviewer_target, "resolve_reviewer_target", resolve_target
+    )
+    monkeypatch.setattr(supervisor, "_invoke_action_review", review_action)
+    monkeypatch.setattr(supervisor, "record_action_review", record_review)
+    reach("before-review")
+
+    with pytest.raises(supervisor.HostAccessSupervisorError, match=message):
+        await supervisor.review_host_action(
+            active["id"],
+            thread_id="child",
+            tool_name="bash",
+            action_hash=HASH_A,
+            redacted_descriptor=_descriptor(),
+        )
+
+    assert bool(reviews) is reviewed
+    assert owner.permits == {}
+    _assert_lease_ended(supervisor, active)
+    assert await supervisor.resolve_active_host_access_lease("root") is None
+
+
+@pytest.mark.asyncio
+async def test_owner_replaced_while_the_reviewer_answers_ends_the_lease(
+    isolated_db,
+    monkeypatch,
+):
+    from host_access import supervisor
+    from infra.host_access_leases import get_lease
+
+    _seed_thread("root")
+    active = await _activate(monkeypatch, supervisor, "root")
+    owner = supervisor._owners[active["id"]]
+
+    async def review_action(_target, _application, _action):
+        supervisor._owners[active["id"]] = dataclasses.replace(owner)
+        return _action_review()
+
+    monkeypatch.setattr(supervisor, "_invoke_action_review", review_action)
+
+    with pytest.raises(
+        supervisor.HostAccessSupervisorError,
+        match="reviewer identity is stale",
+    ):
+        await supervisor.review_host_action(
+            active["id"],
+            thread_id="root",
+            tool_name="bash",
+            action_hash=HASH_A,
+            redacted_descriptor=_descriptor(),
+        )
+    await owner.task
+
+    assert get_lease(active["id"])["state"] == "blocked"
+    assert active["id"] not in supervisor._owners
+    assert await supervisor.resolve_active_host_access_lease("root") is None
 
 
 @pytest.mark.asyncio
