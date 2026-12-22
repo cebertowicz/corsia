@@ -4,8 +4,9 @@ A timed-out wait and a saved login or item that wasn't filled are plain sentence
 them as done (corsia#4149). The pages, browser sessions and approvals are the fill executor tests' own.
 
 Some saved-fill lines stay done on purpose. A failed call's first line shows in the chat, so a line that names a
-username or lists what may be used is left as it was. So is a line that says the person declined or says to stop.
-The tests named "stays_done" pin those; change them only on purpose.
+username or lists what may be used is left as it was, and so is a refused request to approve a saved login. A line
+that says the person declined, or says to stop, is failed unless it names the username. The tests named
+"stays_done" pin the lines left as they were; change them only on purpose.
 """
 
 from __future__ import annotations
@@ -130,17 +131,34 @@ async def test_a_login_line_that_names_the_username_stays_done_with_no_hint(left
 
 
 @pytest.mark.parametrize("status", sorted(_HANDED))
-async def test_a_sign_in_the_person_has_declined_or_wasnt_given_stays_done_with_no_hint(login_world, left_login, status):  # noqa: F811
+async def test_a_sign_in_given_to_the_person_is_done(left_login, status):
     assert browser_control.PERSON_STEP in _done(await left_login(status))
-    for declined in (browser_control.PERSON_STEP_DECLINED, browser_control.PASSWORD_DECLINED):
-        login_world.owner.declare = BrowserSessionError(declined)
-        assert _done(await left_login(status)).endswith(declined)
-    for unrecorded in (BrowserSessionError(browser_control.PASSWORD_PAGE_UNRECORDED), RuntimeError("down")):
-        login_world.owner.declare = unrecorded
-        assert _done(await left_login(status)) == browser_control.DECLARATION_NOT_RECORDED
 
 
-async def test_an_out_of_date_login_stays_done_with_no_hint_however_the_request_ends(
+@pytest.mark.parametrize("declined", [browser_control.PERSON_STEP_DECLINED, browser_control.PASSWORD_DECLINED])
+@pytest.mark.parametrize("status", sorted(fill._PERSON_SIGNS_IN))
+async def test_a_sign_in_the_person_declined_is_failed_and_names_no_username(login_world, left_login, status, declined):  # noqa: F811
+    login_world.owner.declare = BrowserSessionError(declined)
+    text = _failed(await left_login(status))
+    assert text == f"{fill._PERSON_SIGNS_IN[status].format(site=logins.SITE)} {declined}"
+    assert logins.USER not in text and _HINT not in text
+
+
+@pytest.mark.parametrize("declined", [browser_control.PERSON_STEP_DECLINED, browser_control.PASSWORD_DECLINED])
+async def test_a_declined_sign_in_whose_line_names_the_username_stays_done_with_no_hint(login_world, left_login, declined):  # noqa: F811
+    login_world.owner.declare = BrowserSessionError(declined)
+    text = _done(await left_login("rejected"))
+    assert text.endswith(declined) and logins.USER in text
+
+
+@pytest.mark.parametrize("status", sorted(_HANDED))
+@pytest.mark.parametrize("unrecorded", [BrowserSessionError(browser_control.PASSWORD_PAGE_UNRECORDED), RuntimeError("down")])
+async def test_a_sign_in_that_may_not_have_reached_the_person_is_failed(login_world, left_login, status, unrecorded):  # noqa: F811
+    login_world.owner.declare = unrecorded
+    assert _failed(await left_login(status)) == browser_control.DECLARATION_NOT_RECORDED
+
+
+async def test_an_out_of_date_login_stays_done_with_no_hint_unless_its_step_wasnt_recorded(
         login_world, monkeypatch, agent_gets):  # noqa: F811
     login_world.grants = [False]
     monkeypatch.setattr(fill, "login_named", lambda *_args: login_world.login_id)
@@ -155,6 +173,8 @@ async def test_an_out_of_date_login_stays_done_with_no_hint_however_the_request_
     login_world.owner.declare = BrowserSessionError(browser_control.PERSON_STEP_DECLINED)
     text = _done(await agent_gets(logins.THREAD, saved_login=_LOGIN))
     assert text == f"{refusal} {browser_control.PERSON_STEP_DECLINED}"
+    login_world.owner.declare = RuntimeError("down")
+    assert _failed(await agent_gets(logins.THREAD, saved_login=_LOGIN)) == browser_control.DECLARATION_NOT_RECORDED
 
 
 async def test_a_no_match_that_lists_usernames_or_items_stays_done_with_no_hint(item_world, monkeypatch, agent_gets):  # noqa: F811

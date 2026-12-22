@@ -27,7 +27,7 @@ from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionErr
 from infra import credential_generations, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
 from infra.database import write_transaction
 from infra.key_store_values import MissingStoredValue
-from infra.tool_result_errors import ToolResultText
+from infra.tool_result_errors import ToolResultText, carry_failure
 
 log = logging.getLogger(__name__)
 # How long after submitting the page may take to settle before the result counts as unknown: as long as an agent's
@@ -76,7 +76,7 @@ MAX_MINUTES = saved_login_fills.MAX_GRANT_SECONDS // 60
 
 def refused(text: str) -> ToolResultText:
     """A fill's text that reads failed. A failed call's first line shows in the chat, so a text that names a username
-    isn't one. A text that says the person declined or to stop isn't one either."""
+    isn't one."""
     return ToolResultText(text, failed=True)
 
 
@@ -357,24 +357,26 @@ async def _result(owner: Any, thread_id: str, login: saved_logins.SavedLogin, st
         text = await asyncio.to_thread(saved_login_results.fill_failed, thread_id, login.id)
         return await _person_step(owner, thread_id, login, text)
     if status in _PERSON_SIGNS_IN:
-        return await _person_step(owner, thread_id, login, _PERSON_SIGNS_IN[status].format(site=login.site))
+        return await _person_step(owner, thread_id, login, refused(_PERSON_SIGNS_IN[status].format(site=login.site)))
     line = UNKNOWN if status == "unknown" else REFUSED[status]
     text = line.format(site=login.site, username=login.username)
     return text if "{username}" in line else refused(text)
 
 
 async def _person_step(owner: Any, thread_id: str, login: saved_logins.SavedLogin, lead: str) -> str:
-    """Give the sign-in to the person; `lead` with the step's text, or DECLARATION_NOT_RECORDED."""
+    """Give the sign-in to the person; `lead` with the step's text, or DECLARATION_NOT_RECORDED.
+
+    A step the person declined reads failed only when `lead` is refused(): a lead that names the username isn't."""
     try:
         await owner.declare_person_step(thread_id, f"Sign in to {urlsplit(login.site).netloc} yourself.")
     except BrowserSessionError as exc:
         text = str(exc)
         if text in {browser_control.PERSON_STEP_DECLINED, browser_control.PASSWORD_DECLINED}:
-            return f"{lead} {text}"
+            return carry_failure(lead, f"{lead} {text}")
         # A step already open on this page (a password page or a person step) is the person's sign-in.
         if not text.startswith((browser_control.PASSWORD_PAGE, browser_control.PERSON_STEP)):
-            return browser_control.DECLARATION_NOT_RECORDED
+            return refused(browser_control.DECLARATION_NOT_RECORDED)
     except Exception as exc:  # noqa: BLE001 - an unrecorded step is reported to the agent as such
         log.warning("saved-login person step couldn't be declared: %s", type(exc).__name__)
-        return browser_control.DECLARATION_NOT_RECORDED
+        return refused(browser_control.DECLARATION_NOT_RECORDED)
     return f"{lead} {browser_control.PERSON_STEP}{browser_control.seen_by_person(thread_id)}"
