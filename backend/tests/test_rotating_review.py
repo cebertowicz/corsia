@@ -232,10 +232,12 @@ def test_no_history_search_runs_for_an_entry_too_long_on_its_own(
         _stamp(db, entry, f"2025-01-{position + 1:02d}T00:00:00+00:00")
     _open(db)
     searched: list[int] = []
-    monkeypatch.setattr(
-        "core.placement_answer.history",
-        lambda _db, _thread, offer: searched.append(offer["entry_id"]) or [],
-    )
+
+    def history(_db, _thread_id, offer) -> list[dict]:
+        searched.append(offer["entry_id"])
+        return []
+
+    monkeypatch.setattr("core.placement_answer.history", history)
     room = _text_tokens(_fixed_text(db, "thread-1", True), None) + 300
 
     offered = _offered(review_block("cp-1", "thread-1", room, db=db))
