@@ -22,6 +22,8 @@ from core.thread_lifecycle import (
 )
 from core.thread_lifecycle import set_user_archive_state as _set_user_archive_state
 from infra import write_admission
+from infra.action_drafts_schema import ACTION_DRAFTS_SCHEMA_SQL
+from infra.activity_draft_ack_schema import ACTIVITY_DRAFT_ACK_SCHEMA_SQL
 from infra.database import write_transaction
 from infra.schema import (
     ARTIFACT_IDENTITY_SCHEMA_SQL,
@@ -62,6 +64,7 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
         """
         CREATE TABLE threads (
             id TEXT PRIMARY KEY,
+            user_id TEXT,
             project_id TEXT,
             lifecycle_state TEXT DEFAULT 'active',
             dormant_at TEXT,
@@ -127,7 +130,7 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
             usage_receipts_json TEXT NOT NULL DEFAULT '{}',
             idle_checkpoint_pending INTEGER NOT NULL DEFAULT 0
         );
-        CREATE UNIQUE INDEX idx_messages_session_seq
+        CREATE UNIQUE INDEX idx_messages_thread_seq
             ON messages(thread_id, seq);
         CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT);
 
@@ -185,6 +188,8 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     conn.executescript(CHAT_COMMENT_SCHEMA_SQL)
     conn.executescript(PRESENCE_SCHEMA_SQL)
     conn.executescript(THREAD_UPDATES_SCHEMA_SQL)
+    conn.executescript(ACTION_DRAFTS_SCHEMA_SQL)
+    conn.executescript(ACTIVITY_DRAFT_ACK_SCHEMA_SQL)
     conn.executescript(MESSAGE_UPDATE_SCHEMA_SQL)
     conn.executescript(HELD_REPLIES_SCHEMA_SQL)
     # Archive/purge now carries a plan-decision consequence too, so the

@@ -106,6 +106,7 @@
 	export const restoreBottomOffset = () => messageListRef?.restoreBottomOffset();
 	/** Warm the active thread's cache. Lives in `$lib/chatWarm`. */
 	export const triggerWarm = warmActiveThread;
+	export const hasUnsentDraft = () => inputBarRef?.hasUnsentDraft() ?? false;
 	export async function selectThread(
 		id: string,
 		source: ThreadOpenSource = 'other',

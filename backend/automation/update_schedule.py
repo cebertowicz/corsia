@@ -14,7 +14,6 @@ from infra.settings import get_update_schedule, parse_update_schedule_time, set_
 
 
 SCHEDULE_WINDOW = timedelta(hours=1)
-_SCHEDULE_NOTICE_TASKS: set[asyncio.Task] = set()
 
 
 def next_local_time(now: datetime, value: str) -> datetime:
@@ -202,7 +201,6 @@ async def run_scheduled_tick(now: datetime | None = None) -> str | None:
                 f"Tonight's scheduled update did not run in its window ({window}); the choice was cleared. "
                 "Scheduled-update log lines name the cause.",
                 delivery_id=f"scheduled-update-lapsed:{schedule.get('tonight_at')}",
-                tasks=_SCHEDULE_NOTICE_TASKS,
             )
         return None
     attempted_today = await run_in_db(update_attempted_today, now=local_now)
@@ -231,7 +229,6 @@ async def run_scheduled_tick(now: datetime | None = None) -> str | None:
                 owner_id,
                 "Automatic updates were turned off and Tonight was cleared because the account that set them no longer exists.",
                 delivery_id=f"scheduled-update-owner-missing:{schedule.get('tonight_at')}",
-                tasks=_SCHEDULE_NOTICE_TASKS,
             )
         return None
     port = os.environ.get("BACKEND_PORT", "")

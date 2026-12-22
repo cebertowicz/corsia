@@ -40,6 +40,7 @@
 					notice={failure ?? (offline ? 'Approving and rejecting are paused until this reconnects.' : null)}
 					onApprove={(_event, choice) => void press('approve', 'approve this request', () => decideFillPress(approval, 'approve', choice))}
 					onReject={() => void press('reject', 'reject this request', () => decideFillPress(approval, 'reject'))}
+					inPane
 				/>
 			</div>
 		{/if}

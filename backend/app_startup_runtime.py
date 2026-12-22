@@ -245,6 +245,17 @@ async def _reconcile_startup_forks() -> None:
     await reconcile_startup_side_runs()
 
 
+def start_head_checks_rearm() -> None:
+    """Startup's last step, so each head's one delayed read falls after webhooks are accepted.
+
+    Started earlier, that read can see a suite still running whose delivery then arrives before
+    the server listens: nothing would read the head again until the next start.
+    """
+    from events.connectors.github_head_checks import rearm_pending_heads
+
+    state._head_checks_rearm_task = asyncio.create_task(rearm_pending_heads())
+
+
 async def _start_runtime_services() -> None:
     # First, so a stall anywhere in the startup work below is recorded too.
     state._loop_stall_stacks_task = asyncio.create_task(loop_stall_stacks_loop())
@@ -293,9 +304,6 @@ async def _start_runtime_services() -> None:
     state._cc_idle_retirement_task = asyncio.create_task(idle_retirement_loop())
     state._github_notifications_task = asyncio.create_task(notifications_poll_loop())
     state._github_notifications_agents_task = asyncio.create_task(notifications_poll_loop(agents=True))
-    from events.connectors.github_head_checks import rearm_pending_heads
-
-    state._head_checks_rearm_task = asyncio.create_task(rearm_pending_heads())
     # TODO(99e36462316848ccb9dbe2e8299ed066): wire repo-activity polling after lifecycle approval.
     state._mail_poller_task = asyncio.create_task(mail_poll_loop())
     state._library_refresh_task = asyncio.create_task(library_refresh_loop())
