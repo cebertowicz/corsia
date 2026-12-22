@@ -10,6 +10,7 @@ Each now reports failed itself. Their answers that did the job still read done.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -328,6 +329,18 @@ async def test_user_presence_without_a_caller_is_failed():
     _failed(await UserPresenceTool().execute())
 
 
+@pytest.mark.asyncio
+async def test_user_presence_read_is_done(monkeypatch):
+    import infra.presence_view
+    from tools.user_presence import UserPresenceTool
+
+    monkeypatch.setattr(infra.presence_view, "user_presence_payload",
+                        lambda *_args, **_kwargs: {"present": False})
+    out = await _through_registry(monkeypatch, UserPresenceTool(), {})
+    assert json.loads(out) == {"present": False}
+    _done(out)
+
+
 # project_create: every refusal or failure is failed; a created project is done.
 
 class _Kept:
@@ -405,3 +418,37 @@ async def test_project_create_repository_refusal_is_failed(project_db, monkeypat
     out = await projects.CreateProjectTool().execute(name="fresh", repo_path=str(tmp_path))
     assert out == "❌ That repository runs code on open."
     _failed(out)
+
+
+@pytest.mark.usefixtures("signed_in_defaults")  # the conductor's model needs a signed-in Default
+def test_project_create_that_creates_the_project_is_done(monkeypatch, isolated_db, tmp_path):
+    import llm.delegation_model as delegation_model
+    from api import project_scaffolding
+    from infra import accounts
+    from infra.database import get_db
+    from infra.platform_paths import WorkspaceSelection
+    from tools.projects import CreateProjectTool
+
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr(project_scaffolding.config, "WORKSPACE", workspace)
+    monkeypatch.setattr(
+        project_scaffolding.config, "WORKSPACE_SELECTION",
+        WorkspaceSelection(workspace_id="w", root=workspace, name="W"),
+    )
+    monkeypatch.setattr(project_scaffolding, "sync_bootload_documents", lambda *a, **k: None)
+    monkeypatch.setattr(delegation_model, "eligible_delegation_model", lambda selector: (selector, None))
+    accounts.create_user("owner", "long-enough-password")
+    db = get_db()
+    try:
+        db.execute(
+            "INSERT INTO threads (id,user_id,title,model,created_at,updated_at)"
+            " VALUES ('thread-CUR','owner','Caller','claude-code/sonnet','t','t')"
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    out = asyncio.run(_through_registry(monkeypatch, CreateProjectTool(), {"name": "Made"}))
+    assert json.loads(out)["conductor_model"] == "claude-code/sonnet"
+    _done(out)
+    assert _HINT not in out
