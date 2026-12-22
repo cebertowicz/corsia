@@ -10,6 +10,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+#: The reason stored when the signed-in person switches a model in the app.
+#: Stored receipts carry it, and history reads name the person from it.
+PERSON_SWITCH_REASON = "harness_model_switch"
+
 
 @dataclass(frozen=True, slots=True)
 class SwitchRequest:

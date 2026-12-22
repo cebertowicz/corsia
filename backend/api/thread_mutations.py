@@ -16,6 +16,7 @@ from infra.local_only import (
     require_local_only_model,
     write_family_local_only,
 )
+from infra.model_switch_types import PERSON_SWITCH_REASON
 from infra.passive_changes import append_agent_roster_transition
 from infra.product_events import emit_product_event
 from infra.queries import get_thread_for_user
@@ -89,7 +90,7 @@ async def _patch_model(thread_id: str, user_id: str, body: dict):
             user_id=user_id,
             actor_kind="user",
             actor_id=user_id,
-            reason="harness_model_switch",
+            reason=PERSON_SWITCH_REASON,
             checkpoint_override=checkpoint_choice,
             **({"account_id": body["account_id"]} if body.get("account_id") is not None else {}),
         )
