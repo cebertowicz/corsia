@@ -28,6 +28,8 @@ class StockClaudeRuntime:
         self.complete = asyncio.Event()
         self.result_seen = asyncio.Event()
         self.launches = []
+        # A text-only first reply is the warm-capture case, and warm capture needs
+        # the launch's MCP config to be a file on disk.
         self.file_mcp_config = not first_request_tool
         self.release_checkpoint = None
         self.server = None

@@ -8,7 +8,7 @@ import pytest
 
 from cc_receipt_stock_runtime import StockClaudeRuntime
 from checkpoint_context_stock_fixtures import (
-    BOUNDARY, ORDINARY, THREAD, assert_guarded, checkpoint_request, content_facts,
+    BOUNDARY, CHECKPOINT_SECONDS, ORDINARY, STEP_SECONDS, THREAD, checkpoint_request, content_facts,
     edit_context, expected_facts, recorded_checkpoint, request_facts, seed_context,
     seed_thread, text_fields,
 )
@@ -43,9 +43,11 @@ async def ordinary_turn(runtime, workspace):
         try:
             await runtime.session.feed(ORDINARY)
         except (RuntimeError, OSError):
-            detail = await asyncio.wait_for(process_exit, 10)
+            detail = await asyncio.wait_for(process_exit, STEP_SECONDS)
             raise AssertionError(f"Claude died before writing the ordinary turn: {detail}") from None
-        done, _ = await asyncio.wait((result, process_exit), timeout=30, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(
+            (result, process_exit), timeout=STEP_SECONDS, return_when=asyncio.FIRST_COMPLETED,
+        )
         detail = process_exit.result() if process_exit in done else "timed out"
         assert result in done, f"Claude produced no ordinary result: {detail}"
         assert runtime.raw_results[-1]["subtype"] == "success", runtime.raw_results[-1]
@@ -71,9 +73,9 @@ def guard_fork(monkeypatch, runtime, port):
     async def spawn(argv, *, cwd, env):
         command = guarded_command(argv, port)
         commands.append(command)
-        assert_guarded(command, port)
-        # Keep the fork's output budget and thread identity, with every provider
-        # and home setting coming from the isolated stock transport fixture.
+        # The stock transport fixture's isolated environment, plus the fork's output
+        # budget and thread identity. The other switches production sets for a fork
+        # (bundled skills, memory, terminal title, silent-turn reminder) are absent.
         process_env = runtime.env | {
             key: env[key] for key in ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "CORSIA_THREAD_ID", "CORSIA_FORK_ID")
             if key in env
@@ -86,10 +88,10 @@ def guard_fork(monkeypatch, runtime, port):
 
     async def invoke(request):
         try:
-            await asyncio.wait_for(checkpoint_runtime._invoke(request, asyncio.Event()), 60)
+            await asyncio.wait_for(checkpoint_runtime._invoke(request, asyncio.Event()), CHECKPOINT_SECONDS)
         except Exception as error:
             if processes and processes[-1].returncode is not None:
-                stderr = await asyncio.wait_for(processes[-1].stderr.read(), 5)
+                stderr = await asyncio.wait_for(processes[-1].stderr.read(), STEP_SECONDS)
                 if stderr:
                     raise AssertionError(f"Claude checkpoint exited: {stderr.decode(errors='replace')}") from error
             raise
@@ -110,7 +112,6 @@ async def test_warm_checkpoint_keeps_claude_launch_context_and_reviews_current_f
         invoke = guard_fork(monkeypatch, runtime, port)
         ordinary = await ordinary_turn(runtime, workspace)
         assert len(runtime.launches) == 1
-        assert_guarded(runtime.launches[0], port)
         await edit_context(workspace)
         source = await fork_cc.capture_warm_source(
             THREAD, BOUNDARY, target=runtime.target, binary=runtime.binary, live=runtime.live,

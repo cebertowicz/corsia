@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from checkpoint_context_stock_fixtures import (
-    BOUNDARY, ORDINARY, THREAD, assert_guarded, checkpoint_request, content_facts,
+    BOUNDARY, CHECKPOINT_SECONDS, ORDINARY, STEP_SECONDS, THREAD, checkpoint_request, content_facts,
     edit_context, expected_facts, recorded_checkpoint, request_facts, seed_context,
     seed_thread, text_fields,
 )
@@ -74,10 +74,8 @@ async def stock_codex(isolated_db, tmp_path, monkeypatch):
             f'base_url="http://127.0.0.1:{port}/v1",wire_api="responses",requires_openai_auth=false}}',
             "-c", "analytics.enabled=false", "-c", "check_for_update_on_startup=false",
         ]
-        command = guarded_command(command, port)
-        assert_guarded(command, port)
         launches.append(session)
-        return command
+        return guarded_command(command, port)
 
     def isolated_env(session):
         assert Path(session.codex_home).is_relative_to(tmp_path)
@@ -107,14 +105,14 @@ async def ordinary_turn(binary, workspace, env, peer):
     )
     try:
         assert await start_with_ci_budget(session)
-        assert await asyncio.wait_for(session.start_turn(seed.task_text), 30)
+        assert await asyncio.wait_for(session.start_turn(seed.task_text), STEP_SECONDS)
         completed = session._completed_turns[session.active_turn_id]
-        await asyncio.wait_for(asyncio.shield(completed), 30)
+        await asyncio.wait_for(asyncio.shield(completed), STEP_SECONDS)
         rollout = Path(session._tool_requests.rollout_path)
         assert rollout.is_relative_to(Path(env["CODEX_HOME"]) / "sessions")
         await asyncio.to_thread(register_codex_thread, THREAD, session.thread_id, rollout_path=str(rollout))
     finally:
-        await session.terminate(timeout=30)
+        await session.terminate(timeout=STEP_SECONDS)
     body, = peer.requests
     fields = "\n".join(text_fields(body))
     assert ORDINARY in fields
@@ -124,7 +122,7 @@ async def ordinary_turn(binary, workspace, env, peer):
 async def invoke(request, launches):
     before = len(launches)
     try:
-        await asyncio.wait_for(checkpoint_runtime._invoke(request, asyncio.Event()), 60)
+        await asyncio.wait_for(checkpoint_runtime._invoke(request, asyncio.Event()), CHECKPOINT_SECONDS)
     except Exception as error:
         if len(launches) > before and launches[-1]._stderr:
             stderr = launches[-1]._stderr.decode(errors="replace")

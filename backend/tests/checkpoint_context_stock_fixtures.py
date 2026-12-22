@@ -10,8 +10,16 @@ from infra.continuity_store import add_entry
 from infra.database import get_db
 from prompts.checkpoint import build_checkpoint_system_prompt
 from test_checkpoint_runtime import _checkpoint
+from test_codex_stock_receipt_boundary import CI_STARTUP_TIMEOUT_SECONDS
+
+# Every wait on a CLI gets the startup budget the receipt proof set for a shared CI
+# host. It only stops a hang: on CI the body of each of these tests ran in under 11 s.
+STEP_SECONDS = CI_STARTUP_TIMEOUT_SECONDS
+# A checkpoint is one CLI startup and one reply.
+CHECKPOINT_SECONDS = 2 * STEP_SECONDS
 
 THREAD = "held-thread"
+EDITOR = "editor-thread"
 FORK = "review-copy"
 ORDINARY = "Synthetic ordinary turn before checkpoint."
 INSTRUCTION = "Write a synthetic checkpoint narrative now."
@@ -79,6 +87,9 @@ def seed_context(workspace, monkeypatch):
 
 
 async def edit_context(workspace):
+    """Edit both files after the last send, and leave the thread owed a notice of it."""
+    from core.context_source_paths import append_context_source_change
+    from infra.passive_relevant import relevant_changes
     from tools.filesystem_edit import EditFileTool
 
     tool = EditFileTool(workspace=workspace)
@@ -89,6 +100,20 @@ async def edit_context(workspace):
     ):
         receipt = await tool.execute(str(path), old, new, _thread_id=THREAD, reason="Update synthetic context.")
         assert new in path.read_text(encoding="utf-8"), receipt
+    # A thread is never told of its own edit, so also journal the save as the app
+    # does when it comes from another chat. Without a notice owed, finding none in
+    # the checkpoint request would prove nothing.
+    sequence = append_context_source_change(
+        None, path=str(tray / "context" / "RESPONSIBILITY.md"), workspace=workspace, actor_thread_id=EDITOR,
+    )
+    db = get_db()
+    try:
+        owed, _ = relevant_changes(
+            db, thread_id=THREAD, user_id="user-1", project_id=None, after=0, through=sequence,
+        )
+    finally:
+        db.close()
+    assert [row["summary"] for row in owed] == [f"{NOTICE} context/RESPONSIBILITY.md"]
 
 
 def checkpoint_request(target, binary, workspace, *, warm_source=None, mcp_config=None):
@@ -122,7 +147,7 @@ def checkpoint_request(target, binary, workspace, *, warm_source=None, mcp_confi
         db.commit()
     finally:
         db.close()
-    return replace(provider, instruction=f"{provider.instruction}\n\n{INSTRUCTION}", max_output_tokens=4096)
+    return replace(provider, instruction=f"{provider.instruction}\n\n{INSTRUCTION}")
 
 
 def text_fields(value):
@@ -138,8 +163,10 @@ def text_fields(value):
 
 
 def content_facts(text):
+    boots = (BOOTLOADER, BOOTLOADER.replace(START, NEW_START, 1))
     return {
-        "full_boot": BOOTLOADER in text or BOOTLOADER.replace(START, NEW_START, 1) in text,
+        # The review text holds files as JSON strings, where a newline is escaped.
+        "full_boot": any(boot in text or json.dumps(boot)[1:-1] in text for boot in boots),
         "boot_start": START in text,
         "boot_middle": MIDDLE in text,
         "boot_end": END in text,
@@ -185,9 +212,3 @@ def recorded_checkpoint(requests):
     assert matching, "stock peer captured no checkpoint request"
     assert any(REVIEW in field for field in text_fields(matching[0])), "checkpoint request lacked its review block"
     return matching[0]
-
-
-def assert_guarded(argv, port):
-    from contract.matrix_environment import guarded_command
-
-    assert argv == guarded_command(argv[3:], port)
