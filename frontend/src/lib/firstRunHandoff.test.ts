@@ -21,7 +21,7 @@ describe('first-run handoff', () => {
 
 	it('keeps its own selection owner through an active-thread update', async () => {
 		const handoff = createFirstRunHandoff();
-		let state = { authenticated: true, token: 'session', scope: null, selectionIntent: 0, activeThread: null as string | null };
+		let state = { authenticated: true, token: 'session', scope: null, selectionIntent: 0, activeThread: null as string | null, composingNewChat: false };
 		const initialOpen = vi.fn().mockResolvedValue(false);
 		handoff.startLookup({
 			token: state.token, scope: state.scope, selectionIntent: state.selectionIntent,

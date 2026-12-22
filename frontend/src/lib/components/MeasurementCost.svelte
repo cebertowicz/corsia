@@ -85,6 +85,7 @@
 					caption={`API-equivalent dollars of every priced call divided by the person-hours the accepted work would take a capable person by hand; lower is better. n is size-rated accepted outcomes per ${unit}.${startsAt ? ` The series starts at ${startsAt}, the first ${unit} with size-rated accepted work.` : ''}`}
 					minN={20}
 					minNText="fewer than 20 outcomes"
+					missingText={`No priced usage that ${unit}`}
 					ariaLabel={`API-equivalent dollars per person-hour of work delivered, ${chart.rangeText}`}
 					tickFormat={(value, decimals) => `$${value.toFixed(decimals)}`}
 					valueFormat={(value) => value.toFixed(2)}
