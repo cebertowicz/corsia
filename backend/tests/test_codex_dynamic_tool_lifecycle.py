@@ -27,6 +27,7 @@ from core.turn_core import (
 )
 from shared_send_fixtures import _insert_thread
 from subagents import codex_runtime, codex_runtime_events, codex_runtime_state
+from subagents import codex_turn_settlement
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
 
@@ -781,7 +782,7 @@ async def test_process_exit_missing_result_is_retryable_and_uses_caller_broadcas
     monkeypatch.setattr(
         "subagents.codex_runtime_events.run_in_db", fake_run_in_db,
     )
-    monkeypatch.setattr(codex_runtime, "commit_turn_terminal", commit)
+    monkeypatch.setattr(codex_turn_settlement, "commit_turn_terminal", commit)
     bcast = lambda _sid, payload: broadcasts.append(payload)
 
     with pytest.raises(RuntimeError, match="transient settlement failure"):
@@ -896,7 +897,7 @@ async def test_dead_process_waits_for_buffered_real_tool_result_before_recovery(
     )
     broadcasts: list[dict] = []
     finish_exit = AsyncMock(return_value=None)
-    monkeypatch.setattr(codex_runtime, "_finish_process_exit", finish_exit)
+    monkeypatch.setattr(codex_turn_settlement, "_finish_process_exit", finish_exit)
 
     bcast = lambda _sid, payload: broadcasts.append(payload)
     on_event = codex_runtime._make_on_event(live, thread_id, bcast)
@@ -1013,7 +1014,7 @@ async def test_done_failed_reader_allows_missing_result_recovery_retry(
 
     monkeypatch.setattr(codex_runtime_events, "run_in_db", flaky_run_in_db)
     commit = AsyncMock(return_value=TurnTerminalResult.CONFLICTING_TERMINAL)
-    monkeypatch.setattr(codex_runtime, "commit_turn_terminal", commit)
+    monkeypatch.setattr(codex_turn_settlement, "commit_turn_terminal", commit)
     broadcasts: list[dict] = []
     bcast = lambda _sid, payload: broadcasts.append(payload)
 
@@ -1621,7 +1622,7 @@ async def test_shutdown_force_kills_resistant_tool_and_synthesizes_result(
     monkeypatch.setattr(
         "subagents.codex_runtime_events.run_in_db", fake_run_in_db,
     )
-    monkeypatch.setattr(codex_runtime, "commit_turn_terminal", commit)
+    monkeypatch.setattr(codex_turn_settlement, "commit_turn_terminal", commit)
     monkeypatch.setattr("subagents.codex_shutdown_error.insert_message", lambda *_a, **_k: None)
 
     await asyncio.wait_for(
