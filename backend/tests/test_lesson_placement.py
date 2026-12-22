@@ -662,6 +662,7 @@ async def test_a_checkpoint_stages_a_trial_and_its_install_hands_it_to_the_worke
     (_answer(trial={"review_after": "2020-01-01"}),
      "Error: trial.review_after must be a future date"),
     (_answer(skill_name="Not A Slug"), "Error: skill_name must be a new lowercase-hyphenated"),
+    (_answer(skill_name="none"), "Error: skill_name must be a new lowercase-hyphenated"),
     (_answer(duplicate_of="- some line"), "Error: duplicate_of and trial do not go together"),
     (_answer(trial={"boundary": "word " * 160}), "Error: a lesson body is at most 150 words"),
     (_answer(new_evidence="case_differs"),
