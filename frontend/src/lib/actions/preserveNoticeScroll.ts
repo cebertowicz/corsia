@@ -22,6 +22,8 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 	let settleTimer: ReturnType<typeof setTimeout> | undefined;
 
 	function apply(viewChanged = false) {
+		// A scroller removed mid-scroll never delivers its scrollend here.
+		for (const reader of scrolling) if (!shell.contains(reader)) scrolling.delete(reader);
 		if (!viewChanged && (touching || scrolling.size || applied === wanted.height)) return;
 		const scrollers = Array.from(shell.querySelectorAll<HTMLElement>(SCROLLERS));
 		const readers = scrollers.filter(node => node.clientHeight > 0 && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY));

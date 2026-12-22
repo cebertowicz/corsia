@@ -172,6 +172,19 @@ describe('preserveNoticeScroll', () => {
 		expect(wrapper.scrollTop).toBe(0);
 	});
 
+	it('stops waiting for a nested scroller that is removed before its scrollend', () => {
+		const reader = scroller(240);
+		const nested = document.createElement('div');
+		Object.defineProperty(nested, 'onscrollend', { value: null });
+		reader.append(nested);
+		const update = mount().update;
+		fire(nested, 'scroll');
+		nested.remove();
+		update(NOTICE);
+		expect(inset()).toBe(70);
+		expect(reader.scrollTop).toBe(310);
+	});
+
 	it('releases a held clear on native scrollend when the reader can absorb it', () => {
 		const reader = heldInset(true);
 		reader.scrollTop = 30;
