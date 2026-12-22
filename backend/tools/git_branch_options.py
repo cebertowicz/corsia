@@ -1,11 +1,17 @@
-"""How ``git branch`` reads its own arguments.
+"""Which Git commands change the checked-out branch, or any branch.
 
-Git reads them left to right: an option may take the next word as its value, a
-later option may undo an earlier one, and any prefix of a long option that names
-exactly one of them is that option. This module reads them in the same order.
+Git reads the arguments of ``git branch`` left to right: an option may take the
+next word as its value, a later option may undo an earlier one, and any prefix
+of a long option that names exactly one of them is that option. This module
+reads them in the same order.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
+import re
+
+from tools.shell_control_plane import simple_commands
 
 # Every long option git branch accepts, as git 2.53.1 lists them.
 BRANCH_LONG_OPTIONS: frozenset[str] = frozenset({
@@ -61,6 +67,9 @@ ANSWERED_AT_ONCE: frozenset[str] = frozenset({
     "--git-completion-helper-all",
 })
 
+# A quoted word holding a Git command: a script or a substitution.
+_GIT_TEXT_RE = re.compile(r"\bgit\s")
+
 
 def resolve_long_option(arg: str) -> str | None:
     """Return the option ``arg`` names, or None when it names none or several."""
@@ -109,3 +118,62 @@ def branch_mutates(args: list[str]) -> bool:
         if "=" not in arg and options[0] in TAKES_NEXT_WORD:
             next(words, None)
     return names_branch and not listing
+
+
+def symbolic_ref_mutates_head(args: list[str]) -> bool:
+    """Return whether ``git symbolic-ref`` writes or deletes ``HEAD``."""
+    positionals: list[str] = []
+    delete = False
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token == "--":
+            positionals.extend(args[i + 1:])
+            break
+        if token in {"-m", "--message"}:
+            i += 2
+            continue
+        if token.startswith("--message="):
+            i += 1
+            continue
+        if token == "-d" or (
+            token.startswith("--") and "--delete".startswith(token)
+        ):
+            delete = True
+            i += 1
+            continue
+        if token.startswith("-"):
+            i += 1
+            continue
+        positionals.append(token)
+        i += 1
+    return bool(positionals) and positionals[0] == "HEAD" and (
+        delete or len(positionals) >= 2
+    )
+
+
+def changes_branch(args: list[str]) -> bool:
+    """Whether ``git`` with these arguments changes a branch or ``HEAD``."""
+    if not args:
+        return False
+    return (
+        args[0] in {"pull", "checkout", "switch"}
+        or (args[0] == "branch" and branch_mutates(args[1:]))
+        or (args[0] == "symbolic-ref" and symbolic_ref_mutates_head(args[1:]))
+    )
+
+
+def only_reads_branch(command: str) -> bool:
+    """Whether every Git command in a composed line is known to be a read.
+
+    ``changes_branch`` on the whole line counts ``&& true`` or ``| cat`` as
+    Git arguments. This clears such a read, and nothing it can't split or
+    that hands Git text to another program (``bash -c 'git switch x'``).
+    """
+    commands = simple_commands(command)
+    return bool(commands) and not any(
+        _GIT_TEXT_RE.search(word)
+        or (Path(word).name == "git" and changes_branch(words[index + 1:]))
+        for words in commands
+        for index, word in enumerate(words)
+    )

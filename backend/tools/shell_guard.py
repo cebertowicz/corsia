@@ -20,7 +20,7 @@ from host_access.refusal_messages import (
 )
 from infra.project_repo_policy import RepoPolicy
 import tools.shell_sandbox as shell_sandbox
-from tools.git_branch_options import branch_mutates as _branch_mutates
+from tools.git_branch_options import changes_branch, only_reads_branch
 from tools.host_access_external import external_agent_sandbox_rules
 from tools.base_git_paths import base_branch_selector_paths, base_git_control_paths, base_git_identity_paths
 from tools.host_path_policy import current_protected_host_path_policy
@@ -28,7 +28,7 @@ from tools.protected_path_rules import DENIED_EXECUTABLES
 from tools.host_sandbox_floor import PROCESS_INSPECTION_RULES
 from tools.repo_worktree_guidance import branch_pinned_worktree_guidance
 from tools.shell_argv import command_tokens, direct_argv
-from tools.shell_control_plane import runs_control_plane_operation, simple_commands
+from tools.shell_control_plane import runs_control_plane_operation
 from tools.sandbox_config import (
     get_allowed_dirs_ro,
     get_allowed_dirs_rw,
@@ -78,8 +78,6 @@ _HOME_LITERAL_PATTERN = re.escape(
 )
 
 
-# A quoted word holding a Git command: a script or a substitution.
-_GIT_TEXT_RE = re.compile(r"\bgit\s")
 _PIPE_TO_SHELL_RE = re.compile(
     r"\b(curl|wget|fetch)\b[^|]*\|\s*(bash|sh|zsh|ksh|fish|tcsh|csh)\b",
     re.IGNORECASE,
@@ -279,7 +277,7 @@ def check_worktree_targets(command: str, cwd: str) -> str | None:
             "Error: a branch-pinned base checkout only permits the exact "
             "literal `git pull --ff-only` control operation."
         )
-    if _direct_branch_mutation(subcommand, args):
+    if subcommand != "pull" and changes_branch([subcommand, *args]):
         return f"Error: {branch_pinned_worktree_guidance(policy)}"
     if subcommand == "pull" and args != ["--ff-only"]:
         return (
@@ -312,38 +310,11 @@ def _nonliteral_git_error(command: str, cwd: str) -> str | None:
     if (
         policy is not None
         and repo_worktree_root(Path(cwd), policy.path) is None
-        and _changes_branch(argv[1:])
-        and not _only_reads_branch(command)
+        and changes_branch(argv[1:])
+        and not only_reads_branch(command)
     ):
         return f"Error: {branch_pinned_worktree_guidance(policy)}"
     return None
-
-
-def _changes_branch(args: list[str]) -> bool:
-    """Whether ``git`` with these arguments changes the checked-out branch."""
-    if not args:
-        return False
-    return (
-        args[0] in {"pull", "checkout", "switch"}
-        or (args[0] == "branch" and _branch_mutates(args[1:]))
-        or (args[0] == "symbolic-ref" and _symbolic_ref_mutates_head(args[1:]))
-    )
-
-
-def _only_reads_branch(command: str) -> bool:
-    """Whether every Git command in a composed line leaves the branch alone.
-
-    ``_changes_branch`` on the whole line counts ``&& true`` or ``| cat`` as
-    Git arguments. This clears such a read, and nothing it can't split or
-    that hands Git text to another program (``bash -c 'git switch x'``).
-    """
-    commands = simple_commands(command)
-    return bool(commands) and not any(
-        _GIT_TEXT_RE.search(word)
-        or (Path(word).name == "git" and _changes_branch(words[index + 1:]))
-        for words in commands
-        for index, word in enumerate(words)
-    )
 
 
 def _worktree_add_creates_branch(args: list[str]) -> bool:
@@ -401,17 +372,6 @@ def _worktree_add_creates_tracked_branch(
         return True
 
 
-def _direct_branch_mutation(subcommand: str, args: list[str]) -> bool:
-    """Return whether a literal direct command changes base branch identity."""
-    if subcommand in {"checkout", "switch"}:
-        return True
-    if subcommand == "branch":
-        return _branch_mutates(args)
-    if subcommand == "symbolic-ref":
-        return _symbolic_ref_mutates_head(args)
-    return False
-
-
 def _resolve_literal_path(raw_path: str, cwd: Path | None) -> Path | None:
     if raw_path == "-" or any(
         marker in raw_path for marker in ("$", "`", "*", "?", "[", "]", "{")
@@ -429,38 +389,6 @@ def _resolve_literal_path(raw_path: str, cwd: Path | None) -> Path | None:
         return path.resolve(strict=False)
     except (OSError, RuntimeError):
         return None
-
-
-def _symbolic_ref_mutates_head(args: list[str]) -> bool:
-    """Return whether ``git symbolic-ref`` writes or deletes ``HEAD``."""
-    positionals: list[str] = []
-    delete = False
-    i = 0
-    while i < len(args):
-        token = args[i]
-        if token == "--":
-            positionals.extend(args[i + 1:])
-            break
-        if token in {"-m", "--message"}:
-            i += 2
-            continue
-        if token.startswith("--message="):
-            i += 1
-            continue
-        if token == "-d" or (
-            token.startswith("--") and "--delete".startswith(token)
-        ):
-            delete = True
-            i += 1
-            continue
-        if token.startswith("-"):
-            i += 1
-            continue
-        positionals.append(token)
-        i += 1
-    return bool(positionals) and positionals[0] == "HEAD" and (
-        delete or len(positionals) >= 2
-    )
 
 
 def _registered_repo_for_path(path: Path, *, pinned_only: bool = False):

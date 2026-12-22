@@ -12,7 +12,7 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from infra.project_repo_policy import RepoPolicy  # noqa: E402
-from tools import shell_guard  # noqa: E402
+from tools import git_branch_options, shell_guard  # noqa: E402
 from tools.repo_worktree_guidance import branch_pinned_worktree_guidance  # noqa: E402
 
 
@@ -346,7 +346,7 @@ def test_composed_worktree_listing_gets_no_direct_error(monkeypatch, tmp_path):
     assert shell_guard.check_worktree_targets("git worktree list && true", str(repo)) is None
 
 
-# --- _branch_mutates -----------------------------------------------------------
+# --- branch_mutates -----------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -377,7 +377,7 @@ def test_composed_worktree_listing_gets_no_direct_error(monkeypatch, tmp_path):
     ],
 )
 def test_branch_creating_or_mutating_arguments_are_mutations(args):
-    assert shell_guard._branch_mutates(args) is True
+    assert git_branch_options.branch_mutates(args) is True
 
 
 @pytest.mark.parametrize(
@@ -405,7 +405,7 @@ def test_branch_creating_or_mutating_arguments_are_mutations(args):
     ],
 )
 def test_branch_query_arguments_are_not_mutations(args):
-    assert shell_guard._branch_mutates(args) is False
+    assert git_branch_options.branch_mutates(args) is False
 
 
 # --- chained_base_git_denial_guidance / _segment_is_base_grantable_git ---------
