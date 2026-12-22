@@ -1,7 +1,7 @@
 """Site clearing preserves unrelated cookies and refuses incomplete clears."""
 import pytest
 
-from host_access import browser_site_clear, browser_site_frames
+from host_access import browser_site_clear
 from host_access.browser_session_state import CdpCallError
 
 
@@ -43,7 +43,7 @@ class FakeCdp:
             url = next(page["url"] for page in self.pages if page["targetId"] == session)
             return {"frameTree": {"frame": {"url": url}}}
         if method == "Storage.getStorageKeyForFrame":  # a blank page no site opened
-            raise CdpCallError("This page couldn't be checked", browser_site_frames.NO_STORAGE)
+            raise CdpCallError("This page couldn't be checked", browser_site_clear.NO_STORAGE)
         if method == "Target.closeTarget":
             if self.close_success:
                 self.pages = [page for page in self.pages if page["targetId"] != params["targetId"]]

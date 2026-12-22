@@ -35,7 +35,7 @@ class FramingHandler(Handler):
 
 
 async def _open_framed(endpoint, port):
-    """Another site's page (localhost) with the site in a frame, which the clear blanks instead of closing."""
+    """Another site's page (localhost) with the site in a frame, which the clear closes like the site's own."""
     async with browser_cdp.CdpClient(endpoint) as browser:
         page = (await browser.call("Target.createTarget", url=f"http://localhost:{port}/around"))["targetId"]
         for _ in range(100):
@@ -46,11 +46,10 @@ async def _open_framed(endpoint, port):
     raise AssertionError(f"the site's frame did not load: {rows}")
 
 
-async def _framed_page_stayed(endpoint, page):
+async def _open_pages(endpoint):
     async with browser_cdp.CdpClient(endpoint) as browser:
         rows = (await browser.call("Target.getTargets"))["targetInfos"]
-    return page in [row["targetId"] for row in rows] and not [
-        row for row in rows if row.get("parentId") == page and "127.0.0.1" in row["url"]]
+    return [row["targetId"] for row in rows if row["type"] == "page"]
 
 
 async def _register_worker(owner, name):
@@ -87,7 +86,7 @@ async def test_a_site_clear_leaves_no_page_closing_under_an_attaching_agent(monk
             async with browser_cdp.CdpClient(endpoint) as browser:
                 await browser.call("Target.createTarget", url="about:blank")
             await browser_site_clear.clear(endpoint, site)
-            assert await _framed_page_stayed(endpoint, framed)
+            assert framed not in await _open_pages(endpoint)
             await owner.run(name, ("open", site), session="existing")
         report = browser_cdp_proxy.report(tmp_path)
         # A pass counts only if the daemon's own connection (the proxy's first) went through the race-forcing proxy

@@ -76,7 +76,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - The update offer now lists a release's few highlights under What's new, with a Full list of changes link that opens the whole list in your browser, when the release has highlights. Before, it listed up to 50 of every change in the release, then how many more.
 - Unloading a local oMLX model while it is answering a request no longer says the unload failed. The answer it was writing is cut off, as before, and the model then shows as unloaded. Before, CORSIA reported an error although oMLX went on to unload the model.
 - When agents' use of a saved login ends, clearing that site's sign-in from the shared browser can no longer leave the agents' browser stuck so it stops answering, and no longer closes the browser when every tab showed that site: one blank tab stays open.
-- When agents' use of a saved login ends, parts of other pages that come from that site now go blank until you reload the page, and those pages stay open with what you typed. If such a part won't go blank, its page closes.
+- When agents' use of a saved login ends, any tab in the shared browser with a part from that site, such as a sign-in box inside another site's page, now closes too, and what was typed in it is lost. Other tabs stay open.
 - Your agents can download any model for CORSIA's built-in local model server and adjust its settings, so you don't have to do it by hand.
 
 ## v0.5.1 — Activity as your to-do list, plans in the order you set, steadier comments and a safer shared browser
