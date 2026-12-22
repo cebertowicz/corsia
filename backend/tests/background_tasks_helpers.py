@@ -32,6 +32,12 @@ def warnings_logged():
     logger.remove(sink)
 
 
+def _tracked(name: str) -> list[asyncio.Task]:
+    """The keeper's tasks of this exact name on this test's loop."""
+    loop = asyncio.get_running_loop()
+    return [task for task in background_tasks.copy() if task.get_name() == name and task.get_loop() is loop]
+
+
 def webhook_dispatch_tasks() -> list[asyncio.Task]:
     """The GitHub webhook dispatch tasks the keeper holds for this loop.
 

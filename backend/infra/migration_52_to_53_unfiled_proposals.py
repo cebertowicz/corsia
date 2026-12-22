@@ -8,7 +8,7 @@ repository, and the in-turn reason ``placed-in-turn`` reached only the server
 log. So this step returns every ``proposed`` entry to unmarked. From schema 53
 only the worker writes ``proposed``, after filing. An entry the worker already
 filed costs one more checkpoint review; filing it again finds the existing
-issue by its placement marker instead of opening another.
+issue by its marker, unless that issue predates the hashed marker (#4444).
 
 Runs inside the runner's transaction; it never commits or rolls back.
 """

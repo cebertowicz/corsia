@@ -176,11 +176,11 @@ def kept_detail(source: str, reason: str | None) -> str:
 
 
 def kept_reason(state: str | None, detail: str | None) -> str | None:
-    """Why a kept entry was kept, to show it when it is offered again.
+    """Why a checkpoint kept an entry, or the worker could not publish it (``stays``).
 
-    Older keeps stored only the checkpoint ref as plain text and gave no reason.
+    Older keeps and other ``stays`` marks hold plain text, not a reason.
     """
-    if state != "reaffirmed" or not detail:
+    if state not in ("reaffirmed", "stays") or not detail:
         return None
     try:
         decoded = json.loads(detail)

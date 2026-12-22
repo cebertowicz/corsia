@@ -224,6 +224,7 @@ async def test_lease_fences_new_and_unlabelled_bound_work(synthetic_browser, mon
 async def test_shutdown_cleanup_is_concurrent(synthetic_browser, monkeypatch):
     """Only scheduling proof: cleanup is deliberately substituted here."""
     owner = synthetic_browser.owner
+    await owner._pin_native()
     await owner._admit('a', lease_id=None)
     await owner._admit('b', lease_id=None)
     entered, release = asyncio.Event(), asyncio.Event()
@@ -268,6 +269,7 @@ async def test_no_sessions_shutdown_never_calls_cli(synthetic_browser):
 
 async def test_unlaunched_empty_session_can_retire(synthetic_browser):
     fake = synthetic_browser
+    await fake.owner._pin_native()
     await fake.owner._admit('thread', lease_id=None)
     await fake.owner.close_thread('thread')
     assert fake.owner.live_count() == 0 and not fake.calls
@@ -299,6 +301,7 @@ def test_model_output_redacts_private_binding(synthetic_browser):
 
 async def test_randomness_and_lease_binding(synthetic_browser, monkeypatch):
     owner = synthetic_browser.owner
+    await owner._pin_native()
     requested = []
     def opaque(count):
         requested.append(count)

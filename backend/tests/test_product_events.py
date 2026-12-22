@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from infra import analytics_db, config, product_events  # noqa: E402
-from infra.product_events import emit_product_event  # noqa: E402
+from infra.product_events import emit_product_event, record_product_event  # noqa: E402
 
 
 
@@ -32,7 +32,7 @@ def tmp_analytics_db(tmp_path: Path, monkeypatch):
 def test_emit_noop_when_disabled_explicitly(tmp_analytics_db, monkeypatch):
     monkeypatch.setenv("CORSIA_ANALYTICS_DISABLE", "1")
 
-    assert emit_product_event("test", "disabled", properties={"foo": "bar"}) is False
+    assert record_product_event("test", "disabled", properties={"foo": "bar"}) is False
 
     assert not tmp_analytics_db.exists()
 
@@ -43,7 +43,7 @@ def test_emit_writes_row_with_full_context(tmp_analytics_db, monkeypatch):
     monkeypatch.delenv("CORSIA_ANALYTICS_DISABLE", raising=False)
     monkeypatch.setenv("CORSIA_ANALYTICS_PROJECT", "corsia")
 
-    assert emit_product_event(
+    assert record_product_event(
         "turn", "started",
         thread_id="abc",
         user_id="steve",
@@ -114,7 +114,7 @@ def test_emit_fail_silent_on_db_insert_error(tmp_analytics_db, monkeypatch, capl
     monkeypatch.setattr(analytics_db, "get_db", lambda: _BrokenConn())
 
     with caplog.at_level(logging.DEBUG, logger="infra.product_events"):
-        assert emit_product_event("test", "fail-silent", properties={"k": "v"}) is False
+        assert record_product_event("test", "fail-silent", properties={"k": "v"}) is False
 
     warning_records = [r for r in caplog.records if r.levelname == "WARNING"]
     assert any("emit failed" in rec.message for rec in warning_records), (
@@ -155,7 +155,7 @@ def test_open_failure_precedes_unserializable_payload(tmp_analytics_db, monkeypa
 
     monkeypatch.setattr(analytics_db, "get_db", fail_open)
     with caplog.at_level(logging.WARNING, logger="infra.product_events"):
-        assert emit_product_event("test", "failure", properties={"bad": object()}) is False
+        assert record_product_event("test", "failure", properties={"bad": object()}) is False
 
     assert any("analytics db open failed" in record.message for record in caplog.records)
     assert not any("analytics emit failed" in record.message for record in caplog.records)

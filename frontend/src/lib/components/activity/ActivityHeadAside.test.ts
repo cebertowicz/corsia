@@ -105,4 +105,29 @@ describe('the open item’s set-aside control in the header', () => {
 			expect(headControl()).toBe(next);
 		}
 	});
+
+	it.each([['a wide window', false], ['a phone', true]])('opens nothing from Later after the last Done in Today on %s', async (_width, phone) => {
+		mobile.store!.set(phone);
+		const task = everyKind().find((item) => item.kind === 'task')!;
+		served = (['today', 'today', 'later'] as const).map((place, at) => ({
+			...task, key: `task:${at}`, external_id: `${at}`, title: `Task ${at}`, place, detail: { plan_id: 'plan', node_id: `${at}`, revision: 1, description: 'Do it.' },
+		}));
+		mutate.mockImplementation(async (_plan: string, _action: string, node: string) => {
+			served = served.filter((item) => item.external_id !== node);
+			return { status: 'success' };
+		});
+		component = mount(ActivityHeaderHost, { target: host });
+		await settle();
+		rows()[0].click();
+		await settle();
+		done()!.click();
+		await settle();
+		expect(headControl()).toBe('Set aside Task 1');
+		done()!.click();
+		await settle();
+		expect(served.map((item) => item.title)).toEqual(['Task 2']);
+		expect(headControl()).toBeNull();
+		expect(done()).toBeUndefined();
+		expect(host.textContent).toContain('Nothing needs you today.');
+	});
 });

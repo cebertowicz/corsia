@@ -20,6 +20,27 @@ def _strand_on_a_closed_loop() -> asyncio.Task:
 
 
 @pytest.mark.asyncio
+async def test_a_reader_looping_over_the_keeper_survives_a_task_tracked_mid_loop(drained) -> None:
+    """Another loop's thread can track a task between two steps of any reader's loop (#4452).
+
+    Tracking one inside the loop body is that interleaving, made certain. A plain set
+    raises "Set changed size during iteration" on the loop's next step.
+    """
+    first = asyncio.create_task(asyncio.Event().wait(), name="tracked-before-the-loop")
+    track_background_task(first)
+    late: list[asyncio.Task] = []
+    seen = []
+    for task in background_tasks:
+        seen.append(task)
+        if not late:
+            late.append(asyncio.create_task(asyncio.Event().wait(), name="tracked-mid-loop"))
+            track_background_task(late[0])
+    assert first in seen
+    assert late[0] not in seen, "the loop read the live set, not a snapshot"
+    assert late[0] in background_tasks
+
+
+@pytest.mark.asyncio
 async def test_a_task_stranded_on_a_closed_loop_is_dropped_not_joined(drained, warnings_logged) -> None:
     """A pending task whose loop closed (an earlier test's) can never finish or be joined.
 
