@@ -245,8 +245,10 @@ async def test_a_batch_is_held_while_it_cannot_be_stored_yet(world, monkeypatch)
     left = _failing(monkeypatch, otlp_batch.OverCap(0), *[_busy() for _ in range(8)])
     relay.put(batch(rec("a")))
     await client.start(connection)
+    await until(lambda: "can't be stored yet (OperationalError)" in (client.detail or ""))
     await until(lambda: relay.acks)
     assert not restarting and not left and relay.acks == [(1, 0)] and rows() == 1 and relay.signed_in == 1
+    assert client.state == "connected" and client.detail is None
 
 
 async def test_a_batch_that_fails_stays_with_the_relay_and_the_next_arrives(world, monkeypatch) -> None:

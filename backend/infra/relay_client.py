@@ -295,6 +295,7 @@ class RelayClient:
                     REGISTRY.note(agent, f"a batch from the relay failed ({kind}); it comes again on the next connection.")
                     return None
                 log.warning("a relay batch could not be stored yet: %s", kind)
+                self._now("connected", f"a batch can't be stored yet ({kind}); trying again")
                 pause, wait = wait, min(wait * 2, LONGEST_WAIT)
             await asyncio.sleep(pause)
 
@@ -311,6 +312,7 @@ class RelayClient:
         self.records += records
         self.refused += refused
         self.last_batch_at = time.time()
+        self._now("connected")
         emit_product_event(
             "otlp_intake", "relay_batch_taken", thread_id=agent, properties={"records": records, "rejected": refused},
         )
