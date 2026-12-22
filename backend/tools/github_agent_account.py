@@ -23,7 +23,8 @@ _INSTALL_NEXT = "retry install once; if it fails again, tell the person the reas
 # The shipped skill's remedy for this cause (skill github, agent-account.md, the needs_auth row).
 _MULTIPLE_NEXT = "ask the person to remove the extra agents' GitHub account, then connect"
 _CANCELLED_NEXT = "ask the person before starting it again"
-_IN_PROGRESS_NEXT = "another sign-in is already open; finish or cancel it, then connect"
+_IN_PROGRESS_NEXT = "another sign-in is already open; ask the person to finish or cancel it, then connect"
+_MISSING_NEXT = "install, then connect"
 _RETRY_NEXT = "retry connect once; if it fails again, read skill github (agent-account.md)"
 
 
@@ -51,6 +52,8 @@ def _connect_next(signin: dict[str, Any]) -> dict[str, Any]:
     if signin.get("status") == "refused" and signin.get("held_by"):
         # Another account of this provider holds the one sign-in it may have open (``start_signin``).
         return signin | {"next": _IN_PROGRESS_NEXT}
+    if signin.get("cause") == "github_executable_missing":
+        return signin | {"next": _MISSING_NEXT}  # retrying can't help until gh is installed
     return signin | {"next": _RETRY_NEXT}
 
 

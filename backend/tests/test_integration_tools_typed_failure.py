@@ -431,8 +431,8 @@ _RETRY = "retry connect once; if it fails again, read skill github (agent-accoun
 @pytest.mark.parametrize(("signin", "expected_next"), [
     ({"status": "cancelled", "cause": None}, "ask the person before starting it again"),
     ({"status": "refused", "cause": "github_signin_in_progress", "held_by": "other-account"},
-     "another sign-in is already open; finish or cancel it, then connect"),
-    ({"status": "unavailable", "cause": "github_executable_missing"}, _RETRY),
+     "another sign-in is already open; ask the person to finish or cancel it, then connect"),
+    ({"status": "unavailable", "cause": "github_executable_missing"}, "install, then connect"),
     ({"status": "failed", "cause": "signin_timed_out"}, _RETRY),
     ({"status": "superseded", "cause": "account_changed"}, _RETRY),
     ({"status": "waiting", "cause": None}, _RETRY),  # no code yet, and no named cause
