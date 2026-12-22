@@ -114,8 +114,6 @@ def test_missing_name_and_stale_coordinator(setup_run, monkeypatch):
 
 
 def test_lost_run_is_ended_as_stopped(setup_run):
-    # The pause half of this test moved to the owner-pause tests: claim now
-    # reads the pause of the plan that owns the step, not the registrant's.
     db, _, _, run_id, calls = setup_run
     assert step_script_runs.claim(NOW, 1, set(), db)
     assert not step_script_runs.claim(NOW, 0, set(), db)
