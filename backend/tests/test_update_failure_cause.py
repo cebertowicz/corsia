@@ -12,6 +12,8 @@ import pytest
 from fastapi import HTTPException
 from infra.account_validation import AccountError
 
+from tests.background_tasks_helpers import release_detached_tasks
+
 pytestmark = pytest.mark.usefixtures("newer_build_available")
 
 
@@ -450,7 +452,9 @@ async def test_release_returns_while_the_conductor_notice_is_pending(isolated_db
     assert order == ["clear", "resume", "notice"]
     assert not finish_notice.is_set()
     finish_notice.set()
-    await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = release_detached_tasks()
+    assert release_tasks, "the keeper holds no release-detached tasks for this loop"
+    await asyncio.gather(*release_tasks)
 
 
 @pytest.mark.asyncio
@@ -477,7 +481,7 @@ async def test_conductor_notice_failure_never_skips_resume(isolated_db, monkeypa
     released = await restart.abort_restart_control(
         operation_id, error="build summary", failure_code="build_failed"
     )
-    await asyncio.gather(*tuple(restart._RESUME_TASKS), return_exceptions=True)
+    await asyncio.gather(*release_detached_tasks(), return_exceptions=True)
 
     assert released is True
     assert cleared == [True]

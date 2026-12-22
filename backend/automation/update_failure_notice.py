@@ -7,6 +7,13 @@ import hashlib
 
 from loguru import logger
 
+from infra.background_tasks import track_background_task
+
+_CLASSIFIER_FAILURE_NOTICE = "update_failure_notice:classifier_failure_notice"
+_CLASSIFIER_LOAD_CRASH_NOTICE = "update_failure_notice:classifier_load_crash_notice"
+_FAILED_UPDATE_NOTICE = "update_failure_notice:failed_update_notice"
+_SCHEDULE_LAPSE_NOTICE = "update_failure_notice:schedule_lapse_notice"
+
 
 async def tell_conductor_about_failed_update(operation_id: str) -> None:
     """Deliver one failed-Update notice and mark it only after acceptance."""
@@ -154,33 +161,34 @@ def tell_corrections_classifier_failure_detached(
     version: str,
     reason: str,
     reader: str,
-    *,
-    tasks: set[asyncio.Task],
 ) -> None:
     """Deliver a classifier failure notice without delaying correction recording."""
-    task = asyncio.create_task(tell_conductor_about_corrections_classifier_failure(version, reason, reader))
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
+    task = asyncio.create_task(
+        tell_conductor_about_corrections_classifier_failure(version, reason, reader),
+        name=_CLASSIFIER_FAILURE_NOTICE,
+    )
+    track_background_task(task)
     task.add_done_callback(_log_notice_failure)
 
 
 def tell_corrections_classifier_load_crash_detached(
     version: str,
-    *,
-    tasks: set[asyncio.Task],
 ) -> None:
     """Deliver a retryable load-crash notice without delaying correction recording."""
-    task = asyncio.create_task(tell_conductor_about_corrections_classifier_load_crash(version))
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
+    task = asyncio.create_task(
+        tell_conductor_about_corrections_classifier_load_crash(version),
+        name=_CLASSIFIER_LOAD_CRASH_NOTICE,
+    )
+    track_background_task(task)
     task.add_done_callback(_log_notice_failure)
 
 
-def tell_conductor_detached(operation_id: str, tasks: set[asyncio.Task]) -> None:
+def tell_conductor_detached(operation_id: str) -> None:
     """Send the notice without holding the release caller open on a conductor turn."""
-    task = asyncio.create_task(tell_conductor_about_failed_update(operation_id))
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
+    task = asyncio.create_task(
+        tell_conductor_about_failed_update(operation_id), name=_FAILED_UPDATE_NOTICE
+    )
+    track_background_task(task)
     task.add_done_callback(_log_notice_failure)
 
 
@@ -189,14 +197,13 @@ def tell_scheduled_lapse_detached(
     summary: str,
     *,
     delivery_id: str,
-    tasks: set[asyncio.Task],
 ) -> None:
     """Send a schedule-lapse notice without holding the nightly tick open."""
     task = asyncio.create_task(
-        tell_conductor_about_scheduled_lapse(owner_id, summary, delivery_id=delivery_id)
+        tell_conductor_about_scheduled_lapse(owner_id, summary, delivery_id=delivery_id),
+        name=_SCHEDULE_LAPSE_NOTICE,
     )
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
+    track_background_task(task)
     task.add_done_callback(_log_notice_failure)
 
 
