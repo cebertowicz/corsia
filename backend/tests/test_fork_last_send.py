@@ -427,6 +427,44 @@ def test_a_codex_opening_send_is_copied_however_much_history_the_save_carried(co
     assert source.prefix == CODEX_SAVED
 
 
+def test_a_row_a_large_codex_file_does_not_have_yet_is_passed_over(codex, monkeypatch):
+    """In a file longer than the read back, a missing newest row looks the same as one further back."""
+    from llm import codex_rollout_boundary
+
+    step = _codex_step("call-2", "done-2", "out-2", "receipt")
+    monkeypatch.setattr(codex_rollout_boundary, "_ROLLOUT_TAIL_SCAN_BYTES", len(step + CODEX_END) + 400)
+    codex.history.rows[:] = [*CODEX_ROWS, _row(5, "row-o", "assistant", "", calls=("exec-2",)),
+                             _row(6, "row-2", "tool", "", call_id="exec-2", step="row-o"),
+                             _row(7, "next-row", "user", "hello")]
+    codex.rollout.write_bytes(CODEX_EARLIER + step + CODEX_END)
+
+    source = _copy("codex")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == CODEX_EARLIER + step
+
+
+def test_rows_further_back_than_the_read_give_no_copy_and_stay_unread(codex, monkeypatch):
+    from llm import codex_rollout_boundary
+
+    reads = []
+    reverse = codex_rollout_boundary._reverse_records
+
+    def counted(stream, tail_bytes=None):
+        reads.append(tail_bytes)
+        return reverse(stream, tail_bytes)
+
+    monkeypatch.setattr(codex_rollout_boundary, "_ROLLOUT_TAIL_SCAN_BYTES", len(CODEX_END))
+    monkeypatch.setattr(codex_rollout_boundary, "_reverse_records", counted)
+    codex.history.rows[:] = CODEX_ROWS
+    codex.rollout.write_bytes(CODEX_EARLIER + CODEX_END)
+
+    assert _copy("codex") == "boundary_outside_tail:user,opening_send_answered"
+    *rows, opening = reads
+    assert rows == [len(CODEX_END)] * 3  # The step's result, the answer and the message: only the tail each time.
+    assert opening is None  # Stops at the newest receipt.
+
+
 # ---- Native: the loop holds what it sent ----
 
 def _response(*, tools: bool, content: str):

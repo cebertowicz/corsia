@@ -37,7 +37,7 @@ from connections.mail.email_document import (
 )
 from infra.db_async import run_in_db
 from tools.action_drafts import DraftError
-from tools.reviewed_drafts import DraftStorageRefused, draft_target, open_draft, save_draft
+from tools.reviewed_drafts import DraftStorageRefused, draft_target, due_fields, open_draft, save_draft
 from tools.action_gate import Approved, check_action
 from tools.base import Tool
 from tools.mail_backends import Gate, MailBackend, backend_for
@@ -157,6 +157,7 @@ class EmailDraftTool(Tool):
                 "reply_to_message_id": {"type": "string", "description": "The message id (not the thread id), from email_search or email_read on this account, to reply under. On a mail host the recipient defaults to the message's Reply-To, else its sender, and the subject gets Re: when it lacks it."},
                 "attachments": {"type": "array", "items": {"type": "string"}, "description": "Workspace file paths to attach."},
                 "account_id": MAIL_ACCOUNT_PARAM,
+                **due_fields(),
             },
             "required": ["subject", "body"],
         }
@@ -246,7 +247,7 @@ class EmailDraftTool(Tool):
         relative = str((await run_in_db(open_draft, thread_id, saved["draft_id"], "email"))["path"])
         result = {
             "draft_id": saved["draft_id"], "revision": saved["revision"], "path": relative,
-            "from": address, "account_id": account_id, "next": AFTER_DRAFT,
+            "from": address, "account_id": account_id, "next": AFTER_DRAFT, "placement": saved["placement"],
         }
         if original:
             result["guard_evidence"] = verdict.evidence_ids

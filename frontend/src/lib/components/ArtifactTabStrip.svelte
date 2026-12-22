@@ -36,6 +36,7 @@
 	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 	import { emailTabTitle } from '$lib/emailDraft';
 	import { documentBar } from '$lib/stores/documentBar';
+	import { headerAside } from '$lib/stores/headerAside';
 	import MiddleName from './MiddleName.svelte';
 
 	let { tabs, activeKey, imageTabIds = new Set<string>(), onSelect, onClose, onCollapse }: {
@@ -185,6 +186,7 @@
 	</div>
 	<!-- The open document's Comments and Details sit after the tabs, before Collapse. -->
 	<div class="end-controls">
+		{#if $documentBar && $headerAside}<span class="strip-aside">{@render $headerAside()}</span>{/if}
 		{#if $documentBar}<span class="doc-tools">{@render $documentBar.tools()}</span>{/if}
 		{#if onCollapse}
 			<button class="collapse-btn" onclick={onCollapse} aria-label="Collapse Files" title="Collapse">
@@ -253,6 +255,9 @@
 	.tab-close:hover { opacity: 1; background: var(--bg-hover); color: var(--red); }
 
 	.end-controls { display: flex; align-items: center; flex: none; }
+	/* A view's own control, first among the item's tools, 14px from its neighbours: these margins add to the space
+	 * already beside it (12px before, the tools' 8px padding after). */
+	.strip-aside { display: inline-flex; flex: none; margin-inline: var(--space-px-2) calc(var(--space-1) + var(--space-px-2)); }
 	.doc-tools { display: inline-flex; flex: none; padding-inline: var(--space-2); }
 	/* The thresholds are in rem, not px: what this row needs is set by its text, so it has to move with the reader's
 	 * font size. 35.5rem = 568px, 27rem = 432px at the default 16px root. */
