@@ -156,7 +156,7 @@ async def _mcp_status(
             deadline_at,
             diagnostics,
         )
-    except (ProviderForkRejected, TimeoutError):
+    except TimeoutError:
         return "unavailable"
     payload = response.get("response")
     if response.get("subtype") != "success" or not isinstance(payload, dict):
@@ -216,8 +216,8 @@ async def _wait_for_mcp_tools(
 ) -> dict:
     """Return a context with the tools loaded, waiting out a server that is still connecting.
 
-    Only a server seen pending is waited for. It can report connected a moment before its tools
-    count, so the wait lasts until they do, until it reports anything else, or to the deadline.
+    A server reports pending, then connected, and only then do its tools count, so both are waited
+    out. The wait ends when the tools count, at any other status, or at the deadline.
     """
     seen: list[str] = diagnostics.setdefault("mcp_statuses", [])
     while not _has_loaded_mcp_tools(context):
@@ -227,7 +227,7 @@ async def _wait_for_mcp_tools(
             status = seen[-1]  # the deadline cut this look short; name what was last reported
         if not seen or seen[-1] != status:
             seen.append(status)
-        if expired or "pending" not in seen or status not in {"pending", "connected"}:
+        if expired or status not in {"pending", "connected"}:
             raise ProviderForkRejected(_admission_detail(
                 "Claude did not load the configured fork MCP tools", spawned_at, diagnostics,
             ))

@@ -111,26 +111,37 @@ async def test_a_server_that_stops_connecting_is_refused_at_once(monkeypatch, st
     assert process.user_inputs == []
 
 
-@pytest.mark.parametrize("status", ["failed", "connected"])
-async def test_a_server_never_seen_pending_is_refused_on_the_first_look(monkeypatch, status):
-    cc, process, request, asked = _connecting(monkeypatch, status, tools_after_reads=None)
-    with pytest.raises(ProviderForkRejected, match=rf"did not load.*MCP status: {status}"):
+async def test_a_server_connected_by_the_first_look_is_still_waited_for(monkeypatch):
+    """It connected after the context was read, so that context can't show its tools."""
+    cc, process, request, asked = _connecting(monkeypatch, "connected", tools_after_reads=3)
+    await asyncio.wait_for(_run(cc, request), 5)
+    assert len(process.user_inputs) == 1
+    assert asked == {"mcp_status": 2, "get_context_usage": 3}
+
+
+async def test_a_server_failed_by_the_first_look_is_refused_at_once(monkeypatch):
+    cc, process, request, asked = _connecting(monkeypatch, "failed", tools_after_reads=None)
+    with pytest.raises(ProviderForkRejected, match=r"did not load.*MCP status: failed"):
         await asyncio.wait_for(_run(cc, request), 5)
     assert asked == {"mcp_status": 1, "get_context_usage": 1}
     assert process.user_inputs == []
 
 
-async def test_a_process_that_dies_during_the_wait_is_a_refusal(monkeypatch):
+@pytest.mark.parametrize("closed_input", [True, False])
+async def test_a_process_that_dies_during_the_wait_is_refused_as_an_exit(monkeypatch, closed_input):
     cc, process, request, asked = _connecting(monkeypatch, "pending")
     answer = process.write
 
-    def closed_pipe(data):
-        if asked["mcp_status"]:
+    def exited(data):
+        if not asked["mcp_status"]:
+            answer(data)
+        elif closed_input:
             raise BrokenPipeError
-        answer(data)
+        else:
+            process.stdout.feed_eof()
 
-    process.write = closed_pipe
-    with pytest.raises(ProviderForkRejected, match=r"did not load.*MCP status: unavailable"):
+    process.write = exited
+    with pytest.raises(ProviderForkRejected, match=r"exited before.*MCP status: pending"):
         await asyncio.wait_for(_run(cc, request), 5)
     assert process.user_inputs == []
 
@@ -165,10 +176,12 @@ async def test_a_process_that_dies_before_the_first_look_is_a_refusal(monkeypatc
     assert process.user_inputs == []
 
 
-async def test_tools_that_never_count_are_refused_at_the_deadline_naming_connected(monkeypatch):
+@pytest.mark.parametrize("statuses", [("pending", "connected"), ("connected",)])
+async def test_tools_that_never_count_are_refused_at_the_deadline_naming_connected(
+    monkeypatch, statuses,
+):
     monkeypatch.setattr(cold, "_CONTEXT_ADMISSION_TIMEOUT_S", 0.1)
-    cc, process, request, _asked = _connecting(
-        monkeypatch, "pending", "connected", tools_after_reads=None)
+    cc, process, request, _asked = _connecting(monkeypatch, *statuses, tools_after_reads=None)
     with pytest.raises(ProviderForkRejected, match=r"MCP status: connected"):
         await asyncio.wait_for(_run(cc, request), 5)
     assert process.user_inputs == []
