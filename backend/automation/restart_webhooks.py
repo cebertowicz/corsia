@@ -10,6 +10,7 @@ from events.connectors.github_webhook import (
     dispatch_github_webhook_for_replay,
 )
 from infra.database import get_db, write_transaction
+from infra.db_async import run_in_db
 
 WebhookReplayPoison = WebhookDispatchPoison
 _BOOT_OWNER_TOKEN = uuid.uuid4().hex
@@ -126,9 +127,9 @@ async def replay_held_webhooks() -> dict[str, list[str]]:
     dead_lettered: list[str] = []
     retryable: list[str] = []
 
-    for row in _replay_candidates():
+    for row in await run_in_db(_replay_candidates):
         delivery_id = str(row["delivery_id"])
-        claim = _claim(delivery_id, str(row["status"]))
+        claim = await run_in_db(_claim, delivery_id, str(row["status"]))
         if claim is None:
             continue
         try:
@@ -141,11 +142,12 @@ async def replay_held_webhooks() -> dict[str, list[str]]:
                 delivery_id=delivery_id,
             )
         except (WebhookReplayPoison, json.JSONDecodeError) as exc:
-            if _dead_letter(row, claim, reason=str(exc)):
+            if await run_in_db(_dead_letter, row, claim, reason=str(exc)):
                 dead_lettered.append(delivery_id)
             continue
         except Exception as exc:  # transient scheduler/runtime failure is operator-visible
-            if _settle(
+            if await run_in_db(
+                _settle,
                 delivery_id,
                 claim,
                 status="retryable_restart",
@@ -153,7 +155,7 @@ async def replay_held_webhooks() -> dict[str, list[str]]:
             ):
                 retryable.append(delivery_id)
             continue
-        if _settle(delivery_id, claim, status="dispatched"):
+        if await run_in_db(_settle, delivery_id, claim, status="dispatched"):
             replayed.append(delivery_id)
     return {
         "replayed": replayed,
