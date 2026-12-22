@@ -1,7 +1,8 @@
 """Storage teardown after canonical runtime owners have all joined."""
 from __future__ import annotations
 
-from app_shutdown_product_events import flush_product_events
+import asyncio
+
 from app_startup_runtime import stop_runtime_logs
 from doceditor.live_runtime import close_documents
 
@@ -26,11 +27,15 @@ def _shutdown_storage(logger, shutdown_pool) -> Exception | None:
 
 async def finish_storage_shutdown(logger, pending_cancel, *, run_cleanup_owner, shutdown_pool) -> None:
     """Keep document publication alive through turn joins, then finish storage."""
+    from infra.product_events import flush
+
     document_failure, document_cancel = await run_cleanup_owner(
         "documents", close_documents(), logger,
     )
     pending_cancel = pending_cancel or document_cancel
-    flush_product_events(logger)
+    # A failed flush is logged and nothing more: analytics never fails a shutdown.
+    _, flush_cancel = await run_cleanup_owner("product events", asyncio.to_thread(flush), logger)
+    pending_cancel = pending_cancel or flush_cancel
     stop_runtime_logs(logger)
     storage_failure = _shutdown_storage(logger, shutdown_pool)
     if pending_cancel is not None:

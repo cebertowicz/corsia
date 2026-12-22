@@ -725,7 +725,7 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None):
     monkeypatch.setattr(browser_session_commands.browser_pane_state, "page_command_finished", finished)
     owner = SimpleNamespace(_run_admitted=run_admitted, _model_result=lambda _result, _record: "ok",
                             session_identity=lambda _thread: "session-1")
-    runtime = SimpleNamespace(record=SimpleNamespace(binding="bound", session="session-1", profile=None, copy_of=None,
+    runtime = SimpleNamespace(record=SimpleNamespace(binding="bound", session="session-1", saved_sign_in=False,
                                                      shared=False, site_profile=None))
 
     async def agent(args):

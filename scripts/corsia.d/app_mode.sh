@@ -531,9 +531,10 @@ app_mode_rollback_swapped_update() {
             fail "The Update failure could not be recorded; the running service was left in place"
             return 1
         fi
-        # A backend that never answered cannot acknowledge. Older bundles ignore
-        # the non-holding verifying phase, so restoring one cannot hold ingress.
-        warn "The Update failure could not be recorded because the service is not answering"
+        # A backend that never answered cannot acknowledge. The restored one
+        # settles the failure itself (settle_unconfirmed_update). Older bundles
+        # ignore the non-holding verifying phase, so restoring one cannot hold
+        # ingress.
     fi
     # The acknowledged backend row is terminal and immutable. Stop, native
     # rollback, and start failures below are reported only by this shell.
@@ -567,7 +568,7 @@ app_mode_rollback_swapped_update() {
         return 1
     fi
     rm -rf "$previous" || warn "Could not remove the failed update at $previous"
-    ok "The update didn't start, so CORSIA went back to version $previous_generation"
+    ok "CORSIA went back to version $previous_generation."
     print_backend_status
     return 0
 }
