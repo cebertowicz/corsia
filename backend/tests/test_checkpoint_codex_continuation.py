@@ -186,6 +186,7 @@ async def test_rejected_checkpoint_continuation_preserves_durable_warm_source(
     import infra.thread_execution as execution
     from registry.service import register_codex_thread
     from subagents import codex_runtime as runtime
+    from subagents import codex_live_fence
     from subagents import codex_turn_transitions as transitions
 
     batch = _admitted_input()
@@ -230,7 +231,7 @@ async def test_rejected_checkpoint_continuation_preserves_durable_warm_source(
     monkeypatch.setattr(execution, "_prepare_batch", prepare)
     monkeypatch.setattr(send_dispatch, "dispatch", accept)
     monkeypatch.setattr(runtime, "_spawn_turn", reject_replacement)
-    monkeypatch.setattr(runtime, "_fence_exact_live", fenced)
+    monkeypatch.setattr(codex_live_fence, "_fence_exact_live", fenced)
     monkeypatch.setattr(
         runtime,
         "_retire_registered_thread_artifacts",
