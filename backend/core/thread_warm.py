@@ -12,6 +12,7 @@ from typing import Any
 from loguru import logger
 
 from infra import state
+from infra.background_tasks import track_background_task
 from infra.send_target import NO_MODEL_SELECTED
 
 
@@ -350,7 +351,9 @@ async def start_thread_warm(
 
     task = asyncio.create_task(
         _run_warm_with_progress(factory, progress_probe, progress_callback),
+        name=f"thread_warm:cache_warm:{thread_id}",
     )
+    track_background_task(task)
     setattr(task, "_corsia_warm_key", warm_key)
     setattr(task, "_corsia_warm_model", model)
     state._active_warm_tasks[thread_id] = task

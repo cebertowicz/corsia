@@ -104,8 +104,8 @@ service_install() {
         systemctl --user enable "$(service_label).service" || return 1
         return 0
     fi
-    if is_backend_running || [ -n "$(backend_pids)" ]; then
-        fail "A backend already owns :$BACKEND_PORT; stop it before installing the service"
+    if [ "$(backend_listener_state)" != down ]; then
+        fail "Port :$BACKEND_PORT is in use or its health check timed out; check it before installing the service"
         return 1
     fi
     mkdir -p "$(dirname "$unit")" "$(dirname "$BACKEND_LOG")"
@@ -128,8 +128,8 @@ service_start() {
     require_manager_service_definition || return 1
     systemctl --user enable "$(service_label).service" || return 1
     if service_is_loaded; then return 0; fi
-    if is_backend_running || [ -n "$(backend_pids)" ]; then
-        fail "A backend already owns :$BACKEND_PORT; stop it before starting the service"
+    if [ "$(backend_listener_state)" != down ]; then
+        fail "Port :$BACKEND_PORT is in use or its health check timed out; check it before starting the service"
         return 1
     fi
     systemctl --user start "$(service_label).service"
