@@ -1,6 +1,6 @@
 /** Geometry for MeasurementAlignmentChart: each period's answered decisions as one 100% stacked bar of its three shares. */
 import type { MeasurementRow } from '$lib/stores/measurement';
-import { startParts, stateRow, type BarPoint, type ChartGeometry, type ChartItem } from './measurementBarChart';
+import { heightBelow, noValueMark, startParts, type BarPoint, type ChartGeometry, type ChartItem } from './measurementBarChart';
 
 /** The three shares of answered decisions, bottom to top, as the stack draws them. */
 export const ALIGNMENT_PARTS = [
@@ -20,12 +20,13 @@ export interface AlignmentPeriod {
 	issue: string | null;
 	/** The measure had not started: the period holds its place on the shared axis and draws nothing, not even an n. */
 	empty?: boolean;
-	/** The running day: drawn outlined and labelled today, as on the page's bar charts. */
+	/** The running day: drawn outlined, as on the page's bar charts. */
 	partial?: boolean;
 }
 
-/** The one issue the chart labels too few under the bar; every other issue is told only in the table. */
+/** The one issue the chart marks; every other issue is told only in the table. */
 export const TOO_FEW = 'Too few decisions answered to show the shares.';
+export const isTooFew = (p: AlignmentPeriod) => p.issue === TOO_FEW && p.n > 0;
 export const INCONSISTENT_ANSWERS = 'Couldn’t show this period’s shares because of an error in CORSIA’s decision counts. Ask CORSIA in chat to fix it.';
 
 /** Each drawn period's three shares, checked the way the stack needs them: all three served, measured and summing to one. */
@@ -79,6 +80,7 @@ export function alignmentGeometry(periods: AlignmentPeriod[], axisTitle: string,
 				below += share;
 			});
 		}
+		if (isTooFew(p)) items.push(noValueMark(cx, y0));
 		const { day, month, monthName } = startParts(p.start);
 		items.push({ kind: 'text', cls: 'xl', x: Number(f1(cx)), y: Number(f1(y0 + 1.5 * fs)), anchor: 'middle', text: String(day) });
 		if (month !== prevMonth) {
@@ -88,10 +90,7 @@ export function alignmentGeometry(periods: AlignmentPeriod[], axisTitle: string,
 		items.push({ kind: 'text', cls: 'nn', x: Number(f1(cx)), y: Number(f1(y0 + 3.7 * fs)), anchor: 'middle', text: Math.trunc(p.n).toLocaleString('en-US') });
 	});
 	items.push(...labels);
-	// The running day says so; a period withheld for too few answers says too few; every other issue is told in the table only.
-	const states = stateRow(periods.map((p) => (p.empty ? '' : p.partial ? 'today' : p.issue === TOO_FEW && p.n > 0 ? 'too few' : '')), ML, slot, y0, fs, rot);
-	items.push(...states.items);
-	return { width: W, height: Number(f1(states.height)), items };
+	return { width: W, height: Number(f1(heightBelow(y0, fs))), items };
 }
 
 /** The same two viewBoxes as the page's bar charts: a 335 px phone chart and a desktop chart at the card's width. */

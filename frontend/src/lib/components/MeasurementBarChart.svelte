@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { desktopGeometry, hasClippedBar, isLow, isWithheld, phoneGeometry, type BarPoint, type ChartGeometry, type ChartItem } from './measurementBarChart';
 
-	let { points, axisTitle, unit = 'week', averageName, caption, minN, minNText, ariaLabel, tickFormat, valueFormat, percent100 = false, showN = true, marks = [], scaleMax, missingText = 'too few' }: {
+	let { points, axisTitle, unit = 'week', averageName, caption, minN, minNText, ariaLabel, tickFormat, valueFormat, percent100 = false, showN = true, marks = [], scaleMax, missingText = `Too little behind that ${unit} to show a value` }: {
 		points: BarPoint[];
 		/** Names the measure and its unit; it is the y-axis title. */
 		axisTitle: string;
@@ -20,11 +20,12 @@
 		percent100?: boolean;
 		showN?: boolean;
 		scaleMax?: number;
+		/** What the mark in place of a bar means. */
 		missingText?: string;
 		marks?: { index: number; label: string }[];
 	} = $props();
 
-	const spec = $derived({ points, axisTitle, tickFormat, valueFormat, minN, percent100, showN, scaleMax, missingText });
+	const spec = $derived({ points, axisTitle, tickFormat, valueFormat, minN, percent100, showN, scaleMax });
 	const phone = $derived(phoneGeometry(spec));
 	// The desktop plot is drawn at the card's own width, so text keeps its size and the bars fill the card.
 	let dskWidth = $state(0);
@@ -85,7 +86,7 @@
 		<span><i class="b"></i>One {unit}</span><span><i class="c"></i>Latest {unit}</span>
 		{#if anyPartial}<span><i class="p"></i>Today so far: the day is still running</span>{/if}
 		{#if anyLow}<span><i class="h"></i>Hollow bar: {minNText} (low n){anyClip ? '; a bar taller than the axis is cut at the top and keeps its value' : ''}</span>{/if}
-		{#if anyWithheld}<span>No bar, "{missingText}": {missingText === 'too few' ? `too little behind that ${unit} to show a value` : `no value for that ${unit}`}</span>{/if}
+		{#if anyWithheld}<span><i class="m"></i>{missingText}</span>{/if}
 		{#if hasAverage}<span><i class="l"></i>{averageName}</span>{/if}
 	</div>
 	<div class="mob">{@render svg(phone)}</div>
@@ -123,9 +124,10 @@
 	.lg .p { width: 10px; height: 10px; border: 1.2px dashed var(--mbc-current); }
 	.lg .h { width: 10px; height: 10px; border: 1.2px solid var(--mbc-bar); }
 	.lg .l { width: 16px; height: 0; border-top: 2px solid var(--mbc-ink); vertical-align: 3px; }
+	.lg .m { width: 10px; height: 10px; background: linear-gradient(45deg, transparent 45%, var(--mbc-muted) 45% 55%, transparent 55%), linear-gradient(-45deg, transparent 45%, var(--mbc-muted) 45% 55%, transparent 55%); }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 	svg text { fill: var(--mbc-muted); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
-	svg .tk, svg .xl, svg .xm, svg .nn, svg .lo { font-size: 11px; }
+	svg .tk, svg .xl, svg .xm, svg .nn { font-size: 11px; }
 	svg .vl { font-size: 11.5px; fill: var(--mbc-ink); font-weight: 650; paint-order: stroke; stroke: var(--mbc-halo); stroke-width: 4.5px; stroke-linejoin: round; }
 	svg .at { font-size: 11px; fill: var(--mbc-ink); font-weight: 650; }
 	svg .grid { stroke: var(--mbc-grid); stroke-width: 1; }
@@ -138,6 +140,7 @@
 	svg .ma { fill: none; stroke: var(--mbc-ink); stroke-width: 1.6; }
 	svg .xl.cur { font-weight: 750; fill: var(--mbc-ink); }
 	svg .brk { fill: none; stroke: var(--mbc-halo); stroke-width: 1.6; }
+	svg .none { fill: none; stroke: var(--mbc-muted); stroke-width: 1.2; }
 	svg .version-mark { stroke: var(--mbc-current); stroke-width: 1; }
 	svg .version-label { fill: var(--mbc-current); font-size: var(--text-caption); font-weight: var(--fw-semibold); }
 	@media (min-width: 900px) {
@@ -146,6 +149,5 @@
 		svg .at { font-size: 10.5px; }
 		svg .tk, svg .xl, svg .vl { font-size: 10.5px; }
 		svg .xm, svg .nn { font-size: 9.5px; }
-		svg .lo { font-size: 8.5px; }
 	}
 </style>

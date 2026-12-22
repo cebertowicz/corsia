@@ -1,6 +1,6 @@
 /** Geometry for MeasurementBarChart: bars with a zero baseline, value labels, an n row and a moving average. */
 
-/** A period whose value is withheld although something stands behind it: no bar, and it says why instead of "no data". */
+/** A period whose value is withheld although something stands behind it: no bar, and a mark says so. */
 export const isWithheld = (p: BarPoint) => p.value === null && p.n > 0;
 
 export interface BarPoint {
@@ -12,7 +12,7 @@ export interface BarPoint {
 	n: number;
 	/** The served moving average at this period, on the value's own axis; null before the series has a whole window, and then no point is drawn. */
 	ma: number | null;
-	/** The period is still running (Days): drawn outlined and labelled, never the latest highlight, never low n. */
+	/** The period is still running (Days): drawn outlined, never the latest highlight, never low n. */
 	partial?: boolean;
 	/** A week on the shared Weeks axis the series has nothing for, as before its measure started: only its date is drawn. */
 	empty?: boolean;
@@ -38,7 +38,6 @@ export interface ChartSpec {
 	percent100?: boolean;
 	showN?: boolean;
 	scaleMax?: number;
-	missingText?: string;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -71,27 +70,17 @@ export function hasClippedBar(points: BarPoint[], minN: number): boolean {
 	return ok.length > 0 && points.some((p) => p.value !== null && isLow(p, minN) && p.value > Math.max(...ok) * 1.25);
 }
 
-/**
- * The word under each bar that says its state, and the chart height that holds it; an empty string draws nothing.
- * A phone writes every word downward so none sits under a neighbour. A wider chart writes them across,
- * and downward once two of them would touch or read as one phrase.
- */
-export function stateRow(states: string[], ML: number, slot: number, y0: number, fs: number, rot: boolean): { items: ChartItem[]; height: number } {
-	// The em the layout reckons with: the drawn size on desktop, a little under it on a phone.
-	const em = rot ? 10 : 8.5;
-	const shown = states.flatMap((text, i) => (text ? [{ text, cx: ML + slot * (i + 0.5) }] : []));
-	// 0.53 em a character is the widest any state renders, so words left across always fit; a few that would just fit turn too.
-	const half = (text: string) => (text.length * 0.53 * em) / 2;
-	// Under 6 px, about two word spaces, neighbours read as one phrase.
-	const down = rot || shown.some(({ text, cx }, i) => i > 0 && cx - half(text) < shown[i - 1].cx + half(shown[i - 1].text) + 6);
-	const items = shown.map(({ text, cx }): ChartItem => {
-		if (!down) return { kind: 'text', cls: 'lo', x: Number(f1(cx)), y: Number(f1(y0 + 4.8 * fs)), anchor: 'middle', text };
-		const x = Number(f1(cx - 0.35 * em)), y = Number(f1(y0 + 4.5 * fs));
-		return { kind: 'text', cls: 'lo', x, y, anchor: 'start', text, rotate: { x, y, deg: 90 } };
-	});
-	const length = down ? Math.max(0, ...shown.map(({ text }) => text.length * 0.56 * em + 4)) : 0;
-	return { items, height: y0 + Math.max((rot ? 7.6 : 6) * fs, 4.5 * fs + length) + 8 };
+/** The least a hollow or dashed bar is drawn, so a value of 0 still shows which it is; its label keeps the value. */
+const OUTLINE_MIN = 4;
+
+/** A small cross just above the baseline, where a period has no bar to draw. The legend says once what it means. */
+export function noValueMark(cx: number, y0: number): ChartItem {
+	const y = y0 - 9;
+	return { kind: 'path', cls: 'none', d: `M${f1(cx - 3)} ${f1(y - 3)} l6 6 M${f1(cx - 3)} ${f1(y + 3)} l6 -6` };
 }
+
+/** Chart height: the date, month and n rows under the bars. */
+export const heightBelow = (y0: number, fs: number) => y0 + 3.7 * fs + 8;
 
 export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number, MT: number, PH: number, fs: number, rot: boolean): ChartGeometry {
 	const { points: pts, minN } = spec;
@@ -127,8 +116,6 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 	const needsCompact = rot && pts.length > 0 && Math.max(...pts.map((p) => full(p.n).length)) * 0.6 * 8.5 > slot - 3;
 	const nText = (n: number) => (n >= 10000 || (needsCompact && n >= 1000) ? compact(n) : full(n));
 	const nSize = nrow && pts.length ? Math.max(8.5, Math.min(fs, (slot - 3) / (Math.max(...pts.map((p) => nText(p.n).length)) * 0.6))) : fs;
-	// The state of a period is spelled under its own n. The running day is just "today": the legend says the rest, and a longer word would turn every label beside it.
-	const stateOf = (p: BarPoint) => (p.empty ? '' : p.partial ? 'today' : p.value === null ? (isWithheld(p) ? (spec.missingText ?? 'too few') : '') : isLow(p, minN) ? 'low n' : '');
 	// The latest highlight is the last completed period; a running one is outlined instead.
 	let latest = N - 1;
 	while (latest > 0 && pts[latest].partial) latest--;
@@ -137,9 +124,9 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 		const cur = i === latest ? ' cur' : '';
 		const low = isLow(p, minN);
 		if (p.value !== null) {
-			const top = y(p.value);
+			const top = Math.min(y(p.value), y0 - (low || p.partial ? OUTLINE_MIN : 0.8));
 			const clipped = p.value > ymax + 1e-9;
-			items.push({ kind: 'rect', cls: `bar${low ? ' low' : ''}${p.partial ? ' part' : ''}${cur}`, x: Number(f1(cx - bw / 2)), y: Number(f1(top)), width: Number(f1(bw)), height: Number(f1(Math.max(0.8, y0 - top))) });
+			items.push({ kind: 'rect', cls: `bar${low ? ' low' : ''}${p.partial ? ' part' : ''}${cur}`, x: Number(f1(cx - bw / 2)), y: Number(f1(top)), width: Number(f1(bw)), height: Number(f1(y0 - top)) });
 			if (clipped) {
 				const x = cx - bw / 2 - 1;
 				items.push({ kind: 'path', cls: 'brk', d: `M${f1(x)} ${f1(top + 6)} l${f1(bw + 2)} -3 M${f1(x)} ${f1(top + 10)} l${f1(bw + 2)} -3` });
@@ -157,6 +144,7 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 				labels.push({ kind: 'text', cls: 'vl', x: Number(f1(cx)), y: Number(f1(yb)), anchor: 'middle', text: txt });
 			}
 		}
+		if (isWithheld(p)) items.push(noValueMark(cx, y0));
 		if (p.ma !== null) runs[runs.length - 1].push([Number(f1(cx)), Number(f1(y(p.ma)))]);
 		else if (runs[runs.length - 1].length) runs.push([]);
 		const { day, month, monthName } = startParts(p.start);
@@ -170,14 +158,12 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 			items.push({ kind: 'text', cls: 'nn', x: Number(f1(cx)), y: Number(f1(y0 + 3.7 * fs)), anchor: 'middle', text: nText(p.n), ...(nSize < fs ? { size: Number(nSize.toFixed(1)) } : {}) });
 		}
 	});
-	const states = stateRow(pts.map(stateOf), ML, slot, y0, fs, rot);
-	items.push(...states.items);
 	for (const run of runs) {
 		if (run.length >= 2) items.push({ kind: 'polyline', cls: 'ma', points: run.map(([a, b]) => `${a},${b}`).join(' ') });
 		else if (run.length === 1) items.push({ kind: 'circle', cls: 'ma', cx: run[0][0], cy: run[0][1], r: 2 });
 	}
 	items.push(...labels);
-	return { width: W, height: Number(f1(states.height)), items };
+	return { width: W, height: Number(f1(heightBelow(y0, fs))), items };
 }
 
 /** The two viewBoxes the render ships: a 335 px phone chart with rotated labels and a 760 px desktop chart. */
