@@ -27,6 +27,7 @@ from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionErr
 from infra import credential_generations, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
 from infra.database import write_transaction
 from infra.key_store_values import MissingStoredValue
+from infra.tool_result_errors import ToolResultText
 
 log = logging.getLogger(__name__)
 # How long after submitting the page may take to settle before the result counts as unknown: as long as an agent's
@@ -71,6 +72,12 @@ _RESULT_KNOWN = frozenset({"signed_in", "rejected"})
 #: The longest time an agent may ask for, in whole minutes: the grant cap. A standing grant is the person's choice
 #: alone, so nothing an agent passes can ask for one.
 MAX_MINUTES = saved_login_fills.MAX_GRANT_SECONDS // 60
+
+
+def refused(text: str) -> ToolResultText:
+    """A fill's text that reads failed. A failed call's first line shows in the chat and its text gets the generic
+    "try a different approach" hint, so a text that names a username, or says the person declined or to stop, isn't one."""
+    return ToolResultText(text, failed=True)
 
 
 def saved_site(url: str) -> str | None:
@@ -123,16 +130,16 @@ async def fill_saved_login(thread_id: str, login_id: str, *, requested_seconds: 
     try:
         login = await asyncio.to_thread(saved_logins.get_login, login_id)
     except ValueError:
-        return REFUSED["gone"]
+        return refused(REFUSED["gone"])
     owner = _owner()
     try:
         await owner._pin_native()
         runtime = await owner._admit(thread_id, lease_id=None, show_window=None, session="existing")
     except BrowserSessionError:
-        return NO_BROWSER
+        return refused(NO_BROWSER)
     async with runtime.action_lock:
         if browser_grant_records.fenced(runtime.record.site_profile):
-            return NO_BROWSER  # A site clear fences agent commands on browsers holding its site.
+            return refused(NO_BROWSER)  # A site clear fences agent commands on browsers holding its site.
         try:
             status = await _fill(thread_id, login, runtime, partial(browser_session_commands._command, owner, runtime, None))
         except Exception as exc:  # noqa: BLE001 - any failure is the fixed page line; nothing typed escapes in it
@@ -147,9 +154,9 @@ async def _ask(thread_id: str, login_id: str, requested_seconds: int | None) -> 
         await asyncio.to_thread(
             partial(saved_login_fills.request_fill, thread_id, login_id, requested_seconds=requested_seconds))
     except saved_login_fills.FillApprovalNotTheirs as refusal:
-        return str(refusal)  # nothing about another person's login reaches this person, a sign-in step included
+        return refused(str(refusal))  # nothing about another person's login reaches this person, a sign-in step included
     except saved_login_fills.FillApprovalError as refusal:
-        text = str(refusal)
+        text = str(refusal)  # may name the username, so it isn't refused()
         try:
             login = await asyncio.to_thread(saved_logins.get_login, login_id)
         except ValueError:
@@ -160,7 +167,7 @@ async def _ask(thread_id: str, login_id: str, requested_seconds: int | None) -> 
     try:
         login = await asyncio.to_thread(saved_logins.get_login, login_id)
     except ValueError:
-        return REFUSED["gone"]
+        return refused(REFUSED["gone"])
     return ASKED.format(site=login.site, username=login.username)
 
 
@@ -352,7 +359,8 @@ async def _result(owner: Any, thread_id: str, login: saved_logins.SavedLogin, st
     if status in _PERSON_SIGNS_IN:
         return await _person_step(owner, thread_id, login, _PERSON_SIGNS_IN[status].format(site=login.site))
     line = UNKNOWN if status == "unknown" else REFUSED[status]
-    return line.format(site=login.site, username=login.username)
+    text = line.format(site=login.site, username=login.username)
+    return text if "{username}" in line else refused(text)
 
 
 async def _person_step(owner: Any, thread_id: str, login: saved_logins.SavedLogin, lead: str) -> str:

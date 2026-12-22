@@ -2,7 +2,9 @@
 
 from typing import Any
 
+from host_access.browser_cli import WAIT_TIMED_OUT
 from host_access.browser_login_fill import MAX_MINUTES
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.browser_input import BrowserInputTool as BrowserInputTool
 from tools.browser_runtime import _declare_person_step, _execution_context, _run
@@ -275,9 +277,11 @@ class BrowserWaitTool(Tool):
 
     async def execute(self, target: str, **kwargs: Any) -> str:
         thread_id, _project_id = _execution_context(kwargs)
-        return await _run(
+        result = await _run(
             ["wait", target],
             thread_id=thread_id,
             timeout=30,
         )
+        # CORSIA's own line, at the start of the result (a note may follow it); a wait returns nothing from the page.
+        return ToolResultText(result, failed=True) if result.startswith(WAIT_TIMED_OUT) else result
 

@@ -64,22 +64,22 @@ async def fill_saved_item(thread_id: str, name: str, selector: str, *, requested
     try:
         item = await asyncio.to_thread(saved_items.get_item, name)
     except KeyStoreError:
-        return GONE
+        return browser_login_fill.refused(GONE)
     owner = browser_login_fill._owner()
     try:
         await owner._pin_native()
         runtime = await owner._admit(thread_id, lease_id=None, show_window=None, session="existing")
     except BrowserSessionError:
-        return browser_login_fill.NO_BROWSER
+        return browser_login_fill.refused(browser_login_fill.NO_BROWSER)
     async with runtime.action_lock:
         if browser_grant_records.fenced(runtime.record.site_profile):
-            return browser_login_fill.NO_BROWSER  # A site clear fences agent commands on browsers holding its site.
+            return browser_login_fill.refused(browser_login_fill.NO_BROWSER)  # A site clear fences agent commands on browsers holding its site.
         try:
             command = partial(browser_session_commands._command, owner, runtime, None)
             return await _fill(thread_id, item, selector, runtime, command, requested_seconds)
         except Exception as exc:  # noqa: BLE001 - any failure is the fixed page line; nothing filled escapes in it
             log.warning("saved-item fill stopped: %s", type(exc).__name__)
-            return LINES["page"].format(label=item.label, site="")
+            return _line("page", item, "")
 
 
 async def _fill(thread_id: str, item: saved_items.SavedItem, selector: str, runtime: Any, command: Any,
@@ -124,7 +124,8 @@ async def _fill(thread_id: str, item: saved_items.SavedItem, selector: str, runt
 
 
 def _line(status: str, item: saved_items.SavedItem, site: str) -> str:
-    return LINES[status].format(label=item.label, site=site)
+    text = LINES[status].format(label=item.label, site=site)
+    return text if status == "typed" else browser_login_fill.refused(text)
 
 
 def _ask(thread_id: str, item: saved_items.SavedItem, site: str, requested_seconds: int | None) -> str:
@@ -132,7 +133,7 @@ def _ask(thread_id: str, item: saved_items.SavedItem, site: str, requested_secon
     try:
         saved_item_fills.request_item_fill(thread_id, item.name, site, requested_seconds=requested_seconds)
     except FillApprovalError as refusal:
-        return str(refusal)
+        return browser_login_fill.refused(str(refusal))
     return ASKED.format(label=item.label, site=site)
 
 
