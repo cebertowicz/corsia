@@ -147,7 +147,7 @@ async def test_a_pdf_that_cannot_be_opened_reads_failed(isolated_db, workspace, 
 
     result = await _call(workspace, monkeypatch, "read_file", params)
 
-    assert result.startswith(text)  # what the agent reads is unchanged before the hint
+    assert result.startswith(text)
     _failed(result)
     assert _HINT not in result
 
