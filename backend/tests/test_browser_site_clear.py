@@ -42,8 +42,11 @@ class FakeCdp:
             url = next(page["url"] for page in self.pages if page["targetId"] == session)
             return {"frameTree": {"frame": {"url": url}}}
         if method == "Target.closeTarget":
+            if self.close_success:
+                self.pages = [page for page in self.pages if page["targetId"] != params["targetId"]]
             return {"success": self.close_success}
         if method == "Target.createTarget":
+            self.pages.append({"type": "page", "targetId": "blank", "url": params["url"]})
             return {"targetId": "blank"}
         if method == "Storage.clearDataForOrigin" and params.get("storageTypes") == "all":
             self.workers.discard(params.get("origin"))
