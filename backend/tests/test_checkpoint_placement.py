@@ -546,6 +546,32 @@ def test_a_duplicate_already_at_an_ignored_destination_is_staged(
     assert staged == f"Staged entry {lesson} verdict select."
 
 
+@pytest.mark.parametrize("ignored", [True, False])
+def test_a_symlinked_destination_never_breaks_the_answer(
+    tmp_path, monkeypatch, ignored
+) -> None:
+    ignores = (".threads/thread-1/context/",) if ignored else ()
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch, *ignores)
+    context = tmp_path / ".threads" / "thread-1" / "context"
+    context.mkdir(parents=True)
+    (context / "kept.md").write_text("- another lesson\n")
+    (context / "LESSONS.md").symlink_to(context / "kept.md")
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    answer = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select",
+         "placement": _raw()},
+        "cp-1",
+    )
+
+    if ignored:
+        assert "is ignored by Git" in answer
+    else:
+        assert answer == f"Staged entry {lesson} verdict select."
+
+
 def test_a_held_trial_at_an_ignored_skill_path_is_staged(
     tmp_path, monkeypatch
 ) -> None:

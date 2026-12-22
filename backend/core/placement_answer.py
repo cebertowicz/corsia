@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import suppress
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -296,11 +297,6 @@ def _check_keepable(
         path = admission.destination_path or destination.path
     else:
         path = destination.path
-        if destination.kind in ("context", "skill", "reference"):
-            from core.placement_plan import ALREADY, commit_plan
-
-            if commit_plan(place, decision, destination, None) == ALREADY:
-                return  # the file already says the lesson: it settles already
     try:
         repo, _why = workspace_repository(Path(WORKSPACE))
         if repo is None:
@@ -314,6 +310,12 @@ def _check_keepable(
             thread_id, entry_id, path,
             "git-failed" if isinstance(exc, GitFault) else "outside-repository", exc)
         return
+    if decision.trial is None and destination.kind in ("context", "skill", "reference"):
+        from core.placement_plan import ALREADY, commit_plan
+
+        with suppress(OSError, ValueError):  # a file that can't be read says nothing yet
+            if commit_plan(place, decision, destination, None) == ALREADY:
+                return  # the file already says the lesson: it settles already
     logger.info("placement.refusal thread={} entry={} destination={} reason=ignored",
                 thread_id, entry_id, rel)
     raise ContinuityError(
