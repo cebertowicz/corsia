@@ -11,9 +11,6 @@ from tools.base import Tool
 
 
 class LessonReportTool(Tool):
-    # Every error it writes carries its own "next" step.
-    self_describing_errors = True
-
     def __init__(self, workspace: Path):
         self._workspace = workspace
 

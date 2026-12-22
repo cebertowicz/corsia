@@ -68,9 +68,6 @@ def _texts():
 class AgentImportTool(Tool):
     """Read the person's other tools once per consent, then install picked skills."""
 
-    # Each refusal names the missing step; "try a different approach" would contradict a declined consent.
-    self_describing_errors = True
-
     @property
     def name(self) -> str:
         return "agent_import"

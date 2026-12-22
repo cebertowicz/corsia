@@ -158,7 +158,7 @@ async def test_agent_import_install_is_failed_only_when_no_pick_is_held(wired, m
 
 
 # get_thread_history, search_history, get_checkpoints: a refused read is failed and
-# keeps the generic hint; a read, an empty read and a found checkpoint are done.
+# its text is unchanged; a read, an empty read and a found checkpoint are done.
 
 @pytest.mark.asyncio
 async def test_history_read_across_the_project_wall_is_failed(world, monkeypatch):
@@ -171,11 +171,11 @@ async def test_history_read_across_the_project_wall_is_failed(world, monkeypatch
     _message(T_ALPHA, 1, "keep the plan")
     _done(await _history(T_ALPHA, caller=CALLER_ALPHA))
     _done(await _history(T_OPEN))
-    # The registry's caller is unknown, so it fails closed; the refusal keeps the hint.
+    # The registry's caller is unknown, so it fails closed; the refusal gains no hint.
     routed = await _through_registry(monkeypatch, GetThreadHistoryTool(), {"thread_id": T_BETA})
     assert "outside your scope" in routed and "beta private decision" not in routed
     _failed(routed)
-    assert _HINT in routed
+    assert _HINT not in routed
 
 
 @pytest.mark.asyncio
