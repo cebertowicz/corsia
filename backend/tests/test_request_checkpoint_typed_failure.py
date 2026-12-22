@@ -99,7 +99,7 @@ async def test_no_sealed_boundary_reads_failed(isolated_db, monkeypatch):
 
 @pytest.mark.parametrize("reason_key", ["target_unavailable", "model_unavailable"])
 @pytest.mark.asyncio
-async def test_an_unavailable_model_reads_failed_with_a_next_step(isolated_db, monkeypatch, reason_key):
+async def test_an_unavailable_model_reads_failed(isolated_db, monkeypatch, reason_key):
     from core.checkpoint_agent_admission import CheckpointNotReady
 
     _seed()
@@ -111,10 +111,7 @@ async def test_an_unavailable_model_reads_failed_with_a_next_step(isolated_db, m
 
     result = await _call(monkeypatch)
 
-    assert result == (
-        "This thread's model is unavailable, so a checkpoint cannot run now. "
-        "Continue working and try after your next turn."
-    )
+    assert result == "This thread's model is unavailable, so a checkpoint cannot run now."
     assert reported_failure(result) is True and is_error_result(result)
     assert _HINT not in result
 
