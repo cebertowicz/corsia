@@ -330,6 +330,21 @@ describe('update store', () => {
 		expect(get(updateFailureVerdict)?.kind).toBe('version_mismatch');
 	});
 
+	it('does not call a mismatch final because the page slept between two readings', async () => {
+		const state: { status: unknown; versions?: unknown } = { status: completed(), versions: otherVersions };
+		const { fetchMock } = backend(state);
+		vi.stubGlobal('fetch', fetchMock);
+		await loadUpdateStatus();
+		await vi.advanceTimersByTimeAsync(10);
+		vi.setSystemTime(Date.now() + 600_000);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(get(updateFailureVerdict)).toBeNull();
+		state.versions = undefined;
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(get(updateConfirmed)).toEqual({ operationId: 'update-1', version: '2026.10.13' });
+		expect(get(updateFailureVerdict)).toBeNull();
+	});
+
 	it('judges the running versions of an unseen completed update once per page', async () => {
 		const { fetchMock, seen } = backend({ status: completed(), versions: otherVersions });
 		vi.stubGlobal('fetch', fetchMock);

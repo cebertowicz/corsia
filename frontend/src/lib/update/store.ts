@@ -14,6 +14,8 @@ import type { UpdateStatus } from './types';
 import { apiFetch } from '$lib/api/request';
 
 const POLL_MS = 1_000;
+/** One a second, so about ten seconds for the page, the service and the checkout to agree. */
+const MISMATCH_RETRIES = 10;
 export type { UpdateSchedule, UpdateStatus } from './types';
 export const updateStatus = writable<UpdateStatus | null>(null);
 /** The person shrank the progress toast to its pill; it lasts until the operation settles. */
@@ -36,7 +38,8 @@ export const updateRestarting = derived(
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let versionPollTimer: ReturnType<typeof setInterval> | null = null;
 let terminalCheckRunning = false;
-let versionMismatchStartedAt: number | null = null;
+/** Readings in a row that disagree. Counted, not timed: a page that slept between two of them has not looked for longer. */
+let versionMismatches = 0;
 let noticeToastId: string | null = null;
 let latestNoticeStatus: UpdateStatus | null = null;
 // What this page already showed. The durable record of what any device showed is the operation's `outcome_seen_at`.
@@ -139,7 +142,7 @@ async function verifyComplete(operation: UpdateOperation): Promise<void> {
 			return;
 		}
 		if (versionHashesAgree(version)) {
-			versionMismatchStartedAt = null;
+			versionMismatches = 0;
 			updateConfirmed.set({ operationId: operation.operation_id, version: operation.target_version ?? get(updateStatus)?.target_version ?? null });
 			// A success greets one device; a page that only follows it confirms its own screen quietly.
 			if (operation.outcome_seen_at) shownOutcomes.add(operation.operation_id);
@@ -147,8 +150,8 @@ async function verifyComplete(operation: UpdateOperation): Promise<void> {
 			void loadUpdateStatus();
 			return;
 		}
-		versionMismatchStartedAt ??= Date.now();
-		if (Date.now() - versionMismatchStartedAt < 10_000) {
+		versionMismatches += 1;
+		if (versionMismatches <= MISMATCH_RETRIES) {
 			setTimeout(() => { void loadUpdateStatus(); }, POLL_MS);
 			return;
 		}
@@ -264,7 +267,7 @@ export function resetUpdateStoreForTests(): void {
 	stopStatusPolling();
 	stopVersionPolling();
 	terminalCheckRunning = false;
-	versionMismatchStartedAt = null;
+	versionMismatches = 0;
 	noticeToastId = null;
 	shownOutcomes.clear();
 	followedOperations.clear();
