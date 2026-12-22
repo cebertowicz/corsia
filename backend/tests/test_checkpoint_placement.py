@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -250,7 +251,7 @@ def test_checkpoint_stages_a_flagged_trial_with_its_checkpoint_epoch(tmp_path, m
     trial = _raw(
         q2="task_start", text="On 2026-10-14, name the exact commit a check ran on.",
         skill_name="commit-check", skill_description="Record exact commits for check results.",
-        trial={"kind": "hypothesis", "review_after": "2027-01-01", "boundary": None},
+        trial={"kind": "hypothesis", "review_after": "2099-01-01", "boundary": None},
     )
 
     result = continuity._run(
@@ -585,7 +586,7 @@ def test_a_held_trial_at_an_ignored_skill_path_is_staged(
          "placement": _raw(
              q2="task_start", skill_name="quarantine",
              skill_description="Use when reporting a check result.",
-             trial={"kind": "hypothesis", "review_after": "2027-01-01",
+             trial={"kind": "hypothesis", "review_after": "2099-01-01",
                     "boundary": None},
          )},
         "cp-1",
@@ -594,6 +595,57 @@ def test_a_held_trial_at_an_ignored_skill_path_is_staged(
     # A held trial is captured to its own file, never to the ignored skill
     # path, so the refusal must not fire on a path it never writes.
     assert staged.startswith(f"Staged entry {lesson} verdict select")
+
+
+def test_a_held_trial_whose_own_file_is_ignored_is_refused(tmp_path, monkeypatch) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch, ".threads/")
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    refused = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select",
+         "placement": _raw(
+             q2="task_start", skill_name="commit-check",
+             skill_description="Use when reporting a check result.",
+             trial={"kind": "hypothesis", "review_after": "2099-01-01", "boundary": None},
+         )},
+        "cp-1",
+    )
+
+    assert refused.startswith("Error: .threads/thread-1/context/captures/")
+    # Its file is the same for every destination, so another one is not offered.
+    assert refused.endswith(
+        f"a trial held there would not be kept. Answer entry {lesson} another way."
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_git_check_holds_no_database_worker(tmp_path, monkeypatch) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch)
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+    from infra import history_ignore
+
+    real = history_ignore.ignored
+    threads: list[str] = []
+
+    def watched(repo, rels, **kwargs):
+        threads.append(threading.current_thread().name)
+        return real(repo, rels, **kwargs)
+
+    monkeypatch.setattr(history_ignore, "ignored", watched)
+    monkeypatch.setattr(
+        continuity.continuity_runtime, "require_context", lambda _kwargs: ("thread-1", {}),
+    )
+    refused = await continuity.ContinuityEditTool().execute(
+        operation="review", entry_id=lesson, verdict="select",
+        placement=_raw(q2="task_start", skill_name="quarantine"),
+        _thread_id="thread-1", _checkpoint_id="cp-1",
+    )
+
+    assert "is ignored by Git" in refused
+    assert len(threads) == 1 and not threads[0].startswith("db")
 
 
 def test_an_activated_trial_at_an_ignored_skill_path_is_refused(
@@ -613,7 +665,7 @@ def test_an_activated_trial_at_an_ignored_skill_path_is_refused(
          "placement": _raw(
              q2="task_start", skill_name="quarantine",
              skill_description="Use when reporting a check result on a pull request.",
-             trial={"kind": "hypothesis", "review_after": "2027-01-01",
+             trial={"kind": "hypothesis", "review_after": "2099-01-01",
                     "boundary": "A one-line typo fix."},
          )},
         "cp-1",

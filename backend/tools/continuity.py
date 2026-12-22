@@ -20,7 +20,7 @@ from infra.continuity_store import (
     store_revision,
 )
 from infra.database import get_db, write_transaction
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_off_db
 import tools.continuity_learning as continuity_learning
 import tools.continuity_runtime as continuity_runtime
 from tools.base import Tool
@@ -168,14 +168,10 @@ def _run(
             if gate.refusal is not None:
                 lesson_gate.record_refusal(db, thread_id, str(params["verdict"]), gate)
                 return gate.refusal
-        # A placement answer whose file the workspace's Git ignores is refused
-        # before the write transaction opens: the check starts a Git process.
-        if (operation == "review" and params.get("verdict") == "select") or (
-            operation == "place" and _queued(params)
-        ):
-            from core.placement_answer import _check_keepable
+        if _asks_git(operation, params):  # before the write transaction opens
+            from core.placement_keepable import check_keepable
 
-            _check_keepable(db, thread_id, params, operation=operation)
+            check_keepable(db, thread_id, params, operation=operation)
         with write_transaction(db, scope="continuity_edit") as connection:
             if checkpoint_id:
                 result = stage_edit(
@@ -194,6 +190,13 @@ def _run(
         return f"Error: {exc}"
     finally:
         db.close()
+
+
+def _asks_git(operation: str, params: dict[str, Any]) -> bool:
+    """Whether this call names a file to write, which the workspace's Git may ignore."""
+    if operation == "review":
+        return params.get("verdict") == "select"
+    return operation == "place" and _queued(params)
 
 
 def _execution_error(operation: Any, params: dict[str, Any]) -> str | None:
@@ -289,7 +292,9 @@ class ContinuityEditTool(Tool):
         thread_id, _ = context
         params = {key: value for key, value in kwargs.items() if not key.startswith("_")}
         checkpoint_id = kwargs.get("_checkpoint_id") or current_checkpoint_id()
-        result = await run_in_db(
+        # A Git wait holds no database worker (``run_off_db``).
+        run = run_off_db if _asks_git(operation, params) else run_in_db
+        result = await run(
             partial(_run, thread_id, operation, params, checkpoint_id, self._registry)
         )
         if operation == "place" and _queued(params) and not result.startswith("Error"):

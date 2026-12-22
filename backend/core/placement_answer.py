@@ -15,12 +15,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import suppress
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
-
-from loguru import logger
 
 from core import placement_room
 from core.placement_decide import (
@@ -241,87 +238,6 @@ def _check_loadable(
             f"Call review again for entry {entry_id} with another destination "
             "or a line that keeps it valid"
         )
-
-
-def _check_keepable(
-    db: sqlite3.Connection, thread_id: str, params: dict[str, Any], *, operation: str,
-) -> None:
-    """Refuse now a destination the workspace's Git ignores.
-
-    The save's gate settles an ignored write ``unplaced/ignored`` and clears
-    its mark, so the next checkpoint picks the same entry for the same place
-    again; refused here with the reason, the review picks another destination
-    in the same pass. Only an answer that would write to the path is checked:
-    proposal and stays write nothing there, a ``duplicate_of`` the file
-    already says settles ``already`` with no save, and a held trial is
-    captured to its own file. It asks Git, so it runs before the write
-    transaction opens; a fault or a path outside the repository is only a
-    warning, and the save's gate still guards the write.
-    """
-    from infra.config import WORKSPACE
-    from infra.continuity_store import ContinuityError
-    from infra.guidance_git import GitFault, workspace_repository
-    from infra.history_ignore import ignored
-
-    try:
-        decision = validate_decision(params.get("placement"))
-        place = thread_place(db, thread_id)
-        destination = map_destination(place, decision)
-    except InvalidDecision:
-        return  # a malformed answer goes back through ``stage``'s own report
-    if destination.path is None:
-        return  # proposal and stays carry no file to keep
-    entry_id = int(params["entry_id"])
-    if decision.trial is not None:
-        # Only an activating trial writes the skill path; a held one is
-        # captured to its own file. ``admit`` is the worker's own check, reads
-        # only, and its refusals go back through ``stage`` as today.
-        from core.lesson_admission import admit
-        from core.lesson_trial_targeting import TrialRefused
-
-        row = db.execute(
-            "SELECT history_epoch,revision,body FROM continuity_entries"
-            " WHERE thread_id=? AND entry_id=? AND state='active'",
-            (thread_id, entry_id),
-        ).fetchone()
-        if row is None:  # stage reports an entry it cannot find as today
-            return
-        entry = {"entry_id": entry_id, "history_epoch": int(row["history_epoch"]),
-                 "revision": int(row["revision"]), "body": json.loads(str(row["body"]))}
-        try:
-            admission = admit(db, thread_id, entry, place, decision, destination)
-        except TrialRefused:
-            return
-        if admission.hold is not None:
-            return
-        path = admission.destination_path or destination.path
-    else:
-        path = destination.path
-    try:
-        repo, _why = workspace_repository(Path(WORKSPACE))
-        if repo is None:
-            return  # no workspace repository is a different condition
-        rel = path.resolve(strict=False).relative_to(repo).as_posix()
-        if not ignored(repo, [rel]):
-            return
-    except (GitFault, ValueError) as exc:
-        logger.warning(
-            "placement.refusal skipped thread={} entry={} destination={} reason={}: {}",
-            thread_id, entry_id, path,
-            "git-failed" if isinstance(exc, GitFault) else "outside-repository", exc)
-        return
-    if decision.trial is None and destination.kind in ("context", "skill", "reference"):
-        from core.placement_plan import ALREADY, commit_plan
-
-        with suppress(OSError, ValueError):  # a file that can't be read says nothing yet
-            if commit_plan(place, decision, destination, None) == ALREADY:
-                return  # the file already says the lesson: it settles already
-    logger.info("placement.refusal thread={} entry={} destination={} reason=ignored",
-                thread_id, entry_id, rel)
-    raise ContinuityError(
-        f"{rel} is ignored by Git, so a lesson saved there would not be kept. "
-        f"Call {operation} again for entry {entry_id} with another destination."
-    )
 
 
 def _stage_trial(
