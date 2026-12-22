@@ -80,7 +80,8 @@ describe('openPlanAsk', () => {
 		const openDecision = vi.fn();
 		openPlanAsk('t1', artifact({ type: 'plan-decision', path: null }), 'Choose model', openDecision);
 
-		expect(openDecision).toHaveBeenCalledOnce();
+		// The press names its own decision, so the plan can open that one and not its top one.
+		expect(openDecision.mock.calls).toEqual([[artifact({ type: 'plan-decision', path: null }).external_id]]);
 		expect(get(threadWorkspaces).t1).toBeUndefined();
 	});
 

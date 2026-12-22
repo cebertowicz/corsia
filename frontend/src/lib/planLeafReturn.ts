@@ -5,6 +5,7 @@ import { focusPlanNode } from '$lib/planNodeFocus';
 import { requestDecisionOpen } from '$lib/decisionLeafFocus';
 import { emitProductEvent } from '$lib/product_events';
 import { openActivity } from '$lib/stores/activityOpen';
+import { checkDecision, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 import { openArtifactTab, openBrowserPane, openDecisionTab, openLegacyDiscussionArchiveTab, openSubagentConversationTab } from '$lib/stores/artifactWorkspace';
 import type { AttentionQueueItem } from '$lib/api/attentionQueue';
 import type { OperatorArtifactLink } from '$lib/api/plans';
@@ -78,16 +79,42 @@ export function openPlanQueueRow(
 	step(() => openPlanDecisionLeaf(lane, row.external_id, row.detail.title, from));
 }
 
+/** Whether a listed row was raised from this chat's plan: by the chat itself, or by a helper it started (`helpers`). */
+export function raisedIn(row: AttentionQueueItem, lane: string, helpers: Set<string>): boolean {
+	const from = row.detail.source?.thread_id;
+	return from != null && (from === lane || helpers.has(from));
+}
+
+/**
+ * A plan step's Open, for the decision that step waits on. It re-reads the list as the decision's own row above
+ * the plan does, and opens here (`open`) when the list holds it from this chat or a helper this chat started. Any
+ * other decision opens in Activity at it, as every such press did before decisions opened in a lane, unless the
+ * person has since left the chat (`currentLane`). The list leaves out decisions that still wait (a paused plan's,
+ * say), so this press never says a decision closed and shows no note.
+ */
+export async function openPlanStepDecision(
+	externalId: string,
+	lane: string,
+	helpers: Set<string>,
+	open: (row: AttentionQueueItem, lane: string, from: 'row') => void,
+	currentLane: () => string,
+): Promise<void> {
+	const outcome = await checkDecision(externalId);
+	const row = outcome === 'live' ? get(visibleQueue).items.find((item) => item.external_id === externalId) : undefined;
+	if (row && raisedIn(row, lane, helpers)) open(row, lane, 'row');
+	else if (currentLane() === lane) openActivity(externalId);
+}
+
 /** Opens a plan ask in its one canonical surface. */
 export function openPlanAsk(
 	threadId: string | null,
 	artifact: OperatorArtifactLink,
 	nodeTitle: string,
-	openDecision: () => void,
+	openDecision: (externalId: string) => void,
 ): void {
 	if (!threadId) return;
 	if (artifact.type === 'plan-decision') {
-		openDecision();
+		openDecision(artifact.external_id);
 		return;
 	}
 	openArtifactTab(threadId, {
