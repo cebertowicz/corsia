@@ -26,6 +26,7 @@ async def _start(monkeypatch, vendor: str, run) -> None:
     from api import cli_install
     from tools import managed_runtime
 
+    monkeypatch.setattr(cli_install, "_jobs", {})  # A drain-cancelled job stays running; keep it out of later tests.
     monkeypatch.setattr(cli_install, "_run_pinned_install", run)
     monkeypatch.setattr(managed_runtime, "installed_runtime_path", lambda _vendor: None)
     assert await cli_install.start_install(vendor, {}) == {"state": "running", "reason": None, "ref": None, "path_shadowed_by": None}
