@@ -9,6 +9,7 @@
 	import { isPickAny, OTHER_OPTION_ID, type AttentionQueueItem, type DecisionDetail } from '$lib/api/attentionQueue';
 	import { closeArtifactTab } from '$lib/stores/artifactWorkspace';
 	import { reload, stale, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
+	import { recordTabDecisionDraft, tabViewState } from '$lib/stores/tabViewState';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
 	import { sheetFly } from '$lib/sheetMotion';
 	import { decisionOpenRequest, returnDecisionFocus, takeDecisionOpen } from '$lib/decisionLeafFocus';
@@ -60,7 +61,8 @@
 		restore = 'reading';
 		await reload();
 		if (get(stale)) { restore = item ? null : 'failed'; return; }
-		if (!draft) item = queued();
+		// A choice made while this read ran stays in front of the person; one carried over from an earlier visit does not.
+		if (!chosenHere) item = queued();
 		restore = null;
 	}
 	/** Retry gives way to what the read finds, so focus follows it: the loading line, then the decision or its line. */
@@ -70,8 +72,15 @@
 		await read;
 		await focusHeading();
 	}
-	/** The leaf's own draft, never the tab's: closing the tab drops an unanswered choice with it. */
-	let draft = $state<DecisionDraft | undefined>(undefined);
+	/** The tab this instance serves, read once: an answer can land after the person moved on, when the props are another's. */
+	const [lane, tab] = untrack(() => [threadId, instanceId]);
+	/** The unsent choice is kept for the tab, so it outlasts this instance: another tab or chat in front, then back. */
+	let draft = $state<DecisionDraft | undefined>(tabViewState(lane, tab)?.decisionDraft);
+	let chosenHere = false;
+	function keepDraft(value: DecisionDraft | undefined): void {
+		draft = value;
+		recordTabDecisionDraft(lane, tab, value);
+	}
 	/** A final refusal let the item go without settling it: the pane keeps showing it, with the server's reason. */
 	let kept = $state(false);
 	/** What the answer that landed here chose, for the receipt. */
@@ -135,8 +144,8 @@
 
 	async function close(): Promise<void> {
 		// Read before closing: once the tab is gone, the pane that passed these props has nothing left to pass.
-		const [lane, decision] = [threadId, externalId];
-		closeArtifactTab(lane, instanceId);
+		const decision = externalId;
+		closeArtifactTab(lane, tab);
 		await tick();
 		returnDecisionFocus(lane, decision);
 	}
@@ -170,8 +179,8 @@
 			{item}
 			workspaceKey={`decision:${threadId}:${instanceId}`}
 			{draft}
-			onDraft={(value) => { draft = value; }}
-			onClearDraft={() => { answered = draft ?? { selected: null, picked: [], other: '' }; draft = undefined; }}
+			onDraft={(value) => { chosenHere = true; keepDraft(value); }}
+			onClearDraft={() => { answered = draft ?? { selected: null, picked: [], other: '' }; keepDraft(undefined); }}
 			onActed={() => acted()}
 			onKeep={() => { kept = true; }}
 			onOpenChat={() => {}}

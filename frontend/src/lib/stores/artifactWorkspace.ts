@@ -87,29 +87,14 @@ function persist(): void {
 	}
 }
 
+/** Through `mutate`, so each stripped tab also takes what was held for it, an unsent answer included. */
 function stripAuxiliaryTabs(): void {
-	threadWorkspaces.update((all) => {
-		let changed = false;
-		const next: Record<string, ThreadArtifactWorkspace> = {};
-		for (const [threadId, workspace] of Object.entries(all)) {
-			const tabs = workspace.tabs.filter((tab) => tab.kind === 'document');
-			if (tabs.length === workspace.tabs.length) {
-				next[threadId] = workspace;
-				continue;
-			}
-			changed = true;
-			next[threadId] = tabs.length
-				? {
-					...workspace,
-					tabs,
-					activeTabId: tabs.some((tab) => tab.instanceId === workspace.activeTabId)
-						? workspace.activeTabId
-						: tabs[0].instanceId,
-				}
-				: emptyWorkspace();
-		}
-		return changed ? next : all;
-	});
+	for (const [threadId, workspace] of Object.entries(get(threadWorkspaces))) {
+		const tabs = workspace.tabs.filter((tab) => tab.kind === 'document');
+		if (tabs.length === workspace.tabs.length) continue;
+		const activeTabId = tabs.some((tab) => tab.instanceId === workspace.activeTabId) ? workspace.activeTabId : tabs[0]?.instanceId;
+		mutate(threadId, () => (tabs.length ? { ...workspace, tabs, activeTabId } : emptyWorkspace()));
+	}
 }
 
 threadWorkspaces.subscribe(persist);

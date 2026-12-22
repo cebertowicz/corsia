@@ -156,3 +156,87 @@ describe('each decision tab shows its own decision', () => {
 		expect(chosen()).toBe(0);
 	});
 });
+
+describe('an unsent answer stays with its tab', () => {
+	it('outlasts another decision tab in front, and never shows on it', async () => {
+		const { venue, date } = lanes();
+		await show();
+		await writeReply('The library annexe');
+		await front(date);
+		expect(chosen()).toBe(0);
+		expect(reply()).toBeNull();
+		await front(venue);
+		expectReply('The library annexe');
+	});
+
+	it('outlasts a document tab in front', async () => {
+		const { document: notes, venue } = lanes();
+		await show();
+		await writeReply('The library annexe');
+		await front(notes);
+		expect(heading()).toBeUndefined();
+		await front(venue);
+		expectReply('The library annexe');
+	});
+
+	it('outlasts the pane going away, as ‘< Chat’ takes it', async () => {
+		lanes();
+		await show();
+		await writeReply('The library annexe');
+		hide();
+		await show();
+		expectReply('The library annexe');
+	});
+
+	it('outlasts another chat and back', async () => {
+		lanes();
+		await show();
+		await writeReply('The library annexe');
+		props.threadId = 't2';
+		await settle();
+		expect(chosen()).toBe(0);
+		props.threadId = 't1';
+		await settle();
+		expectReply('The library annexe');
+	});
+
+	it('goes when the tab closes', async () => {
+		const { venue } = lanes();
+		await show();
+		await writeReply('The library annexe');
+		closeArtifactTab('t1', venue);
+		await settle();
+		expect(tabViewState('t1', venue)).toBeNull();
+		openTabForDecision('t1', { externalId: 'venue', title: VENUE });
+		await settle();
+		expect(heading()).toBe(VENUE);
+		expect(chosen()).toBe(0);
+		expect(reply()).toBeNull();
+	});
+
+	it('goes when the answer lands, even after the person moved to another tab', async () => {
+		const { venue, date } = lanes();
+		let land!: (outcome: { status: 'ok' }) => void;
+		sendAnswer.mockReturnValue(new Promise((resolve) => { land = resolve; }));
+		await show();
+		await writeReply('The library annexe');
+		answerButton().click();
+		await settle();
+		await front(date);
+		expect(tabViewState('t1', venue)?.decisionDraft?.other).toBe('The library annexe');
+		land({ status: 'ok' });
+		await settle();
+		expect(tabViewState('t1', venue)).toBeNull();
+		expect(chosen()).toBe(0);
+	});
+
+	it('does not hold back the news that the decision was settled meanwhile', async () => {
+		const { venue, date } = lanes();
+		await show();
+		await writeReply('The library annexe');
+		await front(date);
+		shared.next = queueBody(rows()[1], 2, rows().slice(1));
+		await front(venue);
+		expect(host.textContent).toContain('This decision no longer needs you.');
+	});
+});
