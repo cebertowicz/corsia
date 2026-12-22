@@ -108,6 +108,18 @@ async def test_a_missing_gws_and_an_unsaved_delete_read_failed(tool, monkeypatch
     _failed(result)
 
 
+@pytest.mark.parametrize(("text", "next_step"), [
+    (texts.NOT_A_MAC, "Tell the person if the task needs it."),
+    (gws_messages.NO_PREVIEW, "Use a different command, or tell the person it can't be done here."),
+    (gws_messages.CANT_UNDO, "Tell the person, who can decide whether to delete it in Google."),
+    (gws_messages.NOT_FOUND, "Ask the person to reinstall CORSIA, which puts it back."),
+    (gws_messages.NOT_SAVED.format(detail="not found"), "Fix the cause, then retry: not found"),
+])
+def test_each_newly_failed_refusal_names_its_next_step(text, next_step):
+    # These read done before the typed verdict and carried no hint; failed, each needs its own next step.
+    assert text.endswith(" " + next_step)
+
+
 @pytest.mark.asyncio
 async def test_an_account_refusal_reads_failed(tool, monkeypatch):
     def refuse(selector, thread_id):
@@ -247,7 +259,10 @@ async def test_a_failed_install_reads_failed_and_a_good_one_done(agent, monkeypa
 
     monkeypatch.setattr(managed_runtime, "ensure_runtime", unavailable)
     result = await _call(monkeypatch, GitHubAgentAccountTool(), {"action": "install"})
-    assert json.loads(result) == {"state": "failed", "reason": "download failed"}  # still JSON: no hint appended
+    assert json.loads(result) == {  # still JSON: no hint appended
+        "state": "failed", "reason": "download failed",
+        "next": "retry install once; if it fails again, tell the person the reason",
+    }
     _failed(result)
 
     monkeypatch.setattr(managed_runtime, "ensure_runtime", lambda _kind: agent.gh)
@@ -395,8 +410,76 @@ async def test_a_connect_with_two_account_rows_reads_failed(agent, monkeypatch):
 
     connected = await _call(monkeypatch, GitHubAgentAccountTool(), {"action": "connect"})
 
-    assert connected == json.dumps({"account_id": None, "cause": "multiple_accounts", "state": "needs_auth"},
-                                   sort_keys=True)
+    assert connected == json.dumps({
+        "account_id": None, "cause": "multiple_accounts",
+        "next": "ask the person to remove the extra agents' GitHub account, then connect", "state": "needs_auth",
+    }, sort_keys=True)
+    _failed(connected)
+
+    # status and check report the same state as before, with no next step
+    status = await _call(monkeypatch, GitHubAgentAccountTool(), {"action": "status"})
+    assert status == json.dumps({"account_id": None, "cause": "multiple_accounts", "state": "needs_auth"},
+                                sort_keys=True)
+    checked = json.loads(await _call(monkeypatch, GitHubAgentAccountTool(), {"action": "check"}))
+    assert "next" not in checked and checked["account"] == json.loads(status)
+
+
+_RETRY = "retry connect once; if it fails again, read skill github (agent-account.md)"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("signin", "expected_next"), [
+    ({"status": "cancelled", "cause": None}, "ask the person before starting it again"),
+    ({"status": "refused", "cause": "github_signin_in_progress", "held_by": "other-account"},
+     "another sign-in is already open; finish or cancel it, then connect"),
+    ({"status": "unavailable", "cause": "github_executable_missing"}, _RETRY),
+    ({"status": "failed", "cause": "signin_timed_out"}, _RETRY),
+    ({"status": "superseded", "cause": "account_changed"}, _RETRY),
+    ({"status": "waiting", "cause": None}, _RETRY),  # no code yet, and no named cause
+])
+async def test_a_failed_connect_names_its_next_step_and_check_reports_the_signin_as_it_is(
+    agent, monkeypatch, signin, expected_next,
+):
+    from connections import account_controls
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    answer = {"account_id": "agents", "route": "browser", **signin}
+
+    async def started(_account_id, **_kwargs):
+        return dict(answer)
+
+    async def same(_account_id, **_kwargs):
+        return dict(answer)
+
+    monkeypatch.setattr(account_controls, "start_signin", started)
+    monkeypatch.setattr(account_controls, "wait_for_prompt", same)
+    monkeypatch.setattr(account_controls, "check_signin", same)
+
+    connected = await _call(monkeypatch, GitHubAgentAccountTool(), {"action": "connect"})
+    assert json.loads(connected) == {"signin": answer | {"next": expected_next}}
+    _failed(connected)
+    assert _HINT not in connected
+
+    checked = await _call(monkeypatch, GitHubAgentAccountTool(), {"action": "check"})
+    assert json.loads(checked)["signin"] == answer  # check is unchanged: no next is added
+    _done(checked)
+
+
+@pytest.mark.asyncio
+async def test_a_connect_whose_cause_names_its_next_keeps_it(agent, monkeypatch):
+    from connections import account_controls
+    from tools import github_agent_account
+
+    answer = {"account_id": "agents", "route": "browser", "status": "failed", "cause": "vendor_login_failed"}
+
+    async def started(_account_id, **_kwargs):
+        return dict(answer)
+
+    monkeypatch.setattr(account_controls, "start_signin", started)
+
+    connected = await _call(monkeypatch, github_agent_account.GitHubAgentAccountTool(), {"action": "connect"})
+
+    assert json.loads(connected) == {"signin": answer | {"next": github_agent_account._LOGIN_FAILURE_NEXT}}
     _failed(connected)
 
 

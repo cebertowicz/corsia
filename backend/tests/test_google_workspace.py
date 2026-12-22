@@ -332,7 +332,8 @@ def test_a_missing_gws_is_not_found_and_nothing_is_fetched(monkeypatch, tmp_path
     with pytest.raises(GwsUnavailable) as caught:
         gws_run._launch([], "acct-1", None, None)
     assert str(caught.value) == gws_messages.NOT_FOUND == (
-        "Google Workspace isn't available right now: CORSIA couldn't find its gws program."
+        "Google Workspace isn't available right now: CORSIA couldn't find its gws program. "
+        "Ask the person to reinstall CORSIA, which puts it back."
     )
 
 

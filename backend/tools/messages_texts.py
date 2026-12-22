@@ -35,7 +35,7 @@ AFTER_DRAFT = (
 )
 
 # States of the Mac and of Messages.
-NOT_A_MAC = "Messages is only available on a Mac running CORSIA."
+NOT_A_MAC = "Messages is only available on a Mac running CORSIA. Tell the person if the task needs it."
 NOT_CONNECTED = (
     "Messages isn't turned on for this project. Ask the CORSIA thread to call messages_connect, or if it "
     "already did, ask the person to press Enable on Messages in Settings › Connected apps."
