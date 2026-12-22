@@ -3,9 +3,9 @@
 Every active entry of a thread is eligible once it has existed through one
 checkpoint, so a checkpoint never reviews an entry it was created or changed
 before. Entries are ordered by when they were last reviewed or changed, oldest
-first. A checkpoint takes entries off the front for as long as they fit the
-room its fork has (``core/placement_review.py``), and an entry it gives a
-verdict goes to the back: no entry waits longer than one rotation.
+first. A checkpoint offers, front first, every entry that fits the room its fork
+has left (``core/placement_review.py``). An entry it gives a verdict goes to the
+back; one that did not fit keeps its place, so it moves to the front.
 
 The queue is read from the checkpoint's frozen view, so each candidate carries
 the exact revision the fork's ``review`` call is validated against.
