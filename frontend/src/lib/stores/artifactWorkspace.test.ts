@@ -4,7 +4,9 @@ import {
 	threadWorkspaces, splitWidth, emptyWorkspace, getActiveTab,
 	openArtifactTab, openAgentDocumentTab, openBrowserPane, openSubagentConversationTab, openLegacyDiscussionArchiveTab,
 	closeArtifactTab, setActiveTab, setActiveSurface, setLeafVisible, markTabStatus, setBrowserPaneLabel,
+	openDecisionTab,
 } from './artifactWorkspace';
+import { recordTabDecisionDraft, tabViewState } from './tabViewState';
 import { token } from './auth';
 import { canvasCompact } from './artifactCanvas';
 import { existingDraft, seedDraft, setDraftText } from './docSaveQueue';
@@ -302,6 +304,14 @@ describe('device-local persistence', () => {
 		expect(get(threadWorkspaces)['thread-1'].tabs.map((tab) => tab.kind)).toEqual([
 			'document',
 		]);
+	});
+
+	it('drops an unsent decision answer with its tab when the account token changes', () => {
+		openDecisionTab('thread-1', { externalId: 'decision-1', title: 'A decision' });
+		const instanceId = get(threadWorkspaces)['thread-1'].tabs[0].instanceId;
+		recordTabDecisionDraft('thread-1', instanceId, { selected: 'other', picked: [], other: 'private words' });
+		token.set('account-c');
+		expect(tabViewState('thread-1', instanceId)).toBeNull();
 	});
 
 	it('writes thread workspaces and split width to localStorage', () => {

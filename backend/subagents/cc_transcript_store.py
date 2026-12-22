@@ -9,10 +9,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from core.fork_cc_result import SYNTHETIC_MODEL
 from history.types import PortableHistoryProjection
 from infra.fs_durability import write_atomic
 from subagents.cc_context_types import CCPreparedTranscript, CCTranscriptReconstruction
-from subagents.cc_transcript_projection import message_timestamp, project_cc_messages
+from subagents.cc_transcript_projection import (
+    _assistant_message_id, _stable_uuid, message_timestamp, project_cc_messages,
+)
 
 
 _RECONSTRUCTED_VERSION = "corsia-reconstructed"
@@ -135,11 +138,34 @@ def _transcript_path_for_cwd(
     return str(root / "projects" / cwd.replace(os.sep, "-") / f"{cc_session_id}.jsonl")
 
 
+def _closing_row(last: dict[str, Any]) -> dict[str, Any]:
+    """End a transcript whose last row is a user row the way Claude Code accepts as answered.
+
+    Resuming one that ends on a user row (a tool result, at a mid-task restart), Claude Code
+    writes an assistant row of its own, "No response requested.", and sends it to the model as
+    the model's words. It adds nothing after an assistant row, and it never sends the model a row
+    in the shape of its own error notices, so this row takes that place unseen.
+    """
+    row_uuid = _stable_uuid(last["sessionId"], last["uuid"], "closing")
+    return {
+        **last, "type": "assistant", "isApiErrorMessage": True,
+        "uuid": row_uuid, "parentUuid": last["uuid"],
+        "message": {
+            "id": _assistant_message_id(row_uuid), "type": "message",
+            "role": "assistant", "model": SYNTHETIC_MODEL,
+            "content": [{"type": "text", "text": "[CORSIA] The transcript was rebuilt up to here."}],
+            "stop_reason": "stop_sequence", "stop_sequence": "",
+            "usage": {"input_tokens": 0, "output_tokens": 0},
+        },
+    }
+
+
 def _render_rows(projected_messages, *, cc_session_id: str, cwd: str, version: str):
     lines: list[str] = []
     parent_uuid: str | None = None
     first_user_display = ""
     first_timestamp = ""
+    row: dict[str, Any] | None = None
     for projected in projected_messages:
         timestamp = message_timestamp(projected.source)
         row = _claude_row(
@@ -153,6 +179,8 @@ def _render_rows(projected_messages, *, cc_session_id: str, cwd: str, version: s
         if projected.source.role == "user" and not first_user_display:
             first_user_display = projected.source.content.strip()
             first_timestamp = timestamp
+    if row is not None and row["type"] == "user":
+        lines.append(json.dumps(_closing_row(row), sort_keys=True, separators=(",", ":")))
     return lines, first_user_display, first_timestamp
 
 
