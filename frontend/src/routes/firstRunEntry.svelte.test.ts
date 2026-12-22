@@ -581,6 +581,30 @@ describe('first-run landing retries after a failed load', () => {
 		expect(historyReads('fixture-conductor')).toHaveLength(1);
 	});
 
+	it('opens CORSIA after the landing that follows setup fails once', async () => {
+		startsSetup = true;
+		render();
+		await vi.waitFor(() => expect(setupHarness.finish).not.toBeNull());
+		authenticate();
+		await settle();
+		resolveLookup();
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		const listReads = countReads('/api/threads');
+		deferredThreadList = deferred<Response>();
+		setupHarness.finish?.();
+		await vi.waitFor(() => expect(countReads('/api/threads')).toBeGreaterThan(listReads));
+		deferredThreadList.resolve(json({ error: 'list failed' }, 500));
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		expect(historyReads('fixture-conductor')).toHaveLength(0);
+		deferredThreadList = null;
+		reconnect();
+		await settle();
+		expect(get(activeThreadId)).toBe('fixture-conductor');
+		expect(historyReads('fixture-conductor')).toHaveLength(1);
+	});
+
 	it('keeps the empty composer when New Chat follows a failed landing', async () => {
 		const fail = failLookupOnce();
 		render();

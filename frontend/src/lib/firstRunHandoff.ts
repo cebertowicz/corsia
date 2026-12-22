@@ -17,9 +17,9 @@ type FailedFirstRun = { token: string | null; scope: UiScope | null; selectionIn
 export function createFirstRunHandoff() {
 	let latestLookup: { lookup: CoordinationLookup; scope: UiScope | null } | null = null;
 	let setupFinishedIntent: number | null = null;
-	// The last landing failed: its lookup was `unknown`, or its opener rejected. It
-	// stays failed until the next thread-list reload offers exactly one retry, and
-	// only while the person's own selection has not moved since the failure.
+	// The last landing failed: its lookup was `unknown`, or its opener rejected. The
+	// next thread-list update takes this mark and retries once, if the person's own
+	// selection has not moved since the failed attempt began.
 	let failedFirstRun: FailedFirstRun | null = null;
 
 	function ownsSelection(
@@ -64,11 +64,12 @@ export function createFirstRunHandoff() {
 
 	return {
 		startLookup,
-		// One retry per failed landing, offered by a successful thread-list reload. A
-		// workspace landing only: it retries when signed in, on the same token and
-		// scope, with no thread active and the same selection intent the failure began
-		// with, so any deliberate choice since then wins and retires the failure.
-		retryAfterListReload({
+		// One retry per failed landing, offered by any thread-list update (a reload or a
+		// changed row: either shows the server is answering). A workspace landing only:
+		// it retries when signed in, on the same token and scope, with no thread active
+		// and the same selection intent the failure began with, so any deliberate choice
+		// since then wins and retires the failure.
+		retryAfterListUpdate({
 			isActive, current, onLookup, open,
 		}: {
 			isActive: () => boolean;
@@ -107,7 +108,10 @@ export function createFirstRunHandoff() {
 			let openingId: string | undefined;
 			void landOnFirstRun(cached.lookup, cached.scope, (id) => {
 				openingId = id;
-				return open(id, ownsSelection(() => active, state.selectionIntent, state.token, state.scope, current));
+				return open(id, ownsSelection(() => active, state.selectionIntent, state.token, state.scope, current)).catch((error: unknown) => {
+					failedFirstRun = { token: state.token, scope: state.scope, selectionIntent: state.selectionIntent };
+					throw error;
+				});
 			});
 			return () => {
 				// A reactive active-thread update can be this landing's own selection.

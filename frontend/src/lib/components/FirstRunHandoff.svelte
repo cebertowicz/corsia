@@ -55,13 +55,13 @@
 		return () => { run.active = false; };
 	});
 
-	// Every successful thread-list payload offers the failed landing its one retry.
+	// Every thread-list update offers a failed landing its one retry.
 	$effect(() => {
 		const listed = $threads;
 		void listed;
 		untrack(() => {
 			const run = lookupRun;
-			handoff.retryAfterListReload({
+			handoff.retryAfterListUpdate({
 				isActive: () => mounted && run !== null && run.active,
 				current,
 				onLookup: (lookup) => { conductorLookup = lookup; }, open,
