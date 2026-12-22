@@ -1,7 +1,6 @@
 """One server-side admission path for declared routable events."""
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
@@ -17,6 +16,7 @@ from events.envelope import EventEnvelope
 from events.platform import deliver_envelope_sync
 from events.resolve import resolve_targets
 from infra.database import write_transaction
+from infra.db_async import run_off_db
 from infra.measure_admission import admit as admit_measure
 from infra.measure_admission import count_unversioned
 
@@ -362,12 +362,12 @@ async def admit_event(*, event_type: str, facts: dict, origin: Literal["connecto
     retain it only logs and never changes the result.
     """
     problem = _facts_problem(facts, origin)
-    result = problem if problem is not None else await asyncio.to_thread(
+    result = problem if problem is not None else await run_off_db(
         _admit_sync, event_type, facts, origin, producer, event_id, stamps, trace, rule_decision_id,
     )
     if result.refusal is not None and origin in ("emitter", "agent"):
         try:
-            await asyncio.to_thread(
+            await run_off_db(
                 record_refusal, event_id=event_id, event_type=event_type, origin=origin,
                 producer=producer, refusal=result.refusal,
             )

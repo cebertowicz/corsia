@@ -2656,8 +2656,10 @@ mod tests {
     use base64::Engine;
     use std::fs;
 
+    /// A port nothing listens on. It is never bound here: a port bound and then dropped can go to another test's
+    /// server, or still accept a connection while a child another test is spawning holds a copy of the socket.
     fn closed_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        1
     }
 
     fn write_progress(file: &Path, pid: u32, seq: u64, phase: &str) {
@@ -2820,10 +2822,22 @@ mod tests {
     fn a_startup_that_keeps_progressing_waits_past_the_stall_until_the_ceiling() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("startup-progress.json");
-        let (done, beater) = keep_beating(file.clone(), std::process::id());
-        let (outcome, elapsed) = wait_on_progress(&file, Duration::from_millis(1_200));
-        done.store(true, Ordering::Relaxed);
-        beater.join().unwrap();
+        // Progress moves on every poll, from the poll itself, so no late-scheduled writer can look like a stall.
+        let mut seq = 0;
+        let began = Instant::now();
+        let outcome = wait_for_startup(
+            closed_port(),
+            None,
+            || {
+                seq += 1;
+                write_progress(&file, std::process::id(), seq, "migrating");
+                Ok(Some(std::process::id()))
+            },
+            Duration::from_secs(30),
+            Duration::from_millis(1_200),
+            Some(ProgressWatch { file: &file, stall: Duration::from_millis(300) }),
+        );
+        let elapsed = began.elapsed();
         assert_eq!(outcome.unwrap_err(), StartupFailure::TimedOut { refusal: None });
         assert!(elapsed >= Duration::from_millis(1_200));
     }
@@ -3144,6 +3158,9 @@ mod tests {
         let worker = thread::spawn(move || while !stop.load(Ordering::Acquire) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // macOS hands the listener's non-blocking mode to the accepted socket, so without this a read
+                    // that runs before the request arrives sees nothing and the answer is for the wrong request.
+                    stream.set_nonblocking(false).unwrap();
                     let mut request = [0; 512];
                     let read = stream.read(&mut request).unwrap_or(0);
                     let operation = String::from_utf8_lossy(&request[..read]).contains("/api/system/operation-active");
@@ -3160,6 +3177,9 @@ mod tests {
                     };
                     let response = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                     let _ = stream.write_all(response.as_bytes());
+                    // The client reads to the end of the stream. Closing alone does not end it while a child another
+                    // test is spawning holds a copy of this socket; a shutdown does.
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(1)),
                 Err(error) => panic!("proof server failed: {error}"),
@@ -3925,6 +3945,8 @@ mod tests {
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"active\":false}")
                 .expect("answer the shell request");
+            // See `proof_server`: the client waits for the end of the stream, not for this handle to drop.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
             String::from_utf8_lossy(&request[..read]).into_owned()
         });
 
