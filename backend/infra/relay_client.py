@@ -276,8 +276,8 @@ class RelayClient:
                 return
             except ConnectionClosed as error:
                 closed = error.rcvd or error.sent
-                stuck = closed is not None and closed.code in _CLOSED
-                detail = _CLOSED[closed.code] if stuck else "the connection was lost"
+                lasting = _CLOSED.get(closed.code) if closed else None
+                detail, stuck = lasting or "the connection was lost", lasting is not None
             except InvalidStatus as error:
                 detail = f"the address answered {error.response.status_code} instead of connecting"
                 stuck = error.response.status_code < 500
