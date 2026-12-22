@@ -40,8 +40,8 @@ let versionPollTimer: ReturnType<typeof setInterval> | null = null;
 let terminalCheckRunning = false;
 /** The one waiting recheck. Until it fires, other status loads leave the version alone, so readings stay a second apart. */
 let terminalRecheckTimer: ReturnType<typeof setTimeout> | null = null;
-/** One update's readings that disagree. Counted, not timed: a page that slept between two of them has not looked for longer. */
-let versionMismatches = { operationId: '', count: 0 };
+/** Readings in a row that disagree. Counted, not timed: a page that slept between two of them has not looked for longer. */
+let versionMismatches = 0;
 let noticeToastId: string | null = null;
 let latestNoticeStatus: UpdateStatus | null = null;
 // What this page already showed. The durable record of what any device showed is the operation's `outcome_seen_at`.
@@ -158,9 +158,8 @@ async function verifyComplete(operation: UpdateOperation): Promise<void> {
 			void loadUpdateStatus();
 			return;
 		}
-		if (versionMismatches.operationId !== operation.operation_id) versionMismatches = { operationId: operation.operation_id, count: 0 };
-		versionMismatches.count += 1;
-		if (versionMismatches.count <= MISMATCH_RETRIES) {
+		versionMismatches += 1;
+		if (versionMismatches <= MISMATCH_RETRIES) {
 			recheckTerminal();
 			return;
 		}
@@ -201,6 +200,11 @@ export async function loadUpdateStatus(refresh = false): Promise<void> {
 		});
 		if (!response.ok) throw new Error(`Update check returned ${response.status}`);
 		const status = await response.json() as UpdateStatus;
+		// What the last update's versions said is not about this one. Clear it first: the screen reads it as the status lands.
+		if (status.operation?.operation_id !== get(updateStatus)?.operation?.operation_id) {
+			versionMismatches = 0;
+			updateFailureVerdict.set(null);
+		}
 		updateStatus.set(status);
 		const serverTime = status.server_time ? Date.parse(status.server_time) : Number.NaN;
 		if (!Number.isNaN(serverTime)) updateServerClockOffsetMs.set(serverTime - Date.now());
@@ -278,7 +282,7 @@ export function resetUpdateStoreForTests(): void {
 	terminalCheckRunning = false;
 	if (terminalRecheckTimer !== null) clearTimeout(terminalRecheckTimer);
 	terminalRecheckTimer = null;
-	versionMismatches = { operationId: '', count: 0 };
+	versionMismatches = 0;
 	noticeToastId = null;
 	shownOutcomes.clear();
 	followedOperations.clear();
