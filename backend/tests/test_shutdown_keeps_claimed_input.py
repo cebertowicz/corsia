@@ -248,6 +248,20 @@ async def test_an_unconfirmed_write_stays_ambiguous_and_is_not_sent_again(
     assert _state()[0][:2] == ("ambiguous", "ambiguous")
 
 
+def _native(monkeypatch, row: dict) -> AsyncMock:
+    """Drive the Native runtime around a stand-in loop; returns its terminal publisher."""
+    from core import native_turn_runtime
+
+    _prepared(monkeypatch, row, "native")
+    published = AsyncMock()
+    monkeypatch.setattr(native_turn_runtime, "_publish_terminal_effects", published)
+    monkeypatch.setattr("ws.turn.validate_native_target", AsyncMock())
+    monkeypatch.setattr("ws.turn.make_provider_params", lambda *_args: {"model": "claude"})
+    monkeypatch.setattr("ws.turn.run_post_turn_tasks", AsyncMock())
+    monkeypatch.setattr("core.agent.get_agent", AsyncMock(return_value=SimpleNamespace(max_tokens=8192)))
+    return published
+
+
 @pytest.mark.asyncio
 async def test_a_native_turn_waiting_to_call_its_model_is_claimed_by_the_next_startup(
     thread, drained, monkeypatch,  # noqa: F811
@@ -256,13 +270,7 @@ async def test_a_native_turn_waiting_to_call_its_model_is_claimed_by_the_next_st
     from core import native_turn_runtime
     from infra import state
 
-    _prepared(monkeypatch, thread, "native")
-    published = AsyncMock()
-    monkeypatch.setattr(native_turn_runtime, "_publish_terminal_effects", published)
-    monkeypatch.setattr("ws.turn.validate_native_target", AsyncMock())
-    monkeypatch.setattr("ws.turn.make_provider_params", lambda *_args: {"model": "claude"})
-    monkeypatch.setattr("ws.turn.run_post_turn_tasks", AsyncMock())
-    monkeypatch.setattr("core.agent.get_agent", AsyncMock(return_value=SimpleNamespace(max_tokens=8192)))
+    published = _native(monkeypatch, thread)
     reached = asyncio.Event()
 
     async def before_the_model_call(*_args, on_step, cancel_event, **_kwargs):
@@ -279,6 +287,81 @@ async def test_a_native_turn_waiting_to_call_its_model_is_claimed_by_the_next_st
     assert THREAD not in state._active_turns and THREAD not in state._active_turn_tasks
     published.assert_not_awaited()  # no "cancelled" for a message that will run
     _assert_claimed_again()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [True, False], ids=["acceptance-saved", "acceptance-not-saved"])
+async def test_a_native_turn_whose_response_started_is_not_sent_again(
+    thread, drained, monkeypatch, saved,  # noqa: F811
+):
+    """Once a response starts the model has the message, even if saving that fact fails."""
+    from core import native_turn_runtime
+
+    published = _native(monkeypatch, thread)
+    if not saved:
+        def refused(*_args, **_kwargs):
+            raise RuntimeError("acceptance not saved")
+
+        monkeypatch.setattr("infra.thread_execution.settle_batch_write", refused)
+    reached = asyncio.Event()
+
+    async def during_the_response(*_args, on_provider_response, on_step, cancel_event, **_kwargs):
+        try:
+            await on_provider_response()
+        except RuntimeError:
+            assert not saved
+        reached.set()
+        await cancel_event.wait()
+        await on_step("turn_cancelled", {})
+
+    monkeypatch.setattr(native_turn_runtime, "run_turn_with_steps", during_the_response)
+    await _drive_thread()
+    await asyncio.wait_for(reached.wait(), _HANG_GUARD_SECONDS)
+    await _shut_down()
+
+    assert published.await_count == saved  # only a committed terminal is shown
+    recovered = _next_startup()
+    message, turns = _state()
+    assert message[:2] == (("delivered", "accepted") if saved else ("ambiguous", "ambiguous"))
+    assert turns == ["cancelled" if saved else "error"]  # one Turn: nothing claimed it again
+    assert recovered.batches == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", [True, False], ids=["acceptance-saved", "acceptance-not-saved"])
+async def test_no_native_tool_runs_before_the_write_is_recorded(monkeypatch, saved):
+    """So a request a shutdown cuts off with no write recorded has run no tool.
+
+    The real loop, given a tool call by a provider that never said its response started.
+    """
+    from core import turns
+    from core.turn_iteration import ProviderDeliverySettlementError
+    from tests.test_killlist_behaviors import _CeilingAgent, _pin_turn_seams
+
+    order: list[str] = []
+
+    async def run_tools(_agent, _response, messages, *_args, **_kwargs):
+        order.append("tools")
+        return messages
+
+    async def record_write():
+        order.append("write recorded")
+        if not saved:
+            raise RuntimeError("acceptance not saved")
+
+    _pin_turn_seams(monkeypatch, run_tools)
+    turn = turns.run_turn_with_steps(
+        _CeilingAgent(max_iterations=1), "go", THREAD, "web", THREAD, AsyncMock(), asyncio.Event(),
+        model="omlx@test/model", turn_provider={"uses_streaming": False},
+        on_provider_response=record_write,
+    )
+    if saved:
+        await turn
+        assert order == ["write recorded", "tools"]
+    else:
+        with pytest.raises(ProviderDeliverySettlementError):
+            await turn
+        assert "tools" not in order
 
 
 @pytest.mark.asyncio
