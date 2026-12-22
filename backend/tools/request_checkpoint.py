@@ -78,8 +78,8 @@ def _refused(text: str) -> ToolResultText:
 class RequestCheckpointTool(Tool):
     """Request a bounded checkpoint at an agent-chosen work boundary."""
 
-    # Each refusal says what to do next ("Keep working", "Finish a turn first"); the generic
-    # "try a different approach" hint would contradict it.
+    # Most refusals say what to do next ("Keep working", "Finish a turn first"); the generic
+    # "try a different approach" hint would contradict them.
     self_describing_errors = True
 
     @property

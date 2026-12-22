@@ -119,6 +119,30 @@ async def test_a_failed_request_reads_failed(isolated_db, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_checkpoint_whose_model_account_is_limited_reads_failed(isolated_db, monkeypatch):
+    from core import checkpoint_runtime
+    from core.checkpoint_types import CheckpointTargetLimited
+
+    _seed()
+
+    async def external(*_args, **_kwargs):
+        return _request(), _provider()
+
+    async def limited(*_args):
+        # The fold gate found the target's account limited; no provider call was made.
+        raise CheckpointTargetLimited.__new__(CheckpointTargetLimited)
+
+    _external(monkeypatch, external)
+    monkeypatch.setattr(checkpoint_runtime, "request_checkpoint", limited)
+
+    result = await _call(monkeypatch)
+
+    assert result == "Checkpoint is not available right now. Continue working and try after a later boundary."
+    assert reported_failure(result) is True and is_error_result(result)
+    assert _HINT not in result
+
+
+@pytest.mark.asyncio
 async def test_a_checkpoint_already_in_progress_reads_done(isolated_db, monkeypatch):
     from core import checkpoint_runtime
 
