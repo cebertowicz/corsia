@@ -44,6 +44,12 @@ KINDS = frozenset({PLAN_WAKE, PAUSE_STEER})
 _NEWS_WAKES = frozenset({
     CONDUCTOR_TASK_SETTLED, DECISION_WITHDRAWN, LATER_REVIEW, REVIEW_PASSED,
 })
+#: News a paused plan cannot work out again at resume: a question withdrawn from
+#: the person's queue leaves nothing in the plan that says it was ever waiting.
+#: It stays current while the plan is paused, so it is queued, starts no Turn and
+#: ends as one line in the agent's digest (pause contract rule 2,
+#: ``pause_authority.set_aside_while_paused``).
+_KEPT_WHILE_PAUSED = frozenset({DECISION_WITHDRAWN})
 
 
 def condition(
@@ -102,11 +108,13 @@ def is_current(thread_id: str, condition: dict, *, db) -> bool:
     if condition.get("kind") == PAUSE_STEER:
         return _pause_heard(db, thread_id, plan_id)
     plan = db.execute(
-        "SELECT * FROM plans WHERE id=? AND state='active'", (plan_id,),
+        "SELECT * FROM plans WHERE id=? AND state IN ('active','paused')", (plan_id,),
     ).fetchone()
     if plan is None:
         return False
     kind = str(condition.get("transition") or "").partition(":")[0]
+    if plan["state"] == "paused":
+        return kind in _KEPT_WHILE_PAUSED
     if kind in _NEWS_WAKES:
         return True
     if kind == TASK_CLOSED:

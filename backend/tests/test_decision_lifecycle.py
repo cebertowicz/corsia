@@ -439,9 +439,106 @@ def test_closing_the_source_task_tells_the_agent_that_raised_the_question(db):
     # The person's line leads with the verdict and names the question, so two
     # withdrawals read apart and a cut-short line still says what happened.
     assert metadata["summary"] == "Decision withdrawn: “" + decision["title"] + "”"
-    assert wakes[0]["content"].split("\n", 1)[0] == plan_wakes.WAKE_DECISION_WITHDRAWN.format(
+    # The whole input: the news and nothing else. It is written before the close
+    # frees its slot and starts the next task, so it carries no next-work block.
+    assert wakes[0]["content"] == plan_wakes.WAKE_DECISION_WITHDRAWN.format(
         decision_title=decision["title"], source_title="Work in child",
     )
+
+
+def test_the_agent_that_raised_a_workers_question_is_told_too(db):
+    """A worker asks and its parent reviews and raises (``decision_authz.tiers``).
+    The worker may be gone by the time its task closes; the parent is then the
+    one left waiting, so each is told once, on its own plan."""
+    root_plan = service.ensure_plan("thread", "root", db=db)
+    db.commit()
+    decision = raise_decision(db, "child", "child")
+
+    _close_source(db, decision)
+
+    asked, raised = _raiser_wakes(db, "child"), _raiser_wakes(db, "root")
+    assert len(asked) == 1 and len(raised) == 1
+    assert asked[0]["id"] != raised[0]["id"]
+    assert raised[0]["content"] == asked[0]["content"]
+    assert json.loads(raised[0]["metadata"])["plan_id"] == root_plan.id
+    assert json.loads(asked[0]["metadata"])["plan_id"] == decision["plan_id"]
+
+    assert decision_lifecycle.withdraw_for_closed_source(
+        db, decision["source_node_id"], service.CLOSED,
+        actor_id="child", provenance="test",
+    ) == 0
+    db.commit()
+    assert _raiser_wakes(db, "child") == asked and _raiser_wakes(db, "root") == raised
+
+
+def test_root_work_is_told_once(db):
+    """Root work reviews and raises its own question: one thread, one input."""
+    decision = raise_decision(db, "root", "root")
+
+    from plans import closure
+
+    closure.close_node(
+        decision["source_node_id"], reason="Not needed", actor_id="root",
+        provenance="test", db=db,
+    )
+    db.commit()
+
+    assert len(_raiser_wakes(db, "root")) == 1
+    assert _raiser_wakes(db, "child") == []
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_a_question_the_person_never_saw_sends_no_wake(db, reviewed):
+    """The notice says the person no longer sees the question. A draft, reviewed
+    or not, never reached their queue, so its withdrawal reports nothing gone."""
+    from plans import decisions
+    from tests.test_attention_queue import _actor
+
+    service.ensure_plan("thread", "root", db=db)
+    drafted = _draft(db)
+    if reviewed:
+        drafted = decisions.parent_review(
+            drafted["id"], expected_revision=drafted["revision"], mutation_id=_mid(),
+            actor=_actor("root"), provenance="p", db=db,
+        ).result["decision"]
+        db.commit()
+        assert drafted["state"] == "parent_reviewed"
+
+    _close_source(db, drafted)
+
+    assert _state(db, drafted["id"]) == "invalidated"
+    assert _raiser_wakes(db, "child") == [] and _raiser_wakes(db, "root") == []
+
+
+def test_two_questions_from_one_task_read_the_task_and_the_plan_once(db):
+    """What a close reads to tell its agents does not grow with the questions it withdraws."""
+    from plans import decisions
+    from tests.test_attention_queue import _actor, _body
+
+    service.ensure_plan("thread", "root", db=db)
+    first = raise_decision(db, "child", "child", title="FIRST")
+    second = decisions.draft(
+        first["plan_id"], source_node_id=first["source_node_id"], mutation_id=_mid(),
+        actor=_actor("child"), provenance="p", db=db, **_body(title="SECOND"),
+    ).result["decision"]
+    for step in (decisions.parent_review, decisions.raise_to_user):
+        second = step(
+            second["id"], expected_revision=second["revision"], mutation_id=_mid(),
+            actor=_actor("root"), provenance="p", db=db,
+        ).result["decision"]
+    db.commit()
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+
+    _close_source(db, first)
+
+    db.set_trace_callback(None)
+    assert len(_raiser_wakes(db, "child")) == 2 and len(_raiser_wakes(db, "root")) == 2
+    owner_reads = [s for s in statements if s.startswith("SELECT owner_kind, owner_id FROM plans")]
+    assert len(owner_reads) == 1, owner_reads
+    assert statements.count(
+        "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id='root'"
+    ) == 1
 
 
 def test_the_withdrawn_line_keeps_a_multi_line_title_on_one_line(db):
