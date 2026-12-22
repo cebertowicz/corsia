@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import uuid
 
 from core.guidance_manifest import record_dispatch_manifest
@@ -192,7 +193,6 @@ async def execute_claimed_batch(
     if announce_claim:
         await announce_successor_turn(batch)
     evidence = ProviderWriteEvidence()
-    discarded = False
     try:
         return await _execute_claimed_batch(
             batch,
@@ -204,18 +204,15 @@ async def execute_claimed_batch(
             after_persist_before_dispatch=after_persist_before_dispatch,
             after_manifest_before_dispatch=after_manifest_before_dispatch,
         )
-    except GeneratorExit:  # discarded, so no await can finish: startup recovery ends the Turn
-        discarded = True
-        raise
     except BaseException as error:
-        if evidence.turn_owned:
+        if evidence.turn_owned or isinstance(error, GeneratorExit):  # discarded: startup recovery ends it
             raise
         from infra.failed_child_admission import settle_failed_batch
 
         await settle_failed_batch(batch, error, notify=not (evidence.ambiguous or evidence.accepted))
         raise
     finally:
-        if not (discarded or evidence.turn_owned):
+        if not (evidence.turn_owned or sys.exc_info()[0] is GeneratorExit):
             await _broadcast_batch(batch)
 
 
@@ -288,9 +285,7 @@ def _load_thread(thread_id: str) -> dict:
         connection.close()
 
 
-async def drive_claimed_batch(
-    batch: ClaimedBatch,
-) -> SendResult | InboxQueuedInput:
+async def drive_claimed_batch(batch: ClaimedBatch) -> SendResult | InboxQueuedInput:
     """Execute runnable work returned by the transition transaction."""
     from infra.unavailable_model_recovery import resolve_or_hold
 

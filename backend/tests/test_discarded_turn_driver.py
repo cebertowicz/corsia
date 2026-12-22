@@ -47,10 +47,6 @@ async def _park(*_args, **_kwargs):
     await asyncio.get_running_loop().create_future()
 
 
-async def _nothing(*_args, **_kwargs):
-    return None
-
-
 async def _suspend(coroutine, parked: asyncio.Event):
     """Run ``coroutine`` by hand until it waits on the parked step, as an abandoned task would."""
     loop = asyncio.get_running_loop()
@@ -94,13 +90,14 @@ def _discard_while_submitting(coroutine, monkeypatch) -> None:
 
 def _driver(site: str, admission, row, monkeypatch, parked: asyncio.Event):
     """The coroutine under test, set to park at ``site``."""
-    from infra import send_post_admission, thread_execution, unavailable_model_recovery
+    from infra import (
+        failed_child_admission, send_post_admission, thread_execution, unavailable_model_recovery,
+    )
 
     async def park(*_args, **_kwargs):
         parked.set()
         await _park()
 
-    monkeypatch.setattr(thread_execution, "broadcast_claimed_batch", _nothing)
     if site == "resolve":
         monkeypatch.setattr(unavailable_model_recovery, "resolve_or_hold", park)
         return thread_execution.drive_claimed_batch(admission.batch)
@@ -108,6 +105,12 @@ def _driver(site: str, admission, row, monkeypatch, parked: asyncio.Event):
         return send_post_admission.resolve_claimed_target(admission, park)
     if site == "prepare":
         monkeypatch.setattr(thread_execution, "_prepare_batch", park)
+    elif site == "settle":  # already failed, and discarded while that failure is being saved
+        async def failed(*_args, **_kwargs):
+            raise ValueError("no prompt")
+
+        monkeypatch.setattr(thread_execution, "_prepare_batch", failed)
+        monkeypatch.setattr(failed_child_admission, "settle_failed_batch", park)
     else:
         async def prepared(*_args, **_kwargs):
             return SimpleNamespace(batch=None)
@@ -118,7 +121,7 @@ def _driver(site: str, admission, row, monkeypatch, parked: asyncio.Event):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("site", ["resolve", "sender", "prepare", "dispatch"])
+@pytest.mark.parametrize("site", ["resolve", "sender", "prepare", "settle", "dispatch"])
 async def test_a_driver_discarded_inside_submit_does_not_wait_for_the_pool(seeded, monkeypatch, site):
     admission = _admit(seeded, "first", "turn-1")
     row = dict(seeded.execute("SELECT * FROM threads WHERE id='solo'").fetchone())
@@ -132,7 +135,7 @@ async def test_a_driver_discarded_inside_submit_does_not_wait_for_the_pool(seede
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("site", ["resolve", "sender", "prepare", "dispatch"])
+@pytest.mark.parametrize("site", ["resolve", "sender", "prepare", "settle", "dispatch"])
 async def test_a_discarded_driver_submits_no_database_job(seeded, monkeypatch, site):
     from infra import db_async
 
@@ -198,3 +201,34 @@ async def test_startup_recovery_never_resends_a_discarded_dispatch(seeded, monke
     state, turn_id, _place, outcome = _input(seeded, "first")
     assert (turn_id, outcome) == ("turn-1", "ambiguous")
     assert state != "queued"
+
+
+@pytest.mark.asyncio
+async def test_a_discarded_settlement_drives_no_parent(monkeypatch):
+    """The settlement that drives a successor also drives the parents it woke, in a ``finally``."""
+    from automation import turn_end_effects
+    from core.turn_core import drive_turn_settlement
+    from infra import thread_execution
+
+    parked, driven = asyncio.Event(), []
+
+    async def park(*_args, **_kwargs):
+        parked.set()
+        await _park()
+
+    async def drive_thread(thread_id):
+        driven.append(thread_id)
+
+    monkeypatch.setattr(turn_end_effects, "deliver_turn_end_invalidations", lambda _: None)
+    monkeypatch.setattr(thread_execution, "drive_terminal_settlement", park)
+    monkeypatch.setattr(thread_execution, "drive_thread", drive_thread)
+    settlement = SimpleNamespace(
+        turn_end_effects=SimpleNamespace(drives=("woken",)),
+        admission_failure_notice=(("failed-child-parent",), False), result=None,
+    )
+    driver = drive_turn_settlement(settlement)
+    await _suspend(driver, parked)
+
+    driver.close()
+
+    assert driven == []
