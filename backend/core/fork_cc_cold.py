@@ -21,6 +21,7 @@ from core.fork_types import (
 
 _CONTEXT_ADMISSION_TIMEOUT_S = 30.0
 _MCP_RECHECK_S = 0.5  # between looks at a CORSIA server that is still connecting
+_EXITED = "Claude exited before cold context admission"
 
 
 def _corsia_mcp_status(record: dict, *, key: str) -> str:
@@ -35,9 +36,11 @@ def _corsia_mcp_status(record: dict, *, key: str) -> str:
     return "not listed"
 
 
-def _admission_detail(reason: str, spawned_at: float, status: str, *, source: str) -> str:
-    """Attach CLI MCP status and spawn-relative timing to one rejection."""
+def _admission_detail(reason: str, spawned_at: float, diagnostics: dict[str, Any]) -> str:
+    """Attach the last CLI MCP status seen and spawn-relative timing to one rejection."""
     elapsed = time.monotonic() - spawned_at
+    seen = diagnostics.get("mcp_statuses")
+    source, status = ("status", seen[-1]) if seen else ("init status", diagnostics["init_status"])
     return (
         f"{reason} (corsia MCP {source}: {status}; "
         f"elapsed from process spawn: {elapsed:.3f}s)"
@@ -51,10 +54,7 @@ async def _control_response(
         line = await process.stdout.readline()
         if not line:
             raise ProviderForkRejected(_admission_detail(
-                "Claude exited before cold context admission",
-                spawned_at,
-                diagnostics["init_status"],
-                source="init status",
+                _EXITED, spawned_at, diagnostics,
             ))
         try:
             record = json.loads(line)
@@ -130,8 +130,11 @@ async def _request_control(
         "request_id": request_id,
         "request": {"subtype": subtype},
     }
-    process.stdin.write((json.dumps(frame) + "\n").encode("utf-8"))
-    await process.stdin.drain()
+    try:
+        process.stdin.write((json.dumps(frame) + "\n").encode("utf-8"))
+        await process.stdin.drain()
+    except (BrokenPipeError, ConnectionResetError) as error:
+        raise ProviderForkRejected(_admission_detail(_EXITED, spawned_at, diagnostics)) from error
     remaining = deadline_at - time.monotonic()
     if remaining <= 0:
         raise TimeoutError
@@ -153,7 +156,7 @@ async def _mcp_status(
             deadline_at,
             diagnostics,
         )
-    except (ProviderForkRejected, TimeoutError, BrokenPipeError, ConnectionResetError):
+    except (ProviderForkRejected, TimeoutError):
         return "unavailable"
     payload = response.get("response")
     if response.get("subtype") != "success" or not isinstance(payload, dict):
@@ -200,10 +203,7 @@ async def _read_context(
         )
     except TimeoutError as error:
         raise ProviderForkRejected(_admission_detail(
-            "Claude cold context admission timed out",
-            spawned_at,
-            diagnostics["init_status"],
-            source="init status",
+            "Claude cold context admission timed out", spawned_at, diagnostics,
         )) from error
     context = response.get("response")
     if response.get("subtype") != "success" or not isinstance(context, dict):
@@ -229,10 +229,7 @@ async def _wait_for_mcp_tools(
             seen.append(status)
         if expired or "pending" not in seen or status not in {"pending", "connected"}:
             raise ProviderForkRejected(_admission_detail(
-                "Claude did not load the configured fork MCP tools",
-                spawned_at,
-                status,
-                source="status",
+                "Claude did not load the configured fork MCP tools", spawned_at, diagnostics,
             ))
         await asyncio.sleep(min(_MCP_RECHECK_S, max(0.0, deadline_at - time.monotonic())))
         if status == "connected":

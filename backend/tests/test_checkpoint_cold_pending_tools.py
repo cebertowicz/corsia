@@ -7,12 +7,15 @@ seconds from ready stopped the thread with most of the 30 s deadline unused.
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import replace
 
 import pytest
 
 from core import fork_cc_cold as cold
 from core.checkpoint_fork_kind import CHECKPOINT_KIND
+from core.fork_account import admit_fork
+from core.fork_cc_io import communicate_fork
 from core.fork_types import ProviderForkRejected
 from tests.test_checkpoint_cold_budget import (
     _admission,
@@ -55,6 +58,12 @@ def _connecting(monkeypatch, *statuses: str, tools_after_reads: int | None = 2):
 
 async def _run(cc, request, cancel=None):
     return await cc.invoke_fork(request, cancel or asyncio.Event(), kind=CHECKPOINT_KIND)
+
+
+async def _warm(process, request):
+    """The same exchange for a fork that continues a warm session."""
+    warm = admit_fork(replace(request, warm_source=object()))
+    return await communicate_fork(process, warm, asyncio.Event(), spawned_at=time.monotonic())
 
 
 async def test_a_pending_server_that_connects_is_admitted(monkeypatch):
@@ -124,6 +133,52 @@ async def test_a_process_that_dies_during_the_wait_is_a_refusal(monkeypatch):
     with pytest.raises(ProviderForkRejected, match=r"did not load.*MCP status: unavailable"):
         await asyncio.wait_for(_run(cc, request), 5)
     assert process.user_inputs == []
+
+
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("error", [BrokenPipeError, ConnectionResetError])
+async def test_a_process_that_dies_after_connecting_is_a_refusal(monkeypatch, warm, error):
+    cc, process, request, asked = _connecting(monkeypatch, "pending", "connected")
+    answer = process.write
+
+    def closed_pipe(data):
+        if asked["mcp_status"] == 2 and b'"get_context_usage"' in data:
+            raise error("Connection lost")
+        answer(data)
+
+    process.write = closed_pipe
+    with pytest.raises(ProviderForkRejected, match=r"exited before.*MCP status: connected"):
+        await asyncio.wait_for(_warm(process, request) if warm else _run(cc, request), 5)
+    assert process.user_inputs == []
+    assert process.terminated
+
+
+async def test_a_process_that_dies_before_the_first_look_is_a_refusal(monkeypatch):
+    cc, process, request, _asked = _connecting(monkeypatch, "pending")
+
+    def closed_pipe(_data):
+        raise ConnectionResetError("Connection lost")
+
+    process.write = closed_pipe
+    with pytest.raises(ProviderForkRejected, match=r"exited before.*init status: not received"):
+        await asyncio.wait_for(_run(cc, request), 5)
+    assert process.user_inputs == []
+
+
+async def test_tools_that_never_count_are_refused_at_the_deadline_naming_connected(monkeypatch):
+    monkeypatch.setattr(cold, "_CONTEXT_ADMISSION_TIMEOUT_S", 0.1)
+    cc, process, request, _asked = _connecting(
+        monkeypatch, "pending", "connected", tools_after_reads=None)
+    with pytest.raises(ProviderForkRejected, match=r"MCP status: connected"):
+        await asyncio.wait_for(_run(cc, request), 5)
+    assert process.user_inputs == []
+
+
+async def test_a_warm_fork_waits_for_a_pending_server_too(monkeypatch):
+    _cc, process, request, asked = _connecting(monkeypatch, "pending", "pending", "connected")
+    await asyncio.wait_for(_warm(process, request), 5)
+    assert len(process.user_inputs) == 1
+    assert asked == {"mcp_status": 3, "get_context_usage": 2}
 
 
 async def test_stop_ends_the_wait(monkeypatch):
