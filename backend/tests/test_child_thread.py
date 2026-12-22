@@ -17,26 +17,6 @@ if _BACKEND_DIR not in sys.path:
 _TURN_ID = "11111111-2222-4333-8444-555555555555"
 
 
-class _TestNoOpClose:
-    def __init__(self, conn):
-        object.__setattr__(self, "_conn", conn)
-
-    def close(self):
-        try:
-            object.__getattribute__(self, "_conn").rollback()
-        except sqlite3.Error:
-            pass
-
-    def __getattr__(self, name):
-        return getattr(object.__getattribute__(self, "_conn"), name)
-
-    def __setattr__(self, name, value):
-        if name == "_conn":
-            object.__setattr__(self, name, value)
-        else:
-            setattr(object.__getattribute__(self, "_conn"), name, value)
-
-
 # Account holds read these queue columns; account admission reads the account tables.
 _ACCOUNT_HOLD_MESSAGE_COLUMNS = (
     "input_order", "delivery_state", "active_turn_id", "write_started_at",
@@ -64,7 +44,16 @@ def _add_canonical_message_columns(conn, names):
 
 @pytest.fixture
 def child_db(tmp_path, monkeypatch):
-    conn = sqlite3.connect(str(tmp_path / "test.db"))
+    from infra import config, database
+    from tests.conftest import _reset_db_pool
+
+    # Redirect the file below ``get_db()``. A patched ``get_db`` is kept for good by any
+    # module first imported while the patch is on, and later tests then use a closed database.
+    db_path = tmp_path / "test.db"
+    monkeypatch.setattr(config, "DB_PATH", db_path)
+    monkeypatch.setattr(database, "DB_PATH", db_path)
+    _reset_db_pool(database)
+    conn = database.get_db()
     conn.row_factory = sqlite3.Row
     conn.executescript(
         """
@@ -201,21 +190,13 @@ def child_db(tmp_path, monkeypatch):
         "'claude-code/sonnet', 'Sonnet', 'cc', 'test', 1, 1, 1000000, '{}', 't', 't')"
     )
     conn.commit()
-    wrapper = _TestNoOpClose(conn)
-
-    from infra import database
-    from subagents import child_thread
-
-    factory = lambda: wrapper  # noqa: E731
-    monkeypatch.setattr(database, "get_db", factory)
-    monkeypatch.setattr(child_thread, "get_db", factory)
     # A child's launch is admitted on a signed-in account that lists its model.
     from vendor_account_fixtures import signed_in_default
 
-    signed_in_default("claude-code", db=wrapper, models=("claude-code/sonnet",))
+    signed_in_default("claude-code", db=conn, models=("claude-code/sonnet",))
 
-    yield wrapper
-    conn.close()
+    yield conn
+    _reset_db_pool(database)
 
 
 def _rows(db, sid):
