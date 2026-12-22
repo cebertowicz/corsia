@@ -247,19 +247,15 @@ def _check_keepable(
 ) -> None:
     """Refuse now a destination the workspace's Git ignores.
 
-    The save's own gate settles an ignored write ``unplaced`` with reason
-    ``ignored`` and clears its mark, so the next checkpoint would pick the
-    same entry for the same place again. Refused when the answer is given,
-    with the reason, the review picks another destination in the same pass.
-
-    Only an answer that would write to that path is checked: proposal and
-    stays write nothing there; an answer whose ``duplicate_of`` the file
-    already says settles ``already`` with no save; and a held trial is
-    captured to its own file, never to the skill path.
-
-    The check asks Git which rule decides the path, so it runs before the
-    write transaction opens, never inside it; a fault or a path outside the
-    repository is only a warning, and the save's gate still guards the write.
+    The save's gate settles an ignored write ``unplaced/ignored`` and clears
+    its mark, so the next checkpoint picks the same entry for the same place
+    again; refused here with the reason, the review picks another destination
+    in the same pass. Only an answer that would write to the path is checked:
+    proposal and stays write nothing there, a ``duplicate_of`` the file
+    already says settles ``already`` with no save, and a held trial is
+    captured to its own file. It asks Git, so it runs before the write
+    transaction opens; a fault or a path outside the repository is only a
+    warning, and the save's gate still guards the write.
     """
     from infra.config import WORKSPACE
     from infra.continuity_store import ContinuityError
@@ -276,9 +272,28 @@ def _check_keepable(
         return  # proposal and stays carry no file to keep
     entry_id = int(params["entry_id"])
     if decision.trial is not None:
-        path = _trial_write_path(db, thread_id, entry_id, place, decision, destination)
-        if path is None:
+        # Only an activating trial writes the skill path; a held one is
+        # captured to its own file. ``admit`` is the worker's own check, reads
+        # only, and its refusals go back through ``stage`` as today.
+        from core.lesson_admission import admit
+        from core.lesson_trial_targeting import TrialRefused
+
+        row = db.execute(
+            "SELECT history_epoch,revision,body FROM continuity_entries"
+            " WHERE thread_id=? AND entry_id=? AND state='active'",
+            (thread_id, entry_id),
+        ).fetchone()
+        if row is None:  # stage reports an entry it cannot find as today
             return
+        entry = {"entry_id": entry_id, "history_epoch": int(row["history_epoch"]),
+                 "revision": int(row["revision"]), "body": json.loads(str(row["body"]))}
+        try:
+            admission = admit(db, thread_id, entry, place, decision, destination)
+        except TrialRefused:
+            return
+        if admission.hold is not None:
+            return
+        path = admission.destination_path or destination.path
     else:
         path = destination.path
         if destination.kind in ("context", "skill", "reference"):
@@ -289,66 +304,22 @@ def _check_keepable(
     try:
         repo, _why = workspace_repository(Path(WORKSPACE))
         if repo is None:
-            return  # no workspace repository is a different condition, not this bug
+            return  # no workspace repository is a different condition
         rel = path.resolve(strict=False).relative_to(repo).as_posix()
         if not ignored(repo, [rel]):
             return
-    except GitFault as exc:
+    except (GitFault, ValueError) as exc:
         logger.warning(
-            "placement.refusal skipped thread={} entry={} destination={} "
-            "reason=git-failed: {}",
-            thread_id, entry_id, path, exc,
-        )
+            "placement.refusal skipped thread={} entry={} destination={} reason={}: {}",
+            thread_id, entry_id, path,
+            "git-failed" if isinstance(exc, GitFault) else "outside-repository", exc)
         return
-    except ValueError as exc:
-        logger.warning(
-            "placement.refusal skipped thread={} entry={} destination={} "
-            "reason=outside-repository: {}",
-            thread_id, entry_id, path, exc,
-        )
-        return
-    logger.info(
-        "placement.refusal thread={} entry={} destination={} reason=ignored",
-        thread_id, entry_id, rel,
-    )
+    logger.info("placement.refusal thread={} entry={} destination={} reason=ignored",
+                thread_id, entry_id, rel)
     raise ContinuityError(
         f"{rel} is ignored by Git, so a lesson saved there would not be kept. "
         f"Call {operation} again for entry {entry_id} with another destination."
     )
-
-
-def _trial_write_path(
-    db: sqlite3.Connection, thread_id: str, entry_id: int, place: Any,
-    decision: Any, destination: Any,
-) -> Path | None:
-    """The file an activating trial writes, or None when it writes none here.
-
-    A held trial is captured to its own file (``lesson_files.capture_path``),
-    never to the skill path, so only an answer that would activate is checked.
-    The hold comes from the same ``admit`` the worker runs, which only reads;
-    a refusal or a missing entry goes back through ``stage``'s own report.
-    """
-    from core.lesson_admission import admit
-    from core.lesson_trial_targeting import TrialRefused
-
-    row = db.execute(
-        "SELECT history_epoch,revision,body FROM continuity_entries "
-        "WHERE thread_id=? AND entry_id=? AND state='active'",
-        (thread_id, entry_id),
-    ).fetchone()
-    if row is None:
-        return None
-    entry = {
-        "entry_id": entry_id, "history_epoch": int(row["history_epoch"]),
-        "revision": int(row["revision"]), "body": json.loads(str(row["body"])),
-    }
-    try:
-        admission = admit(db, thread_id, entry, place, decision, destination)
-    except TrialRefused:
-        return None
-    if admission.hold is not None:
-        return None  # captured to its own file, not to the skill path
-    return admission.destination_path or destination.path
 
 
 def _stage_trial(
