@@ -88,7 +88,7 @@ async def test_an_edit_whose_old_string_matches_twice_reads_failed(workspace, mo
 
     assert result.startswith("Warning: old_string appears 2 times.")  # the case the prefix rule got wrong
     _failed(result)
-    assert _HINT in result
+    assert _HINT not in result
     assert (workspace / "notes.md").read_text(encoding="utf-8") == "one\ntwo\none\n"
 
 
@@ -149,7 +149,7 @@ async def test_a_pdf_that_cannot_be_opened_reads_failed(isolated_db, workspace, 
 
     assert result.startswith(text)  # what the agent reads is unchanged before the hint
     _failed(result)
-    assert _HINT in result
+    assert _HINT not in result
 
 
 # --- live documents: the lane's refusals and unsettled outcomes -----------------

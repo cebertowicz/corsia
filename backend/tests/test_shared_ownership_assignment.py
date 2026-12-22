@@ -596,7 +596,7 @@ def test_assignment_and_flag_roll_back_together(assignment_scope, monkeypatch):
 def test_cli_dry_run_opens_database_read_only_without_touching_bytes_or_mtime(
     assignment_scope, tmp_path, monkeypatch, capsys,
 ):
-    from registry import shared_ownership_assignment as assignment
+    from registry import shared_ownership_dry_run
 
     scope = assignment_scope
     _build_rule_tree(scope)
@@ -611,7 +611,7 @@ def test_cli_dry_run_opens_database_read_only_without_touching_bytes_or_mtime(
         sys,
         "argv",
         [
-            "shared_ownership_assignment",
+            "shared_ownership_dry_run",
             "--dry-run",
             "--workspace",
             str(scope["workspace"]),
@@ -621,7 +621,7 @@ def test_cli_dry_run_opens_database_read_only_without_touching_bytes_or_mtime(
             "project-alpha",
         ],
     )
-    assert assignment.main() == 0
+    assert shared_ownership_dry_run.main() == 0
     output = capsys.readouterr().out
     assert "Conductor fallback:" in output
     assert "| shared/documents/header.md |" in output
@@ -630,7 +630,7 @@ def test_cli_dry_run_opens_database_read_only_without_touching_bytes_or_mtime(
 
 
 def test_cli_rejects_database_without_registry_schema(tmp_path):
-    from registry.shared_ownership_assignment import _open_readonly_database
+    from registry.shared_ownership_dry_run import _open_readonly_database
 
     path = tmp_path / "empty.sqlite"
     sqlite3.connect(path).close()

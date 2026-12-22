@@ -1,15 +1,16 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { build, cellEl, cellText, cleanup, clicked, typed } from './widget-cell-rig';
 import type { Rig } from './typed-reveal-rig';
 
 /**
  * A keystroke in an open cell costs work in proportion to the table's size, never to its size squared: typing in a cell of
  * a table twice as long does about twice the work. Work is counted, not timed: every predicate call the array searches
- * make during one keystroke (the cell lookups, the drawn-grid build, the patch that moves changed cells in).
+ * make during one keystroke (the cell lookups, the drawn-grid build, the patch that moves changed cells in). The clock stands
+ * still meanwhile: CodeMirror parses in slices timed by `Date.now()`, so on a slow machine a moving clock adds passes.
  */
 
 const rigs: Rig[] = [];
-afterEach(() => { while (rigs.length) rigs.pop()!.view.destroy(); cleanup(); document.body.innerHTML = ''; });
+afterEach(() => { while (rigs.length) rigs.pop()!.view.destroy(); cleanup(); document.body.innerHTML = ''; vi.restoreAllMocks(); });
 
 const tableOf = (rows: number) =>
 	`# Plan\n\n| Feature | Status |\n| --- | --- |\n${Array.from({ length: rows }, (_, at) => `| Item ${at} | Open |`).join('\n')}\n\nafter\n`;
@@ -47,6 +48,7 @@ function keystrokeWork(rows: number): number {
 
 describe('typing in a cell of a long table', () => {
 	it('does work linear in the table\'s size: 2,000 rows cost about twice what 1,000 do', () => {
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now());
 		const half = keystrokeWork(1_000), full = keystrokeWork(2_000);
 		expect(half, 'setup: the keystroke was counted').toBeGreaterThan(0);
 		// Linear work doubles; rows x cells work quadruples.

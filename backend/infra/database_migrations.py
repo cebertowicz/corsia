@@ -309,6 +309,8 @@ from infra.migration_226_to_227_usage_node_covering import migrate_226_to_227
 from infra.migration_227_to_228_registration_origin_index import migrate_227_to_228
 from infra.migration_mcp_secrets import FROM_VERSION as MCP_SECRETS_FROM_VERSION
 from infra.migration_mcp_secrets import migrate_mcp_secrets
+from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
+from infra.migration_ask_places import migrate_ask_places
 
 log = logging.getLogger(__name__)
 
@@ -1041,6 +1043,10 @@ MIGRATIONS[224] = migrate_224_to_225
 MIGRATIONS[225] = migrate_225_to_226
 MIGRATIONS[226] = migrate_226_to_227
 MIGRATIONS[227] = migrate_227_to_228
+# Its number lives only in its module; a step registered under it first must not be replaced silently.
+if ASK_PLACES_FROM_VERSION in MIGRATIONS:
+    raise RuntimeError(f"two migration steps from version {ASK_PLACES_FROM_VERSION}: renumber one")
+MIGRATIONS[ASK_PLACES_FROM_VERSION] = migrate_ask_places
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:
@@ -1256,41 +1262,32 @@ def _plan(from_version: int, to_version: int) -> list[int]:
     return plan_steps(from_version, to_version, MIGRATIONS)
 
 
-def _schema_snapshot(
-    conn: sqlite3.Connection,
-) -> set[tuple[str, str, str, str | None, int]]:
-    """Return the schema entries whose changes require table validation.
+TableEntry = tuple[str, str | None, int]
 
-    ``rootpage`` is part of the entry so a table or index rebuilt with
-    byte-identical DDL still counts as changed: its b-tree is new even when
-    its definition text is not.
+
+def _table_entries(conn: sqlite3.Connection) -> set[TableEntry]:
+    """Return each table's name, definition and root page.
+
+    ``rootpage`` is part of the entry so the usual rebuild (create new, copy,
+    drop, rename) counts as changed even when the DDL is byte-identical. A table
+    dropped and then recreated under its own name can get its old root page
+    back, and then it does not count.
     """
     return {
-        tuple(row)
+        (row[0], row[1], row[2])
         for row in conn.execute(
-            "SELECT type, name, tbl_name, sql, rootpage FROM sqlite_schema "
-            "WHERE type IN ('table', 'index')"
+            "SELECT name, sql, rootpage FROM sqlite_schema WHERE type='table'"
         )
     }
 
 
-def _changed_tables(
-    before: set[tuple[str, str, str, str | None, int]],
-    after: set[tuple[str, str, str, str | None, int]],
-) -> list[str]:
-    """Find tables created or changed by migration schema entries.
+def _changed_tables(before: set[TableEntry], after: set[TableEntry]) -> list[str]:
+    """Find the tables a migration created, rebuilt or altered.
 
-    A table entry names itself while an index entry names its owning table in
-    ``tbl_name``. Removed entries do not need validation because they no
-    longer describe a live table.
+    Removed entries do not need validation because they no longer describe a
+    live table.
     """
-    return sorted(
-        {
-            tbl_name
-            for _entry_type, _name, tbl_name, _sql, _rootpage in after - before
-            if tbl_name
-        }
-    )
+    return sorted({name for name, _sql, _rootpage in after - before})
 
 
 ForeignKeyViolation = tuple[str, int | None, str, int]
@@ -1352,8 +1349,11 @@ def _validate(
     an old orphan look new, which fails safe.
 
     Page structure and row-to-index agreement are checked only for tables the
-    migration created or rebuilt. Data-only steps rely on SQLite maintaining
-    their indexes.
+    migration created, rebuilt or altered. Data-only steps rely on SQLite
+    maintaining their indexes, and index-only steps on SQLite building the index
+    from the table's rows in this transaction. Checking the whole table for one
+    new index reads every row against every index: minutes on a table of
+    millions of rows, enough to pass the startup ceiling and roll the update back.
 
     No whole-database ``quick_check``: its b-tree walk is one VM operation, so
     on a 25 GB database it ran 61 s without a progress callback, past the
@@ -1458,7 +1458,7 @@ def migrate_to_current(conn: sqlite3.Connection, target_version: int) -> Migrati
                 # Pooled connections already carry it; this covers a connection
                 # opened before startup began publishing.
                 startup_progress.watch(conn)
-                before_schema = _schema_snapshot(conn)
+                before_tables = _table_entries(conn)
                 violations_before = _foreign_key_violations(conn) if backup_path is None else None
                 for done, version in enumerate(steps, start=1):
                     with sanctioned_plan_write():
@@ -1466,17 +1466,16 @@ def migrate_to_current(conn: sqlite3.Connection, target_version: int) -> Migrati
                     startup_progress.mark("migrating", done=done, total=len(steps))
                 conn.execute(f"PRAGMA user_version={target_version}")
                 startup_progress.mark("validating")
-                after_schema = _schema_snapshot(conn)
+                after_tables = _table_entries(conn)
                 additive_new_tables = None
                 if backup_path is not None and all(version in ADDITIVE_STEPS for version in steps):
-                    old_tables = {name for kind, name, _, _, _ in before_schema if kind == "table"}
+                    old_names = {name for name, _sql, _rootpage in before_tables}
                     additive_new_tables = sorted(
-                        name for kind, name, _, _, _ in after_schema
-                        if kind == "table" and name not in old_tables
+                        name for name, _sql, _rootpage in after_tables if name not in old_names
                     )
                 _validate(
                     conn,
-                    _changed_tables(before_schema, after_schema),
+                    _changed_tables(before_tables, after_tables),
                     violations_before,
                     backup_path,
                     additive_new_tables,

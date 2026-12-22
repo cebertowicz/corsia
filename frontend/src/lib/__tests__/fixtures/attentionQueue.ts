@@ -2,7 +2,7 @@
 import { vi } from 'vitest';
 
 import type { HostAccessFill } from '$lib/api/hostAccess';
-import type { ActivityDocumentDetail, ActivityQueue, ActivityQueueItem, ActivityRank } from '$lib/api/activityQueue';
+import type { ActivityDocumentDetail, ActivityQueueItem, ActivityRank, QueueBody } from '$lib/api/activityQueue';
 import type {
 	AttentionQueue,
 	AttentionQueueItem,
@@ -216,7 +216,7 @@ export function activityDocument(
 
 export function activityQueueBody(
 	items: ActivityQueueItem[] = activityFrameItems(), notifications: ActivityQueueItem[] = [],
-): ActivityQueue {
+): QueueBody {
 	return {
 		count: items.length, items, ranker: { thread_id: 'thread-conductor', label: 'CORSIA Conductor' },
 		notifications: { count: notifications.length, items: notifications },

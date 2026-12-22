@@ -20,7 +20,7 @@ for (const width of [393, 320, 1440]) test(`image comment task is dismissed from
 	const reviewRead = page.waitForResponse((response) => response.request().method() === 'GET' && new URL(response.url()).pathname === `/api/attention/${image.artifactId}/review`);
 	await openThread(page, image.threadTitle, width);
 	const review = await (await reviewRead).json();
-	expect(review.person_step?.comment_attention).toBeTruthy();
+	expect(review.comment_task?.comment_attention).toBeTruthy();
 	await expect(pill(page)).toHaveAccessibleName('4 comments');
 	await expect(viewer(page).locator('[data-ask-card]')).toHaveCount(0);
 	await page.screenshot({ path: testInfo.outputPath(`image-${width}-rest.png`) });
@@ -56,6 +56,6 @@ for (const width of [393, 320, 1440]) test(`image comment task is dismissed from
 	await expect.poll(async () => {
 		const response = await request.get(`/api/attention/${image.artifactId}/review`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` } });
 		expect(response.ok()).toBeTruthy();
-		return (await response.json()).person_step?.comment_attention ?? null;
+		return (await response.json()).comment_task?.comment_attention ?? null;
 	}).toBeNull();
 });

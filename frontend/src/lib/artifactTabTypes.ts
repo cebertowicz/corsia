@@ -11,8 +11,8 @@ export interface ImageViewportPlace {
 }
 
 export interface ArtifactTab {
-	/** The artifact leaf hosts documents, child conversations, and bounded legacy discussion archives. */
-	kind: 'document' | 'subagent' | 'legacy-discussion' | 'browser';
+	/** The artifact leaf hosts documents, child conversations, decisions, and bounded legacy discussion archives. */
+	kind: 'document' | 'subagent' | 'legacy-discussion' | 'browser' | 'decision';
 	/** Immutable tab-instance key. Never derived from artifact identity. */
 	instanceId: string;
 	/** Primary artifact identity once resolved. */
@@ -22,6 +22,8 @@ export interface ArtifactTab {
 	title: string;
 	/** Child thread identity for a subagent conversation leaf. */
 	threadId: string | null;
+	/** The queue row a decision leaf reads: the item's own `external_id`, never an artifact's. */
+	externalId?: string | null;
 	/** Plan node whose trailing control opened this leaf; absent on older persisted tabs. */
 	sourceNodeId?: string | null;
 	/** When that node is a step of a nested subagent plan: the step of the thread's own plan that nests it. */
@@ -75,6 +77,13 @@ export interface OpenSubagentInput {
 export interface OpenBrowserInput {
 	threadId: string;
 	title?: string;
+}
+
+/** A decision the person opened from the plan pane of the lane that raised it. */
+export interface OpenDecisionInput {
+	/** The queue row's own `external_id`, which is what the leaf reads it back by. */
+	externalId: string;
+	title: string;
 }
 
 export interface OpenLegacyDiscussionInput {

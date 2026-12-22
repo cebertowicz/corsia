@@ -56,8 +56,8 @@ CONTENT_FIELDS = (*TEXT_FIELDS, "recommendation", "options", "other_enabled", "p
 _OPTIONAL_CONTENT = frozenset({"pick"})
 
 OPERATION_FIELDS = {
-    "draft": {"source_node_id", *CONTENT_FIELDS},
-    "update": {"decision_id", "expected_revision", *CONTENT_FIELDS},
+    "draft": {"source_node_id", *CONTENT_FIELDS, "due", "clear_due"},
+    "update": {"decision_id", "expected_revision", *CONTENT_FIELDS, "due", "clear_due"},
     "reorder": {"decision_id", "order_key", "expected_revision"},
     "parent_review": {"decision_id", "expected_revision"},
     "raise": {"decision_id", "expected_revision"},

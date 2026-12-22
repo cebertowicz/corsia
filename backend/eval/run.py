@@ -199,6 +199,9 @@ __all__ = ["main", "DEFAULT_INSPECT_LOG_DIR"]
 
 
 if __name__ == "__main__":  # pragma: no cover
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     raise SystemExit(main())
 
 

@@ -4,14 +4,14 @@
 	import { agentColor } from '$lib/docPresence';
 	import { dismissCommentAttention } from '$lib/api/docs';
 	import type { ReviewBarState } from '$lib/reviewBarState.svelte';
-	import { DISMISS_ALL, isCommentTask, personStepAsk } from './commentTask';
+	import { commentTaskAsk, DISMISS_ALL } from './commentTask';
 
 	let { bar, menu = false }: { bar: ReviewBarState; menu?: boolean } = $props();
 	let busy = $state(false);
 	let failure = $state('');
-	const step = $derived(isCommentTask(bar.read?.person_step) ? bar.read?.person_step : null);
+	const step = $derived(bar.read?.comment_task ?? null);
 	const attention = $derived(step?.comment_attention);
-	const summary = $derived(step ? personStepAsk(step) : '');
+	const summary = $derived(step ? commentTaskAsk(step) : '');
 	async function dismiss() {
 		const id = attention?.artifact_id;
 		if (!id || busy) return;

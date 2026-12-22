@@ -16,7 +16,7 @@ from __future__ import annotations
 from functools import partial
 
 from plans import (
-    boundary_dispatch, delegate_attach, dependencies, holds, intent_creation, review_settle_script, service,
+    ask_place, ask_place_sources, boundary_dispatch, delegate_attach, dependencies, holds, intent_creation, review_settle_script, service,
     status_cursor, system_user_steps,
 )
 from plans.boundary import PlanActor, mutate
@@ -730,6 +730,18 @@ def _wrong_type_instructions_document(db, scene):
     }, _mid())
 
 
+def _ask_place_call(function, *args, **kwargs):
+    """An Activity placement check the plan tool can't reach.
+
+    The person's own moves (`person_move`, `person_restore`, a document's
+    `clear`/`defer` placement) and a key's own lookup are called from the
+    Activity routes and settle paths, not from `plan_update`; and
+    `asker_due`'s own both-given check sits behind `ask_due.lift`, which refuses
+    the same body first. The public function is the only route to each.
+    """
+    return lambda db, scene: partial(function, db, *args, **kwargs)
+
+
 _CASES = {
     # --- plans/service.py ---
     ("service.py", 'f"{field} is required"'): _operation(
@@ -1211,4 +1223,45 @@ _CASES = {
         run_id="r1", verdict="maybe", findings=None, version="v1",
     ),
     ("review_settle_script.py", "SETTLE_VERSION_REQUIRED"): _attach_a_script_settled_review,
+    # --- plans/ask_due.py (the asker's `due` on a raise) ---
+    ("ask_due.py", '"`clear_due` must be true or false."'): _person_step({"clear_due": "yes"}),
+    ("ask_due.py", '"Pass either `due` or `clear_due`, not both."'):
+        _person_step({"due": "2026-12-21", "clear_due": True}),
+    ("ask_due.py", 'f"`{given[0]}` doesn\'t apply here. {PLAN_APPLIES}"'): _operation(
+        "add", {"kind": "task", "title": "T", "acceptance_criteria": "DOD", "due": "2026-12-21"},
+    ),
+    # --- plans/ask_place.py and ask_place_sources.py (Activity placement) ---
+    ("ask_place.py", 'f"`{field}` must be a calendar day written YYYY-MM-DD, for example 2026-12-21."'):
+        _person_step({"due": "tomorrow"}),
+    ("ask_place.py", '"Pass either `due` or `clear_due`, not both."'): _ask_place_call(
+        ask_place.asker_due, "person", "task:t1", due="2026-12-21", clear_due=True, asker_id=None,
+    ),
+    ("ask_place.py", '"place must be \'later\', \'today\' or null"'):
+        _ask_place_call(ask_place.person_move, "person", "task:t1", "sideways"),
+    ("ask_place.py", '"a day goes only with place \'later\'"'):
+        _ask_place_call(ask_place.person_move, "person", "task:t1", "today", "2026-12-21"),
+    ("ask_place.py", 'NO_LONGER_WAITING'):
+        _ask_place_call(ask_place.person_move, "person", "task:no-such-node", "later"),
+    ("ask_place.py", '"person_place must be \'later\', \'today\' or null"'):
+        _ask_place_call(ask_place.person_restore, "person", "task:t1", {"person_place": "sideways"}),
+    ("ask_place.py", '"person_until goes only with person_place \'later\'"'): _ask_place_call(
+        ask_place.person_restore, "person", "task:t1",
+        {"person_place": "today", "person_until": "2026-12-21"},
+    ),
+    ("ask_place.py", '"This ask\'s plan names no person, so it can\'t be placed in anyone\'s Activity."'):
+        _ask_place_call(ask_place.person_move_document, "no-such-plan", "a1", "later", None),
+    ("ask_place.py", '"`person_set_at` is required when `person_place` is set."'):
+        _ask_place_call(ask_place.person_restore, "person", "task:t1", {"person_place": "later"}),
+    (
+        "ask_place.py",
+        '"`person_set_at` must be a time written in ISO 8601, for example 2026-12-18T21:00:00+00:00."',
+    ): _ask_place_call(
+        ask_place.person_restore, "person", "task:t1", {"person_place": "later", "person_set_at": "yesterday"},
+    ),
+    ("ask_place.py", '"`person_set_at` can\'t be later than now."'): _ask_place_call(
+        ask_place.person_restore, "person", "task:t1",
+        {"person_place": "later", "person_set_at": "2999-01-01T00:00:00+00:00"},
+    ),
+    ("ask_place_sources.py", 'f"\'{ask_key}\' is not an Activity key"'):
+        _ask_place_call(ask_place_sources.probe, "person", "nokind:x"),
 }
