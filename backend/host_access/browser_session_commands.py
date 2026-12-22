@@ -8,11 +8,11 @@ import os
 from dataclasses import replace
 from functools import partial
 from typing import Any, Sequence
-from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
 from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
+from host_access.browser_url import _javascript_url
 from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
 from infra.product_events import emit_product_event
 
@@ -80,11 +80,6 @@ def restart_notice(notices: dict[str, str], thread_id: str, notice: str | None) 
     return f"{restart} {notice}" if notice else restart
 
 
-def _javascript_url(value: str) -> bool:
-    try:
-        return urlsplit(value).scheme.lower() == "javascript"
-    except ValueError:
-        return False
 
 
 def _script_config(config: dict) -> bool:

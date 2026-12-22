@@ -2,7 +2,7 @@
 import ipaddress
 import re
 import socket
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 
 def is_http_url(url: object) -> bool:
@@ -54,3 +54,10 @@ def normalize_browser_url(text: object) -> str | None:
     except ValueError:
         return None
     return f"{'http' if loopback else 'https'}://{text}"
+
+
+def _javascript_url(value: str) -> bool:
+    try:
+        return urlsplit(value).scheme.lower() == "javascript"
+    except ValueError:
+        return False
