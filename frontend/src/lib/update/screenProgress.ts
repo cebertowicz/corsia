@@ -132,6 +132,11 @@ export class ProgressModel {
 		return this.value;
 	}
 
+	/** Leave out time the page was not watching: the next update counts from after it. */
+	skip(ms: number): void {
+		if (this.lastAt !== null) this.lastAt += ms;
+	}
+
 	/** Raise the shown number to at least this value (never lowers it). */
 	lift(value: number): void {
 		this.lifted = Math.max(this.lifted, Math.min(value, 99));

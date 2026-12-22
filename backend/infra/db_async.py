@@ -244,6 +244,8 @@ async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
                 # Repeated cancellation still cannot let the executor worker
                 # escape the lifetime of the task that submitted it.
                 continue
+            except GeneratorExit:  # discarded, not cancelled: callers must see which, to await nothing
+                raise
             except BaseException:
                 # The caller's cancellation remains authoritative once the
                 # exact worker has finished, even if that worker also failed.

@@ -130,7 +130,7 @@ class HeadCheckAggregator:
         self._tasks[key] = task
 
     async def _settle(self, key: tuple[str, str], persist: bool = True) -> None:
-        keep = False  # cancelled, or settled but not admitted: the kept key re-arms at the next start
+        keep = False  # cancelled, suites still running, or settled but not admitted: re-arms at the next start
         try:
             repo, head_sha = key
             if persist:
@@ -162,6 +162,8 @@ class HeadCheckAggregator:
             incomplete = sum(suite.get("status") != "completed" for suite in latest)
             if not latest or incomplete:
                 log.info("github-head-checks: head %s@%s incomplete suites=%s", *key, incomplete)
+                # The next suite's delivery re-reads this head; one that lands while the backend is down never arrives.
+                keep = bool(incomplete)
                 return
             branch, pr_number = self._facts.get(key, (None, None))
             facts: dict[str, Any] = {"repo": repo, "head_sha": head_sha, "conclusion": rank(suite.get("conclusion") for suite in latest)}

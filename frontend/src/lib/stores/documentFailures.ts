@@ -1,5 +1,5 @@
 /** Public failure vocabulary and copy; state remains in LiveDocumentSession. */
-export const FAILURE_KINDS = ['store_refused', 'publication_failed', 'setup_failed'] as const;
+export const FAILURE_KINDS = ['store_refused', 'publication_failed', 'setup_failed', 'file_gone'] as const;
 export type FailureKind = typeof FAILURE_KINDS[number];
 export type FailureObservation = {
 	kind?: string; message?: string; failure_generation?: number; clears_through?: number;

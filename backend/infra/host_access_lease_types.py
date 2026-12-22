@@ -27,6 +27,7 @@ POLICY_EXCEPTION_KINDS = (
 MAX_REVIEWER_MODEL_CHARS = 500
 MAX_TERMINAL_REASON_CHARS = 2000
 MAX_TOOL_NAME_CHARS = 200
+#: One action's whole review record, so a reviewer can read all of it before a permit.
 MAX_ACTION_DESCRIPTOR_CHARS = 16_000
 ACTION_PERMIT_TTL_SECONDS = 10
 

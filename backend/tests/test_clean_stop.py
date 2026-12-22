@@ -1932,6 +1932,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
     """Stop's exact-Turn latch follows a checkpoint replacement before write."""
     from infra.database import get_db
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_runtime_broadcast
 
     thread_id = "codex-stop-checkpoint-replacement"
     identity = _pending_switch_turn(
@@ -2078,7 +2079,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
     monkeypatch.setattr(
         codex_runtime, "_terminate_turn_foreground_process", terminate_foreground,
     )
-    monkeypatch.setattr(codex_runtime, "_default_broadcast", lambda *_args: None)
+    monkeypatch.setattr(codex_runtime_broadcast, "_default_broadcast", lambda *_args: None)
     monkeypatch.setattr(
         codex_runtime, "_retire_registered_thread_artifacts", lambda *_a, **_k: None,
     )
@@ -2486,6 +2487,7 @@ async def test_codex_mid_turn_stop_keeps_terminal_ownership_after_replacement(
     """Inherited Stop cancellation cannot become checkpoint rejection error."""
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_turn_settlement
 
     thread_id = "codex-mid-turn-stop-replacement"
     identity = TurnIdentity("turn-codex-mid-turn", 1)
@@ -2538,7 +2540,7 @@ async def test_codex_mid_turn_stop_keeps_terminal_ownership_after_replacement(
         codex_runtime, "_release_delivery_event_barrier", lambda *_args: asyncio.sleep(0),
     )
     monkeypatch.setattr(codex_runtime, "_spawn_turn", spawn_replacement)
-    monkeypatch.setattr(codex_runtime, "_finish_rejected_input", reject_input)
+    monkeypatch.setattr(codex_turn_settlement, "_finish_rejected_input", reject_input)
     codex_runtime._LIVE.reset()
     codex_runtime._LIVE.put(thread_id, old_live)
     try:
@@ -2849,6 +2851,7 @@ async def test_codex_stop_drives_committed_switch_before_raising_marker_error(
     """A post-commit Codex marker error cannot strand the committed successor."""
     from infra import thread_execution
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     thread_id = "codex-stop-marker-error"
     destination_model = "codex/destination"
@@ -2901,7 +2904,7 @@ async def test_codex_stop_drives_committed_switch_before_raising_marker_error(
     monkeypatch.setattr(
         codex_runtime, "_terminate_turn_foreground_process", terminate_foreground,
     )
-    monkeypatch.setattr(codex_runtime, "record_terminal_marker", fail_marker)
+    monkeypatch.setattr(codex_turn_settlement, "record_terminal_marker", fail_marker)
     monkeypatch.setattr(thread_execution, "drive_terminal_settlement", drive)
     try:
         with pytest.raises(RuntimeError) as raised:

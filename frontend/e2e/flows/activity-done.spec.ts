@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
+import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect } from '../support/test';
 import { createThread, openAppPastLanding } from '../support/corsia';
 
@@ -38,12 +39,9 @@ async function raiseTasks(thread: string) {
 	});
 }
 
-for (const width of [1440, 393]) test(`Done moves through the tasks to the last one at ${width}`, async ({ page, request }, info) => {
-	test.skip(process.env.CORSIA_E2E_MOCK !== '1' || info.project.name !== 'chromium-desktop');
-	test.setTimeout(180_000);
+/** Raises the tasks and opens the first one in Activity. */
+async function openFirst(page: Page, request: APIRequestContext, width: number) {
 	const phone = width === 393;
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
 	await page.setViewportSize({ width, height: phone ? 852 : 900 });
 	await raiseTasks(await createThread(request, 'Errands'));
 	await openAppPastLanding(page);
@@ -52,9 +50,15 @@ for (const width of [1440, 393]) test(`Done moves through the tasks to the last 
 	const rows = page.locator('[data-activity-row]');
 	await expect(rows).toHaveCount(TITLES.length);
 	await rows.first().click();
+	return { rows, pane: page.locator('.pane-col'), aside: page.locator('header').getByRole('button', { name: /^Set aside / }) };
+}
 
-	const pane = page.locator('.pane-col');
-	const aside = page.locator('header').getByRole('button', { name: /^Set aside / });
+for (const width of [1440, 393]) test(`Done moves through the tasks to the last one at ${width}`, async ({ page, request }, info) => {
+	test.skip(process.env.CORSIA_E2E_MOCK !== '1' || info.project.name !== 'chromium-desktop');
+	test.setTimeout(180_000);
+	const errors: string[] = [];
+	page.on('pageerror', (error) => errors.push(error.message));
+	const { rows, pane, aside } = await openFirst(page, request, width);
 	for (let left = TITLES.length - 1; left >= 0; left -= 1) {
 		const title = await pane.getByRole('heading', { level: 1 }).innerText();
 		await expect(aside).toHaveAccessibleName(`Set aside ${title}`);
@@ -66,4 +70,26 @@ for (const width of [1440, 393]) test(`Done moves through the tasks to the last 
 	}
 	await expect(aside).toHaveCount(0);
 	expect(errors).toEqual([]);
+});
+
+for (const width of [1440, 393]) test(`The last Done in Today leaves what was set aside closed at ${width}`, async ({ page, request }, info) => {
+	test.skip(process.env.CORSIA_E2E_MOCK !== '1' || info.project.name !== 'chromium-desktop');
+	test.setTimeout(180_000);
+	const { pane, aside } = await openFirst(page, request, width);
+	const heading = pane.getByRole('heading', { level: 1 });
+	await aside.click();
+	await page.getByRole('menuitem', { name: /^Tomorrow/ }).click();
+	for (const title of TITLES.slice(1)) {
+		await expect(heading).toHaveText(title);
+		await pane.getByRole('button', { name: 'Done', exact: true }).click();
+	}
+	await expect(page.getByRole('button', { name: 'Show 1 later items' })).toBeVisible();
+	// The list and the pane each say it. A phone shows only the list once no item is open.
+	const empty = 'Nothing needs you today.';
+	await expect(page.locator('.list-col').getByText(empty)).toBeVisible();
+	if (width === 393) await expect(pane).toBeHidden();
+	else await expect(pane.getByText(empty)).toBeVisible();
+	await expect(heading).toHaveCount(0);
+	await expect(aside).toHaveCount(0);
+	await page.screenshot({ path: info.outputPath(`later-stays-closed-${width}.png`), animations: 'disabled' });
 });

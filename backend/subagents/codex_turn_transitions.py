@@ -143,7 +143,7 @@ async def resume_same_turn_after_checkpoint_locked(
 ) -> TurnIdentity:
     """Replace one bound Codex handle and send the supplied continuation."""
     from llm.resolution import resolve_thread_target
-    from subagents import codex_runtime as runtime
+    from subagents import codex_runtime as runtime, codex_runtime_broadcast, codex_turn_settlement
 
     identity = expected_live.corsia_turn
     session = expected_live.session
@@ -177,7 +177,7 @@ async def resume_same_turn_after_checkpoint_locked(
             prepared_context=prepared_context,
             working_dir=getattr(session, "working_dir", None),
             project_id=getattr(session, "project_id", None),
-            effort=getattr(session, "effort", None), broadcast=runtime._default_broadcast,
+            effort=getattr(session, "effort", None), broadcast=codex_runtime_broadcast._default_broadcast,
             mark_accepted=mark_accepted,
             mark_ambiguous=mark_ambiguous,
             settle_delivery=settle_delivery,
@@ -195,9 +195,9 @@ async def resume_same_turn_after_checkpoint_locked(
         outcome = "cancelled" if isinstance(error, asyncio.CancelledError) else "error"
         if settle_delivery_terminal is not None:
             await settle_delivery_terminal(outcome, terminal_error_detail(error) or None)
-        terminal = await runtime._end_owned_turn(
+        terminal = await codex_turn_settlement._end_owned_turn(
             thread_id, expected_live, identity, outcome, error=str(error),
-            bcast=runtime._default_broadcast, source="codex:checkpoint-replacement",
+            bcast=codex_runtime_broadcast._default_broadcast, source="codex:checkpoint-replacement",
             defer_drive=True,
         )
         assert isinstance(terminal, TerminalSettlement)
@@ -267,7 +267,7 @@ async def _settle_stop_owner(
     stop_error: PlanLimitStop | None = None,
 ) -> tuple[bool, TerminalSettlement | None]:
     from infra.db_async import run_in_db
-    from subagents import codex_runtime as runtime
+    from subagents import codex_runtime as runtime, codex_runtime_broadcast
     from subagents import codex_runtime_support
 
     live, session, _wait_requests_idle = owner
@@ -280,7 +280,7 @@ async def _settle_stop_owner(
     try:
         stopped, settlement = await runtime._finish_interrupted_if_still_owned(
             thread_id, live, "stop_requested",
-            broadcast or runtime._default_broadcast,
+            broadcast or codex_runtime_broadcast._default_broadcast,
             defer_drive=True, stop_error=stop_error,
         )
     except CommittedTerminalFailure:

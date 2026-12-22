@@ -4,6 +4,8 @@ from typing import Any
 
 MISSING_DOCUMENT_MESSAGE = "This document is deleted, so nothing changed."
 MISSING_SAVE_MESSAGE = "Couldn’t save because this document was deleted. Your text stays here until you close it, so copy it to keep it."
+#: An open document's file was removed or renamed by another program; shown on its blocking bar until the file is back.
+OUTSIDE_GONE_MESSAGE = "This document was deleted or moved outside CORSIA. Your text stays here until you close it."
 
 #: The editor PUT's own stale refusal. The writer's ``stale`` is worded for
 #: suggestion batches and live writes and invites a retry, which is wrong for typed text
