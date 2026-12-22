@@ -171,6 +171,23 @@ describe('ImageLightbox', () => {
 		expect(button('Zoom out').disabled).toBe(true);
 	});
 
+	it('keeps its place under an arriving notice only while it can pan', async () => {
+		define('scrollWidth', () => Math.max(sizes.width, width(host.querySelector<HTMLImageElement>('.pad img')!) || 0));
+		try {
+			await loaded();
+			const pan = host.querySelector('.viewport')!;
+			expect(pan.hasAttribute('data-notice-scroll')).toBe(false);
+			button('100%').click();
+			await settle();
+			expect(pan.hasAttribute('data-notice-scroll')).toBe(true);
+			button('Fit').click();
+			await settle();
+			expect(pan.hasAttribute('data-notice-scroll')).toBe(false);
+		} finally {
+			delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+		}
+	});
+
 	it('stops at 8x', async () => {
 		const img = await loaded();
 		for (let i = 0; i < 20; i++) { button('Zoom in').click(); await settle(); }

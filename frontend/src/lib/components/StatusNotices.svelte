@@ -60,21 +60,26 @@
 		publishedHeight = height;
 	}
 
+	// Capsules still fading. One notice can give way to another that is dismissed before the first has gone.
+	const leaving = new Set<HTMLElement>();
+
 	function closeRoom() {
-		if (!lines.length) statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink });
+		if (!lines.length && !leaving.size) statusNoticeLayout.set({ height: 0, readingHeight: 0, holdOnShrink });
 	}
 
 	const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
 	function restoreNotice(node: HTMLElement) {
 		node.classList.remove('leaving');
+		leaving.delete(node);
 		return { duration: 0 };
 	}
 
 	function leaveNotice(node: HTMLElement) {
 		node.classList.add('leaving');
 		// Svelte fires outroend for a zero-length exit too, and not for one that a returning notice cancels.
-		node.addEventListener('outroend', closeRoom, { once: true });
+		leaving.add(node);
+		node.addEventListener('outroend', () => { leaving.delete(node); closeRoom(); }, { once: true });
 		if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return { duration: 0 };
 		const duration = parseFloat(getComputedStyle(node).animationDuration) * 1000;
 		return { duration };

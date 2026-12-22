@@ -464,6 +464,29 @@ describe('StatusNotices', () => {
 			expect(layout()).toEqual({ height: 70, readingHeight: 70 });
 		});
 
+		it('stays until the last capsule has gone when a second notice is dismissed during the first one’s exit', async () => {
+			mountNotice(false);
+			const ends = new Map<Element, () => void>();
+			vi.spyOn(Element.prototype, 'animate').mockImplementation(function (this: Element) {
+				const node = this;
+				return { cancel() {}, set onfinish(next: (() => void) | null) { if (next) ends.set(node, next); else ends.delete(node); } } as unknown as Animation;
+			});
+			const end = (node: Element) => {
+				for (let next = ends.get(node); next; next = ends.get(node)) { ends.delete(node); next(); }
+				flushSync();
+			};
+			const first = host.querySelector<HTMLElement>('.notice.security')!;
+			flushSync(() => { securityAlert.set(null); connectionInterrupted.set(true); });
+			const second = host.querySelector<HTMLElement>('.notice.connection')!;
+			second.style.animationDuration = '0.12s';
+			flushSync(() => connectionInterrupted.set(false));
+			await vi.waitFor(() => expect([...ends.keys()]).toEqual(expect.arrayContaining([first, second])));
+			end(first);
+			expect(layout()).toEqual({ height: 0, readingHeight: 70 });
+			end(second);
+			expect(layout()).toEqual({ height: 0, readingHeight: 0 });
+		});
+
 		it('closes at once under reduced motion', async () => {
 			mountNotice(true);
 			flushSync(() => securityAlert.set(null));

@@ -317,6 +317,7 @@
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 		<div
 			class="viewport"
+			data-notice-scroll={overflowing ? '' : undefined}
 			class:pannable={overflowing}
 			class:panning
 			class:pending={natural === null || !natural.restored || pendingReveal}
@@ -377,6 +378,8 @@
 		background: var(--bg-secondary); border-radius: var(--radius-sm);
 		touch-action: none; overscroll-behavior: contain;
 	}
+	/* The pan has its own room: a notice shrinks this box as much as it moves it. The shell's added room would make a fitted image pan. */
+	.viewport::after { display: none; }
 	.viewport.pending { visibility: hidden; }
 	.viewport.pannable { cursor: grab; }
 	.viewport.panning { cursor: grabbing; user-select: none; }
