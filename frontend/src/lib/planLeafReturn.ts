@@ -3,6 +3,7 @@ import { isPaneDrawer, paneOpen } from '$lib/stores/paneOpen';
 import { activeThreadId } from '$lib/stores/threads';
 import { focusPlanNode } from '$lib/planNodeFocus';
 import { requestDecisionOpen } from '$lib/decisionLeafFocus';
+import { emitProductEvent } from '$lib/product_events';
 import { openActivity } from '$lib/stores/activityOpen';
 import { openArtifactTab, openBrowserPane, openDecisionTab, openLegacyDiscussionArchiveTab, openSubagentConversationTab } from '$lib/stores/artifactWorkspace';
 import type { AttentionQueueItem } from '$lib/api/attentionQueue';
@@ -54,8 +55,10 @@ function openPlanDecisionLeaf(
 	threadId: string | null,
 	externalId: string,
 	title: string,
+	from: 'row' | 'count',
 ): void {
 	if (!threadId) return;
+	emitProductEvent('plan', 'decision_opened', { from });
 	requestDecisionOpen(threadId, externalId);
 	openDecisionTab(threadId, { externalId, title });
 	if (isPaneDrawer()) paneOpen.set(false);
@@ -68,10 +71,11 @@ function openPlanDecisionLeaf(
 export function openPlanQueueRow(
 	row: AttentionQueueItem,
 	lane: string,
+	from: 'row' | 'count',
 	step: (open: () => void) => void,
 ): void {
 	if (row.renderer !== 'decision') return openActivity(row.external_id);
-	step(() => openPlanDecisionLeaf(lane, row.external_id, row.detail.title));
+	step(() => openPlanDecisionLeaf(lane, row.external_id, row.detail.title, from));
 }
 
 /** Opens a plan ask in its one canonical surface. */

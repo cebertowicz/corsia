@@ -28,6 +28,8 @@ let component: Record<string, unknown> | null = null;
 let head: Record<string, unknown> | null = null;
 let wsListeners: Map<string, (data: unknown) => void>;
 
+const emit = vi.hoisted(() => vi.fn());
+vi.mock("$lib/product_events", () => ({ emitProductEvent: emit }));
 vi.mock("$lib/ws", () => ({
   on: (event: string, cb: (data: unknown) => void) => {
     wsListeners.set(event, cb);
@@ -196,6 +198,7 @@ beforeEach(() => {
   connectionState.set("connected");
   activeThreadId.set(null);
   wsListeners = new Map();
+  emit.mockReset();
   vi.unstubAllGlobals();
 });
 afterEach(() => {
@@ -749,7 +752,33 @@ describe("ThreadPlanPane", () => {
 
     expect(get(activityOpenRequest)).toEqual({ externalId: "held-reply-1" });
     expect(get(threadWorkspaces)["t1"]?.tabs ?? []).toEqual([]);
+    expect(emit).not.toHaveBeenCalledWith("plan", "decision_opened", expect.anything());
     activityOpenRequest.set(null);
+    __reset();
+  });
+
+  it.each([
+    { from: "row", selector: ".decision-row" },
+    { from: "count", selector: ".decision-indicator" },
+  ])("records that a decision opened from the $from, and nothing about which", async ({ from, selector }) => {
+    const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
+    __reset();
+    activeThreadId.set("t1");
+    const decision = decisionItem({ id: "decision-one", title: "One decision", source: { ...SOURCE, thread_id: "t1" } });
+    const payload = envelope("t1");
+    payload.attention = { awaiting_count: 2 };
+    queue.set(queueBody(decision, 1, [decision]));
+    routedFetch({
+      "/api/plans/operator": () => ok(payload, '"r1"'),
+      "/api/attention/queue": () => ok(queueBody(decision, 1, [decision])),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+
+    host.querySelector<HTMLButtonElement>(selector)!.click();
+    await settle();
+
+    expect(emit.mock.calls.filter(([category]) => category === "plan")).toEqual([["plan", "decision_opened", { from }]]);
     __reset();
   });
 

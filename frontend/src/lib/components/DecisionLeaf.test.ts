@@ -243,6 +243,8 @@ describe('a decision leaf in its own lane', () => {
 		// The plan pane’s rows read that same store, so this re-read is what leaves the row empty.
 		expect(reloadQueue).toHaveBeenCalledOnce();
 		expect(get(queueStores.visibleQueue).items).toEqual([]);
+		// The answer is counted as given beside the chat, not in Activity.
+		expect(emit).toHaveBeenCalledWith('activity', 'acted', { surface: 'lane', kind: 'decision', action: 'answer', outcome: 'succeeded' });
 	});
 
 	it('shows the band’s receipt with what was chosen once the answer lands, and focuses Close tab', async () => {

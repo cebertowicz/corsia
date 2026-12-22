@@ -179,6 +179,7 @@
 			{item}
 			workspaceKey={`decision:${threadId}:${instanceId}`}
 			{draft}
+			surface="lane"
 			onDraft={(value) => { chosenHere = true; keepDraft(value); }}
 			onClearDraft={() => { answered = draft ?? { selected: null, picked: [], other: '' }; keepDraft(undefined); }}
 			onActed={() => acted()}

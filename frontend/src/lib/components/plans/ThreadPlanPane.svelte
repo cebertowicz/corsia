@@ -182,8 +182,8 @@
 	}
 
 	/** `lane` is the chat pressed in: a read can outlast it, and no decision opens over another chat. */
-	const openRow = (item: AttentionQueueItem, lane: string) =>
-		openPlanQueueRow(item, lane, (open) => { if (threadId === lane) beforeDecisionOpens(open); });
+	const openRow = (item: AttentionQueueItem, lane: string, from: 'row' | 'count') =>
+		openPlanQueueRow(item, lane, from, (open) => { if (threadId === lane) beforeDecisionOpens(open); });
 
 	/** A decision is answered where it was raised: its own tab in this lane's pane, beside the chat it came from. */
 	async function openDecision(item: AttentionQueueItem): Promise<void> {
@@ -194,7 +194,7 @@
 		const lane = threadId;
 		const outcome = await checkDecision(item.external_id);
 		decisionBusy = false;
-		if (outcome === 'live') openRow(item, lane);
+		if (outcome === 'live') openRow(item, lane, 'row');
 		showDecisionOutcome(outcome, item.external_id, Math.max(0, index));
 	}
 
@@ -211,7 +211,7 @@
 			// This plan's own top row, else a direct child's, raised from its work: a decision opens here. A row the
 			// client cannot tie to the plan (a deeper descendant's, say) has no lane here, so Activity opens.
 			const first = activeDecisionItems[0] ?? countedDecisions[0];
-			if (first) openRow(first, lane);
+			if (first) openRow(first, lane, 'count');
 			else openActivity();
 		}
 		showDecisionOutcome(outcome, slot, 0);
