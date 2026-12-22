@@ -121,6 +121,15 @@ def is_offered(enabled, metadata: dict, current: dict | None) -> bool:
     return bool(enabled and (current is None or current['enabled'] or not metadata.get(DEFAULT_OFFER)))
 
 
+def second_names(model: str, *, db) -> list[str]:
+    """The other names accounts list for ``model`` (each one's ``alias_of``)."""
+    provider = model.partition('/')[0]
+    if provider not in ('claude-code', 'codex'):
+        return []
+    return [name for name, row in account_rows(db=db, provider=provider).items()
+            if json.loads(row['metadata_json']).get('alias_of') == model]
+
+
 def off_only_by_default(row: dict) -> bool:
     """A projected row left out because a newer model replaced it, not because a person switched it off."""
     return not row['enabled'] and bool(json.loads(row.get('metadata_json') or '{}').get(DEFAULT_OFFER))

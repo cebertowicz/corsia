@@ -150,9 +150,10 @@ def update_model(model_id: str, updates: dict) -> bool:
     """Update fields on a model row. Returns True if row existed.
 
     Setting ``enabled`` is someone's choice, which later releases never change;
-    ``None`` hands a Claude Code or Codex model back to the default.
+    ``None`` hands a Claude Code or Codex model back to the default. It covers the
+    model's second names too, or switching it off would list it again under one.
     """
-    from llm.harness_catalog import DEFAULT_OFFER
+    from llm.harness_catalog import DEFAULT_OFFER, second_names
 
     allowed = {"enabled", "alias", "available", "context_window", "display_name", "description"}
     filtered = {k: v for k, v in updates.items() if k in allowed}
@@ -169,5 +170,8 @@ def update_model(model_id: str, updates: dict) -> bool:
     with write_transaction(None, scope="update_model") as db:
         set_parts = ", ".join(f"{k} = ?" for k in filtered) + offer
         params = list(filtered.values()) + [model_id]
-        cursor = db.execute(f"UPDATE models SET {set_parts} WHERE id = ?", params)
-        return cursor.rowcount > 0
+        found = db.execute(f"UPDATE models SET {set_parts} WHERE id = ?", params).rowcount > 0
+        for name in second_names(model_id, db=db) if offer else ():
+            db.execute(f"UPDATE models SET enabled = ?, updated_at = ?{offer} WHERE id = ?",
+                       (filtered["enabled"], filtered["updated_at"], name))
+        return found

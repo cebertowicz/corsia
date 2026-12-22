@@ -208,8 +208,30 @@ def test_a_second_name_is_left_out_only_while_the_listed_name_is_offered(claude)
     _discover(db, "claude-code", default, _claude_listed("5-6"))
     assert _names_offered() == {"claude-code/opus"}
 
-    update_model("claude-code/opus", {"enabled": 0})
+    # Only the listed name is off, as an earlier version saved it: the second name is the one left to start.
+    db.execute("UPDATE models SET enabled=0 WHERE id='claude-code/opus'")
+    db.commit()
     assert _names_offered() == {"claude-code/opus[1m]"}
+
+    update_model("claude-code/opus", {"enabled": 1})
+    assert _names_offered() == {"claude-code/opus"}
+
+
+def test_switching_a_model_off_covers_its_second_names(claude):
+    """Otherwise the model someone just switched off comes straight back under its other name."""
+    from llm.catalog import update_model
+    from llm.delegation_model import eligible_delegation_model
+
+    db, default = claude
+    _discover(db, "claude-code", default, _claude_listed("5-6"))
+
+    update_model("claude-code/opus", {"enabled": 0})
+    assert _names_offered() == set()
+    selected, refusal = eligible_delegation_model("claude-code/opus[1m]")
+    assert selected is None and "hidden" in refusal
+
+    update_model("claude-code/opus", {"enabled": None})
+    assert _names_offered() == {"claude-code/opus"}
 
 
 def test_a_refusal_suggests_each_ready_model_once(claude):
