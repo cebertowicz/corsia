@@ -164,12 +164,12 @@ def test_making_room_keeps_a_backup_whose_deletion_frees_nothing(tmp_path, monke
 
 
 @pytest.mark.parametrize("clones", [True, False])
-def test_adoption_is_told_the_need_of_the_smaller_backup(tmp_path, monkeypatch, clones):
-    """Adoption adds this need to its own snapshot's, so it must not ask a copy's room where a clone fits."""
+def test_take_over_is_told_a_page_copys_need_even_where_a_clone_would_fit(tmp_path, monkeypatch, clones):
+    """Restoring its snapshot writes a full copy, and a cloned backup leaves no room behind for one."""
     source = tmp_path / "live.db"
     source.write_bytes(b"x" * 1000)
     Path(f"{source}-wal").write_bytes(b"x" * 10)
     monkeypatch.setattr(migrations, "can_clone_beside", lambda _source: clones)
     _free_space(monkeypatch, room=5, reserve=100)
-    need = 100 + (10 if clones else int(1010 * migrations._BACKUP_MIN_FREE_RATIO))
+    need = 100 + int(1010 * migrations._BACKUP_MIN_FREE_RATIO)
     assert migrations.backup_room(source) == (need, 105)

@@ -394,7 +394,7 @@ def test_the_update_check_accepts_room_for_a_clone_where_a_copy_would_not_fit(tm
     writer = _wal_database(source, 3)
     wal_bytes = Path(f"{source}-wal").stat().st_size
     _free_space(monkeypatch, room=wal_bytes)
-    required, free = migrations._copy_room(source)
+    required, free = migrations.backup_room(source)
     assert free < required, "a page copy must not fit, or this proves nothing"
     before = sorted(p.name for p in tmp_path.iterdir())
 

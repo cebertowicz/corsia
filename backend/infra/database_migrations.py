@@ -1095,7 +1095,7 @@ def _backup_room_state(source: Path) -> tuple[int, int, list[Path]]:
     return required, shutil.disk_usage(source.parent).free, pre_migration_backups(source)[:-1]
 
 
-def _copy_room(source: Path) -> tuple[int, int]:
+def backup_room(source: Path) -> tuple[int, int]:
     """Free space a page copy needs and what the disk has; no backup is touched.
 
     Superseded backups the migration will prune come off the need, not onto the
@@ -1103,17 +1103,13 @@ def _copy_room(source: Path) -> tuple[int, int]:
     the person's own computer reports. Each is credited only with the bytes its
     deletion would really free; on a file system that clones, a backup can share
     the database's blocks and free almost nothing.
+
+    Taking over an existing install reads this too, and must not be given a clone's smaller
+    need: restoring its snapshot after a failure writes a full copy of the database, and
+    deleting a database that a clone shares blocks with frees almost no room for it.
     """
     required, free, stale = _backup_room_state(source)
     return required - sum(bytes_freed_by_deleting(path) for path in stale), free
-
-
-def backup_room(source: Path) -> tuple[int, int]:
-    """Free space the smaller backup the migration can take needs, and what the disk has."""
-    required, free = _copy_room(source)
-    if can_clone_beside(source):
-        required = min(required, _clone_room(source))
-    return required, free
 
 
 def _backup_room_error(
@@ -1145,7 +1141,7 @@ def require_backup_room(source: Path, from_version: int) -> None:
     and a refusal then names the clone's smaller need. A pass is not leave to
     copy pages: ``_ensure_backup_room`` checks the copy's own room.
     """
-    required, free = _copy_room(source)
+    required, free = backup_room(source)
     if free >= required:
         return
     if can_clone_beside(source):
@@ -1206,7 +1202,7 @@ def _prune_backups(source: Path, keep_path: Path | None) -> None:
 
 def _require_copy_room(source: Path, from_version: int) -> None:
     """Refuse when a page copy cannot fit, whatever room a clone would need."""
-    required, free = _copy_room(source)
+    required, free = backup_room(source)
     if free < required:
         raise _backup_room_error(source, from_version, required, free)
 
