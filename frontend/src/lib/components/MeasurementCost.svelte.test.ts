@@ -383,7 +383,7 @@ describe('MeasurementCost', () => {
 		const svg = markup.querySelector('.cost .mob svg')!;
 		expect(svg.querySelectorAll('rect.bar.low')).toHaveLength(1);
 		expect([...svg.querySelectorAll('text.vl')].map((label) => label.textContent)).toEqual(['2.50', '5.00', '4.25']);
-		expect(markup.querySelector('.cost .lg')?.textContent).not.toContain('Too little');
+		expect(markup.querySelector('.cost .lg i.m')).toBeNull();
 		// A period with no priced spend, or no rated hours, stays unknown: no bar, never zero.
 		const unknown = render({ data: data({ series: [period('2026-09-21', null), { ...thinPeriod, period: '2026-09-28', hours: 0 }, period('2026-10-05', 9_000)] }) });
 		expect(unknown.querySelectorAll('.cost .mob svg rect.bar')).toHaveLength(1);

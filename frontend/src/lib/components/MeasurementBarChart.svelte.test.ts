@@ -214,7 +214,7 @@ describe('MeasurementBarChart', () => {
 		const phone = chart.querySelector('.mob svg')!;
 		expect(phone.querySelectorAll('rect.bar')).toHaveLength(2);
 		expect(phone.querySelector('path.none')).toBeNull();
-		expect(chart.querySelector('.lg')?.textContent).not.toContain('Too little');
+		expect(chart.querySelector('.lg i.m')).toBeNull();
 		expect(texts(phone, 'vl')).toEqual(['30', '50']);
 		expect(texts(phone, 'nn')).toEqual(['n', '40', '0', '0', '60']);
 	});

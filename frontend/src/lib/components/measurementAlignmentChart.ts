@@ -53,7 +53,7 @@ function alignmentIssue(parts: (MeasurementRow | undefined)[], n: number): strin
 const f1 = (v: number) => v.toFixed(1);
 export const sharePercent = (share: number) => `${Math.round(share * 100)}%`;
 
-export function alignmentGeometry(periods: AlignmentPeriod[], axisTitle: string, W: number, ML: number, MR: number, MT: number, PH: number, fs: number, rot: boolean): ChartGeometry {
+export function alignmentGeometry(periods: AlignmentPeriod[], axisTitle: string, W: number, ML: number, MR: number, MT: number, PH: number, fs: number): ChartGeometry {
 	const N = Math.max(periods.length, 1);
 	const y = (share: number) => MT + PH - PH * share;
 	const slot = (W - ML - MR) / N;
@@ -94,5 +94,5 @@ export function alignmentGeometry(periods: AlignmentPeriod[], axisTitle: string,
 }
 
 /** The same two viewBoxes as the page's bar charts: a 335 px phone chart and a desktop chart at the card's width. */
-export const alignmentPhone = (periods: AlignmentPeriod[], axisTitle: string) => alignmentGeometry(periods, axisTitle, 335, 40, 4, 52, 200, 11, true);
-export const alignmentDesktop = (periods: AlignmentPeriod[], axisTitle: string, width = 760) => alignmentGeometry(periods, axisTitle, width, 52, 8, 28, 150, 10.5, false);
+export const alignmentPhone = (periods: AlignmentPeriod[], axisTitle: string) => alignmentGeometry(periods, axisTitle, 335, 40, 4, 52, 200, 11);
+export const alignmentDesktop = (periods: AlignmentPeriod[], axisTitle: string, width = 760) => alignmentGeometry(periods, axisTitle, width, 52, 8, 28, 150, 10.5);

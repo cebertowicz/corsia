@@ -162,7 +162,7 @@ describe('kept charts on Days', () => {
 			expect(svg.querySelectorAll('rect.bar')).toHaveLength(LAST_DONE + 1);
 			expect(svg.querySelectorAll('text.vl')).toHaveLength(LAST_DONE + 1);
 			expect(card(id).querySelector('.lg')?.textContent).toContain('Hollow bar');
-			expect(card(id).querySelector('.lg')?.textContent).not.toContain('Too little');
+			expect(card(id).querySelector('.lg i.m')).toBeNull();
 			expect(card(id).querySelector('table.sr-only tbody tr:nth-child(4)')?.textContent).toContain(`fewer than ${MINIMUM_N[series]}`);
 			// The ticks are the same as the chart without the hollow day.
 			const ticks = (root: Element) => [...root.querySelectorAll('text.tk')].map((n) => n.textContent);

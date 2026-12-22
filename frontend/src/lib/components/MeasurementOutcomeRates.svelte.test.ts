@@ -80,7 +80,7 @@ describe('MeasurementOutcomeRates', () => {
 		const [minutes, firstTry] = [...host.querySelectorAll('section.card')];
 		for (const card of [minutes, firstTry]) {
 			expect(card.querySelectorAll('.mob svg rect.bar.low')).toHaveLength(1);
-			expect(card.querySelector('.lg')?.textContent).not.toContain('Too little');
+			expect(card.querySelector('.lg i.m')).toBeNull();
 		}
 		// 0.08 hours is 4.8 minutes: the raw value is shown in the unit the chart reads in.
 		expect([...minutes.querySelectorAll('.mob svg text.vl')].map((n) => n.textContent)[2]).toBe('4.8');
