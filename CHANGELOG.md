@@ -164,8 +164,10 @@ Released 2026-12-22.
 - A first chat with CORSIA, on a new install, now opens by itself even if a request fails while the app first loads or as setup finishes: it tries again the next time the chat list updates. If you pressed New Chat, opened another chat or started typing a message in the meantime, that stays. Before, after one failed request that chat stayed closed until you reloaded or opened it yourself.
 - Setting CORSIA up from work you already have now follows the same setup steps as starting fresh, and agents setting up a project write its instruction files to one standard.
 - CORSIA’s service log no longer grows without limit: it now starts a new file at 64 MB and keeps one older one. At the first start, a larger old log is cut to its last 64 MB.
+- A freeze that leaves the app not answering now writes, in the service log, every thread's stack and the ten programs holding the most memory at that moment, to help find the cause.
 - Failure messages the app writes itself now say “Couldn’t” everywhere, instead of a mix of “Couldn’t” and “Could not”.
 - Updates are no longer refused for lack of disk space when the safety backup would fit. On a disk where that backup can share space with your data, as on a Mac, it needs little room of its own; before, the check asked for room for a full second copy. When there really isn't enough room, the free space shown is now what the disk has; before, it also counted older backups that the update would delete.
+- An update that runs after an earlier one failed because the page and CORSIA were on different versions no longer shows that earlier failure as its own. Before, if you hadn't reloaded the page in between, it could say Update failed while it was still running, or as soon as it finished.
 
 ### Measurement
 
