@@ -9,6 +9,7 @@ from doceditor import review_feedback
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
+from infra.tool_result_errors import ToolResultText
 from tools.artifact_tool_helpers import default_workspace, tool_path
 from tools.base import Tool
 from tools.delegation import _require_context, _tool_schema
@@ -75,6 +76,9 @@ def _send_feedback(
 class DocFeedbackSendTool(Tool):
     """Send or retry the current agent's feedback for one document."""
 
+    # Undelivered feedback says to retry this same call; "try a different approach" would contradict it.
+    self_describing_errors = True
+
     def __init__(self, workspace: Path | None = None):
         self._workspace = default_workspace(workspace)
 
@@ -125,4 +129,4 @@ class DocFeedbackSendTool(Tool):
             from plans import public
 
             await public.drive_threads(result["woken"])
-        return _json(result)
+        return ToolResultText(_json(result), failed=bool(result["undelivered_batches"]))
