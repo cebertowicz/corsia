@@ -1,7 +1,9 @@
 """A queued run is held by the pause of the plan that owns its step.
 
 Real plans and real pauses through the plans package's own calls; nothing that
-answers the pause or the node's owner is faked. Settlement is recorded, not run.
+answers the pause or the node's owner is faked. The first six record settlement
+without running it; the last two run a returned review through the real harvest,
+claim, runner and settle, with only the sandbox answered for.
 """
 
 import sqlite3
@@ -13,9 +15,15 @@ from automation import public, step_script_runs
 from automation import script_schedules as store
 from infra.database import write_transaction
 from infra.schema import SCHEMA_SQL
+from plans import service
+from tests.child_parent_notice_helpers import db
+from tests.review_settle_helpers import AUTHOR, wakes
+from tests.test_settle_script_run import COORDINATOR, drive, line, queued, run_ended
+from tests.test_settle_script_run import NOW as QUEUED_AT
+
+__all__ = ["db", "queued"]
 
 NOW = "2026-01-01T12:00:00+00:00"
-USER = plans.public.PlanActor(None, "user", None, kind="user")
 
 
 def _plan_row(db, thread_id):
@@ -27,9 +35,10 @@ def _plan_row(db, thread_id):
 
 def _change_plan(db, thread_id, operation):
     plan = _plan_row(db, thread_id)
+    person = db.execute("SELECT user_id FROM threads WHERE id=?", (thread_id,)).fetchone()["user_id"]
     plans.public.mutate(
         plan["id"], operation, {"expected_revision": plan["revision"]},
-        actor=USER, provenance="test.owner_pause",
+        actor=plans.public.PlanActor(None, person, None, kind="user"), provenance="test.owner_pause",
         mutation_id=f"{operation}-{thread_id}-{plan['revision']}", db=db,
     )
 
@@ -119,3 +128,28 @@ def test_inactive_schedule_refuses_while_author_active(two_plans):
     assert not step_script_runs.claim(NOW, 1, set(), db)
     assert _state(db) is None
     assert calls[0]["cause"].startswith("script_refused:")
+
+
+def _pause(db, thread_id):
+    plans.public.ensure_plan("thread", thread_id, db=db)
+    _change_plan(db, thread_id, "pause")
+
+
+async def test_registrant_paused_the_returned_verdict_settles_the_step(queued, monkeypatch):
+    _pause(queued["db"], COORDINATOR)
+    await drive(queued, monkeypatch, stdout=line())
+    assert service._node_row(queued["db"], queued["step"])["state"] == "accepted"
+    assert run_ended(queued)
+    assert wakes(queued["db"], "review_passed")
+
+
+async def test_author_paused_the_verdict_waits_then_settles_on_resume(queued, monkeypatch):
+    case_db = queued["db"]
+    _pause(case_db, AUTHOR)
+    assert not step_script_runs.claim(QUEUED_AT, 1, set(), case_db)
+    assert _state(case_db) == "queued"
+    assert service._node_row(case_db, queued["step"])["state"] != "accepted"
+    _change_plan(case_db, AUTHOR, "resume")
+    await drive(queued, monkeypatch, stdout=line())
+    assert service._node_row(case_db, queued["step"])["state"] == "accepted"
+    assert run_ended(queued)
