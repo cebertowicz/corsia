@@ -64,8 +64,6 @@ def list_models(
     """Return models from DB, optionally filtered."""
     clauses: list[str] = []
     params: list = []
-    if not include_disabled:
-        clauses.append("enabled = 1")
     if provider:
         clauses.append("provider = ?")
         params.append(provider)
@@ -77,7 +75,8 @@ def list_models(
     rows = db.execute(
         f"SELECT * FROM models{where} ORDER BY provider, display_name", params
     ).fetchall()
-    return [row for row in _projected(rows, db) if include_unavailable or row["available"]]
+    return [row for row in _projected(rows, db)
+            if (include_unavailable or row["available"]) and (include_disabled or row["enabled"])]
 
 
 def get_model_status_catalog_rows() -> list[dict]:
@@ -148,14 +147,27 @@ def get_display_name(litellm_model: str) -> str:
 
 
 def update_model(model_id: str, updates: dict) -> bool:
-    """Update fields on a model row. Returns True if row existed."""
+    """Update fields on a model row. Returns True if row existed.
+
+    Setting ``enabled`` is someone's choice, which later releases never change;
+    ``None`` hands a Claude Code or Codex model back to the default.
+    """
+    from llm.harness_catalog import DEFAULT_OFFER
+
     allowed = {"enabled", "alias", "available", "context_window", "display_name", "description"}
     filtered = {k: v for k, v in updates.items() if k in allowed}
     if not filtered:
         return False
     filtered["updated_at"] = _now()
+    offer = ""
+    if "enabled" in filtered:
+        to_default = filtered["enabled"] is None
+        if to_default:
+            filtered["enabled"] = 1
+        change = "json_set({}, '$.{}', 1)" if to_default else "json_remove({}, '$.{}')"
+        offer = ", metadata_json = " + change.format("COALESCE(metadata_json, '{}')", DEFAULT_OFFER)
     with write_transaction(None, scope="update_model") as db:
-        set_parts = ", ".join(f"{k} = ?" for k in filtered)
+        set_parts = ", ".join(f"{k} = ?" for k in filtered) + offer
         params = list(filtered.values()) + [model_id]
         cursor = db.execute(f"UPDATE models SET {set_parts} WHERE id = ?", params)
         return cursor.rowcount > 0

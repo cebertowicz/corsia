@@ -135,20 +135,23 @@ def commit_discovery_bundle(provider, staged, rows, *, context, harness_version,
             raise RuntimeError('account_refresh_superseded')
         from connections.harness_legacy_fallback import remove_legacy_fallback
         from infra.time import utc_now_iso
+        from llm.harness_catalog import DEFAULT_OFFER
         from llm.model_status import versioned_name
 
         remove_legacy_fallback(provider, db=connection)
         now = utc_now_iso()
-        # The stored row only registers the model; readers project the rest from signed-in accounts.
+        # The stored row only registers the model; readers project the rest from signed-in accounts,
+        # whether it is offered included, until a person switches it (``DEFAULT_OFFER``).
         for key, row in models.items():
             connection.execute(
                 "INSERT INTO models (id,harness,provider,provider_model_id,litellm_model,display_name,backend,"
                 "source,enabled,available,metadata_json,default_temperature,default_max_tokens,discovered_at,"
-                "created_at,updated_at) VALUES (?,?,?,?,?,?,?,'account_discovery',1,0,'{}',NULL,NULL,?,?,?) "
-                "ON CONFLICT(id) DO UPDATE SET source=excluded.source,enabled=1 WHERE models.source='reference'",
+                "created_at,updated_at) VALUES (?,?,?,?,?,?,?,'account_discovery',1,0,json_object(?,1),NULL,NULL,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET source=excluded.source,enabled=1,metadata_json=excluded.metadata_json "
+                "WHERE models.source='reference'",
                 (key, provider, provider, key[len(provider) + 1:], key,
                  versioned_name({'display_name': row.get('display_name') or key[len(provider) + 1:]}, row),
-                 'cc' if provider == 'claude-code' else 'codex', now, now, now))
+                 'cc' if provider == 'claude-code' else 'codex', DEFAULT_OFFER, now, now, now))
         refresh_account_holds(context.account_id, db=connection)
         from connections.account_rollover import offer_destination
 

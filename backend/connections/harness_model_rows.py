@@ -9,13 +9,47 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from connections.claude_unlisted import ALIAS_KEY
+from connections.claude_unlisted import ALIAS_KEY, base_identity
 
 CACHE_KEY = "harness_model_cache"
 CLAUDE_SOURCE = "claude-stream-json:list_models"
 CODEX_SOURCE = "codex-app-server:model/list"
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 _CLAUDE_IMAGE_INPUT_MIN_VERSION = (2, 1, 218)
+_NAME_VERSION = re.compile(r"\d+(?:\.\d+)*")
+_RELEASE_DATE = re.compile(r"\d{8}")
+
+
+def _tier_and_version(identity: str) -> tuple[tuple[str, ...], tuple[int, ...]]:
+    """``gpt-6.2-sol`` is (gpt, sol) at 6.2 and ``claude-opus-5-6`` is (claude, opus) at 5.6."""
+    tier: list[str] = []
+    version: list[int] = []
+    for part in base_identity(identity).split("-"):
+        if _RELEASE_DATE.fullmatch(part):
+            continue
+        if _NAME_VERSION.fullmatch(part):
+            version.extend(int(number) for number in part.split("."))
+        else:
+            tier.append(part)
+    return tuple(tier), tuple(version)
+
+
+def _mark_superseded(models: list[dict[str, Any]], upgrades: dict[str, str]) -> None:
+    """Mark each model this same list also offers a newer one for.
+
+    Newer is the same name at a higher version, or the successor the vendor names. Both are read
+    from the list, so a new release needs no change here, and a name with no version stays as it is.
+    """
+    listed = {row["selector_id"] for row in models}
+    newest: dict[tuple[str, ...], tuple[int, ...]] = {}
+    for row in models:
+        tier, version = _tier_and_version(row["resolved_identity"])
+        newest[tier] = max(newest.get(tier, ()), version)
+    for row in models:
+        tier, version = _tier_and_version(row["resolved_identity"])
+        upgrade = upgrades.get(row["selector_id"])
+        if (version and version < newest[tier]) or (upgrade in listed and upgrade != row["selector_id"]):
+            row["superseded"] = True
 
 
 def _row(
@@ -139,6 +173,7 @@ def normalize_claude_models(
                 (row for row in matching if "alias_of" not in row),
                 matching[0],
             )["is_default"] = True
+    _mark_superseded(models, {})
     return models
 
 
@@ -183,6 +218,9 @@ def normalize_codex_models(
                     observed_at=timestamp,
                 )
         models.append(row)
+    _mark_superseded(models, {
+        str(raw.get("id") or "").strip(): str(raw["upgrade"]) for raw in payload.get("data") or [] if raw.get("upgrade")
+    })
     return models
 
 

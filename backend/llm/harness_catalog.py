@@ -12,6 +12,9 @@ from connections import fact_memo
 # Stored metadata a refresh used to write; the live projection owns these now.
 _DISCOVERED = ('resolved_identity', 'discovered_capabilities', 'is_default', 'alias_of', 'availability_reason',
                'discovery_order', 'harness_version', 'context_observation', 'reference_only')
+#: Stored metadata key: nobody has switched this model on or off, so what accounts list now decides.
+#: A row without it, every row an earlier version stored included, keeps the switch it was saved with.
+DEFAULT_OFFER = 'offered_by_default'
 _LIVE_COLUMNS = ('available', 'context_window', 'supports_vision', 'supports_reasoning', 'display_name',
                  'description', 'last_error')
 
@@ -54,7 +57,8 @@ def account_rows_from_accounts(accounts: list[dict]) -> dict[str, dict]:
     """Project discovery from account rows a caller already read.
 
     A model any account lists available is available, with the smallest window those
-    accounts report; its order is where an account first listed it. ``account_rows``
+    accounts report; its order is where an account first listed it. It is offered
+    (``enabled``) unless every account listing it lists a newer one too. ``account_rows``
     keeps this answer while the stored rows are unchanged, so it must stay a function
     of the account rows alone (no clock, file or other table).
     """
@@ -62,6 +66,7 @@ def account_rows_from_accounts(accounts: list[dict]) -> dict[str, dict]:
     from llm.context_window import discovered_window
 
     rows: dict[str, dict] = {}
+    newest: set[str] = set()
     for account in accounts:
         vendor = account['provider']
         if vendor not in ('claude-code', 'codex'):
@@ -75,6 +80,8 @@ def account_rows_from_accounts(accounts: list[dict]) -> dict[str, dict]:
             previous = rows.get(model)
             available = evidence.get('available') is True
             window = discovered_window(evidence)
+            if available and not evidence.get('superseded'):
+                newest.add(model)
             if previous is not None and (previous['available'] or not available):
                 if available and window and previous['context_window']:
                     previous['context_window'] = min(previous['context_window'], window)
@@ -100,11 +107,31 @@ def account_rows_from_accounts(accounts: list[dict]) -> dict[str, dict]:
                 'supports_tools': 1, 'supports_reasoning': bool(capabilities.get('effort_levels') or capabilities.get('reasoning_efforts')),
                 'metadata_json': json.dumps(metadata), 'last_error': None,
             }
+    for model, row in rows.items():
+        if row['available'] and model not in newest:
+            row['enabled'] = 0
     return rows
 
 
-def catalog_rows(stored: list[dict]) -> list[dict]:
-    """Project stored rows and append listed models with no stored row, harness rows in discovery order."""
+def is_offered(enabled, metadata: dict, current: dict | None) -> bool:
+    """Whether a stored model is offered: the switch someone set, else what accounts list now (``current``).
+
+    Discovery stores every model switched on, so a stored off is always someone's choice.
+    """
+    return bool(enabled and (current is None or current['enabled'] or not metadata.get(DEFAULT_OFFER)))
+
+
+def off_only_by_default(row: dict) -> bool:
+    """A projected row left out because a newer model replaced it, not because a person switched it off."""
+    return not row['enabled'] and bool(json.loads(row.get('metadata_json') or '{}').get(DEFAULT_OFFER))
+
+
+def catalog_rows(stored: list[dict], *, named: str | None = None) -> list[dict]:
+    """Project stored rows and append listed models with no stored row, harness rows in discovery order.
+
+    A harness row that is off is left out, except ``named``: a model something already names
+    stays readable when only a newer release switched it off.
+    """
     from infra.database import get_db
 
     db = get_db()
@@ -117,6 +144,8 @@ def catalog_rows(stored: list[dict]) -> list[dict]:
     finally:
         db.close()
     rank = {'claude-code': 1, 'codex': 2}
+    rows = [row for row in rows if row['harness'] not in rank or row['enabled']
+            or (row['id'] == named and off_only_by_default(row))]
     return [row for row in rows if row['harness'] not in rank] + sorted(
         (row for row in rows if row['harness'] in rank),
         key=lambda row: (rank[row['harness']], json.loads(row['metadata_json'] or '{}').get(
@@ -151,6 +180,8 @@ def project_stored_rows(rows, *, db) -> list[dict]:
         if row.get('harness') in ('claude-code', 'codex'):
             stored = json.loads(row.get('metadata_json') or '{}')
             meta = {key: value for key, value in stored.items() if key not in _DISCOVERED}
+            if not row.get('enabled'):
+                meta.pop(DEFAULT_OFFER, None)
             current = live.get(row['litellm_model'])
             # A harness has no catalog inference defaults; an older row's schema-stamped ones never apply.
             row.update(default_temperature=None, default_max_tokens=None)
@@ -160,6 +191,8 @@ def project_stored_rows(rows, *, db) -> list[dict]:
                 meta['availability_reason'] = 'not_returned_by_discovery'
             else:
                 row.update({key: current[key] for key in _LIVE_COLUMNS})
+                if DEFAULT_OFFER in meta:
+                    row['enabled'] = int(is_offered(row['enabled'], meta, current))
                 meta.update(json.loads(current['metadata_json']))
                 observed = stored.get('context_observation')
                 if (isinstance(observed, dict) and observed.get('resolved_identity')
