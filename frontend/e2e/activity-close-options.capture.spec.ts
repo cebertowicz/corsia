@@ -42,7 +42,12 @@ async function openItem(page: Page, width: number, item: typeof taskItem, title:
 	await openAppPastLanding(page);
 	if (width === 393) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
-	if (width === 393) await page.locator('[data-activity-row]').filter({ hasText: title }).click();
+	if (width === 393) {
+		// The open sidebar holds the main column aside. A click on a row there scrolls the shell sideways to reach it, and
+		// the shell stays scrolled after the sidebar closes, so the row is pressed only once the column is back.
+		await expect(page.locator('main.main')).not.toHaveClass(/(^|\s)open(\s|$)/);
+		await page.locator('[data-activity-row]').filter({ hasText: title }).click();
+	}
 	await expect(page.getByRole('heading', { name: title })).toBeVisible();
 }
 
@@ -59,6 +64,7 @@ async function capture(page: Page, info: TestInfo, name: string) {
 	await expect(page.locator('.version-overlay')).toContainText(`b ${head}`);
 	await expect(page.locator('.version-overlay')).toContainText(`f ${head}`);
 	await expect(page.locator('.version-overlay')).not.toContainText('†');
+	expect(await page.locator('.app').evaluate((app) => app.scrollLeft), 'the shell is not scrolled sideways').toBe(0);
 	await page.screenshot({
 		path: path.join(process.env.PE_FRAME_DIR ?? info.outputDir, `${name}-${head}.png`),
 		fullPage: true, animations: 'disabled',

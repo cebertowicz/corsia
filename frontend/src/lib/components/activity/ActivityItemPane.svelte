@@ -394,7 +394,7 @@
 	@media (any-pointer: coarse), (max-width: 48rem) {
 		:global(.rb-dock) .rb-actions.closes { column-gap: calc(var(--touch-target) + 1px); } :global(.rb-dock) .rb-actions.closes :global(.btn::after) { left: 0; right: 0; }
 	}
-	.offline-notice { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); }
-	.act-failure { margin: 0; color: var(--red-text); font-size: var(--text-footnote); }
+	/* A pressed close keeps its size while it is pending, so nothing beside it moves: the spinner stands in for the label, at the button's centre. */ .rb-actions.closes :global(.btn.loading) { -webkit-text-fill-color: transparent; } .rb-actions.closes :global(.btn.loading .spinner) { position: absolute; }
+	.offline-notice, .act-failure { margin: 0; font-size: var(--text-footnote); } .offline-notice { color: var(--text-secondary); } .act-failure { color: var(--red-text); }
 	.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>

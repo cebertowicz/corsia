@@ -44,8 +44,21 @@ async function open(page: Page, phone: boolean) {
 	await openAppPastLanding(page);
 	if (phone) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
-	if (phone) await page.locator('[data-activity-row]').first().click();
+	if (phone) {
+		// The open sidebar holds the main column aside; a click on a row there scrolls the shell sideways to reach it.
+		await expect(page.locator('main.main')).not.toHaveClass(/(^|\s)open(\s|$)/);
+		await page.locator('[data-activity-row]').first().click();
+	}
 	await expect(close(page, 'Done')).toBeVisible();
+}
+
+/** Where the two closes sit: a pressed one must keep its size, and the other its place, while the press is pending. */
+async function closeBoxes(page: Page) {
+	return page.locator('.rb-actions.closes button').evaluateAll((buttons) => buttons.map((button) => {
+		const box = button.getBoundingClientRect();
+		const edge = (value: number) => Math.round(value * 100) / 100;
+		return { left: edge(box.left), right: edge(box.right), width: edge(box.width), height: edge(box.height) };
+	}));
 }
 
 const close = (page: Page, name: string) => page.locator('.rb-actions').getByRole('button', { name, exact: true });
@@ -55,6 +68,7 @@ async function capture(page: Page, info: TestInfo, name: string) {
 	await expect(page.locator('.version-overlay')).toContainText(`b ${head}`);
 	await expect(page.locator('.version-overlay')).toContainText(`f ${head}`);
 	await expect(page.locator('.version-overlay')).not.toContainText('†');
+	expect(await page.locator('.app').evaluate((app) => app.scrollLeft), 'the shell is not scrolled sideways').toBe(0);
 	await page.screenshot({ path: path.join(process.env.PE_FRAME_DIR ?? info.outputDir, `${name}-${head}.png`), animations: 'disabled' });
 }
 
@@ -94,10 +108,14 @@ for (const width of [1440, 393]) {
 		let land = () => {};
 		state.gate = new Promise((resolve) => { land = resolve; });
 		await open(page, width === 393);
+		const atRest = await closeBoxes(page);
 		await close(page, 'Won’t do').click();
 		await expect(close(page, 'Won’t do')).toHaveAttribute('aria-busy', 'true');
 		await expect(close(page, 'Done')).not.toHaveAttribute('aria-busy', 'true');
 		await expect(close(page, 'Done')).toBeDisabled();
+		const pending = await closeBoxes(page);
+		console.info('PENDING_BOXES', JSON.stringify({ width, pressed: 'Won’t do', atRest, pending }));
+		expect(pending, 'neither close moves or changes size while Won’t do is pending').toEqual(atRest);
 		await capture(page, info, `task-band-pending-wont-do-${width}`);
 		land();
 		await expect(page.getByRole('heading', { name: titles[1] })).toBeVisible();
@@ -129,10 +147,14 @@ test('@surface:attention Done shows pending on its own button (393)', async ({ p
 	let land = () => {};
 	state.gate = new Promise((resolve) => { land = resolve; });
 	await open(page, true);
+	const atRest = await closeBoxes(page);
 	await close(page, 'Done').click();
 	await expect(close(page, 'Done')).toHaveAttribute('aria-busy', 'true');
 	await expect(close(page, 'Won’t do')).not.toHaveAttribute('aria-busy', 'true');
 	await expect(close(page, 'Won’t do')).toBeDisabled();
+	const pending = await closeBoxes(page);
+	console.info('PENDING_BOXES', JSON.stringify({ width: 393, pressed: 'Done', atRest, pending }));
+	expect(pending, 'neither close moves or changes size while Done is pending').toEqual(atRest);
 	await capture(page, info, 'task-band-pending-done-393');
 	land();
 	await expect(page.getByRole('heading', { name: titles[1] })).toBeVisible();
