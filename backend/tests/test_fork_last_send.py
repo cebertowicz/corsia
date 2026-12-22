@@ -251,40 +251,48 @@ def _said(role: str, text: str) -> dict:
 
 # A memory save moves the agent to a new Codex session: its earlier history goes in as plain text that names
 # no CORSIA row, and the message that carries the turn on has no row id either.
-CODEX_SAVED = _rollout_bytes(
+CODEX_INJECTED = _rollout_bytes(
     {"type": "session_meta", "payload": {"id": "after-the-save"}},
     _said("user", "The saved memory."), _said("assistant", "hi there"), _said("user", "read ok"),
     {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "carried-on"}},
-    *_codex_live_turn(None)[:2],
 )
+_ITEM, _MESSAGE = (_rollout_bytes(record) for record in _codex_live_turn(None)[:2])
+# codex-cli 0.157.1 wrote the user's item and then its message; 0.179.0 writes the message first.
+CODEX_OPENINGS = {"item_first": (_ITEM, _MESSAGE), "message_first": (_MESSAGE, _ITEM)}
+CODEX_SAVED = CODEX_INJECTED + _ITEM + _MESSAGE
 CODEX_ROWS = (CODEX_USER, CODEX_ANSWER, CODEX_STEP, CODEX_RESULT)
 
 
+@pytest.mark.parametrize("order", CODEX_OPENINGS)
 @pytest.mark.parametrize("reply_so_far", [
     b"",
     _rollout_bytes(*_codex_tool_step("exec-2", "call-2")[:3]),
     _rollout_bytes(_codex_live_turn(None)[2]) + b'{"type":"response_item","pay',
 ], ids=["nothing", "a_call", "a_half_written_answer"])
-def test_a_codex_copy_right_after_a_memory_save_is_the_send_that_opened_the_new_session(codex, reply_so_far):
+def test_a_codex_copy_right_after_a_memory_save_is_the_send_that_opened_the_new_session(codex, reply_so_far, order):
+    opened = CODEX_INJECTED + b"".join(CODEX_OPENINGS[order])
     codex.history.rows[:] = CODEX_ROWS
-    codex.rollout.write_bytes(CODEX_SAVED + reply_so_far)
+    codex.rollout.write_bytes(opened + reply_so_far)
 
     source = _copy("codex")
 
     assert not isinstance(source, str), source
-    assert source.prefix == CODEX_SAVED
+    assert source.prefix == opened
 
 
-def test_a_message_sent_after_an_open_call_never_moves_the_copy_past_the_opening_send(codex):
-    """A copy through the later message would hold a call without its result."""
+@pytest.mark.parametrize("order", CODEX_OPENINGS)
+@pytest.mark.parametrize("between", [b"", _rollout_bytes(*_codex_tool_step("exec-2", "call-2")[:3])],
+                         ids=["at_once", "after_an_open_call"])
+def test_a_later_message_never_moves_the_copy_past_the_opening_send(codex, between, order):
+    """A copy through a message sent after an open call would hold that call without its result."""
+    said = b"".join(CODEX_OPENINGS[order])
     codex.history.rows[:] = CODEX_ROWS
-    codex.rollout.write_bytes(CODEX_SAVED + _rollout_bytes(
-        *_codex_tool_step("exec-2", "call-2")[:3], *_codex_live_turn(None)[:2]))
+    codex.rollout.write_bytes(CODEX_INJECTED + said + between + said)
 
     source = _copy("codex")
 
     assert not isinstance(source, str), source
-    assert source.prefix == CODEX_SAVED
+    assert source.prefix == CODEX_INJECTED + said
 
 
 def test_an_answered_opening_send_is_not_copied(codex):
@@ -296,11 +304,11 @@ def test_an_answered_opening_send_is_not_copied(codex):
     assert str(_copy("codex")).startswith("boundary_not_found:")
 
 
-def test_a_codex_opening_message_not_written_yet_gives_no_copy(codex):
-    """The turn's user item is written just before its message, so until the message is there the file
-    doesn't hold the whole send."""
+@pytest.mark.parametrize("order", CODEX_OPENINGS)
+def test_a_codex_opening_message_half_written_gives_no_copy(codex, order):
+    """Until both of its records are there, the file isn't known to hold the whole send."""
     codex.history.rows[:] = CODEX_ROWS
-    codex.rollout.write_bytes(CODEX_SAVED[:-len(_rollout_bytes(_codex_live_turn(None)[1]))])
+    codex.rollout.write_bytes(CODEX_INJECTED + CODEX_OPENINGS[order][0])
 
     assert str(_copy("codex")).startswith("boundary_not_found:")
 
