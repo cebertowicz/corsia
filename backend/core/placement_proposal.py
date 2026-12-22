@@ -3,16 +3,19 @@
 A worker cannot write another thread's plan (plans are actor-bound), and the
 project's intake route for candidate work is a GitHub issue under the owning
 lane's label (coordination model, Work intake). The issue carries the lesson
-rewritten as an impersonal rule, never the entry text or the user's words, and
-a marker that makes creation idempotent across restarts.
+rewritten as an impersonal rule, never the entry text, the user's words or a
+thread id, and a marker that makes creation idempotent across restarts.
 
 The issue goes to the repository of the thread's own project, as its project
 repository policy registers it; workspace-wide lessons too. Nothing is filed
 anywhere else: with no registered GitHub repository the lesson stays unplaced.
+Nothing leaves this computer from a Local only thread or project, and nothing is
+filed in a repository GitHub does not report as private (#4444).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -35,7 +38,7 @@ _CELLS = {
 
 @dataclass(frozen=True)
 class ProposalResult:
-    """``outcome`` is ``proposed``, ``deferred``, ``unplaced`` or ``refused``."""
+    """``outcome`` is ``proposed``, ``deferred`` or ``stays``."""
 
     outcome: str
     reason: str
@@ -43,7 +46,33 @@ class ProposalResult:
 
 
 def marker(thread_id: str, entry_id: int, revision: int) -> str:
+    """The local commit trailer naming one placed entry revision; never published."""
     return f"Placement: {thread_id}/{entry_id}@{revision}"
+
+
+def issue_marker(thread_id: str, entry_id: int, revision: int) -> str:
+    """The same identity for a published issue, without the thread id in it."""
+    digest = hashlib.sha256(marker(thread_id, entry_id, revision).encode()).hexdigest()
+    return f"Placement: {digest[:32]}"
+
+
+def is_local_only(db: sqlite3.Connection, thread_id: str) -> bool:
+    """Whether the thread, or its project, keeps its content on this computer.
+
+    A missing thread reads as Local only: nothing is published for an owner
+    whose setting cannot be read.
+    """
+    from llm.locality import locality_cause, project_cloud_models_off
+
+    row = db.execute(
+        "SELECT local_only, project_id FROM threads WHERE id=?", (thread_id,)
+    ).fetchone()
+    if row is None:
+        return True
+    return locality_cause(
+        thread_local_only=bool(row["local_only"]),
+        cloud_off=project_cloud_models_off(row["project_id"], db=db),
+    ) is not None
 
 
 def _tokens(text: str) -> list[str]:
@@ -242,9 +271,19 @@ def file_issue(
     rule: str,
     rationale: str,
 ) -> ProposalResult:
+    """File the rule once, only in a repository GitHub reports as private.
+
+    The visibility read comes first, so no lesson text or marker is sent to a
+    repository that has not passed it.
+    """
     from connections.github_run import run_gh
 
-    mark = marker(thread_id, entry_id, revision)
+    seen = run_gh(["repo", "view", repo, "--json", "visibility", "--jq", ".visibility"])
+    if seen.returncode != 0:
+        return ProposalResult("deferred", "deferred-github-unavailable")
+    if seen.stdout.strip() != "PRIVATE":
+        return ProposalResult("stays", "repository-not-private")
+    mark = issue_marker(thread_id, entry_id, revision)
     found = run_gh([
         "issue", "list", "--repo", repo, "--state", "all", "--limit", "5",
         "--search", f'"{mark}" in:body', "--json", "url,body",
@@ -259,8 +298,9 @@ def file_issue(
     body = (
         f"Proposed rule for `{destination}`:\n\n> {rule}\n\n"
         f"Why this destination: {rationale}\n\n"
-        f"Source: thread `{thread_id}` continuity entry {entry_id}@{revision}. "
-        "Verify its provenance before accepting.\n\n"
+        "Source: a saved entry on the CORSIA install that filed this issue, which "
+        "keeps this issue's address with that entry. Verify its provenance before "
+        "accepting.\n\n"
         f"{mark}\n"
     )
     created = run_gh(

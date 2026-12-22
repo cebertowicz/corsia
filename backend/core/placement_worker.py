@@ -13,7 +13,8 @@ Every entry ends in exactly one logged outcome with its own reason:
 
 * placed: ``written`` (committed, entry retired; a trial lesson is written with
   its owner's review), ``already`` (the destination says it, entry retired),
-  ``proposed`` (a backlog issue), ``stays`` (the thread is its right home),
+  ``proposed`` (a backlog issue), ``stays`` (the thread is its right home, or
+  the lesson may not be published: Local only, or a repository not private),
   ``captured`` (an incomplete hypothesis kept in a file with a review, not
   offered; the entry stays);
 * ``refused``: the entry has no source at all, or a wider-audience proposal has

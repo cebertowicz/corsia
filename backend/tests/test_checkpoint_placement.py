@@ -616,9 +616,11 @@ def test_file_issue_is_idempotent_and_prefixes_workspace(monkeypatch) -> None:
     calls = []
 
     def fake_gh(args, *, input_text=None, timeout=30.0):
+        if args[:2] == ["repo", "view"]:
+            return subprocess.CompletedProcess(args, 0, "PRIVATE\n", "")
         calls.append((args, input_text))
         if args[:2] == ["issue", "list"]:
-            body = placement_proposal.marker("t1", 4, 9) if len(calls) > 2 else ""
+            body = placement_proposal.issue_marker("t1", 4, 9) if len(calls) > 2 else ""
             payload = [{"url": "https://x/1", "body": body}] if body else []
             return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
         return subprocess.CompletedProcess(args, 0, "https://x/2\n", "")
@@ -631,7 +633,7 @@ def test_file_issue_is_idempotent_and_prefixes_workspace(monkeypatch) -> None:
     assert (created.outcome, created.url) == ("proposed", "https://x/2")
     title = calls[1][0][calls[1][0].index("--title") + 1]
     assert title.startswith("[workspace] ")
-    assert placement_proposal.marker("t1", 4, 9) in calls[1][1]
+    assert placement_proposal.issue_marker("t1", 4, 9) in calls[1][1]
     again = placement_proposal.file_issue(**kwargs)
     assert (again.reason, again.url) == ("proposed-existing", "https://x/1")
 

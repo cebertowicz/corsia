@@ -273,14 +273,23 @@ def _stage_trial(
 def _check_publishable(
     db: sqlite3.Connection, thread_id: str, entry: dict[str, Any], decision: Decision
 ) -> None:
-    """Refuse now what the worker would settle ``unplaced/p3-verbatim`` later.
+    """Refuse now what the worker would not publish later.
 
-    The worker runs the same screen before filing; refused here, the author
-    rephrases in the same call instead of the lesson silently going nowhere.
+    The worker runs the same checks before filing; refused here, the author
+    rephrases or picks another home in the same call instead of the lesson
+    silently going nowhere. Whether the repository is private needs GitHub, so
+    only the worker checks that.
     """
     from core.placement_outcomes import entry_text
-    from core.placement_proposal import p3_problem, thread_user_names
+    from core.placement_proposal import is_local_only, p3_problem, thread_user_names
 
+    if is_local_only(db, thread_id):
+        raise InvalidDecision(
+            "this chat or its project is Local only, and a project or everywhere "
+            "lesson is proposed as a GitHub issue, so it can't be proposed from "
+            "here. Answer q1 agent to write it to this thread's own file, or "
+            "leave the entry as it is"
+        )
     names = thread_user_names(db, thread_id)
     source = entry_text(entry)
     for part, text in (("text", decision.text), ("rationale", decision.rationale)):
