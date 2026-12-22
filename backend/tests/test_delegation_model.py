@@ -5,6 +5,7 @@ import json
 import pytest
 
 from delegation_fixtures import deleg_db  # noqa: F401
+from tests.rule_worker_helpers import OWNER, world  # noqa: F401
 
 
 def _row(model_id: str, status: str, **overrides) -> dict:
@@ -128,13 +129,13 @@ _LISTS_OPUS = {
 }
 
 
-def _register_full_name(db) -> None:
+def _register_full_name(db, name: str = "opus") -> None:
     db.execute(
         "INSERT INTO models (id,harness,provider,provider_model_id,litellm_model,display_name,"
         "backend,source,enabled,available,metadata_json,created_at,updated_at) "
         "VALUES (?,?,?,?,?,?,?,?,1,0,'{}','t','t')",
-        ("claude-code/claude-opus-5-6", "claude-code", "claude-code", "claude-opus-5-6",
-         "claude-code/claude-opus-5-6", "Opus 5.6", "cc", "account_discovery"),
+        (f"claude-code/claude-{name}-5-6", "claude-code", "claude-code", f"claude-{name}-5-6",
+         f"claude-code/claude-{name}-5-6", f"{name.title()} 5.6", "cc", "account_discovery"),
     )
     db.commit()
 
@@ -187,6 +188,43 @@ def test_a_ready_full_name_starts_on_an_account_that_does_not_list_the_short_nam
     assert ready == {"claude-code/claude-opus-5-6"}
     for selector in ready:
         assert eligible_delegation_model(selector, account_id=other["id"]) == (selector, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_project", [True, False])
+@pytest.mark.parametrize("name", ["opus", "sonnet"])
+async def test_the_full_name_model_catalog_offers_starts_a_worker_on_it(world, name, in_project):  # noqa: F811
+    """What an agent does (#4472): read ``model_catalog``, then pass a ready selector to ``delegate_task``."""
+    from infra.database import get_db
+    from tests.test_effort_at_spawn import _wait_child_launch
+    from tools.delegate_task import DelegateTaskTool
+    from tools.model_catalog import ModelCatalogTool
+    from vendor_account_fixtures import seed_default_account
+
+    short, full, identity = f"claude-code/{name}", f"claude-code/claude-{name}-5-6", f"claude-{name}-5-6"
+    db = get_db()
+    _register_full_name(db, name)
+    _list_models(db, seed_default_account("claude-code", db=db), {
+        name: {"resolved_identity": identity},
+        identity: {"resolved_identity": identity, "alias_of": name},
+    })
+    assert db.execute("UPDATE models SET enabled=0 WHERE id=?", (short,)).rowcount == 1
+    if not in_project:
+        db.execute("UPDATE threads SET project_id=NULL WHERE id=?", (OWNER,))
+    db.commit()
+
+    catalog = json.loads(await ModelCatalogTool().execute(_thread_id=OWNER))
+    offered = [line["selector"] for line in catalog["models"]
+               if line["selector"].startswith("claude-code/") and line["status"] == "ready"]
+    assert offered == [full]
+
+    receipt = json.loads(await DelegateTaskTool().execute(task="do it", model=full, _thread_id=OWNER))
+    assert receipt["model"] == full
+    child = get_db().execute("SELECT model FROM threads WHERE id=?", (receipt["thread_id"],)).fetchone()
+    assert child["model"] == full
+    argv = await _wait_child_launch(world, receipt["thread_id"])
+    assert argv is not None, "the worker's process never started"
+    assert argv[argv.index("--model") + 1] == identity
 
 
 @pytest.mark.parametrize("status_name, reason", [

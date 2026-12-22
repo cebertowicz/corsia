@@ -1,9 +1,9 @@
 """Selection-only eligibility for agent-selected delegation models.
 
 This deliberately does not alter ``resolve_execution_target``: existing pinned
-threads may continue on an operator-hidden harness row. New selection resolves
-aliases to a public canonical catalog row and accepts only its current ready
-status.
+threads may continue on an operator-hidden harness row. New selection starts on
+a public catalog row whose current status is ready: the row an alias points to,
+or the alias itself when only it is ready (``_row_to_start``).
 """
 
 from __future__ import annotations
@@ -143,7 +143,10 @@ def eligible_delegation_row(
     selector: str | None, *, thread_id: str | None = None, project_id: str | None = None,
     account_id: str | None = None,
 ) -> tuple[str | None, dict | None, str | None]:
-    """Return the canonical ready catalog id with its status row, or a repairable no-op refusal.
+    """Return the ready catalog id a start uses with its status row, or a repairable no-op refusal.
+
+    That id is the row ``selector`` is an alias of, or ``selector``'s own row when only that one is
+    ready, so it can carry ``alias_of``: pass it on as it is, never resolve it again.
 
     A thread, project or explicit ``account_id`` scopes the read to the account
     the dispatch will run on; without one, harness rows read the workspace Default.
@@ -173,15 +176,15 @@ def eligible_delegation_row(
             f"model {requested!r} cannot resolve to a canonical selector "
             f"({resolution_error}); choose a ready selector: {alternatives}."
         )
-    canonical_id, status_row = _row_to_start(original, canonical, rows)
+    start_id, status_row = _row_to_start(original, canonical, rows)
     if not bool(original.get("enabled")):
         return None, None, (
-            f"model {requested!r} resolves to {canonical_id!r} but is hidden and "
+            f"model {requested!r} resolves to {start_id!r} but is hidden and "
             f"cannot be selected; do not retry it. Choose a ready selector: {alternatives}."
         )
     if status_row is None:
         return None, None, (
-            f"model {requested!r} resolves to {canonical_id!r} but is hidden and "
+            f"model {requested!r} resolves to {start_id!r} but is hidden and "
             f"cannot be selected; do not retry it. Choose a ready selector: {alternatives}."
         )
     on_account = f" on account {_account_label(account_id)!r} ({account_id})" if account_id is not None else ""
@@ -193,19 +196,19 @@ def eligible_delegation_row(
     if status != "ready":
         reason = status_reason or status or "unknown"
         return None, None, (
-            f"model {requested!r} resolves to {canonical_id!r} but is "
+            f"model {requested!r} resolves to {start_id!r} but is "
             f"{status}{on_account} ({reason}); choose a ready selector: "
             f"{alternatives}."
         )
-    return canonical_id, status_row, None
+    return start_id, status_row, None
 
 
 def eligible_delegation_model(
     selector: str | None, *, thread_id: str | None = None, project_id: str | None = None,
     account_id: str | None = None,
 ) -> tuple[str | None, str | None]:
-    """Return the canonical ready catalog id, or a repairable no-op refusal."""
-    canonical_id, _row, refusal = eligible_delegation_row(
+    """``eligible_delegation_row`` without its status row: the ready catalog id a start uses, or a refusal."""
+    start_id, _row, refusal = eligible_delegation_row(
         selector, thread_id=thread_id, project_id=project_id, account_id=account_id,
     )
-    return canonical_id, refusal
+    return start_id, refusal
