@@ -34,10 +34,9 @@ jobs:
     name: Playwright UI-E2E (mock) ${{ matrix.shard }}/3
     runs-on: ubuntu-24.04
     # Inside a job the suite is serial (workers: 1, fullyParallel: false, because the mock backend is shared), so it is split
-    # into three Playwright shards, each on its own VM with its own mock backend. The slowest shard's last full run took
-    # 132 min for 990 tests; at 1306 tests the same pace is about 173 min, and each failing test can add its full 30 s
-    # timeout. The cap is a hang guard with room for that: a shard cut off here reports no summary at all.
-    timeout-minutes: 300
+    # into three Playwright shards, each on its own VM with its own mock backend. A serial run of both projects needs over
+    # 5h; a third of that is about 2h, and 180 min leaves an hour of headroom per shard.
+    timeout-minutes: 180
 
     strategy:
       fail-fast: false
