@@ -45,7 +45,7 @@ def _account(selector: object, thread_id: object) -> dict:
 
 
 def _refused(text: str) -> ToolResultText:
-    """A command that did not run; most refusals don't start with "Error"."""
+    """A command that was refused or failed; most refusals don't start with "Error"."""
     return ToolResultText(text, failed=True)
 
 

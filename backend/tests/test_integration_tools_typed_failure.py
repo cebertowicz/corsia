@@ -315,15 +315,19 @@ async def test_a_connect_waiting_with_no_code_reads_failed_and_its_check_done(ag
 
 
 @pytest.mark.asyncio
-async def test_a_connect_again_once_a_late_code_arrived_reads_done(agent, monkeypatch):
+async def test_a_connect_again_once_a_late_code_arrived_reads_done(agent, monkeypatch, tmp_path):
     from connections import account_controls
     from tests.test_github_agent_account import _GH
     from tools import github_agent_account
 
-    late = "unrecognized) sleep 0.5; echo \"! First copy your one-time code: ABCD-1234\";;"
+    # gh prints its code only once the gate file exists, so the order is fixed, not timed.
+    late = ("unrecognized) i=0; while [ ! -f \"$CODE_GATE\" ] && [ $i -lt 400 ]; do sleep 0.02; i=$((i+1)); done; "
+            "echo \"! First copy your one-time code: ABCD-1234\";;")
     agent.gh.write_text(_GH.replace(
         "unrecognized) printf 'GitHub CLI is waiting for a browser response\\n' >&2;;", late))
     assert late in agent.gh.read_text()
+    gate = tmp_path / "code-gate"
+    monkeypatch.setenv("CODE_GATE", str(gate))
     monkeypatch.setenv("LOGIN_MODE", "unrecognized")
     monkeypatch.setattr(github_agent_account, "_PROMPT_SECONDS", 0.01)
     tool = github_agent_account.GitHubAgentAccountTool()
@@ -332,6 +336,7 @@ async def test_a_connect_again_once_a_late_code_arrived_reads_done(agent, monkey
     account_id = json.loads(first)["signin"]["account_id"]
     try:
         _failed(first)  # no code yet
+        gate.write_text("")  # now gh prints it
         for _ in range(100):  # the sign-in's reader clears the cause once the code is printed
             if account_controls._SIGNINS[account_id].prompt is not None:
                 break
