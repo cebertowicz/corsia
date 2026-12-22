@@ -9,8 +9,9 @@ thread id, and a marker that makes creation idempotent across restarts.
 The issue goes to the repository of the thread's own project, as its project
 repository policy registers it; workspace-wide lessons too. Nothing is filed
 anywhere else: with no registered GitHub repository the lesson stays unplaced.
-Nothing leaves this computer from a Local only thread or project, and nothing is
-filed in a repository GitHub does not report as private (#4444).
+Nothing leaves this computer from a Local only thread or project, or from a thread
+that was once in such a project, and nothing is filed in a repository GitHub does
+not report as private (#4444).
 """
 
 from __future__ import annotations
@@ -57,17 +58,20 @@ def issue_marker(thread_id: str, entry_id: int, revision: int) -> str:
 
 
 def is_local_only(db: sqlite3.Connection, thread_id: str) -> bool:
-    """Whether the thread, or its project, keeps its content on this computer.
+    """Whether the thread, or a project it is or was in, keeps its content on this computer.
 
-    A missing thread reads as Local only: nothing is published for an owner
-    whose setting cannot be read.
+    A thread that left a Local only project has a cut (``project_fence``), which
+    is 0 when it left with no messages. The whole thread counts, lessons saved
+    after the move too: an entry records no message number, and checkpoints carry
+    earlier entries forward. A missing thread reads as Local only: nothing is
+    published for an owner whose setting cannot be read.
     """
     from llm.locality import locality_cause, project_cloud_models_off
 
     row = db.execute(
-        "SELECT local_only, project_id FROM threads WHERE id=?", (thread_id,)
+        "SELECT local_only, project_id, local_only_cut_seq FROM threads WHERE id=?", (thread_id,)
     ).fetchone()
-    if row is None:
+    if row is None or row["local_only_cut_seq"] is not None:
         return True
     return locality_cause(
         thread_local_only=bool(row["local_only"]),
@@ -135,9 +139,9 @@ def unpublishable(
     """
     if is_local_only(db, thread_id):
         return (
-            "this chat or its project is Local only, and a project or everywhere "
-            "lesson is proposed as a GitHub issue, so it can't be proposed from "
-            "here. Answer q1 agent to write it to this thread's own file, or "
+            "this chat or its project is Local only, or the chat was once in a "
+            "Local only project, and a project or everywhere lesson is proposed "
+            "as a GitHub issue, so it can't be proposed from here. Answer q1 agent to write it to this thread's own file, or "
             "leave the entry as it is"
         )
     names = thread_user_names(db, thread_id)

@@ -191,7 +191,8 @@ def _message(
 #: Why a wider lesson was not published, as its next review shows it.
 _NOT_PUBLISHED = {
     "local-only": (
-        "Not proposed: this chat or its project is Local only, so nothing was sent to GitHub."
+        "Not proposed: this chat or its project is Local only, or the chat was once in a "
+        "Local only project, so nothing was sent to GitHub."
     ),
     "repository-not-private": (
         "Not proposed: GitHub does not report the project's repository as private, "

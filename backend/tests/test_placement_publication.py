@@ -1,8 +1,9 @@
 """What keeps a project or workspace lesson from being published (#4444).
 
 A proposal is a GitHub issue. None is filed from a Local only thread or
-project, or in a repository GitHub does not report as private; the lesson stays
-with its thread and its next review shows why. A filed issue names no thread.
+project, from a thread that was once in such a project, or in a repository
+GitHub does not report as private; the lesson stays with its thread and its next
+review shows why. A filed issue names no thread.
 """
 
 from __future__ import annotations
@@ -41,7 +42,39 @@ def _project_is_local_only(db) -> None:
     db.commit()
 
 
-LOCAL_ONLY = pytest.mark.parametrize("make_local", [_thread_is_local_only, _project_is_local_only])
+def _thread_left_a_local_only_project(db) -> None:
+    """The move the project writers make: the cut, then the new project."""
+    from infra.project_fence import record_local_only_cut
+
+    _project_is_local_only(db)
+    record_local_only_cut(db, thread_id="thread-1", from_project_id="p1")
+    db.execute("UPDATE threads SET project_id=NULL WHERE id='thread-1'")
+    db.commit()
+
+
+def _cut(db) -> int | None:
+    return db.execute("SELECT local_only_cut_seq FROM threads WHERE id='thread-1'").fetchone()[0]
+
+
+def _thread_with_messages_left(db) -> None:
+    db.execute(
+        "INSERT INTO messages (id,thread_id,role,content,created_at,seq) "
+        "VALUES ('moved-m1','thread-1','user','hello','t0',901)"
+    )
+    _thread_left_a_local_only_project(db)
+    assert _cut(db) == 901
+
+
+def _thread_without_messages_left(db) -> None:
+    db.execute("DELETE FROM messages WHERE thread_id='thread-1'")
+    _thread_left_a_local_only_project(db)
+    assert _cut(db) == 0
+
+
+LOCAL_ONLY = pytest.mark.parametrize("make_local", [
+    _thread_is_local_only, _project_is_local_only,
+    _thread_with_messages_left, _thread_without_messages_left,
+])
 
 
 @pytest.fixture
