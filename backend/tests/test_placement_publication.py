@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 
 import pytest
 
@@ -82,13 +83,14 @@ def github(worker_env):
     """A registered repository and a ``gh`` that records what it is sent."""
     monkeypatch = worker_env[-1]
     sent: list[tuple[list[str], str | None]] = []
-    answer = {"visibility": "PRIVATE", "code": 0}
+    answer = {"visibility": "PRIVATE", "code": 0, "issues": [], "workers": set()}
 
     def run_gh(args, *, input_text=None, timeout=30.0):
         sent.append((args, input_text))
+        answer["workers"].add(threading.current_thread().name)
         if args[:2] == ["repo", "view"]:
             return subprocess.CompletedProcess(args, answer["code"], f"{answer['visibility']}\n", "")
-        out = "[]" if args[:2] == ["issue", "list"] else "https://x/1\n"
+        out = json.dumps(answer["issues"]) if args[:2] == ["issue", "list"] else "https://x/1\n"
         return subprocess.CompletedProcess(args, 0, out, "")
 
     monkeypatch.setattr("connections.github_run.run_gh", run_gh)
@@ -98,6 +100,9 @@ def github(worker_env):
     )
     monkeypatch.setattr("core.placement_proposal.resolvable_ref", lambda *a, **k: True)
     return sent, answer
+
+
+_SEARCHES = [["issue", "list"], ["issue", "list"]]
 
 
 def _select_proposal(select) -> int:
@@ -163,7 +168,8 @@ async def test_nothing_is_filed_in_a_repository_not_reported_private(
 
     await _drain(worker)
 
-    assert [args[:2] for args, _ in sent] == [["repo", "view"]]
+    assert [args[:2] for args, _ in sent] == [*_SEARCHES, ["repo", "view"]]
+    assert _RULE not in json.dumps(sent)
     marked = _mark(db, entry)
     assert (marked["state"], marked["placement_state"]) == ("active", "stays")
     assert "private" in _shown_at_next_review(db, entry)
@@ -179,23 +185,52 @@ async def test_an_unreadable_repository_gets_nothing_and_the_lesson_is_offered_a
 
     await _drain(worker)
 
-    assert [args[:2] for args, _ in sent] == [["repo", "view"]]
+    assert [args[:2] for args, _ in sent] == [*_SEARCHES, ["repo", "view"]]
+    assert _RULE not in json.dumps(sent)
     marked = _mark(db, entry)
     assert (marked["state"], marked["placement_state"]) == ("active", None)
 
 
 async def test_a_private_repository_gets_the_rule_and_no_thread_id(worker_env, github) -> None:
     worker, db, _, _, select, _ = worker_env
-    sent, _ = github
+    sent, answer = github
     entry = _select_proposal(select)
 
     await _drain(worker)
 
-    assert [args[:2] for args, _ in sent] == [["repo", "view"], ["issue", "list"], ["issue", "create"]]
+    assert [args[:2] for args, _ in sent] == [*_SEARCHES, ["repo", "view"], ["issue", "create"]]
+    assert not any(name.startswith("db") for name in answer["workers"])
     assert _RULE in sent[-1][1]
     assert "thread-1" not in json.dumps(sent)
     marked = _mark(db, entry)
     assert (marked["placement_state"], marked["placement_detail"]) == ("proposed", "https://x/1")
+
+
+@pytest.mark.parametrize("visibility", ["PRIVATE", "PUBLIC"])
+@pytest.mark.parametrize("named", ["issue_marker", "marker"])
+async def test_a_lesson_already_filed_keeps_its_issue(worker_env, github, named, visibility) -> None:
+    """Under either marker, and also once the repository is no longer private."""
+    from core import placement_proposal
+
+    worker, db, _, _, select, _ = worker_env
+    sent, answer = github
+    answer["visibility"] = visibility
+    entry = _select_proposal(select)
+    revision = db.execute(
+        "SELECT revision FROM continuity_entries WHERE entry_id=?", (entry,)
+    ).fetchone()[0]
+    mark = getattr(placement_proposal, named)
+    answer["issues"] = [
+        {"url": f"https://x/{owner}", "body": f"Rule.\n\n{mark(owner, entry, revision)}\n"}
+        for owner in ("thread-10", "thread-1")
+    ]
+
+    await _drain(worker)
+
+    assert {tuple(args[:2]) for args, _ in sent} == {("issue", "list")}
+    assert "thread-1" not in json.dumps(sent)
+    marked = _mark(db, entry)
+    assert (marked["placement_state"], marked["placement_detail"]) == ("proposed", "https://x/thread-1")
 
 
 def test_a_thread_that_cannot_be_read_is_local_only(worker_env) -> None:

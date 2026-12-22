@@ -131,7 +131,7 @@ async def _place(entry: dict[str, Any]) -> None:
         )
         return
     if destination.kind == "proposal":
-        await run_in_db(outcomes.propose, entry, place, decision)
+        await run_off_db(outcomes.propose, entry, place, decision)
         return
     if destination.kind == "trial":
         from core.lesson_outcomes import place_trial
