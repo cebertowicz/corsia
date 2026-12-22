@@ -246,14 +246,15 @@ class DocumentLane:
         """Bring a change written to the file from outside CORSIA into the open document now.
 
         With a write pending, recovery settles it against the file, and an outside change found then
-        is held for the person's choice, so nothing is done here. CORSIA's own moves close the document first
-        (the move hold); a file another program removed or renamed is shown as gone, the text kept, until it is
-        back and imported.
+        is held for the person's choice, so nothing is taken in here. CORSIA's own moves close the document
+        first (the move hold); a file another program removed or renamed is shown as gone, the text kept, until
+        it is back. That is looked for with a write pending too: recovery can't settle one with no file to read.
         """
-        if await asyncio.to_thread(self.live.store.pending) is not None:
-            return
         try:
-            await self._import()
+            if await asyncio.to_thread(self.live.store.pending) is not None:
+                await asyncio.to_thread(self.live.path.stat)
+            else:
+                await self._import()
         except FileNotFoundError as error:
             if error.filename == str(self.live.path) and await self.file_gone.gone() and self.artifact_id:
                 await asyncio.to_thread(health_records.file_gone_while_open, self.artifact_id)
