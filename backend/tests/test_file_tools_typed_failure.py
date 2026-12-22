@@ -25,7 +25,7 @@ _LOCKED = (
     "This PDF needs a password to open, so it can't be read here. "
     "Tell the person, and ask them for a copy without a password."
 )
-_DAMAGED = "This PDF is damaged or unreadable."
+_DAMAGED = "This PDF is damaged or unreadable. Try another copy of the file."
 
 
 @pytest.fixture()

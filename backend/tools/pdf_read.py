@@ -38,7 +38,7 @@ LOCKED = (
     "This PDF needs a password to open, so it can't be read here. "
     "Tell the person, and ask them for a copy without a password."
 )
-DAMAGED = "This PDF is damaged or unreadable."
+DAMAGED = "This PDF is damaged or unreadable. Try another copy of the file."
 NO_TEXT = "--- Page {n} --- (no text: a scan or a picture. Read it with page: {n} to see it.)"
 NO_TEXT_BLIND = "--- Page {n} --- (no text: a scan or a picture, and this model can't view pictures.)"
 DRAWN = "--- Page {n} --- (has pictures or drawings the text below misses. Read it with page: {n} to see them.)"
