@@ -197,6 +197,7 @@ async def test_codex_shutdown_marker_writes_off_the_event_loop(
     _thread_row("thread-1")
     from core.turn_core import TurnIdentity, TurnTerminalResult
     from subagents import codex_runtime
+    from subagents import codex_runtime_retire
     from subagents.codex_runtime_state import _LiveCodex
     from infra import send_broadcast
 
@@ -216,9 +217,9 @@ async def test_codex_shutdown_marker_writes_off_the_event_loop(
     async def _terminated(*_a, **_k):
         return True
 
-    monkeypatch.setattr(codex_runtime, "_quiesce_tool_turn", _quiesced)
-    monkeypatch.setattr(codex_runtime, "_finish_interrupted_turn", _interrupted)
-    monkeypatch.setattr(codex_runtime, "_terminate_exact_live", _terminated)
+    monkeypatch.setattr(codex_runtime_retire, "_quiesce_tool_turn", _quiesced)
+    monkeypatch.setattr(codex_runtime_retire, "_finish_interrupted_turn", _interrupted)
+    monkeypatch.setattr(codex_runtime_retire, "_terminate_exact_live", _terminated)
 
     live = _LiveCodex(
         codex_thread_id="provider-1",

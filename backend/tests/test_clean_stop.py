@@ -1933,6 +1933,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
     """Stop's exact-Turn latch follows a checkpoint replacement before write."""
     from infra.database import get_db
     from subagents import codex_runtime, codex_turn_transitions
+    from subagents import codex_runtime_retire
     from subagents import codex_live_fence
     from subagents import codex_runtime_broadcast
 
@@ -2083,7 +2084,7 @@ async def test_codex_stop_owns_same_turn_checkpoint_replacement_before_write(
     )
     monkeypatch.setattr(codex_runtime_broadcast, "_default_broadcast", lambda *_args: None)
     monkeypatch.setattr(
-        codex_runtime, "_retire_registered_thread_artifacts", lambda *_a, **_k: None,
+        codex_runtime_retire, "_retire_registered_thread_artifacts", lambda *_a, **_k: None,
     )
     monkeypatch.setattr(codex_turn_transitions, "drive_turn_settlement", drive)
 

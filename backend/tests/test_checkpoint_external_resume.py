@@ -1706,6 +1706,7 @@ async def test_codex_checkpoint_replaces_attempt_beneath_same_turn(
     monkeypatch,
 ) -> None:
     from subagents import codex_runtime
+    from subagents import codex_runtime_retire
     from subagents.codex_runtime_state import _APP_SESSIONS, _CODEX_THREADS, _LIVE, _LiveCodex
 
     identity = TurnIdentity("turn-codex", 7)
@@ -1759,7 +1760,7 @@ async def test_codex_checkpoint_replaces_attempt_beneath_same_turn(
         return kwargs["preadmitted_turn"]
 
     monkeypatch.setattr(codex_runtime, "_spawn_turn", spawn_turn)
-    monkeypatch.setattr(codex_runtime, "_retire_registered_thread_artifacts", lambda *_a, **_k: True)
+    monkeypatch.setattr(codex_runtime_retire, "_retire_registered_thread_artifacts", lambda *_a, **_k: True)
     monkeypatch.setattr(
         "llm.resolution.resolve_execution_target",
         lambda *_args, **_kwargs: _target("codex"),

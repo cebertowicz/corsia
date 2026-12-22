@@ -27,6 +27,7 @@ from core.turn_core import (
 )
 from shared_send_fixtures import _insert_thread
 from subagents import codex_runtime, codex_runtime_events, codex_runtime_state
+from subagents import codex_runtime_retire
 from subagents import codex_live_fence
 from subagents import codex_turn_settlement
 
@@ -187,6 +188,9 @@ async def test_destructive_callers_share_request_result_terminal_fence(
     )
     monkeypatch.setattr(
         codex_runtime, "_retire_registered_thread_artifacts", lambda *_a, **_k: False,
+    )
+    monkeypatch.setattr(
+        codex_runtime_retire, "_retire_registered_thread_artifacts", lambda *_a, **_k: False,
     )
     monkeypatch.setattr("subagents.codex_shutdown_error.insert_message", lambda *_a, **_k: None)
 
@@ -1394,7 +1398,7 @@ async def test_fresh_rejected_start_is_unaccepted_and_not_reusable(
         await call
     assert isinstance(failure.value.publication_error, RuntimeError)
     assert failure.value.settlement is not None
-    assert failure.value.settlement.result is codex_runtime.TurnTerminalResult.APPLIED
+    assert failure.value.settlement.result is codex_turn_settlement.TurnTerminalResult.APPLIED
     await codex_runtime.turn_core.drive_turn_settlement(failure.value.settlement)
 
     from infra.database import get_db
@@ -1619,7 +1623,7 @@ async def test_shutdown_force_kills_resistant_tool_and_synthesizes_result(
         return None
 
     commit = AsyncMock(return_value=TurnTerminalResult.CONFLICTING_TERMINAL)
-    monkeypatch.setattr(codex_runtime, "_DYNAMIC_TOOL_DRAIN_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(codex_runtime_retire, "_DYNAMIC_TOOL_DRAIN_TIMEOUT_S", 0.01)
     monkeypatch.setattr(codex_live_fence, "_DYNAMIC_TOOL_DRAIN_TIMEOUT_S", 0.01)
     monkeypatch.setattr(
         "subagents.codex_runtime_events.run_in_db", fake_run_in_db,

@@ -88,7 +88,7 @@ def retire_provider_sessions(thread_id: str, provider: str, *, db) -> None:
     transaction, so no turn can claim between the move and the retirement.
     """
     if provider == "codex":
-        from subagents.codex_runtime import _retire_registered_thread_artifacts
+        from subagents.codex_runtime_retire import _retire_registered_thread_artifacts
 
         _retire_registered_thread_artifacts(thread_id, db=db)
     elif provider == "claude-code":

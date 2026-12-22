@@ -1945,7 +1945,7 @@ class TestOutOfBandTerminalContextUsage:
                 )
             elif terminal == "hard_interrupt":
                 _run(
-                    codex_runtime._finish_interrupted_turn(
+                    codex_turn_settlement._finish_interrupted_turn(
                         "codex-sid",
                         live,
                         "hard_preempt",
@@ -2044,7 +2044,7 @@ class TestOutOfBandTerminalContextUsage:
             ),
         ):
             _run(
-                codex_runtime._finish_interrupted_turn(
+                codex_turn_settlement._finish_interrupted_turn(
                     "codex-sid",
                     live,
                     "retire_requested",
@@ -2084,7 +2084,7 @@ class TestOutOfBandTerminalContextUsage:
             ),
         ):
             _run(
-                codex_runtime._finish_interrupted_turn(
+                codex_turn_settlement._finish_interrupted_turn(
                     "codex-sid",
                     live,
                     "hard_preempt",
@@ -2121,7 +2121,7 @@ class TestOutOfBandTerminalContextUsage:
             ),
         ):
             _run(
-                codex_runtime._finish_interrupted_turn(
+                codex_turn_settlement._finish_interrupted_turn(
                     "codex-sid",
                     live,
                     "hard_preempt",
@@ -2164,7 +2164,7 @@ class TestOutOfBandTerminalContextUsage:
             ),
         ):
             _run(
-                codex_runtime._finish_interrupted_turn(
+                codex_turn_settlement._finish_interrupted_turn(
                     "codex-sid",
                     live,
                     "retire_requested",
