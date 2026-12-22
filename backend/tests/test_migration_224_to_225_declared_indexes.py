@@ -26,8 +26,12 @@ from infra.schema import SCHEMA_VERSION
 _FIXTURE = Path(__file__).parent / "fixtures" / "canonical_dev78.sql"
 _DIGEST = "2cf7e22968d668eed6de7232ccb63f9efb7a6e0c4e026d816780ec9d1634544c"
 _THREADS = "idx_threads_user"
-_MESSAGES = "idx_messages_session"
-_FOUR = (_MESSAGES, "idx_messages_turn_calls", _THREADS, "idx_active_turns_session")
+_MESSAGES = "idx_messages_thread"
+_ACTIVE_TURNS = "idx_active_turns_thread"
+_FOUR = (_MESSAGES, "idx_messages_turn_calls", _THREADS, _ACTIVE_TURNS)
+#: The names the frozen canonical fixture carries, and step 224 -> 225 creates, for the indexes
+#: step 229 -> 230 renames: a database holds the old names until the ladder reaches 230.
+_FROM_FIXTURE = {_MESSAGES: "idx_messages_session", _ACTIVE_TURNS: "idx_active_turns_session"}
 _WINDOW = ("2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00")
 
 
@@ -49,7 +53,7 @@ def _index_sql(db: sqlite3.Connection, name: str) -> str | None:
 def _upgraded_without(names: tuple[str, ...], target: int) -> sqlite3.Connection:
     db = _canonical_78()
     for name in names:
-        db.execute(f"DROP INDEX {name}")
+        db.execute(f"DROP INDEX {_FROM_FIXTURE.get(name, name)}")
     migrate_to_current(db, target)
     return db
 
@@ -69,7 +73,7 @@ def _fresh_definitions() -> dict[str, str | None]:
 
 
 def test_migration_is_wired_at_the_current_version() -> None:
-    assert SCHEMA_VERSION == 229 and MIGRATIONS[224] is migrate_224_to_225
+    assert SCHEMA_VERSION == 230 and MIGRATIONS[224] is migrate_224_to_225
 
 
 def test_database_without_the_threads_index_refuses_tool_results_after_the_old_ladder() -> None:
@@ -88,12 +92,16 @@ def test_step_restores_all_four_with_the_declared_definitions_and_the_read_runs(
     assert read_tool_results(db, "u", *_WINDOW, 10)[0]["totals"]["calls"] == 1
 
 
-def test_database_missing_only_the_messages_index_refuses_until_the_step() -> None:
+def test_database_missing_only_the_messages_index_refuses_until_the_ladder_restores_it() -> None:
     db = _upgraded_without((_MESSAGES,), 224)
     assert _index_sql(db, _THREADS)
-    with pytest.raises(sqlite3.OperationalError, match="no such index: idx_messages_session"):
+    with pytest.raises(sqlite3.OperationalError, match="no such index: idx_messages_thread"):
         read_tool_results(db, "u", *_WINDOW, 10)
     migrate_224_to_225(db)
+    assert _index_sql(db, _FROM_FIXTURE[_MESSAGES]) == (
+        "CREATE INDEX idx_messages_session ON messages(thread_id, created_at)")
+    migrate_to_current(db, SCHEMA_VERSION)
+    assert _index_sql(db, _FROM_FIXTURE[_MESSAGES]) is None
     assert _index_sql(db, _MESSAGES) == _fresh_definitions()[_MESSAGES]
     _seed_one_tool_result(db)
     assert read_tool_results(db, "u", *_WINDOW, 10)[0]["totals"]["calls"] == 1

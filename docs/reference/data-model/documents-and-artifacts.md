@@ -78,7 +78,7 @@ Source: `backend/infra/schema.py`.
 | `reason` | TEXT | No | No | — | — |
 | `created_at` | TEXT | No | Yes | — | — |
 
-Indexes: `idx_artifact_reconcile_receipts_session` (thread_id, created_at), `sqlite_autoindex_artifact_reconcile_receipts_1` (id, unique), `sqlite_autoindex_artifact_reconcile_receipts_2` (artifact_id, identity_version, thread_id, unique).
+Indexes: `idx_artifact_reconcile_receipts_thread` (thread_id, created_at), `sqlite_autoindex_artifact_reconcile_receipts_1` (id, unique), `sqlite_autoindex_artifact_reconcile_receipts_2` (artifact_id, identity_version, thread_id, unique).
 
 ### `artifact_registration_events`
 
