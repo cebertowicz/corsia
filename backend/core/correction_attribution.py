@@ -344,10 +344,11 @@ def served_cte(plan_ids_sql: str) -> str:
 
     The rule depends on the plan alone. A read of whole plans works it out here once per plan and takes it
     from ``SERVED_STEP``; ``served_step_sql`` would walk the delegating step's events again for every
-    top-level node of the plan.
+    top-level node of the plan. The ``+`` keeps SQLite off the owner index, which would visit every
+    thread's plan to find the few selected, so the plans are looked up by id.
     """
     return (f"served(plan_id,step) AS MATERIALIZED (SELECT p.id,{newest_attachment_sql('p')} FROM plans p"
-            f" WHERE p.owner_kind='thread' AND p.id IN ({plan_ids_sql}))")
+            f" WHERE +p.owner_kind='thread' AND p.id IN ({plan_ids_sql}))")
 
 
 #: ``served_step`` of node ``n`` in a read that carries ``served_cte``.

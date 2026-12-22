@@ -79,7 +79,8 @@ def scoped_runs(db: sqlite3.Connection, user_id: str, scope: MeasurementScope, *
     params = scope.params(user_id)
     if above is None:
         links, bound = {**_NODE_LINKS, "served_step": SERVED_STEP}, ""
-        chains = "," + served_cte("SELECT id FROM plans WHERE owner_id IN (SELECT id FROM scope_threads)")
+        chains = "," + served_cte("SELECT id FROM plans WHERE owner_kind='thread'"
+                                  " AND owner_id IN (SELECT id FROM scope_threads)")
     else:
         links, chains, bound = _NODE_LINKS, _REACHABLE, " AND n.id IN (SELECT id FROM reachable)"
         params = {**params, "above": json.dumps(sorted(set(above)))}

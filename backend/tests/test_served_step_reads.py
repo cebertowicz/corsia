@@ -19,6 +19,11 @@ READS = {
     "plans": lambda db: _nodes(db, plan_ids=["root-plan", "worker-plan", "other-plan"]),
     "every plan": _nodes,
 }
+#: Reads that name what they want, so their work must follow that and not the whole plans table.
+NARROW_READS = {
+    "one agent": lambda db: scoped_runs(db, "steve", MeasurementScope("all", "other"))[0],
+    "plans": READS["plans"],
+}
 
 
 @pytest.fixture
@@ -63,9 +68,8 @@ def test_the_step_is_the_one_the_newest_attachment_rule_gives(reused_worker, rea
     assert steps["below"] is steps["alone"] is steps["first"] is None
 
 
-@pytest.mark.parametrize("read", READS.values(), ids=READS)
-def test_the_attachments_are_not_walked_again_for_every_task(reused_worker, read) -> None:
-    """Walking them per task takes at least one SQLite step for each task and attachment pair."""
+def steps_taken(db: sqlite3.Connection, read) -> int:
+    """How many SQLite steps a read takes, to the nearest hundred."""
     steps = 0
 
     def count_steps() -> int:
@@ -73,7 +77,31 @@ def test_the_attachments_are_not_walked_again_for_every_task(reused_worker, read
         steps += 100
         return 0
 
-    reused_worker.set_progress_handler(count_steps, 100)
-    read(reused_worker)
-    reused_worker.set_progress_handler(None, 0)
-    assert steps < SIZE * SIZE
+    db.set_progress_handler(count_steps, 100)
+    read(db)
+    db.set_progress_handler(None, 0)
+    return steps
+
+
+@pytest.mark.parametrize("read", READS.values(), ids=READS)
+def test_the_attachments_are_not_walked_again_for_every_task(reused_worker, read) -> None:
+    """Walking them per task takes at least one SQLite step for each task and attachment pair."""
+    assert steps_taken(reused_worker, read) < SIZE * SIZE
+
+
+@pytest.mark.parametrize("read", NARROW_READS.values(), ids=NARROW_READS)
+def test_a_narrow_read_does_not_grow_with_plans_it_did_not_ask_for(reused_worker, read) -> None:
+    """Visiting each unrelated plan takes at least one SQLite step for it.
+
+    They belong to another user, because the scope rule itself walks every thread of the reader's own.
+    """
+    before = steps_taken(reused_worker, read)
+    unrelated = 5_000
+    reused_worker.executemany(
+        "INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES (?,'someone-else','Unrelated','t','t')",
+        [(f"unrelated-{i}",) for i in range(unrelated)])
+    reused_worker.executemany(
+        "INSERT INTO plans (id,owner_kind,owner_id,state,revision,created_at,updated_at) "
+        "VALUES (?,'thread',?,'active',1,'t','t')",
+        [(f"unrelated-plan-{i}", f"unrelated-{i}") for i in range(unrelated)])
+    assert steps_taken(reused_worker, read) < before + unrelated
