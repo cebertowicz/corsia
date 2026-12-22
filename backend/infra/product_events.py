@@ -6,11 +6,13 @@ kind before downgrading to debug. ``CORSIA_ANALYTICS_DISABLE=1`` disables it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import threading
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any
 
 from infra import analytics_db
@@ -52,8 +54,53 @@ def emit_product_event(
     thread_id: str | None = None,
     user_id: str | None = None,
     properties: dict[str, Any] | None = None,
+) -> None:
+    """Emit an event; on an event loop, without making the loop wait.
+
+    The write waits for the store's one connection lock, so on a loop it goes to
+    the default executor, which the loop joins as it closes. The event keeps the
+    time of this call, so events queued behind a busy store still read in order.
+    """
+    record = partial(
+        _record, datetime.now(timezone.utc), category, action,
+        thread_id=thread_id, user_id=user_id, properties=properties,
+    )
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        record()
+        return
+    loop.run_in_executor(None, record)
+
+
+def record_product_event(
+    category: str,
+    action: str,
+    *,
+    thread_id: str | None = None,
+    user_id: str | None = None,
+    properties: dict[str, Any] | None = None,
 ) -> bool:
-    """Emit an event and report whether it was durably persisted."""
+    """Write an event before returning and report whether it was durably persisted.
+
+    For a caller that needs the answer. It waits for the store wherever it runs.
+    """
+    return _record(
+        datetime.now(timezone.utc), category, action,
+        thread_id=thread_id, user_id=user_id, properties=properties,
+    )
+
+
+def _record(
+    occurred_at: datetime,
+    category: str,
+    action: str,
+    *,
+    thread_id: str | None,
+    user_id: str | None,
+    properties: dict[str, Any] | None,
+) -> bool:
+    """Write one event under the connection lock; report whether it was persisted."""
     if analytics_disabled():
         return False
 
@@ -81,7 +128,7 @@ def emit_product_event(
                 try:
                     conn.execute(
                         "INSERT INTO product_events VALUES (?, ?, ?, ?, ?, ?)",
-                        (datetime.now(timezone.utc), category, action, encoded_payload, thread_id, project_id),
+                        (occurred_at, category, action, encoded_payload, thread_id, project_id),
                     )
                 except Exception as exc:  # noqa: BLE001
                     capture_error = exc
