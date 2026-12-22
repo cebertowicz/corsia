@@ -11,6 +11,7 @@ from infra import config
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.product_events import emit_product_event
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 logger = logging.getLogger(__name__)
@@ -228,5 +229,5 @@ class EventRulesTool(Tool):
         try:
             result = await run_in_db(_run, operation, thread_id, actor_row.get("project_id"), kwargs)
         except rule_actions.RuleRefused as exc:
-            return f"Refused: {exc}"
+            return ToolResultText(f"Refused: {exc}", failed=True)
         return json.dumps(result, sort_keys=True)
