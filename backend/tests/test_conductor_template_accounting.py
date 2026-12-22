@@ -160,7 +160,7 @@ async def test_native_cold_render_delivers_and_counts_role_bytes_once(
             "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
             (
                 "corsia_agent_thread_id",
-                json.dumps({"session_id": "workspace-conductor"}),
+                json.dumps({"thread_id": "workspace-conductor"}),
                 "t",
             ),
         )
@@ -307,7 +307,7 @@ def test_preflight_counts_the_same_packaged_conductor_sources(
             "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
             (
                 "corsia_agent_thread_id",
-                json.dumps({"session_id": "workspace-conductor"}),
+                json.dumps({"thread_id": "workspace-conductor"}),
                 "t",
             ),
         )

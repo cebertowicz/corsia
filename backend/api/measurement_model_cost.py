@@ -30,7 +30,7 @@ from infra.packed_rows import fetch_all
 
 
 # The tasks' own usage, read through the node index. ``INDEXED BY``: production never runs ANALYZE, and with no
-# statistics the planner drives this join from each plan owner's whole usage history (``idx_llm_usage_session``)
+# statistics the planner drives this join from each plan owner's whole usage history (``idx_llm_usage_thread``)
 # and filters to the tasks afterwards, so the read grew with every call the install ever recorded instead of with
 # the tasks asked for. Each task's calls are summed on their own and packed into one JSON value, so the final
 # grouping sorts those few sums instead of every call (millions at all-projects scope, a sort that spills to disk).

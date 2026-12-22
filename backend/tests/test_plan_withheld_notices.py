@@ -16,7 +16,7 @@ def _fence(db):
     db.execute("UPDATE threads SET project_id='secret' WHERE id='worker'")
     db.execute("UPDATE threads SET project_id=NULL WHERE id='parent'")
     db.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id',?,'t')",
-               (json.dumps({"session_id": "parent"}),))
+               (json.dumps({"thread_id": "parent"}),))
     db.commit()
 
 

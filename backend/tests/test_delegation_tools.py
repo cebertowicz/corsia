@@ -463,7 +463,7 @@ async def test_delegate_send_tool_reaches_workspace_conductor(deleg_db, monkeypa
         "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
         (
             "corsia_agent_thread_id",
-            json.dumps({"session_id": "workspace-conductor"}),
+            json.dumps({"thread_id": "workspace-conductor"}),
             "t",
         ),
     )
@@ -497,7 +497,7 @@ async def test_delegate_send_tool_reaches_workspace_conductor(deleg_db, monkeypa
     # the reverse privilege without waiting for a restart or stale roster.
     deleg_db.execute(
         "UPDATE settings SET value=? WHERE key='corsia_agent_thread_id'",
-        (json.dumps({"session_id": None}),),
+        (json.dumps({"thread_id": None}),),
     )
     deleg_db.commit()
     stale = await DelegateSendTool().execute(

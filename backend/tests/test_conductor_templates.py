@@ -111,7 +111,7 @@ def test_packaged_templates_select_scope_dedupe_and_preserve_raw_provenance(
             "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
             (
                 "corsia_agent_thread_id",
-                json.dumps({"session_id": "workspace-only"}),
+                json.dumps({"thread_id": "workspace-only"}),
                 "t",
             ),
         )
@@ -131,7 +131,7 @@ def test_packaged_templates_select_scope_dedupe_and_preserve_raw_provenance(
 
         db.execute(
             "UPDATE settings SET value=? WHERE key='corsia_agent_thread_id'",
-            (json.dumps({"session_id": "combined"}),),
+            (json.dumps({"thread_id": "combined"}),),
         )
         db.execute("UPDATE projects SET conductor_thread_id='combined'")
         db.commit()
@@ -192,7 +192,7 @@ def test_packaged_template_loading_rejects_non_utf8_bytes(isolated_db, monkeypat
             "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
             (
                 "corsia_agent_thread_id",
-                json.dumps({"session_id": "workspace-conductor"}),
+                json.dumps({"thread_id": "workspace-conductor"}),
                 "t",
             ),
         )
@@ -248,7 +248,7 @@ def test_registry_orders_base_scope_then_conductor_thread_and_skills(
             "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
             (
                 "corsia_agent_thread_id",
-                json.dumps({"session_id": "combined"}),
+                json.dumps({"thread_id": "combined"}),
                 "t",
             ),
         )
@@ -395,7 +395,7 @@ def test_cc_and_codex_cold_reconstructions_share_collector_and_deliver_once(
             "INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
             (
                 "corsia_agent_thread_id",
-                json.dumps({"session_id": "combined"}),
+                json.dumps({"thread_id": "combined"}),
                 "t",
             ),
         )

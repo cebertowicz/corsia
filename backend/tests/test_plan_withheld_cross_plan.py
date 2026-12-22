@@ -10,7 +10,7 @@ from tests.test_plan_cross_plan_dependency import LANE, _setup, _wakes, db  # no
 
 def _fence(db):
     db.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id',?,'t')",
-               (json.dumps({"session_id": "lane"}),))
+               (json.dumps({"thread_id": "lane"}),))
     db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('elsewhere',1)")
     db.execute("UPDATE threads SET project_id='elsewhere' WHERE id='infra'")
     db.commit()

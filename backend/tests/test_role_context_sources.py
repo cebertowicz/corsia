@@ -163,7 +163,7 @@ def test_conductor_composes_agent_then_conductor_across_existing_scopes(
         "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
         (
             "corsia_agent_thread_id",
-            json.dumps({"session_id": "conductor"}),
+            json.dumps({"thread_id": "conductor"}),
             "t",
         ),
     )
