@@ -29,6 +29,12 @@ for (const width of [1440, 393]) test(`resolving comments keeps the task's docum
 	await shot(page, `step-${width}-before`, info);
 
 	agentReplies(doc.threadId, doc.artifactId);
+	// The replies are written straight to the store, so the page is told to look, and they are on it before any card opens.
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await expect(page.getByRole('button', { name: /^3 comments, 3 unread/ }).first()).toBeVisible();
+	await shot(page, `step-${width}-replied`, info);
+	await expect(editor, 'the document stays open when the agent replies').toContainText('Step 1:');
+	await expect(done).toBeVisible();
 	for (const [index, body] of threads.slice(0, 2).entries()) {
 		await page.locator('.pane-col .cm-comment-anchor').first().click();
 		const card = page.getByRole('region', { name: /^Comment by/ }).filter({ hasText: body });
