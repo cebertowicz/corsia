@@ -120,8 +120,9 @@ def _result_text(result: dict[str, Any], *, staged: bool) -> str:
         return f"Entry {entry_id} queued; CORSIA writes the lesson line and retires the entry."
     if operation == "place" and result["verdict"] == "proposed":
         return (
-            f"Entry {entry_id} queued; CORSIA files the proposal and marks "
-            "it proposed."
+            f"Entry {entry_id} queued; CORSIA files the proposal and marks it "
+            "proposed. If it can't be filed, for example because the project's "
+            "GitHub repository isn't private, the entry stays with you."
         )
     if operation == "place":
         return (
