@@ -30,9 +30,7 @@
 		tabViewState, tabDocumentImage, recordTabDocumentPlace, recordTabImagePlace, openTabDocumentImage,
 		recordTabDocumentImageCamera, clearTabDocumentImage,
 	} from '$lib/stores/tabViewState';
-	import {
-		abandonArtifactOpen, beginArtifactOpen, failArtifactOpen, markArtifactRendered,
-	} from '$lib/openTimingRuntime';
+	import { abandonArtifactOpen, beginArtifactOpen, failArtifactOpen, markArtifactRendered } from '$lib/openTimingRuntime';
 	import type { ArtifactLeafProps } from '$lib/artifactLeafProps';
 
 	let {
