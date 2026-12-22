@@ -130,6 +130,13 @@ _PINNED_BODIES = {
             return
         db.execute(CREATE_INDEX)
     ''',
+    227: '''
+    def step(db):
+        columns = {row[1] for row in db.execute("PRAGMA table_info(artifact_registrations)")}
+        if "origin_plan_node_id" not in columns:
+            return
+        db.execute(CREATE_INDEX)
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -350,6 +357,11 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
         "context_manifest_id,prompt_tokens,completion_tokens,cache_creation_tokens,plan_id,thread_id) "
         "WHERE plan_node_id IS NOT NULL"
     )
+    from infra.migration_227_to_228_registration_origin_index import CREATE_INDEX as ORIGIN_NODE_INDEX
+    assert ' '.join(ORIGIN_NODE_INDEX.split()) == (
+        "CREATE INDEX IF NOT EXISTS idx_artifact_registrations_origin_node "
+        "ON artifact_registrations(origin_plan_node_id) WHERE origin_plan_node_id IS NOT NULL"
+    )
 
 
 def test_metadata_guarded_steps_only_issue_safe_actions():
@@ -368,6 +380,7 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
             CREATE TABLE llm_usage (plan_node_id TEXT, model TEXT, context_manifest_id TEXT,
                 prompt_tokens INTEGER, completion_tokens INTEGER, cache_creation_tokens INTEGER,
                 plan_id TEXT, thread_id TEXT);
+            CREATE TABLE artifact_registrations (origin_plan_node_id TEXT);
             -- An older trigger for step 225 to replace, so its drop really runs.
             CREATE TRIGGER bump_plan_revision_node_update AFTER UPDATE OF state ON plan_nodes
             BEGIN UPDATE plans SET id=id WHERE 0; END;
