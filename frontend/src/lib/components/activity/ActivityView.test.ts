@@ -35,7 +35,6 @@ vi.mock('$lib/artifactTabClose', async (original) => {
 
 import ActivityView from './ActivityView.svelte';
 import shellSource from '$lib/components/ReviewBarShell.svelte?raw';
-import commentSource from './ActivityComment.svelte?raw';
 import paneSource from './ActivityItemPane.svelte?raw';
 import documentBarSource from './ActivityDocumentBar.svelte?raw';
 import listSource from './ActivityList.svelte?raw';
@@ -1708,53 +1707,19 @@ describe('Activity’s bottom band at rest', () => {
 		expect(band.querySelector('.rb-dock-q')?.textContent).toBe(status);
 	});
 
-	it('keys Activity’s band on its own width, and only Activity’s', () => {
-		// The pane beside the list, or with the Workspace panel open, is narrow at any window width, so the band’s
-		// layout cannot key on the viewport. The container is the band itself, and only where Activity asks for it.
-		const start = shellSource.indexOf('.rb-dock.asker {');
-		expect(start).toBeGreaterThan(-1);
-		const container = shellSource.slice(start, shellSource.indexOf('}', start));
-		expect(container).toContain('container-type: inline-size;');
-		expect(container).toContain('container-name: activity-band;');
-		// The shared dock stays out of it: every other surface’s band sizes and lays out exactly as before.
-		expect(shellSource).not.toMatch(/\.rb-dock \{[^}]*container-type/);
+	it('lays Activity’s resting band out on its own line, and only Activity’s', () => {
+		// At rest the band's own line is not cut to one line: the pane beside the list, or with the Workspace panel
+		// open, is narrow at any window width, so the asker and its question wrap instead of being truncated.
+		expect(shellSource).toContain(
+			'.rb-dock.asker:not(.open) .rb-dock-text { display: block; -webkit-line-clamp: none; line-clamp: none; }',
+		);
 		// The question keeps its whole width and takes the line under it, so at most one of name and question is cut.
 		expect(shellSource).toContain(
 			'.rb-dock.asker:not(.open) .rb-dock-q { display: inline-block; min-width: min(max-content, 100%); }',
 		);
-		// The name of that container is what the band’s own field reads, so the two cannot drift apart.
-		expect(commentSource).toContain('@container activity-band (max-width:');
-		// The gap between the band’s own controls narrows with the band rather than with the window, and only where the
-		// three cannot keep one row at the 44px target gap: a container query reads an ancestor container, so the rule has
-		// to reach a descendant of the band, not the band. 287px is 199px of controls and two 44px gaps, which is also
-		// why the phone’s band — wider than that — keeps the gap it has.
-		expect(shellSource).toContain(
-			'@container activity-band (max-width: 17.9375rem) { .rb-dock.asker :global(.rb-actions) { column-gap: var(--space-3); } }',
-		);
-		// The pane adds no rule of its own for it, and nothing outside Activity’s dock reads one.
+		// The pane adds no rule of its own for the band's controls, and no container is declared for one to read.
 		expect(paneSource).not.toContain('rb-actions {');
-		expect(shellSource.match(/@container activity-band/g)).toHaveLength(1);
-	});
-
-	it('grows the band’s field with its text, and caps it', () => {
-		// A note longer than two lines was typed into a window that showed its end and hid its start. The action fits
-		// the field to its own height, and the value goes to it first: effects run in attribute order, so fitting
-		// before the bound value is written would measure the old text.
-		const field = commentSource.slice(commentSource.indexOf('<textarea'), commentSource.indexOf('</textarea>'));
-		expect(field.indexOf('bind:value={text}')).toBeGreaterThan(-1);
-		expect(field.indexOf('use:autosize={text}')).toBeGreaterThan(field.indexOf('bind:value={text}'));
-		expect(commentSource).toContain("import { autosize } from '$lib/actions/autosize';");
-		// Two lines is the height the field had; six is where it stops growing and scrolls. `lh` means nothing without a
-		// line-height of the field’s own, so it sets one.
-		const css = commentSource.slice(commentSource.indexOf('.cmt-field {'), commentSource.indexOf('.cmt-field::placeholder'));
-		expect(css).toContain('min-height: calc(2lh + 2 * var(--space-2) + 0.125rem);');
-		expect(css).toContain('max-height: calc(6lh + 2 * var(--space-2) + 0.125rem);');
-		expect(css).toContain('line-height: var(--lh-tight);');
-		// The action writes the height, so a handle for doing it by hand is noise — and the browser's own handle is
-		// noise too: leaving `resize` off keeps its default, which draws a grip on both axes.
-		expect(css).toContain('resize: none;');
-		// The two-line floor is the min-height above; a `rows` attribute would set a second, competing one.
-		expect(field).not.toContain('rows=');
+		expect(shellSource).not.toContain('container-name: activity-band');
 	});
 
 	it('keeps the name and its separator shown on the resting line', () => {

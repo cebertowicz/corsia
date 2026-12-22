@@ -2,7 +2,8 @@ import { execSync } from 'node:child_process';
 import path from 'node:path';
 import { test, expect } from './support/test';
 import type { Locator, Page, TestInfo } from '@playwright/test';
-import { addPersonStep, raiseAsk } from './support/reviewAsk';
+import { raiseAsk } from './support/reviewAsk';
+import { addPersonStep } from './support/personStep';
 import { expectAskPlacement } from './support/askPlacement';
 import { type Doc, seed, open, settled } from './support/reviewFixtures';
 

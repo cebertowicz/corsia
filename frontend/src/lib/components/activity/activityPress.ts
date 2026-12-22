@@ -7,34 +7,15 @@ import { decisionFailure } from '$lib/hostAccess/decisionFailure';
 import { mutateUserTask, type PlanLifecycleMutationOutcome } from '$lib/api/plans';
 import { clearExpiredSession } from '$lib/stores/auth';
 import { emitProductEvent } from '$lib/product_events';
-import { sendMessage } from '$lib/ws/send';
 
 /** The presses in Activity's band; a failed one's button reads Try again. */
-export type PressAction = 'answer' | 'send' | 'dont_send' | 'done' | 'wont_do' | 'comment' | 'approve' | 'reject';
+export type PressAction = 'answer' | 'send' | 'dont_send' | 'done' | 'wont_do' | 'approve' | 'reject';
 
 /** Why a press could not go: the words its own button's Try again replaces. */
 const DONE_FAILED = 'Couldn’t mark this task done. Try again.';
 const CLOSED_FAILED = 'Couldn’t mark this task won’t do. Try again.';
-const COMMENT_FAILED = 'Couldn’t send. Try again.';
 
-/**
- * What the person said to the agent that raised an Activity item: the thread it goes to, which kind
- * of item it is, and that item's title as the pane shows it. The kind word and the title are what
- * lets the agent tell which of its own asks the words answer.
- */
-export type ItemComment = { threadId: string | null; kind: 'task' | 'decision'; title: string; text: string };
-
-/**
- * The person's comment, sent as any message they typed in that chat: the default delivery intent, the
- * item named, then their words. The input id, or null when nothing went -- the socket is not open, or
- * the item has no chat to send to.
- */
-export function sendItemComment(comment: ItemComment): string | null {
-	if (comment.threadId === null) return null;
-	return sendMessage(comment.threadId, `Comment on ${comment.kind} "${comment.title}": ${comment.text.trim()}`);
-}
-
-/** What that item's band did with it. The comment button and Done-with-comment are one action here, wherever they are pressed. */
+/** What that item's band did with it, wherever its controls are. */
 export function emitActed(kind: string, action: PressAction, outcome: 'succeeded' | 'refused' | 'failed', reason?: string) {
 	emitProductEvent('activity', 'acted', {
 		kind, action, outcome, ...(outcome === 'refused' ? { reason } : {}),
@@ -87,31 +68,8 @@ export async function decideHeldPress(id: string, verb: HeldVerb): Promise<Press
 	return heldPressed(outcome, verb === 'approve');
 }
 
-/**
- * Done on a task, as the person's step Done in a plan settles it. A comment they typed goes to the
- * agent that raised it first, so the words arrive with the news; `onSent` lets the caller let the
- * field go once it has, so pressing Done again after a failed settle cannot send it twice. A comment
- * that did not go leaves the task open: settling it would hide the words from the agent for good.
- */
-export type TaskPress = (task: ActivityTaskDetail, comment?: ItemComment, onSent?: () => void) => Promise<Pressed>;
-
-/**
- * What both of a task's close presses share, and the only place it is written: the words typed with the press go
- * to the agent that raised it first, so the news and the words arrive together, and `onSent` lets the caller let
- * the field go once they have, so pressing again after a failed settle cannot send them twice. `'failed'` means
- * they did not go, which leaves the task open for either close: settling it would hide the words for good.
- */
-async function wordsFor(comment: ItemComment | undefined, onSent?: () => void): Promise<ItemComment | null | 'failed'> {
-	// Nothing typed is nothing sent: the pane passes the field as it is, and an empty field stays empty.
-	const words = comment?.text.trim() ? comment : null;
-	if (!words) return null;
-	if (sendItemComment(words) === null) return 'failed';
-	onSent?.();
-	return words;
-}
-
-export async function markTaskDonePress(task: ActivityTaskDetail, comment?: ItemComment, onSent?: () => void): Promise<Pressed> {
-	if (await wordsFor(comment, onSent) === 'failed') return { outcome: 'failed', text: COMMENT_FAILED };
+/** Done on a task, as the person's step Done in a plan settles it. */
+export async function markTaskDonePress(task: ActivityTaskDetail): Promise<Pressed> {
 	const key = `mark_done:${task.node_id}:${task.revision}`;
 	return taskPressed(await mutateUserTask(task.plan_id, 'mark_done', task.node_id, task.revision, key));
 }
@@ -123,20 +81,12 @@ export async function markDocumentsReadPress(document: ActivityDocumentDetail): 
 }
 
 /**
- * Won't do on a task the person was asked to do, in one tap. What they typed is the reason, and it goes to
- * the agent that raised it first exactly as Done's does, so one field means one thing whatever they press;
- * with nothing typed the server records its own reason. A comment that did not go leaves the task open, as
- * it does for Done: closing it would hide the words from the agent for good. The task stays on its plan as
- * closed, not done.
+ * Won't do on a task the person was asked to do, in one tap: no reason is sent, so the server records its own
+ * (`plans.user_settle.CLOSE_REASON`). The task stays on its plan as closed, not done.
  */
-export async function wontDoTaskPress(
-	task: ActivityTaskDetail, comment?: ItemComment, onSent?: () => void,
-): Promise<Pressed> {
-	// Nothing typed is nothing sent, and no reason: the server's own is what an empty close records.
-	const words = await wordsFor(comment, onSent);
-	if (words === 'failed') return { outcome: 'failed', text: COMMENT_FAILED };
+export async function wontDoTaskPress(task: ActivityTaskDetail): Promise<Pressed> {
 	const key = `close_node:${task.node_id}:${task.revision}`;
-	const outcome = await mutateUserTask(task.plan_id, 'close_node', task.node_id, task.revision, key, words?.text.trim());
+	const outcome = await mutateUserTask(task.plan_id, 'close_node', task.node_id, task.revision, key);
 	return taskPressed(outcome, CLOSED_FAILED);
 }
 

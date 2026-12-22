@@ -1,9 +1,9 @@
 import { expect, type Page, type APIRequestContext } from '@playwright/test';
 import { openAppPastLanding } from '../support/corsia';
 
-// An Activity item's band with its close options: a person's task (Comment, Won't do, Done) and a decision (Comment beside
-// Answer), in each state the band changes with. The queue is a route mock of `GET /api/attention/queue?view=activity`, shaped
-// as the backend returns it; Send goes through the disposable instance's own chat socket.
+// An Activity item's band with its close options: a person's task (Won't do, Done) and a decision (Answer), in each
+// state the band changes with. The queue is a route mock of `GET /api/attention/queue?view=activity`, shaped
+// as the backend returns it.
 const source = { thread_id: 'child', thread_label: 'Trail volunteers', project_id: null, project_label: null, parent_reviewed: true };
 const raised = '2026-12-16T10:00:00Z';
 
@@ -43,40 +43,15 @@ const decisionDetail = {
 const decision = { key: 'decision:lot', external_id: 'decision-1', renderer: 'decision', kind: 'decision', title: decisionDetail.title, raised_at: raised, source, open: null, rank: null, detail: decisionDetail };
 
 type State = { items: unknown[]; title: string; act?: (page: Page) => Promise<void> };
-const LONG_COMMENT = 'The permit office moved online last month, so the paper form on the counter is gone; renew it on the city site and keep the emailed receipt for the board.';
-
-async function openComment(page: Page, text?: string) {
-	await page.getByRole('button', { name: 'Comment' }).first().click();
-	const field = page.locator('.cmt-field');
-	await expect(field).toBeFocused();
-	if (text) await field.fill(text);
-}
 
 const STATES: Record<string, State> = {
 	'task': { items: [permit], title: permit.title },
 	'task-long-many': { items: [longTask, ...others], title: longTask.title },
-	'task-comment-open': { items: [permit], title: permit.title, act: (page) => openComment(page, LONG_COMMENT) },
-	'task-comment-sent': {
-		items: [permit], title: permit.title,
-		act: async (page) => {
-			await openComment(page, 'Renew it online; the counter form is gone.');
-			await page.getByRole('button', { name: 'Send' }).click();
-			await expect(page.getByText('Comment sent')).toBeVisible();
-			await expect(page.locator('.cmt')).toHaveCount(0);
-		},
-	},
-	// A long agent name in the band's status line, beside the sent line, which is its longest.
-	'task-long-agent-sent': {
+	// A long agent name in the band's status line, which is its longest.
+	'task-long-agent': {
 		items: [{ ...permit, source: { ...source, thread_label: 'North Trailhead Volunteer Coordination and Scheduling Assistant' } }], title: permit.title,
-		act: async (page) => {
-			await openComment(page, 'Renew it online.');
-			await page.getByRole('button', { name: 'Send' }).click();
-			await expect(page.getByText('Comment sent')).toBeVisible();
-			await expect(page.locator('.cmt')).toHaveCount(0);
-		},
 	},
 	'decision': { items: [decision], title: decisionDetail.title },
-	'decision-comment-open': { items: [decision], title: decisionDetail.title, act: (page) => openComment(page) },
 };
 
 export const states = Object.keys(STATES);
