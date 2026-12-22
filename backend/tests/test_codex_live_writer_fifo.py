@@ -332,6 +332,7 @@ async def test_process_exit_removal_releases_a_hold_written_before_it(isolated_d
 @pytest.mark.asyncio
 async def test_stop_removal_releases_a_hold_written_before_it(isolated_db) -> None:
     from subagents import codex_runtime
+    from subagents import codex_live_fence
 
     session = _make_mock_app_session("provider-writer")
     session._request_terminate = MagicMock()
@@ -344,7 +345,7 @@ async def test_stop_removal_releases_a_hold_written_before_it(isolated_db) -> No
         _refuse_successor_while_registered()  # between the terminal commit and the removal
         real_release(thread_id, exited)
 
-    with patch.object(codex_runtime, "_release_exact_live", release_after_a_refused_successor):
+    with patch.object(codex_live_fence, "_release_exact_live", release_after_a_refused_successor):
         assert await codex_runtime.stop(
             THREAD, expected_turn_id=live.corsia_turn.turn_id,
         ) is True
