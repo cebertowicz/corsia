@@ -190,10 +190,10 @@
 		if (decisionBusy) return;
 		decisionBusy = true;
 		decisionNote.clear();
-		// The note takes the pressed decision's place. From the count, it takes the count's place, or with no count
-		// shown, the top row's: the one that press opens.
-		const slot = pressed ?? (countShown ? COUNT_SLOT : activeDecisionItems[0]?.external_id ?? COUNT_SLOT);
+		// The note takes the pressed decision's own row. A decision with no row here (a helper's, pressed on its step)
+		// and the count take the count's place, or with no count shown, the top row's: nothing is added to hold it.
 		const index = activeDecisionItems.findIndex((row) => row.external_id === pressed);
+		const slot = pressed && index >= 0 ? pressed : countShown ? COUNT_SLOT : activeDecisionItems[0]?.external_id ?? COUNT_SLOT;
 		const lane = threadId;
 		const outcome = await checkDecision(pressed);
 		decisionBusy = false;

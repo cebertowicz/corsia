@@ -607,6 +607,7 @@ describe("ThreadPlanPane", () => {
   async function mountDecisionSteps(
     rows: AttentionQueueItem[], ids: string[], read: AttentionQueueItem[] = rows,
     shape: (payload: OperatorEnvelope) => OperatorEnvelope = (payload) => payload,
+    readCount: number = read.length,
   ) {
     const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
     const { activityOpenRequest } = await import("$lib/stores/activityOpen");
@@ -618,7 +619,7 @@ describe("ThreadPlanPane", () => {
     queue.set(queueBody(rows[0] ?? null, rows.length, rows));
     routedFetch({
       "/api/plans/operator": () => ok(payload, '"r1"'),
-      "/api/attention/queue": () => ok(queueBody(read[0] ?? null, read.length, read)),
+      "/api/attention/queue": () => ok(queueBody(read[0] ?? null, readCount, read)),
     });
     component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
     await settle();
@@ -650,6 +651,42 @@ describe("ThreadPlanPane", () => {
     await settle();
 
     expect(host.querySelector(".decision-gone")?.textContent?.trim()).toBe("That decision no longer needs you.");
+    expect(openTabs()).toEqual([]);
+    expect(get(activityOpenRequest)).toBeNull();
+  });
+
+  it("never says a step row's decision closed when the read carries only part of the queue", async () => {
+    // The server caps `items` and not `count`: a decision past the cut is still waiting.
+    const { activityOpenRequest } = await mountDecisionSteps(
+      [firstOwn(), secondOwn()], ["decision-first", "decision-second"], [firstOwn()], undefined, 2,
+    );
+
+    stepOpen("decision-second").click();
+    await settle();
+
+    expect(host.textContent).not.toContain("That decision no longer needs you.");
+    expect(host.querySelector(".decision-gone")?.textContent?.trim()).toBe("The item couldn’t open. Try again.");
+    expect(openTabs()).toEqual([]);
+    expect(get(activityOpenRequest)).toBeNull();
+  });
+
+  it("says a direct child's decision left the queue in the count's place, adding no row above the plan", async () => {
+    const child = decisionItem({ id: "decision-child", title: "Child decision", source: { ...SOURCE, thread_id: "child-worker" } });
+    const { activityOpenRequest } = await mountDecisionSteps(
+      [firstOwn(), child], ["decision-child"], [firstOwn()], withChildThread,
+    );
+    const places = () => [...host.querySelectorAll<HTMLElement>("[data-decision-row], [data-decision-count]")]
+      .map((el) => el.dataset.decisionRow ?? "count");
+    const before = places();
+    expect(before).toEqual(["decision-first", "count"]);
+
+    stepOpen("decision-child").click();
+    await settle();
+
+    expect(places()).toEqual(before);
+    expect(host.querySelector(".decision-gone")).toBeNull();
+    expect(host.querySelector(".decision-indicator .decision-note")?.textContent?.trim()).toBe("That decision no longer needs you.");
+    expect(host.querySelector("[data-decision-row='decision-first'] .decision-title")?.textContent).toBe("First decision");
     expect(openTabs()).toEqual([]);
     expect(get(activityOpenRequest)).toBeNull();
   });
