@@ -3,9 +3,9 @@
 A timed-out wait and a saved login or item that wasn't filled are plain sentences, so the prefix rule read
 them as done (corsia#4149). The pages, browser sessions and approvals are the fill executor tests' own.
 
-Some saved-fill lines stay done on purpose. A failed call's first line shows in the chat and its text gets the
-generic "try a different approach" hint, so a line that names a username, lists what may be used, says the person
-declined or says to stop is left as it was. The tests named "stays_done" pin those; change them only on purpose.
+Some saved-fill lines stay done on purpose. A failed call's first line shows in the chat, so a line that names a
+username or lists what may be used is left as it was. So is a line that says the person declined or says to stop.
+The tests named "stays_done" pin those; change them only on purpose.
 """
 
 from __future__ import annotations
@@ -255,7 +255,7 @@ async def test_a_name_that_matches_nothing_with_nothing_to_list_is_failed(item_w
 
         monkeypatch.setattr(browser_saved_login, "_page_url", page_url)
         text = _failed(await agent_gets(items.THREAD, saved_login={"site": logins.SITE, "username": "nobody"}))
-        assert text.startswith(browser_saved_login.NO_MATCH + why) and _HINT in text
+        assert text.startswith(browser_saved_login.NO_MATCH + why) and _HINT not in text
     monkeypatch.setattr(browser_saved_login.saved_items, "list_items", lambda: [])
     text = _failed(await agent_gets(items.THREAD, selector="@e5", saved_item="nothing"))
     assert text.startswith(browser_saved_login.NO_ITEMS)

@@ -75,8 +75,8 @@ MAX_MINUTES = saved_login_fills.MAX_GRANT_SECONDS // 60
 
 
 def refused(text: str) -> ToolResultText:
-    """A fill's text that reads failed. A failed call's first line shows in the chat and its text gets the generic
-    "try a different approach" hint, so a text that names a username, or says the person declined or to stop, isn't one."""
+    """A fill's text that reads failed. A failed call's first line shows in the chat, so a text that names a username
+    isn't one. A text that says the person declined or to stop isn't one either."""
     return ToolResultText(text, failed=True)
 
 
