@@ -13,12 +13,13 @@ import { createThread, openAppPastLanding } from './support/corsia';
 const head = execSync('git rev-parse --short=7 HEAD', { encoding: 'utf8' }).trim();
 const source = { thread_id: 'child', thread_label: 'Reviewer', project_id: null, project_label: null, parent_reviewed: true };
 const titles = ['Renew the parking permit', 'Book the porta-potty'];
+// Each task has steps of its own, so a frame of the task that opens after a close shows its body changed with its title.
+const steps = ['1. Find the renewal form on the city site.\n2. Pay the fee and save the receipt.', '1. Call the rental company.\n2. Ask for delivery to the trailhead on Saturday.'];
 const tasks = titles.map((title, index) => ({
 	key: `task:${index}`, external_id: `node-${index}`, renderer: 'task', kind: 'task', title,
 	raised_at: '2026-12-16T10:00:00Z', source, open: null, rank: null,
 	detail: {
-		plan_id: 'plan-1', node_id: `node-${index}`, revision: 3,
-		description: '1. Find the renewal form on the city site.\n2. Pay the fee and save the receipt.',
+		plan_id: 'plan-1', node_id: `node-${index}`, revision: 3, description: steps[index],
 	} as { plan_id: string; node_id: string; revision: number; description: string; browser_thread_id?: string },
 }));
 
@@ -156,6 +157,35 @@ test('@surface:attention Done shows pending on its own button (393)', async ({ p
 	console.info('PENDING_BOXES', JSON.stringify({ width: 393, pressed: 'Done', atRest, pending }));
 	expect(pending, 'neither close moves or changes size while Done is pending').toEqual(atRest);
 	await capture(page, info, 'task-band-pending-done-393');
+	land();
+	await expect(page.getByRole('heading', { name: titles[1] })).toBeVisible();
+});
+
+// With motion on, the shared button fades every change over 120 ms. A pressed close must not: its label would show
+// through the spinner that stands in for it, and a close that lands quickly would show nothing else.
+test('@surface:attention a pressed close swaps its label for the spinner at once (1440, full motion)', async ({ page }, info) => {
+	test.skip(info.project.name !== 'chromium-desktop');
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
+	const state = await serve(page);
+	let land = () => {};
+	state.gate = new Promise((resolve) => { land = resolve; });
+	await open(page, false);
+	await close(page, 'Won’t do').evaluate((button) => {
+		const started: string[] = [];
+		(window as unknown as { closeTransitions: string[] }).closeTransitions = started;
+		button.addEventListener('transitionrun', (event) => started.push((event as TransitionEvent).propertyName));
+	});
+	await close(page, 'Won’t do').click();
+	await expect(close(page, 'Won’t do')).toHaveAttribute('aria-busy', 'true');
+	const label = await close(page, 'Won’t do').evaluate(async (button) => {
+		// Two frames, so a transition that was going to start has started.
+		await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+		return { fill: getComputedStyle(button).webkitTextFillColor, started: (window as unknown as { closeTransitions: string[] }).closeTransitions };
+	});
+	console.info('PENDING_LABEL', JSON.stringify(label));
+	expect(label.started, 'the pressed close starts no fade of its label').not.toContain('-webkit-text-fill-color');
+	expect(label.fill, 'the label is gone as soon as the spinner shows').toBe('rgba(0, 0, 0, 0)');
 	land();
 	await expect(page.getByRole('heading', { name: titles[1] })).toBeVisible();
 });
