@@ -14,6 +14,7 @@ from core.bootloader_management import thread_bootloader_files
 from core.workspace_layout import resolve_project_root, resolve_thread_root, resolve_workspace_root
 from infra import config
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.conductor_instruction_files import _actor_user_id, _instruction_paths
 from tools.file_write_completion import GUIDANCE_PARAMETERS
@@ -259,7 +260,8 @@ class ConductorInstructionFileCreateTool(Tool):
                 notice = record_context_source_change(Path(receipt["path"]), thread_id=actor, workspace=config.WORKSPACE)
                 if notice is not None:
                     receipt["context_notice_error"] = notice
-            return json.dumps(receipt, sort_keys=True)
+            # Saved but not delivered: the target's next turn won't have it, so the call did not do its job.
+            return ToolResultText(json.dumps(receipt, sort_keys=True), failed=not receipt["ok"])
         except RosterChangeError as exc:
             return f"Error: {exc}."
         except Exception:

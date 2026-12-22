@@ -7,6 +7,7 @@ import json
 import os
 from typing import Any
 
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 
@@ -55,7 +56,8 @@ class HarborBridgeTool(Tool):
         await writer.wait_closed()
         if not response.get("ok"):
             return f"Error: Harbor bridge refused {self._operation}: {response.get('error')}"
-        return str(response.get("result", ""))
+        # Container output or file content: its first word is never this call's verdict.
+        return ToolResultText(str(response.get("result", "")), failed=False)
 
 
 def register_harbor_bridge_tools(registry) -> None:
