@@ -1,6 +1,7 @@
 """CLI lifecycle decisions distinguish a stalled listener from a refused connection."""
 from pathlib import Path
 import errno
+import json
 import os
 import select
 import socket
@@ -160,7 +161,9 @@ env() { printf 'START\n'; }
     assert 'KILL' not in result.stdout and 'START' not in result.stdout
 
 
-def test_health_probe_bypasses_http_proxy():
+@pytest.fixture
+def unreachable_proxy():
+    """Proxy settings for a proxy that answers 502, as one that can't reach this loopback does."""
     class Proxy(BaseHTTPRequestHandler):
         calls = 0
 
@@ -168,32 +171,95 @@ def test_health_probe_bypasses_http_proxy():
             type(self).calls += 1
             self.send_error(502)
 
+        do_POST = do_DELETE = do_GET
+
         def log_message(self, *args):
             pass
 
     proxy = HTTPServer(('127.0.0.1', 0), Proxy)
     thread = threading.Thread(target=proxy.serve_forever, daemon=True)
     thread.start()
+    url = f'http://127.0.0.1:{proxy.server_port}'
     try:
-        # Select a port proven free immediately before probing it.
-        with socket.socket() as closed:
-            closed.bind(('127.0.0.1', 0))
-            port = closed.getsockname()[1]
-        result = run_bash(r'''
-source scripts/corsia.d/runtime.sh
-BACKEND_PORT="$PORT"
-backend_pids() { :; }
-backend_listener_state
-''', env={'PORT': str(port),
-          'http_proxy': f'http://127.0.0.1:{proxy.server_port}',
-          'HTTP_PROXY': f'http://127.0.0.1:{proxy.server_port}',
-          'no_proxy': '', 'NO_PROXY': ''})
+        yield {'http_proxy': url, 'HTTP_PROXY': url, 'no_proxy': '', 'NO_PROXY': ''}
     finally:
         proxy.shutdown()
         proxy.server_close()
         thread.join()
-    assert result.returncode == 0 and result.stdout.strip() == 'down'
     assert Proxy.calls == 0
+
+
+def test_health_probe_bypasses_http_proxy(unreachable_proxy):
+    # Select a port proven free immediately before probing it.
+    with socket.socket() as closed:
+        closed.bind(('127.0.0.1', 0))
+        port = closed.getsockname()[1]
+    result = run_bash(r'''
+source scripts/corsia.d/runtime.sh
+BACKEND_PORT="$PORT"
+backend_pids() { :; }
+backend_listener_state
+''', env={'PORT': str(port), **unreachable_proxy})
+    assert result.returncode == 0 and result.stdout.strip() == 'down'
+
+
+@pytest.mark.parametrize(('action', 'request_line'), [
+    ('app_mode_require_owned_service', 'GET /api/version'),
+    ('read_backend_start_iso', 'GET /api/version'),
+    ('print_backend_status', 'GET /api/version'),
+    ('drain_operation_is_confirmed "$(current_drain_url)" op', 'GET /api/system/drain'),
+    ('cancel_failed_drain "$(current_drain_url)" op', 'DELETE /api/system/drain'),
+    ('stop_local_model_before_bootout "$BACKEND_PORT"', 'POST /api/system/stop-local-model'),
+])
+def test_healthy_backend_behind_a_proxy_can_be_managed(unreachable_proxy, action: str, request_line: str):
+    seen = []
+    sha = 'a' * 40
+
+    class Healthy(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            seen.append(f"{self.command} {self.path.partition('?')[0]}")
+            body = json.dumps({
+                'operation_id': 'op', 'status': 'in_flight',
+                'backend': {'start_iso': 'then', 'generation': '1+1', 'full_hash': sha},
+                'frontend': {'full_hash': sha},
+            }).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_DELETE = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(('127.0.0.1', 0), Healthy)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = run_bash(r'''
+source scripts/corsia.d/runtime.sh
+source scripts/corsia.d/service.sh
+source scripts/corsia.d/app_mode.sh
+BACKEND_PORT="$PORT"
+CORSIA_TOKEN=unused
+PYTHON=python3
+_corsia_app_bundle=/unused
+backend_pids() { printf '123\n'; }
+service_is_loaded() { return 0; }
+service_managed() { return 1; }
+launchctl() { :; }
+app_mode_job_is_this_bundle() { cat > /dev/null; }
+app_mode_generation() { printf '1+1'; }
+[ "$(backend_listener_state)" = healthy ] || exit 9
+''' + action + '\n', env={'PORT': str(server.server_port), **unreachable_proxy})
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert request_line in seen
 
 
 @pytest.mark.parametrize('code', [7, 28])

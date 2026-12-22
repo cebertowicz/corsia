@@ -124,7 +124,7 @@ print(info["CFBundleShortVersionString"] + "+" + info["CFBundleVersion"])' \
 
 app_mode_backend_generation() {
     local payload
-    payload="$(curl -sf --max-time 5 \
+    payload="$(loopback_curl -sf --max-time 5 \
         "http://127.0.0.1:$BACKEND_PORT/api/version" 2>/dev/null)" || return 1
     printf '%s' "$payload" | "$PYTHON" -I -B -c 'import json, sys
 value = (json.load(sys.stdin).get("backend") or {}).get("generation")
@@ -360,7 +360,7 @@ app_mode_swap_staged_update() {
     local operation_id="${CORSIA_RESTART_OPERATION_ID:-update}"
     require_owned_service_definition || return 1
     if service_is_loaded; then
-        if [ "$(backend_listener_state)" != down ] || [ -n "$(backend_pids)" ]; then
+        if [ "$(backend_listener_state)" != down ]; then
             require_loaded_service_owns_port || return 1
         fi
     else
@@ -580,7 +580,7 @@ app_mode_report_update() {
     payload="$("$PYTHON" -I -B -c 'import json,sys
 print(json.dumps({"operation_id": sys.argv[1], "healthy": sys.argv[2] == "true", "reason": sys.argv[3]}))' \
         "$operation_id" "$healthy" "$reason")" || return 1
-    response="$(curl -sf --max-time 5 -X POST \
+    response="$(loopback_curl -sf --max-time 5 -X POST \
         "${drain_url%%\?*}/update?${drain_url#*\?}" \
         -H 'Content-Type: application/json' -d "$payload")" || return 1
     _corsia_app_update_status="$(printf '%s' "$response" | "$PYTHON" -I -B -c 'import json,sys

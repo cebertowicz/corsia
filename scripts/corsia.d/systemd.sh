@@ -104,7 +104,7 @@ service_install() {
         systemctl --user enable "$(service_label).service" || return 1
         return 0
     fi
-    if [ "$(backend_listener_state)" != down ] || [ -n "$(backend_pids)" ]; then
+    if [ "$(backend_listener_state)" != down ]; then
         fail "Port :$BACKEND_PORT is in use or its health check timed out; check it before installing the service"
         return 1
     fi
@@ -128,7 +128,7 @@ service_start() {
     require_manager_service_definition || return 1
     systemctl --user enable "$(service_label).service" || return 1
     if service_is_loaded; then return 0; fi
-    if [ "$(backend_listener_state)" != down ] || [ -n "$(backend_pids)" ]; then
+    if [ "$(backend_listener_state)" != down ]; then
         fail "Port :$BACKEND_PORT is in use or its health check timed out; check it before starting the service"
         return 1
     fi

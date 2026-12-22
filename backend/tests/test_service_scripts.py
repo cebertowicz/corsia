@@ -1102,6 +1102,7 @@ ok() { :; }
 fail() { printf 'FAIL: %s\\n' "$*" >&2; }
 BACKEND_PORT=9999
 FORCE=false
+source scripts/corsia.d/runtime.sh
 source scripts/corsia.d/service.sh
 SERVICE_PLIST="${LAUNCHCTL_TRACE}.plist"
 printf 'live plist\\n' > "$SERVICE_PLIST"
