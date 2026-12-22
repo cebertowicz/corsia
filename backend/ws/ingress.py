@@ -10,36 +10,9 @@ from typing import Any
 from fastapi import WebSocket
 from loguru import logger
 
+from infra.background_tasks import track_background_task
 from infra.send_types import InboxQueuedInput
 from infra.state import send_to_client
-
-
-# Strong references keep detached provider work alive through completion.
-background_tasks: set[asyncio.Task[Any]] = set()
-
-
-def _observe_background_task(task: asyncio.Task[Any]) -> None:
-    background_tasks.discard(task)
-    if task.cancelled():
-        return
-    try:
-        error = task.exception()
-    except (asyncio.CancelledError, RuntimeError):
-        return
-    if error is not None:
-        coroutine = task.get_coro()
-        coroutine_name = getattr(coroutine, "__qualname__", None) or "<unknown>"
-        logger.opt(exception=error).error(
-            "Background WebSocket work failed (task={}, coroutine={})",
-            task.get_name(),
-            coroutine_name,
-        )
-
-
-def track_background_task(task: asyncio.Task[Any]) -> None:
-    """Retain detached WebSocket work and observe its terminal failure."""
-    background_tasks.add(task)
-    task.add_done_callback(_observe_background_task)
 
 
 def _release_admission_when_done(

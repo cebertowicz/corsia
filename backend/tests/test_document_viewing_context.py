@@ -188,8 +188,7 @@ async def test_ws_ingress_to_admission_and_envelope(deleg_db, viewed_doc, child)
              KEY: {"artifact_id": artifact_id, "heading_anchor": 3, "heading_line": SCOPE_LINE}},
             get_db_fn=get_db, run_in_db_fn=run_in_db,
             get_thread_for_user_fn=get_thread_for_user, touch_thread_fn=touch_thread,
-            send_thread_input_fn=send_thread_input, handle_cc_main_message_fn=AsyncMock(),
-            handle_codex_main_message_fn=AsyncMock(),
+            send_thread_input_fn=send_thread_input,
         )
     stored = json.loads(_row(deleg_db, "wire-view")["metadata"])
     assert render_agent_envelope("Review this section", stored).content.startswith(

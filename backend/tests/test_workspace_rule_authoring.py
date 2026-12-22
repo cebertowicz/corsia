@@ -4,7 +4,7 @@ import json
 
 from infra.database import get_db
 from infra.delegation_scope import WORKSPACE_SCOPE_ID
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.test_workspace_rule_routing import _account, _agent, _deliver, _rows
 from tools.event_rules import EventRulesTool
 
@@ -49,7 +49,7 @@ def test_workspace_refuses_repository_other_recipient_and_wrong_scope(isolated_d
 
 def test_temporary_agent_cannot_write_workspace_rules(isolated_db):
     _agent('writer')
-    mk_session('worker', spawned_by='writer')
+    mk_thread('worker', spawned_by='writer')
     result = _tool('worker', operation='create', connector='gmail', event_type='email.received')
     assert "temporary agent can't write rules" in result
 

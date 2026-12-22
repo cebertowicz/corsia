@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -41,22 +40,27 @@ def _sessions_root(path: Path) -> Path | None:
     return next((parent for parent in path.parents if parent.name == "sessions"), None)
 
 
-def warm_tool_boundary_prefix_bytes(
-    thread_id: str,
-    boundary: Any,
-) -> int | str:
+def warm_tool_boundary_prefix_bytes(thread_id: str, boundary: Any) -> int | str:
     """Cut the registered rollout through its CORSIA boundary, or say why not."""
+    from llm.codex_rollout_boundary import codex_rollout_boundary_cut
+    return _cut_registered(thread_id, lambda stream: codex_rollout_boundary_cut(stream, boundary))
+
+
+def opening_send_prefix_bytes(thread_id: str) -> int | str:
+    """Cut the registered rollout after the message that opened its session, or say why not."""
+    from llm.codex_rollout_boundary import codex_rollout_opening_send_cut
+    return _cut_registered(thread_id, codex_rollout_opening_send_cut)
+
+
+def _cut_registered(thread_id: str, cut) -> int | str:
     registered = _registered_rollout(thread_id)
     if registered is None:
         return "rollout_unregistered"
     if isinstance(registered, str):
         return registered
-    rollout = registered.rollout
     try:
-        from llm.codex_rollout_boundary import codex_rollout_boundary_cut
-
-        with Path(rollout).open("rb") as stream:
-            return codex_rollout_boundary_cut(stream, boundary)
+        with Path(registered.rollout).open("rb") as stream:
+            return cut(stream)
     except OSError:
         return "rollout_unreadable"
 
@@ -141,11 +145,7 @@ async def _capture_tool_boundary_warm_source(
 
     if refused := _live_refusal(thread_id, live, _LIVE):
         return warm_capture_refused(thread_id, "codex", refused)
-    prefix_bytes = await asyncio.to_thread(
-        warm_tool_boundary_prefix_bytes,
-        thread_id,
-        context.warm_boundary,
-    )
+    prefix_bytes = await asyncio.to_thread(warm_tool_boundary_prefix_bytes, thread_id, context.warm_boundary)
     if isinstance(prefix_bytes, str):
         return warm_capture_refused(thread_id, "codex", prefix_bytes)
     if refused := _live_refusal(thread_id, live, _LIVE):

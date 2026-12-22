@@ -15,7 +15,6 @@ from infra.product_events import emit_product_event
 from registry.observation_result import (
     ObservationResult,
     observation_result,
-    observe_settled_tool_result,
 )
 from registry import models
 from registry.command_match import command_matches_rule

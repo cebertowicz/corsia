@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, type APIRequestContext, type BrowserContext, type Locator, type Page, type WebSocket, type WebSocketRoute } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from './corsia';
 import { enterDocumentEdit } from './documentReading';
 
 export interface LiveDocument {
@@ -77,7 +77,7 @@ export async function expectLiveSocketsClosed(log: LiveFrameLog): Promise<void> 
 
 export async function seedLiveDocument(request: APIRequestContext, label: string, body: string): Promise<LiveDocument> {
 	const title = `live-${label}-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const tree = await request.get(`/api/files/tree?token=${encodeURIComponent(TEST_TOKEN)}`);
 	expect(tree.ok(), await tree.text()).toBeTruthy();
 	const roots: Array<{ kind: string; path: string }> = (await tree.json()).roots;

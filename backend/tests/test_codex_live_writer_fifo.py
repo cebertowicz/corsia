@@ -142,9 +142,9 @@ def test_live_writer_refusal_holds_the_head_and_later_inputs_wait_behind_it(
     from infra.time import utc_now_iso
     from infra.thread_inputs import start_idle_turn
     from core.turn_core import BOOT_EPOCH
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
-    _insert_session(THREAD, model="codex/gpt-5-codex", spawned_by=None)
+    _insert_thread(THREAD, model="codex/gpt-5-codex", spawned_by=None)
     _register_writer()
     batch = _claim("head", "turn-head")
     assert batch is not None
@@ -181,9 +181,9 @@ def test_live_writer_refusal_holds_the_head_and_later_inputs_wait_behind_it(
 def _begin_refused_write(kind: str):
     from infra.input_writes import begin_batch_write, settle_batch_write
     from infra.time import utc_now_iso
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
-    _insert_session(THREAD, model="codex/gpt-5-codex", spawned_by=None)
+    _insert_thread(THREAD, model="codex/gpt-5-codex", spawned_by=None)
     batch = _claim("head", "turn-head")
     assert batch is not None
     begin_batch_write(batch, attempt_id="attempt", started_at=utc_now_iso())

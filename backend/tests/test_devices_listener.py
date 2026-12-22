@@ -497,7 +497,7 @@ def _frames_until_close(socket) -> tuple[list, int]:
 
 
 @pytest.mark.parametrize("endpoint", ["chat", "pane"])
-@pytest.mark.parametrize("first_frame", [{"type": "subscribe_session", "thread_id": "t"}, {"token": ""}, [1, 2]])
+@pytest.mark.parametrize("first_frame", [{"type": "subscribe_thread", "thread_id": "t"}, {"token": ""}, [1, 2]])
 def test_devices_listener_closes_a_socket_whose_first_frame_is_not_an_auth_frame(
     devices_sockets, endpoint, first_frame,
 ):

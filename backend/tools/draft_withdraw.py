@@ -21,7 +21,7 @@ from typing import Any
 from infra import config
 from infra.database import get_db
 from infra.db_async import run_in_db
-from tools.action_drafts import KINDS, DraftError, withdraw_draft
+from tools.action_drafts import DraftError, withdraw_draft
 from tools.base import Tool
 from tools.reviewed_drafts import draft_lock, settle_review_and_drive
 

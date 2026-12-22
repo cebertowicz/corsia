@@ -66,12 +66,12 @@
 		loading = true;
 		try {
 			const res = await apiFetch(`/api/projects/${project}/repos`, { sessionInAddress: true });
-			if (!res.ok) throw new Error(`Couldn't load repos (${res.status})`);
+			if (!res.ok) throw new Error(`Couldn’t load repos (${res.status})`);
 			const nextRepos = ((await res.json()).repos ?? []) as Repo[];
 			if (isCurrent(generation)) repos = nextRepos;
 		} catch (e) {
 			if (isCurrent(generation)) {
-				toasts.show(e instanceof Error ? e.message : 'Could not load repositories', 'error');
+				toasts.show(e instanceof Error ? e.message : 'Couldn’t load repositories', 'error');
 			}
 		} finally {
 			if (isCurrent(generation)) loading = false;
@@ -113,7 +113,7 @@
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(body),
 			});
-			if (!res.ok) throw new Error(await plainResponseError(res, 'Could not add that repository. Try again.'));
+			if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t add that repository. Try again.'));
 			if (!isCurrent(generation)) return;
 			addOpen = false;
 			await load(project, generation);
@@ -125,7 +125,7 @@
 			}
 		} catch (e) {
 			if (isCurrent(generation)) {
-				error = e instanceof Error ? e.message : 'Could not add repository';
+				error = e instanceof Error ? e.message : 'Couldn’t add repository';
 			}
 		} finally {
 			if (isCurrent(generation)) busy = false;
@@ -144,13 +144,13 @@
 				sessionInAddress: true,
 				method: 'DELETE',
 			});
-			if (!res.ok) throw new Error(await plainResponseError(res, 'Could not detach that repository. Try again.'));
+			if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t detach that repository. Try again.'));
 			if (!isCurrent(generation)) return;
 			await load(project, generation);
 			if (isCurrent(generation)) toasts.show(`Detached ${repo.name}`, 'success');
 		} catch (e) {
 			if (isCurrent(generation)) {
-				toasts.show(e instanceof Error ? e.message : "Couldn't detach repository", 'error');
+				toasts.show(e instanceof Error ? e.message : "Couldn’t detach repository", 'error');
 			}
 		}
 	}
@@ -173,7 +173,7 @@
 				{ sessionInAddress: true },
 			);
 			if (!res.ok) {
-				throw new Error(await plainResponseError(res, 'Could not load this repository’s branches. Try again.'));
+				throw new Error(await plainResponseError(res, 'Couldn’t load this repository’s branches. Try again.'));
 			}
 			const catalog = (await res.json()) as BranchCatalog;
 			if (!isCurrent(generation)) return null;
@@ -181,7 +181,7 @@
 			return catalog;
 		} catch (e) {
 			if (isCurrent(generation)) {
-				toasts.show(e instanceof Error ? e.message : 'Could not load branches', 'error');
+				toasts.show(e instanceof Error ? e.message : 'Couldn’t load branches', 'error');
 			}
 			return null;
 		} finally {
@@ -208,7 +208,7 @@
 					body: JSON.stringify(patch),
 				},
 			);
-			if (!res.ok) throw new Error(await plainResponseError(res, 'Could not save this repository. Try again.'));
+			if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t save this repository. Try again.'));
 			const updated = ((await res.json()).repo ?? null) as Repo | null;
 			if (!updated) throw new Error('Repository update returned no state');
 			if (!isCurrent(generation)) return null;
@@ -217,7 +217,7 @@
 		} catch (e) {
 			if (isCurrent(generation)) {
 				toasts.show(
-					e instanceof Error ? e.message : 'Could not update repository settings',
+					e instanceof Error ? e.message : 'Couldn’t update repository settings',
 					'error',
 				);
 			}

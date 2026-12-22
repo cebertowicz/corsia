@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from infra.database import get_db  # noqa: E402
 from registry import models, pane_layout  # noqa: E402
-from tests.registry_helpers import make_session  # noqa: E402
+from tests.registry_helpers import make_thread  # noqa: E402
 
 
 _TOKEN = "pane-token"
@@ -64,7 +64,7 @@ def test_pane_get_returns_the_row_then_repairs_it_in_the_background(
     pane_client, tmp_path,
 ):
     db = get_db()
-    sid = make_session(db, prefix="pane-api")
+    sid = make_thread(db, prefix="pane-api")
     art = _missing_artifact(db, sid, tmp_path / "ghost.md")
 
     first = pane_client.get(f"/api/threads/{sid}/artifacts?token=pane-token")
@@ -84,7 +84,7 @@ def test_pane_get_returns_the_row_then_repairs_it_in_the_background(
 
 def test_pane_get_response_shape_has_no_total(pane_client):
     db = get_db()
-    sid = make_session(db, prefix="pane-api")
+    sid = make_thread(db, prefix="pane-api")
 
     body = pane_client.get(f"/api/threads/{sid}/artifacts?token=pane-token").json()
 
@@ -94,8 +94,8 @@ def test_pane_get_response_shape_has_no_total(pane_client):
 
 def test_pane_get_requires_auth_and_ownership(pane_client):
     db = get_db()
-    mine = make_session(db, prefix="pane-api")
-    theirs = make_session(db, prefix="pane-api", user_id="leksi")
+    mine = make_thread(db, prefix="pane-api")
+    theirs = make_thread(db, prefix="pane-api", user_id="leksi")
 
     assert pane_client.get(f"/api/threads/{mine}/artifacts?token=nope").status_code == 401
     assert pane_client.get(
@@ -239,7 +239,7 @@ def test_retry_clears_a_stale_needs_attention_row(pane_client, tmp_path, monkeyp
     from registry import reconcile
 
     db = get_db()
-    sid = make_session(db, prefix="pane-api")
+    sid = make_thread(db, prefix="pane-api")
     present = tmp_path / "present.md"
     present.write_text("here")
     art = models.register_artifact(
@@ -281,7 +281,7 @@ def test_needs_attention_never_references_a_row_absent_from_the_pane(
     from registry import reconcile
 
     db = get_db()
-    sid = make_session(db, prefix="pane-api")
+    sid = make_thread(db, prefix="pane-api")
     present = tmp_path / "hidden.md"
     present.write_text("here")
     art = models.register_artifact(

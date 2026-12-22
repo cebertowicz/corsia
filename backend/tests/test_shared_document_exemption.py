@@ -20,7 +20,7 @@ from registry import models, pinning, view
 from registry.node_retirement import retire_registrations_for_node
 from registry.registration_writer import RegistrationOrigin
 from registry.retirement_predicate import RETIREMENT_NOT_EXEMPT_CLAUSE
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tests.plan_writer_authorizer import raw_plan_seed
 
 _WS = "workspace://ws-1"
@@ -75,7 +75,7 @@ def _is_exempt(db, artifact_id: str) -> bool:
 
 
 def _exempt(db, relative: str, *, zone: str = "workspace", retention: str = "durable") -> bool:
-    thread_id = make_session(db, prefix="shared-exempt")
+    thread_id = make_thread(db, prefix="shared-exempt")
     external_id = _reference(relative)
     artifact = models.register_artifact(
         integration="workspace", type="document", external_id=external_id,
@@ -160,7 +160,7 @@ def _rows(db, thread_id: str) -> dict[str, tuple[str, bool]]:
 
 
 def test_settling_a_task_retires_its_shared_documents_like_any_other_file(db):
-    thread_id = make_session(db, prefix="rule2")
+    thread_id = make_thread(db, prefix="rule2")
     plan = plans.ensure_plan("thread", thread_id, db=db)
     node = plans.add_node(
         plan.id, kind="task", title="Write", acceptance_criteria="Written", db=db,
@@ -203,7 +203,7 @@ def _comment(db, artifact_id: str) -> None:
 
 
 def test_a_pinned_commented_or_open_pull_request_row_stays_when_its_task_settles(db):
-    thread_id = make_session(db, prefix="rule2-kept")
+    thread_id = make_thread(db, prefix="rule2-kept")
     node = _node(db, thread_id, "Write")
     plain = _bound(db, thread_id, node, f"{_PROJECT}/shared/documents/PLAIN.md")
     pinned = _bound(db, thread_id, node, f"{_PROJECT}/shared/documents/PINNED.md")
@@ -236,7 +236,7 @@ def test_a_user_comment_brings_back_the_row_its_task_already_retired(db, monkeyp
     nudges: list = []
     monkeypatch.setattr(public, "deliver_notifications", nudges.extend)
 
-    thread_id = make_session(db, prefix="comment-restore")
+    thread_id = make_thread(db, prefix="comment-restore")
     node = _node(db, thread_id, "Draft")
     draft = _bound(db, thread_id, node, f"{_PROJECT}/.threads/t1/draft.md")
     removed = _bound(db, thread_id, node, f"{_PROJECT}/.threads/t1/removed.md")
@@ -305,7 +305,7 @@ async def test_a_restored_row_reaches_an_open_pane_when_the_comment_is_written_o
     from infra.db_async import run_in_db
     from infra.state import ws as sockets
 
-    thread_id = make_session(db, prefix="comment-restore-worker")
+    thread_id = make_thread(db, prefix="comment-restore-worker")
     node = _node(db, thread_id, "Draft")
     draft = _bound(db, thread_id, node, f"{_PROJECT}/.threads/t1/draft.md")
     retire_registrations_for_node(db, node_id=node.id, trigger="test", causal_event_id=None)
@@ -362,7 +362,7 @@ def test_the_one_time_pass_settles_rows_finished_tasks_left_behind(db):
 
     # The pass already ran once on this instance, under the earlier rule.
     set_setting("artifact_pane:finished_task_rows_retired", {"completed_at": "t0"}, db=db)
-    thread_id = make_session(db, prefix="rule2-pass")
+    thread_id = make_thread(db, prefix="rule2-pass")
     finished = _node(db, thread_id, "Finished")
     note = _bound(db, thread_id, finished, f"{_PROJECT}/.threads/t1/notes.md")
     kept = _bound(db, thread_id, finished, f"{_PROJECT}/.threads/t1/pinned.md")

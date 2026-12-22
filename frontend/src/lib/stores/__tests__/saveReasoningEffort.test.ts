@@ -55,7 +55,7 @@ describe('saveReasoningEffort', () => {
 	it("puts a worker's previous effort back when the request fails", async () => {
 		vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down'); }));
 
-		expect(await saveReasoningEffort('w1', 'high')).toMatch(/Couldn't reach the server/);
+		expect(await saveReasoningEffort('w1', 'high')).toMatch(/Couldn’t reach the server/);
 		expect(worker()).toBe('low');
 	});
 

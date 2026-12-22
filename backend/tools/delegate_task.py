@@ -7,7 +7,6 @@ looked up through the module so one patch point serves every tool.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from functools import partial
 from typing import TYPE_CHECKING, Any

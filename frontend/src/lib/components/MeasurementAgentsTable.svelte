@@ -8,6 +8,7 @@
 	import { filterMeasurementAgent, formatMeasurementValue } from '$lib/stores/measurement';
 	import { formatChange } from '$lib/stores/measurementWhereToLook';
 	import { periodName } from '$lib/stores/measurementPeriod';
+	import Button from './ui/Button.svelte';
 
 	let { state: agents, embedded = false }: { state: AgentsState; embedded?: boolean } = $props();
 
@@ -97,7 +98,7 @@
 	{#if agents.loading && !agents.rows.length}
 		<div class="skeleton" aria-label="Loading the agents table"></div>
 	{:else if agents.error && !agents.rows.length}
-		<p class="error" role="alert">{agents.error}<button onclick={() => void loadMeasurementAgents()}>Retry</button></p>
+		<p class="error-text" role="alert">{agents.error} <Button variant="ghost" size="sm" onclick={() => void loadMeasurementAgents()}>Retry</Button></p>
 	{:else if !agents.rows.length}
 		<p class="empty">No active agents for this selection.</p>
 	{:else}
@@ -150,7 +151,7 @@
 			</tbody>
 		</table>
 		</div>
-		{#if agents.error}<p class="error" role="alert">{agents.error}<button onclick={() => void loadMeasurementAgents()}>Retry</button></p>
+		{#if agents.error}<p class="error-text" role="alert">{agents.error} <Button variant="ghost" size="sm" onclick={() => void loadMeasurementAgents()}>Retry</Button></p>
 		{:else if agents.loading}<p class="refreshing" aria-live="polite">Refreshing…</p>{/if}
 	{/if}
 </section>
@@ -162,6 +163,9 @@
 	p { color: var(--text-secondary); font-size: var(--text-subhead); }
 	.agents.embedded { background: none; border: 0; border-radius: 0; padding: 0; }
 	.sort { border: 0; background: none; color: inherit; font: inherit; font-weight: inherit; padding: 0; cursor: pointer; text-decoration: underline dotted; text-align: inherit; }
+	/* The design system's focus mark on the sort buttons (#3957), as the filter buttons and the
+	   scroll region already draw it. */
+	.sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	[aria-sort='ascending'] .sort::after { content: ' \2191'; } [aria-sort='descending'] .sort::after { content: ' \2193'; }
 	.table-wrap { overflow-x: auto; }
 	table { width: 100%; min-width: 320px; border-collapse: collapse; color: var(--text-primary); font-size: var(--text-subhead); }
@@ -175,8 +179,7 @@
 	.filter { border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: pointer; text-align: left; }
 	.filter:hover { text-decoration: underline; }
 	.filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-	.error { color: var(--red-text); display: flex; align-items: center; gap: 8px; }
-	.error button { border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); background: var(--bg-primary); color: var(--text-primary); padding: 4px 8px; cursor: pointer; }
+	.error-text { color: var(--red-text); font-size: var(--text-footnote); }
 	.refreshing { color: var(--text-secondary); font-size: var(--text-footnote); }
 	.empty { min-height: 48px; display: flex; align-items: center; }
 	.skeleton { height: 120px; border-radius: var(--radius-xs); background: var(--bg-hover); animation: pulse 1.2s ease-in-out infinite alternate; }

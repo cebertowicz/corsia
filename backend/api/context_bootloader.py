@@ -87,7 +87,7 @@ def _target_from_body(body: dict[str, Any], db, user_id: str) -> BootloaderTarge
     if scope == "thread":
         thread_id = body.get("thread_id") or body.get("target_id")
         if not thread_id:
-            raise HTTPException(400, "session_id required")
+            raise HTTPException(400, "thread_id required")
         thread_row = get_thread_for_user(str(thread_id), user_id, db=db)
         if not thread_row:
             raise HTTPException(404, "Thread not found")

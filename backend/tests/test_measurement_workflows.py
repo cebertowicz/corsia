@@ -842,18 +842,80 @@ def test_the_coverage_headline_is_the_share_series_summed_over_its_window(db, mo
         section["coverage"]["under_workflow"])
 
 
+def test_a_helpers_step_is_no_run_and_coverage_is_unchanged(db, monkeypatch) -> None:
+    """A step another agent took for a run sits at the top of that agent's plan, under no parent.
+
+    The run sits under a plain phase, as the agent tool path makes it. The step does not add a run. Coverage
+    counts the person's finished pieces, which a delegated agent's tasks are not (``outcome_ctes`` leaves
+    out spawned threads' plans), so the headline and the ``under_workflow_pct`` series stay as they were.
+    """
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import measurement
+    from core.workflow_builtin_operands import scoped_runs
+    from infra.database import get_db
+
+    monkeypatch.setattr("core.measurement_scope._now", lambda: NOW)
+    seed()
+    connection = get_db()
+    try:
+        with raw_plan_seed(connection):
+            connection.execute("INSERT INTO plan_nodes (id,plan_id,order_key,kind,title,acceptance_criteria,state,"
+                               "commitment_id,requirements_revision,revision,created_at,updated_at) VALUES ('close-work',"
+                               "'plan-root',0,'phase','Month-end close','Done','active','close-work',1,1,'t','t')")
+            connection.execute("UPDATE plan_nodes SET parent_id='close-work' WHERE id='close-v3-a'")
+        connection.commit()
+    finally:
+        connection.close()
+    before = read()
+    connection = get_db()
+    try:
+        thread(connection, "helper", title="Helper")
+        with raw_plan_seed(connection):
+            connection.execute("INSERT INTO plans (id,owner_kind,owner_id,parent_plan_id,state,revision,created_at,"
+                               "updated_at) VALUES ('plan-helper','thread','helper','plan-root','active',1,'t','t')")
+            connection.execute("UPDATE plan_nodes SET spawned_thread_id='helper' WHERE id='a-gather'")
+            connection.execute("INSERT INTO plan_node_events (id,node_id,provenance,event,payload_json,created_at) "
+                               "VALUES ('attach-helper','a-gather','test','spawned_thread_attached',"
+                               "'{\"child_plan_id\":\"plan-helper\"}','2026-10-07T09:15:00Z')")
+        step(connection, "helper-gather", "plan-helper", None, "gather", title="Gather statements",
+             created="2026-10-08T09:00:00Z", ended="2026-10-08T09:30:00Z")
+        connection.commit()
+        # The built-in operands' membership puts the step in the run it serves, not in a run of its own.
+        scoped = scoped_runs(connection, "steve", MeasurementScope("all", None))
+    finally:
+        connection.close()
+    after = read()
+    assert _decided(scoped, ["helper-gather"]) == {"helper-gather": (False, "close-v3-a")}
+
+    app = FastAPI()
+    app.include_router(measurement.router)
+    app.dependency_overrides[measurement.require_user] = lambda: {"id": "steve"}
+    body = TestClient(app).get(
+        "/api/measurement/series?ids=under_workflow_pct&project=all&agent=none&grain=weeks&timezone=UTC"
+    ).json()
+    window = resolve_grain("weeks", "UTC", now=NOW).latest
+    rows = [row for row in body["rows"] if row["period"] in window.periods]
+
+    assert headline(before["coverage"]) == headline(after["coverage"]) == {"under_workflow": 8, "all_tasks": 10}
+    assert sum((row["raw_value"] or 0) * row["n"] for row in rows) == pytest.approx(8)
+    assert entry_by_ref(after, CLOSE)["runs"] == entry_by_ref(before, CLOSE)["runs"]
+
+
 def _decided(read: tuple, nodes: list[str]) -> dict[str, tuple[bool, str]]:
     """For each node: whether ``run_roots`` made it a run, and the run ``workflow_run_of`` gives it."""
-    from core.correction_attribution import workflow_run_of
+    from core.correction_attribution import run_parents, workflow_run_of
 
     rows, roots = read
-    parents = {str(row["id"]): row["parent_id"] for row in rows}
+    parents = run_parents(rows)
     root_ids = frozenset(str(row["id"]) for row in roots)
     return {node: (node in root_ids, workflow_run_of(node, parents, root_ids)) for node in nodes}
 
 
 def _wider_roots(rows) -> set[str]:
-    """A stricter run rule than ``run_roots``: it also walks every ancestor of the follow-up source.
+    """A stricter run rule than ``run_roots``: it also walks every ancestor of the follow-up source, and
+    crosses every delegation whatever workflow the delegating step carries.
 
     Not a rule the product has. It stands for any later rule that follows a row's links further than
     today's, which the bounded read must still answer as the whole-scope read does.
@@ -866,11 +928,11 @@ def _wider_roots(rows) -> set[str]:
             if by_id[start]["workflow_ref"] == workflow:
                 return True
             seen.add(start)
-            start = by_id[start]["parent_id"]
+            start = by_id[start]["parent_id"] or by_id[start]["served_step"]
         return False
 
     return {node for node, row in by_id.items() if row["workflow_ref"]
-            and not carries(row["parent_id"], row["workflow_ref"])
+            and not carries(row["parent_id"] or row["served_step"], row["workflow_ref"])
             and not carries(row["follow_up_of"], row["workflow_ref"])}
 
 
@@ -918,7 +980,9 @@ def test_every_node_the_bounded_read_returns_is_decided_as_the_whole_scope_decid
     """Over many plan shapes, no rule that follows a row's links can tell the two reads apart.
 
     Each forest hangs nodes under earlier ones, lets any node follow up any earlier one (so follow-ups
-    chain, and a source can sit under another branch) and gives some a workflow. For every node the
+    chain, and a source can sit under another branch), starts some at the top of a helper's plan that an
+    earlier node delegated (a step may delegate again, so an older plan loses its link) and gives some a
+    workflow. For every node the
     bounded read returns, ``run_roots`` and ``workflow_run_of`` answer as they do on the whole scope,
     and so does a rule that walks further along the same links than ``run_roots`` does today.
     """
@@ -934,18 +998,37 @@ def test_every_node_the_bounded_read_returns_is_decided_as_the_whole_scope_decid
         for forest in range(12):
             rng = random.Random(forest)
             made: list[str] = []
+            plan_of: dict[str, str] = {}
             with raw_plan_seed(connection):
                 for index in range(30):
                     node = f"forest-{forest}-{index}"
                     parent = rng.choice(made) if made and rng.random() < 0.7 else None
                     follows = rng.choice(made) if made and rng.random() < 0.35 else None
                     workflow = rng.choice([CLOSE, INVOICE]) if rng.random() < 0.4 else None
+                    # Some top-level nodes start a helper's plan, delegated from an earlier node.
+                    delegated = parent is None and made and rng.random() < 0.4
+                    plan_id = f"plan-{node}" if delegated else "plan-root"
+                    if delegated:
+                        by = rng.choice(made)
+                        thread(connection, f"helper-{node}", title="Helper")
+                        connection.execute(
+                            "INSERT INTO plans (id,owner_kind,owner_id,parent_plan_id,state,revision,created_at,"
+                            "updated_at) VALUES (?,'thread',?,?,'active',1,'t','t')",
+                            (plan_id, f"helper-{node}", plan_of[by]))
+                        connection.execute("UPDATE plan_nodes SET spawned_thread_id=? WHERE id=?",
+                                           (f"helper-{node}", by))
+                        connection.execute(
+                            "INSERT INTO plan_node_events (id,node_id,provenance,event,payload_json,created_at) "
+                            "VALUES (?,?,'test','spawned_thread_attached',?,'t')",
+                            (f"attach-{node}", by, json.dumps({"child_plan_id": plan_id})))
                     connection.execute(
                         "INSERT INTO plan_nodes (id,plan_id,parent_id,follow_up_of,order_key,kind,title,"
                         "acceptance_criteria,state,size,workflow_ref,workflow_version,commitment_id,"
                         "requirements_revision,revision,created_at,updated_at) "
-                        "VALUES (?,'plan-root',?,?,?,'task','A node','Check','accepted','M',?,?,?,1,1,'t','t')",
-                        (node, parent, follows, index, workflow, V3 if workflow else None, node))
+                        "VALUES (?,?,?,?,?,'task','A node','Check','accepted','M',?,?,?,1,1,'t','t')",
+                        (node, plan_of[parent] if parent else plan_id, parent, follows, index, workflow,
+                         V3 if workflow else None, node))
+                    plan_of[node] = plan_of[parent] if parent else plan_id
                     made.append(node)
             asked_by_forest.append(rng.sample(made, 5))
         connection.commit()
@@ -961,3 +1044,7 @@ def test_every_node_the_bounded_read_returns_is_decided_as_the_whole_scope_decid
         assert set(asked) <= set(returned) and len(returned) < 30
         assert _decided(above, returned) == _decided(whole, returned)
         assert _wider_roots(above[0]) == wider_whole & set(returned)
+        # The read closes over every link its rows carry, the delegation included.
+        assert {row[link] for row in above[0] for link in ("parent_id", "follow_up_of", "served_step")} - {None} \
+            <= set(returned)
+    assert sum(1 for above in bounded for row in above[0] if row["served_step"]) >= 5

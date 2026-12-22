@@ -29,7 +29,7 @@ from api.measurement_size import size_period_totals
 from api.usage_rollup import usage_params, usage_source
 from core.cost_identity import IDENTITY_GROUP, IdentityResolver, identity_columns, identity_join
 from core.measurement_pricing import classify_usage_rows, endpoint_listings
-from core.measurement_scope import Grain, Window, query_params
+from core.measurement_scope import Grain, Window
 from infra.database import get_db
 from infra.db_async import run_bulk
 

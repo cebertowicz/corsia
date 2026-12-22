@@ -17,6 +17,7 @@ import events.connectors.github_admission as admission_module
 import events.connectors.github_webhook as webhook_module
 from events.connectors.github_admission import admit_github_delivery_async
 from infra import drain, webhook_delivery_log
+from tests.background_tasks_helpers import webhook_dispatch_tasks
 from test_github_raw_facts_at_admission import _deliveries, _facts, _hold_new_work, delivery
 from test_webhook_endpoint import _direct_webhook_request
 from webhook_ingress_fixtures import WEBHOOK_SECRET
@@ -424,11 +425,11 @@ class _RealDispatch:
 
     async def finished(self) -> None:
         """Wait until every dispatch task and its done callback has run."""
-        tasks = list(webhook_module._BG_DISPATCH)
+        tasks = webhook_dispatch_tasks()
         if tasks:
             await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), BARRIER_SECONDS)
         await _loop_turns()
-        assert not webhook_module._BG_DISPATCH, "a dispatch task is still running"
+        assert not webhook_dispatch_tasks(), "a dispatch task is still running"
 
 
 @pytest.fixture
@@ -567,7 +568,7 @@ async def test_an_event_the_real_scheduler_does_not_map_is_ignored_and_frees_the
 
     assert outcome.content["status"] == "ignored"
     assert real_dispatch.routed == [], "nothing was dispatched"
-    assert not webhook_module._BG_DISPATCH
+    assert not webhook_dispatch_tasks()
     assert _deliveries(main_db) == {"d-unmapped": "ignored"}
     assert drain._turn_admissions == 0, "no dispatch task exists to release the second admission"
 

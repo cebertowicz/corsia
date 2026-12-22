@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, type Page } from '@playwright/test';
-import { createSession, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 import { test } from '../support/test';
 
 /**
@@ -22,7 +22,7 @@ const DOC = [
 async function openDocument(page: Page) {
 	const request = page.request, params = { token: TEST_TOKEN };
 	const title = `cell-selection-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
 	const workspace = roots.find((root) => root.kind === 'workspace')?.path;
 	expect(workspace).toEqual(expect.any(String));

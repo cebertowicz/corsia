@@ -99,7 +99,7 @@ describe('Focus mode while a Turn is running', () => {
 		applyLifecycle('child', { turnId: 'child-turn', turnOrder: 1 }, THREAD_ID, Date.now() - 65_000);
 		renderList();
 
-		expect(sent).toContainEqual({ type: 'subscribe_session', thread_id: 'child' });
+		expect(sent).toContainEqual({ type: 'subscribe_thread', thread_id: 'child' });
 		expect(host.querySelector('.live-spinner')?.classList.contains('subagent-only')).toBe(true);
 		expect(host.querySelector('.live-step')?.textContent).toBe('Working');
 
@@ -112,7 +112,7 @@ describe('Focus mode while a Turn is running', () => {
 
 		applyTerminal('child', { turnId: 'child-turn', turnOrder: 1 });
 		flushSync();
-		expect(sent).toContainEqual({ type: 'unsubscribe_session', thread_id: 'child' });
+		expect(sent).toContainEqual({ type: 'unsubscribe_thread', thread_id: 'child' });
 	});
 
 	it('holds the actor with its phrase when a newer descendant takes the preview', async () => {

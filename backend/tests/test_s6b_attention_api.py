@@ -399,7 +399,7 @@ class TestRollupAndConductor:
 class TestRaisedScopedToConductor:
     """Regression: GET /api/attention/raised?thread_id=<conductor> returns items
     where the conductor is a subscriber (parent_chain or owner) and excludes items
-    it is not subscribed to.  This proves conductorSessionId in the frontend
+    it is not subscribed to.  This proves conductorThreadId in the frontend
     correctly scopes the conductor pane to supervised items only."""
 
     def test_conductor_scoped_raised_includes_subscribed_item(self, integration_client):

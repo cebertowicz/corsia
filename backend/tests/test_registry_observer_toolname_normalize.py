@@ -26,13 +26,13 @@ from registry.observer import observe_record  # noqa: E402
 from tests.registry_helpers import (  # noqa: E402
     artifact_rows_for_thread,
     cc_child,
-    make_session,
+    make_thread,
 )
 from tools.catalog import TOOL_CATALOG  # noqa: E402
 
 
-def _mk_session(db) -> str:
-    return make_session(db, prefix="obs-norm")
+def _mk_thread(db) -> str:
+    return make_thread(db, prefix="obs-norm")
 
 
 def _artifacts(db, sid: str) -> list[dict]:
@@ -72,7 +72,7 @@ class TestFileWriteTriggerParity:
 
     async def test_mcp_prefixed_write_registers(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         p = _WS / "notes" / f"{uuid.uuid4().hex[:6]}.md"
         await _direct_call(_handler(sid), "mcp__corsia__write_file",
                            {"path": str(p), "content": "x", "description": "a doc"},
@@ -84,7 +84,7 @@ class TestFileWriteTriggerParity:
 
     async def test_bare_native_write_registers(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         p = _WS / "notes" / f"{uuid.uuid4().hex[:6]}.md"
         await _direct_call(_handler(sid), "write_file",
                            {"path": str(p), "content": "x", "description": "a doc"},
@@ -95,7 +95,7 @@ class TestFileWriteTriggerParity:
 
     async def test_cc_managed_mcp_write_registers(self):
         db = get_db()
-        parent = _mk_session(db)
+        parent = _mk_thread(db)
         child, on_event = cc_child(db, parent)
         p = _WS / "working" / f"{uuid.uuid4().hex[:6]}.md"
         await on_event({
@@ -116,7 +116,7 @@ class TestFileWriteTriggerParity:
         a bare write_file call, so it must get the same result-text-based
         error/cancel suppression — not the CC-builtin is_error-only rule."""
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         p = str(_WS / f"{uuid.uuid4().hex[:6]}.md")
         await _direct_call(_handler(sid), "mcp__corsia__edit_file",
                            {"path": p, "old_string": "a", "new_string": "b"},
@@ -131,7 +131,7 @@ class TestRegressionReproduction:
 
     async def test_mcp_prefixed_write_would_have_been_silently_dropped(self):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         p = _WS / f"{uuid.uuid4().hex[:6]}.md"
         await _direct_call(_handler(sid), "mcp__corsia__write_file",
                            {"path": str(p), "content": "x"},

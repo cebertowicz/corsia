@@ -21,7 +21,7 @@ Execution classes:
 Model-id spelling is not an execution signal. ``ExecutionTarget.harness`` is
 the sole driver axis; parent presence only selects main versus subagent mode.
 
-Falsy/None sessions: all public predicates return False / classify as
+Falsy/None thread rows: all public predicates return False / classify as
 ``"native"`` — callers are responsible for the existence check (both call sites
 already 404/return False on a missing row before reaching dispatch).
 
@@ -81,7 +81,7 @@ def is_cc_backed(
     thread_row: Any, *, target: ExecutionTarget | None = None
 ) -> bool:
     """True when the thread runs on the CC execution class (``cc_main`` or
-    ``cc_sub``). Falsy/None sessions return False.
+    ``cc_sub``). Falsy/None thread rows return False.
 
     Classification comes only from the resolved catalog target."""
     if not thread_row:
@@ -95,7 +95,7 @@ def is_subagent(thread_row: Any) -> bool:
     (``spawned_by IS NOT NULL`` → steered via ``cc_runtime.feed``).
 
     Parent presence is the single source of truth for subagent-ness: a thread is
-    a subagent exactly when it was spawned by another thread. Falsy/None sessions
+    a subagent exactly when it was spawned by another thread. Falsy/None thread rows
     return False."""
     if not thread_row:
         return False
@@ -107,7 +107,7 @@ def is_codex_backed(
 ) -> bool:
     """True when the resolved target uses the Codex execution class.
 
-    Falsy/None sessions return False."""
+    Falsy/None thread rows return False."""
     if not thread_row:
         return False
     resolved = _target(thread_row, target)

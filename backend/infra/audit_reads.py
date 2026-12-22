@@ -7,7 +7,6 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from core.measurement_token_contract import priceable_usage_predicate
 from host_access.failure_reasons import safe_rejection
@@ -15,8 +14,9 @@ from infra.checkpoint_queries import current_installed_through_seq
 from infra.config import DB_PATH
 from infra.product_events import emit_product_event
 from infra.queries import thread_available_sql
-from infra.sqlite_deadline import stop_at
+from infra.sqlite_deadline import Deadline, DeadlineConnection, DeadlineExpired
 from llm.error_cause import harness_cause_kind
+from infra.audit_checkpoint_health import checkpoint_health
 from infra.audit_plan_activity import plan_activity
 from infra.audit_limit_stops import limit_stops
 from infra.audit_set_aside import set_aside
@@ -45,7 +45,6 @@ MAX_ROWS = 50
 TOP_PRESSURE_ROWS = 10
 MAX_BYTES = 16 * 1024
 TIMEOUT_SECONDS = 1.5
-LIMIT_REFUSAL_MAX_CHARS = 1000
 #: Metrics scoped to the caller's user: neither the install nor one project.
 _CALLER_USER_METRICS = {"seat_usage", "plan_activity", "agent_hours", "agent_day_levels",
                         "usage_by_kind", "review_rounds", "tool_results", "cache_gaps"}
@@ -137,85 +136,17 @@ def _seat_usage_cursor(
     )
 
 
-# started_at sits after the large text columns of a checkpoint row, so reading it
-# walks the row's overflow pages, and no index covers it: filtering every
-# checkpoint on it reads the whole table's bytes. Everything else this read needs
-# is in checkpoints_current and checkpoints_listing, so it goes by
-# generation_order (AUTOINCREMENT: a thread's later checkpoint has a higher one)
-# and reads started_at only for rows from the window's first checkpoint on.
-# - recovered: a failed row with a later installed row on its thread.
-# - zero_entry: an installed row whose continuity snapshot is an empty JSON list
-#   (NULL reads as empty, as read_continuity_snapshot does); a snapshot that is
-#   not a JSON list is unreadable, never zero.
-# - limit_refusal: an installed row whose installed text (raw_result) is a
-#   provider usage-limit refusal, by the canonical classifier. A refusal is a
-#   short provider line, so only a text of at most LIMIT_REFUSAL_MAX_CHARS is
-#   classified: that bounds the per-row cost and keeps a long narrative that
-#   merely discusses billing or quotas from matching the classifier's keywords.
-_SNAPSHOT = "coalesce(c.continuity_snapshot_json,'[]')"
-_ZERO_ENTRY_SQL = (
-    f"CASE WHEN json_valid({_SNAPSHOT}) "
-    f"THEN json_type({_SNAPSHOT})='array' AND json_array_length({_SNAPSHOT})=0 ELSE 0 END"
-)
-_CHECKPOINT_HEALTH_SQL = (
-    "WITH scoped_threads AS ("
-    "  SELECT t.id FROM threads t WHERE t.user_id=? AND t.project_id=? "
-    f"  AND {thread_available_sql('t')}"
-    "), latest_installed AS ("
-    "  SELECT later.thread_id, max(later.generation_order) AS generation_order "
-    "  FROM checkpoints later JOIN scoped_threads t ON t.id=later.thread_id "
-    "  WHERE later.status='installed' GROUP BY later.thread_id"
-    ") "
-    "SELECT c.trigger, c.status, c.mode, count(*) AS n, "
-    "coalesce(sum(c.status='failed' AND "
-    "c.generation_order<latest_installed.generation_order),0) AS recovered, "
-    f"coalesce(sum(CASE WHEN c.status='installed' THEN {_ZERO_ENTRY_SQL} ELSE 0 END),0) AS zero_entry, "
-    "coalesce(sum(CASE WHEN c.status='installed' AND length(c.raw_result)<=? "
-    "THEN usage_limit_refusal(c.writer_harness,c.raw_result) ELSE 0 END),0) AS limit_refusal "
-    "FROM checkpoints c JOIN scoped_threads t ON t.id=c.thread_id "
-    "LEFT JOIN latest_installed ON latest_installed.thread_id=c.thread_id "
-    "WHERE c.generation_order>=? "
-    "AND julianday(c.started_at)>=julianday(?) "
-    "AND julianday(c.started_at)<julianday(?) "
-    "GROUP BY c.trigger,c.status,c.mode ORDER BY c.trigger,c.status,c.mode LIMIT ?"
-)
-
-
-def _first_order_in_window(db: sqlite3.Connection, since: str) -> int:
-    """The lowest generation_order that can start at or after ``since``.
-
-    Binary search over generation_order on the stored started_at text (naive UTC
-    ISO). It stops a day early so a started_at a little out of order, or in
-    another ISO form, still lands inside; the query's julianday() bounds decide.
-    """
-    floor = (datetime.fromisoformat(since) - timedelta(days=1)).replace(tzinfo=None).isoformat()
-    low, high = db.execute("SELECT min(generation_order), max(generation_order) FROM checkpoints").fetchone()
-    if low is None:
-        return 0
-    while low < high:
-        mid = (low + high) // 2
-        probe = db.execute(
-            "SELECT started_at FROM checkpoints WHERE generation_order>=? "
-            "ORDER BY generation_order LIMIT 1", (mid,),
-        ).fetchone()
-        if probe is None or probe[0] >= floor:
-            high = mid
-        else:
-            low = mid + 1
-    return low
-
-
 def _query(db: sqlite3.Connection, metric: str, user_id: str, project_id: str,
            since: str | None, until: str | None, deadline: float) -> list[dict]:
     scope = (user_id, project_id)
     if metric == "checkpoint_health":
         # _window requires both bounds for this metric.
         assert since is not None and until is not None
-        cursor = db.execute(
-            _CHECKPOINT_HEALTH_SQL,
-            (*scope, LIMIT_REFUSAL_MAX_CHARS, _first_order_in_window(db, since), since, until,
-             MAX_ROWS + 1),
-        )
+        health = checkpoint_health(db, user_id, project_id, since, until, MAX_ROWS + 1)
+        if len(health) > MAX_ROWS:
+            raise AuditReadError("result_limit",
+                                 "Audit result exceeds the fixed row limit; narrow the window.")
+        return health
     elif metric == "seat_usage":
         cursor = _seat_usage_cursor(db, user_id, since, until)
     elif metric == "lease_reviews":
@@ -267,11 +198,6 @@ def _query(db: sqlite3.Connection, metric: str, user_id: str, project_id: str,
                 del rows[TOP_PRESSURE_ROWS:]
         return rows
     rows = [dict(row) for row in cursor.fetchall()]
-    if metric == "checkpoint_health":
-        for row in rows:
-            row["unrecovered"] = row["n"] - (row["recovered"] or 0) if row["status"] == "failed" else 0
-            if row["status"] != "installed":
-                del row["zero_entry"], row["limit_refusal"]
     if len(rows) > MAX_ROWS:
         raise AuditReadError("result_limit", "Audit result exceeds the fixed row limit; narrow the window.")
     return rows
@@ -290,6 +216,37 @@ def _register_functions(db: sqlite3.Connection) -> None:
     )
 
 
+def _metric_rows(
+    db: sqlite3.Connection,
+    metric: str,
+    actor: sqlite3.Row,
+    start: datetime | None,
+    end: datetime | None,
+    readers: Mapping[str, Callable[..., list]] | None,
+    deadline: Deadline,
+) -> list:
+    """The rows one metric asks for, from whichever reader owns that metric."""
+    if metric in _READER_METRICS:
+        assert start is not None and end is not None
+        hours_metric = metric in _HOURS_READER_METRICS
+        reader = (readers or {}).get(metric)
+        if reader is None:
+            raise AuditReadError("unavailable", "This metric's reader was not supplied by the "
+                                  "caller; report it as a defect. A host lease will not fix it.")
+        # The hours metrics also take the metric name and the project scope.
+        rows = (reader(db, metric, actor["user_id"], actor["project_id"], start, end,
+                       MAX_ROWS + 1) if hours_metric else
+                reader(db, actor["user_id"], start, end, MAX_ROWS + 1))
+        if len(rows) > MAX_ROWS:
+            raise AuditReadError("result_limit", "Audit result exceeds the fixed row limit; narrow the window.")
+        return rows
+    if metric in _WINDOWED_READERS:
+        assert start is not None and end is not None
+        return _WINDOWED_READERS[metric](db, actor["user_id"], start, end)
+    return _query(db, metric, actor["user_id"], actor["project_id"], start, end,
+                  deadline.expires_at)
+
+
 def _read_audit_metric(
     actor_thread_id: str,
     user_id: str | None,
@@ -298,20 +255,30 @@ def _read_audit_metric(
     since: str | None = None,
     until: str | None = None,
     readers: Mapping[str, Callable[..., list]] | None = None,
+    deadline: Deadline | None = None,
 ) -> dict:
-    """Read one fixed metric after binding the actor to its owned project."""
+    """Read one fixed metric after binding the actor to its owned project.
+
+    ``deadline`` is the caller's: one an event loop can interrupt stops this read when the
+    deadline passes, however long a single step takes (#4049).
+    """
     if metric not in AUDIT_METRICS:
         raise AuditReadError("invalid_metric", "Choose one of: " + ", ".join(AUDIT_METRICS) + ".")
     start, end = _window(metric, since, until)
     if not actor_thread_id:
         raise AuditReadError("scope_denied", "An authenticated caller thread is required.")
-    deadline = time.monotonic() + TIMEOUT_SECONDS
+    deadline = deadline if deadline is not None else Deadline(TIMEOUT_SECONDS)
+    # The window starts here, where the read begins in its pool thread and before the
+    # connection opens, exactly as before the deadline belonged to the caller.
+    deadline.begin()
     try:
-        with closing(sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+        db = sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=0.25,
+                             factory=DeadlineConnection)
+        try:
+            deadline.hold(db)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA query_only=ON")
             db.execute("PRAGMA busy_timeout=250")
-            stop_at(db, deadline)
             _register_functions(db)
             # Bind identity and all metric rows to one read snapshot.
             db.execute("SAVEPOINT scoped_audit_read")
@@ -328,29 +295,18 @@ def _read_audit_metric(
                 raise AuditReadError(
                     "scope_denied", "Audit reads require a caller-owned thread in a project."
                 )
-            if metric in _READER_METRICS:
-                assert start is not None and end is not None
-                hours_metric = metric in _HOURS_READER_METRICS
-                reader = (readers or {}).get(metric)
-                if reader is None:
-                    raise AuditReadError("unavailable", "This metric's reader was not supplied by the "
-                                          "caller; report it as a defect. A host lease will not fix it.")
-                # The hours metrics also take the metric name and the project scope.
-                rows = (reader(db, metric, actor["user_id"], actor["project_id"], start, end,
-                               MAX_ROWS + 1) if hours_metric else
-                        reader(db, actor["user_id"], start, end, MAX_ROWS + 1))
-                if len(rows) > MAX_ROWS:
-                    raise AuditReadError("result_limit", "Audit result exceeds the fixed row limit; narrow the window.")
-            elif metric in _WINDOWED_READERS:
-                assert start is not None and end is not None
-                rows = _WINDOWED_READERS[metric](db, actor["user_id"], start, end)
-            else:
-                rows = _query(db, metric, actor["user_id"], actor["project_id"], start, end, deadline)
-            if time.monotonic() >= deadline:
+            rows = _metric_rows(db, metric, actor, start, end, readers, deadline)
+            if time.monotonic() >= deadline.expires_at:
                 raise _timeout_error(metric, since)
             db.execute("RELEASE scoped_audit_read")
+        finally:
+            # Let go before the close: an interrupt arriving here must not touch a closed
+            # connection, and this read's connection is never reused by another statement.
+            deadline.release()
+            db.close()
     except sqlite3.Error as exc:
-        if "interrupted" in str(exc).lower() or time.monotonic() >= deadline:
+        if (isinstance(exc, DeadlineExpired) or "interrupted" in str(exc).lower()
+                or time.monotonic() >= deadline.expires_at):
             raise _timeout_error(metric, start) from exc
         # SQLite's own message names its error class (malformed JSON, locked), never a row.
         logging.getLogger(__name__).warning(
@@ -379,12 +335,14 @@ def read_audit_metric(
     since: str | None = None,
     until: str | None = None,
     readers: Mapping[str, Callable[..., list]] | None = None,
+    deadline: Deadline | None = None,
 ) -> dict:
     """Read a fixed metric and count success or denial without private contents."""
     metric_name = metric if metric in AUDIT_METRICS else "invalid"
     try:
         result = _read_audit_metric(
             actor_thread_id, user_id, metric, since=since, until=until, readers=readers,
+            deadline=deadline,
         )
     except AuditReadError as exc:
         emit_product_event(

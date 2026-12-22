@@ -3,10 +3,10 @@ import { expect, type Page } from '@playwright/test';
 import { setFocusMode } from '../support/focusMode';
 import { injectMessage } from '../support/mock';
 import {
-	createSession,
+	createThread,
 	openAppByUrl,
 	TEST_TOKEN,
-	watchSessionSubscriptions,
+	watchThreadSubscriptions,
 } from '../support/corsia';
 
 const CARD_TIME = '2026-09-29T12:00:00Z';
@@ -100,7 +100,7 @@ test.describe('@surface:chat update-card landing', () => {
 
 	test('a normal row remains at the live edge when cards return late on desktop', async ({ page, request }) => {
 		const title = `delayed-card-normal-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		await injectMessage(request, threadId, { role: 'assistant', content: longTranscript('normal') }, TEST_TOKEN);
 		await useUpdateFixture(page, threadId, { divider: false, delayed: true });
 
@@ -114,11 +114,11 @@ test.describe('@surface:chat update-card landing', () => {
 	test('an update-dot keeps the visit divider visible after delayed cards and a live event at 393px', async ({ page, request }) => {
 		await page.setViewportSize({ width: 393, height: 852 });
 		const title = `delayed-card-update-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		await injectMessage(request, threadId, { role: 'assistant', content: longTranscript('update') }, TEST_TOKEN);
 		await useUpdateFixture(page, threadId, { divider: true, delayed: true });
 		await showUpdateDot(page, threadId);
-		const subscriptions = watchSessionSubscriptions(page);
+		const subscriptions = watchThreadSubscriptions(page);
 
 		await openAppByUrl(page);
 		await openSidebarIfNarrow(page);
@@ -134,7 +134,7 @@ test.describe('@surface:chat update-card landing', () => {
 
 	test('a pre-response user gesture prevents a delayed update-dot landing', async ({ page, request }) => {
 		const title = `delayed-card-gesture-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		await injectMessage(request, threadId, { role: 'assistant', content: longTranscript('gesture') }, TEST_TOKEN);
 		const update = await useDeferredUpdateFixture(page, threadId);
 		await showUpdateDot(page, threadId);

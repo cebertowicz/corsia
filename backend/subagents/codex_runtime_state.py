@@ -48,7 +48,7 @@ class CodexProducerHandleFingerprint:
 class _LiveCodex(LiveBase):
     """In-memory handle for one live Codex turn.
 
-    The shared `LiveBase` carries `session` / `parent_session_id` / `name` plus
+    The shared `LiveBase` carries `session` / `parent_thread_id` / `name` plus
     the turn-streaming buffers; Codex adds the resumable `thread_id`. (`session`
     is a `CodexAppServerSession` at runtime; typed loosely as `object | None` on
     the base.)
@@ -110,7 +110,7 @@ class _LiveCodex(LiveBase):
 
 log = logging.getLogger(__name__)
 
-# Codex's live-turn registry and per-session transition locks.
+# Codex's live-turn registry and per-thread transition locks.
 _LIVE: LiveRegistry[_LiveCodex] = LiveRegistry()
 _DEAD: set[str] = set()
 _CODEX_THREADS: dict[str, str] = {}
@@ -119,7 +119,7 @@ _PROVIDER_CONTEXT_UNTRUSTED: set[str] = set()
 
 
 def finalize_live(thread_id: str, live: _LiveCodex | None = None) -> asyncio.Task[None] | None:
-    """Drop only the exact live generation that owns this session slot.
+    """Drop only the exact live generation that owns this thread slot.
 
     The one removal funnel for a Codex live writer. A removal that dropped a
     handle returns the task that then lifts its thread's live-writer holds

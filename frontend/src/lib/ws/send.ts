@@ -31,13 +31,13 @@ const threadWatchers = new Map<string, number>();
 function sendSubscribe(threadId: string): void {
 	if (!ws || ws.readyState !== WebSocket.OPEN) return;
 	beginPendingSnapshot(threadId);
-	ws.send(JSON.stringify({ type: 'subscribe_session', thread_id: threadId }));
+	ws.send(JSON.stringify({ type: 'subscribe_thread', thread_id: threadId }));
 }
 
 function sendUnsubscribe(threadId: string): void {
 	if (subscribedThreads.has(threadId) || threadWatchers.has(threadId)) return;
 	if (ws && ws.readyState === WebSocket.OPEN) {
-		ws.send(JSON.stringify({ type: 'unsubscribe_session', thread_id: threadId }));
+		ws.send(JSON.stringify({ type: 'unsubscribe_thread', thread_id: threadId }));
 	}
 }
 

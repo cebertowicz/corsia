@@ -202,9 +202,20 @@ def job_cursor_producers() -> list[str]:
     return sorted({_describe(producer) for producer in cursors.values()}) if cursors is not None else []
 
 
+def has_unfinished_statements(error: BaseException) -> bool:
+    """Whether SQLite refused this write because one of its own statements has not finished.
+
+    The one answer to that question, shared by the report below and the lock
+    classifier in ``infra.database``: the refusal carries SQLITE_BUSY, but the
+    unfinished statement belongs to the writer that hit it, so no other writer
+    is holding anything.
+    """
+    return isinstance(error, sqlite3.OperationalError) and "sql statements in progress" in str(error).lower()
+
+
 def report_unfinished_statements(scope: str, error: BaseException) -> bool:
     """Report a pending-statement commit refusal separately from a lock."""
-    if not isinstance(error, sqlite3.OperationalError) or "sql statements in progress" not in str(error).lower():
+    if not has_unfinished_statements(error):
         return False
     log.error("SQLite commit refused: statements still in progress: scope=%s producers=%s",
               scope, job_cursor_producers())

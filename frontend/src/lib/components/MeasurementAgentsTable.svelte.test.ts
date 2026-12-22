@@ -177,16 +177,17 @@ describe('MeasurementAgentsTable', () => {
 		// The branch order is the whole difference between an honest "nothing to compare"
 		// and a lie: bytes that cannot support the surface leave no rows AND set an error,
 		// so the error and its retry must come first and the empty copy must not appear.
-		render(state([], { error: 'Could not load the agents table.' }));
-		expect(host.textContent).toContain('Could not load the agents table.');
+		render(state([], { error: 'Couldn’t load the agents table.' }));
+		expect(host.textContent).toContain('Couldn’t load the agents table.');
 		expect(host.querySelector('[role="alert"]')).not.toBeNull();
 		expect(host.textContent).not.toContain('No active agents for this selection.');
-		expect(host.querySelector('button')?.textContent).toBe('Retry');
+		// The shared Button keeps the whitespace of its own template around its label.
+		expect(host.querySelector('button')?.textContent?.trim()).toBe('Retry');
 	});
 
 	it('keeps the measured rows on screen when a reload fails for the same view', () => {
 		// Only the state that cannot answer is dropped: a retry keeps what it can still claim.
-		render(state([agentRow()], { error: 'Could not load the agents table.' }));
+		render(state([agentRow()], { error: 'Couldn’t load the agents table.' }));
 		expect(host.querySelector('table')).not.toBeNull();
 		expect(host.textContent).not.toContain('No active agents for this selection.');
 	});
@@ -194,7 +195,7 @@ describe('MeasurementAgentsTable', () => {
 	it('says there are no agents rather than an empty grid', () => {
 		render(state([]));
 		expect(host.textContent).toContain('No active agents for this selection.');
-		expect(host.textContent).not.toContain('Could not load');
+		expect(host.textContent).not.toContain('Couldn’t load');
 		expect(host.querySelector('table')).toBeNull();
 	});
 

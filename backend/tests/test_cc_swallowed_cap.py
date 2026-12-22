@@ -32,7 +32,7 @@ from subagents.cc_event_context import CCEventContext
 from subagents.cc_event_result import _result_metadata
 from subagents.cc_swallowed_cap import SWALLOWED_CAP_ERROR, plan_error
 from subagents.cc_runtime_state import _Live
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.test_plan_provider_reset import (
     _RESET,
     _start_selected_turn,
@@ -153,7 +153,7 @@ async def test_refused_event_records_reset_time_on_live(monkeypatch):
 @pytest.mark.asyncio
 async def test_swallowed_cap_terminal_arms_one_reset_wake(isolated_db):
     """The cap-shaped terminal the gate produces arms the reset wait, once."""
-    thread_id = mk_session("swallowed-cap")
+    thread_id = mk_thread("swallowed-cap")
     _start_selected_turn(thread_id, "cap-turn")
     _terminal_error(thread_id, "cap-turn", error=SWALLOWED_CAP_ERROR, clears_at=_RESET)
     wake = _wake(thread_id)
@@ -247,7 +247,7 @@ async def test_textless_completed_turn_gets_plain_rewake_without_reset(isolated_
     arms one, so a completed Turn never clears one wrongly either — the
     swallowed cap no longer reaches this branch at all.
     """
-    thread_id = mk_session("textless-completed")
+    thread_id = mk_thread("textless-completed")
     _start_selected_turn(thread_id, "plain-turn")
     _terminal_completed(thread_id, "plain-turn")
     wake = _wake(thread_id)

@@ -166,7 +166,7 @@
 					{@render tabIcon(tabIconKind(t, { email: !!(t.artifactId && $emailDraftHeaders[t.artifactId]), image: imageTabIds.has(key) }), 13, 1.8, 'tab-ico')}
 					<span class="tab-title" {title}><MiddleName name={title} tail={extensionOf(title)} /></span>
 					{#if t.status === 'error'}
-						<span class="tab-err" title="Couldn't load this document">!</span>
+						<span class="tab-err" title="Couldn’t load this document">!</span>
 					{:else if t.status === 'unavailable'}
 						<span class="tab-err" title="This document is unavailable">!</span>
 					{:else if t.status === 'readonly'}

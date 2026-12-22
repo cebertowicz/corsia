@@ -28,7 +28,7 @@ class TestHandleCodexMainMessage:
         ws.send_json = AsyncMock()
         return ws
 
-    def _make_session(self, project_id="proj-1"):
+    def _make_thread_row(self, project_id="proj-1"):
         return {
             "id": "sess-1",
             "project_id": project_id,
@@ -48,14 +48,14 @@ class TestHandleCodexMainMessage:
         )
         with patch.object(ws_mod, "send_thread_input", send):
             _run(ws_mod._handle_codex_main_message(
-                ws, self._make_session(), "sess-1", "hello",
+                ws, self._make_thread_row(), "sess-1", "hello",
                 msg_id="msg-1", now="2026-06-15T00:00:00Z", is_retry=False,
             ))
 
         ws.send_json.assert_not_called()
         send.assert_awaited_once()
         assert send.await_args.args[:3] == (
-            "sess-1", self._make_session(), "hello"
+            "sess-1", self._make_thread_row(), "hello"
         )
         # #504: broadcast the inbound row to other subscribed clients (cross-device),
         # excluding the sender's own socket so it isn't duplicated.
@@ -82,7 +82,7 @@ class TestHandleCodexMainMessage:
         )
         with patch.object(ws_mod, "send_thread_input", send):
             _run(ws_mod._handle_codex_main_message(
-                ws, self._make_session(), "sess-1", "hello",
+                ws, self._make_thread_row(), "sess-1", "hello",
                 msg_id="msg-1", now="2026-06-15T00:00:00Z", is_retry=False,
             ))
 
@@ -108,7 +108,7 @@ class TestHandleCodexMainMessage:
 
         with patch.object(ws_mod, "send_thread_input", fake_send):
             _run(ws_mod._handle_codex_main_message(
-                ws, self._make_session(), "sess-x", "raw user message",
+                ws, self._make_thread_row(), "sess-x", "raw user message",
                 msg_id="m-1", now="2026-06-15T00:00:00Z", is_retry=False,
             ))
 
@@ -126,7 +126,7 @@ class TestHandleCodexMainMessage:
 
         with patch.object(ws_mod, "send_thread_input", fake_send):
             _run(ws_mod._handle_codex_main_message(
-                ws, self._make_session("proj-xyz"), "sess-p",
+                ws, self._make_thread_row("proj-xyz"), "sess-p",
                 "task", msg_id="m-2", now="2026-06-15T00:00:00Z",
                 is_retry=False,
             ))
@@ -141,7 +141,7 @@ class TestHandleCodexMainMessage:
         send = AsyncMock(side_effect=RuntimeError("boom"))
         with patch.object(ws_mod, "send_thread_input", send):
             _run(ws_mod._handle_codex_main_message(
-                ws, self._make_session(), "sess-err", "oops",
+                ws, self._make_thread_row(), "sess-err", "oops",
                 msg_id="m-3", now="2026-06-15T00:00:00Z", is_retry=False,
             ))
 
@@ -161,7 +161,7 @@ class TestHandleCodexMainMessage:
 
         with patch.object(ws_mod, "send_thread_input", fake_send):
             _run(ws_mod._handle_codex_main_message(
-                ws, self._make_session(), "sess-effort", "hi",
+                ws, self._make_thread_row(), "sess-effort", "hi",
                 msg_id="m-e", now="2026-06-15T00:00:00Z", is_retry=False,
                 reasoning_effort="xhigh",
             ))
@@ -181,7 +181,7 @@ class TestHandleCodexMainMessage:
 
         with patch.object(ws_mod, "send_thread_input", fake_send):
             _run(ws_mod._handle_codex_main_message(
-                ws, self._make_session(), "sess-noeffort", "hi",
+                ws, self._make_thread_row(), "sess-noeffort", "hi",
                 msg_id="m-n", now="2026-06-15T00:00:00Z", is_retry=False,
             ))
 
@@ -403,9 +403,9 @@ class TestCodexSubagentWsRouting:
         import ws as ws_mod
         import subagents.codex_runtime as codex_runtime
         from core.turn_core import TurnIdentity
-        from shared_send_fixtures import _insert_session
+        from shared_send_fixtures import _insert_thread
 
-        _insert_session(
+        _insert_thread(
             "cx-child",
             user_id="u-1",
             model="codex/gpt-5-codex",

@@ -38,7 +38,7 @@ from infra.host_access_leases import (
     approve_lease,
     block_lease,
     get_lease,
-    get_open_lease_for_session,
+    get_open_lease_for_thread,
     lease_has_policy_exception,
     list_leases,
     list_persisted_nonterminal_leases,
@@ -1118,7 +1118,7 @@ async def approve_and_activate(
                 return approved
             try:
                 binding = reviewer_target.reviewer_binding(approved)
-                target = await reviewer_target.resolve_bound_reviewer_target(
+                await reviewer_target.resolve_bound_reviewer_target(
                     approved["reviewer_model"],
                     binding,
                     approved["root_thread_id"],
@@ -1168,7 +1168,7 @@ async def approve_and_activate(
                     # the background.
                     logger.error(
                         "host-access activation wake for lease {} (root "
-                        "session {}) was not delivered (delivery failure "
+                        "thread {}) was not delivered (delivery failure "
                         "reason on the preceding event-routing error line); "
                         "the lease stays active and armed; retrying the wake "
                         "once in {}s",
@@ -1210,7 +1210,7 @@ async def release_requested_lease(thread_id: str) -> dict[str, Any] | None:
     supported way for a holder whose scope has changed to end the current
     lease and apply for a new, differently scoped one.
     """
-    lease = await run_in_db(lambda: get_open_lease_for_session(thread_id))
+    lease = await run_in_db(lambda: get_open_lease_for_thread(thread_id))
     if lease is None:
         return None
     owner = _owners.get(lease["id"])
@@ -1338,7 +1338,7 @@ async def review_host_action(
             action = {
                 "lease_id": lease_id,
                 "lease_revision": owner.active_revision,
-                "session_id": thread_id,
+                "thread_id": thread_id,
                 "lineage": list(lineage),
                 "remaining_seconds": remaining,
                 "tool_name": tool_name,

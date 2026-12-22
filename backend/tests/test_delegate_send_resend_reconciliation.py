@@ -21,7 +21,7 @@ import json
 
 from infra import send_service, thread_driver
 from infra.database import get_db
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import execute_as, open_turn, selected_plan
 from tools import delegation as delegation_tools
 from tools.delegate_send import DelegateSendTool
@@ -83,8 +83,8 @@ async def test_resend_after_turn_died_mid_send_is_reconciled_by_the_input_owner(
     """The send commits, its Turn dies before the result returns, and the retry
     Turn resends the identical keyed call: the owner answers with the original
     receipt and the supplier holds exactly one order."""
-    executor = mk_session("resend-executor")
-    supplier = mk_session("resend-supplier")
+    executor = mk_thread("resend-executor")
+    supplier = mk_thread("resend-supplier")
     db = get_db()
     _keep_busy(db, supplier)
     selected_plan(db, executor)
@@ -130,8 +130,8 @@ async def test_completion_resent_in_the_same_child_turn_is_one_parent_input(
 ):
     """A child's completion return is keyed by its running Turn, so a
     retry after the first result was lost in transport admits nothing new."""
-    parent = mk_session("resend-parent")
-    child = mk_session("resend-child", spawned_by=parent)
+    parent = mk_thread("resend-parent")
+    child = mk_thread("resend-child", spawned_by=parent)
     db = get_db()
     _keep_busy(db, parent)
     selected_plan(db, child)
@@ -160,8 +160,8 @@ async def test_keyed_resend_with_a_reworded_body_is_refused_not_admitted(
 ):
     """The key binds the exact payload, so a reworded retry is refused
     by the owner instead of becoming a second order."""
-    executor = mk_session("resend-reword-executor")
-    supplier = mk_session("resend-reword-supplier")
+    executor = mk_thread("resend-reword-executor")
+    supplier = mk_thread("resend-reword-supplier")
     db = get_db()
     _keep_busy(db, supplier)
     turn = open_turn(db, executor, "resend-reword-turn")

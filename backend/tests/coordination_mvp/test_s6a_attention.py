@@ -18,7 +18,7 @@ from registry import artifact_record as AR
 from registry import models
 from registry.attention import AttentionError, clear_attention
 from tests.coordination_mvp.fixtures import DELIVERY_DISPOSITIONS
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 @pytest.fixture(autouse=True)
@@ -28,9 +28,9 @@ def _disable_analytics(monkeypatch):
 
 def _raised_artifact(external_id: str):
     """A raised user-raise owned by owner, with a subscriber + parent_chain level."""
-    owner = mk_session("owner")
-    sub = mk_session("subscriber")
-    parent = mk_session("parent-chain")
+    owner = mk_thread("owner")
+    sub = mk_thread("subscriber")
+    parent = mk_thread("parent-chain")
     identity = {"integration": "local", "type": "user-raise", "external_id": external_id}
     models.register_artifact(integration="local", type="user-raise",
                              external_id=external_id, parent_thread_id=owner)
@@ -132,7 +132,7 @@ class TestListRaisedFiltering:
     def test_only_raised_state_is_listed(self, isolated_db):
         def seed(eid: str, owner: str) -> None:
             models.register_artifact(integration="local", type="user-raise",
-                                     external_id=eid, parent_thread_id=mk_session(owner))
+                                     external_id=eid, parent_thread_id=mk_thread(owner))
             attention.raise_attention(eid)
         seed("lr-raised", "o1")                                         # stays raised
         seed("lr-deferred", "o2")

@@ -8,7 +8,7 @@ from doceditor.live_publication_record import WriteActor
 from doceditor.live_store import BrowserMessage
 from doceditor.live_text import clone
 from infra.database import get_db
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tests.test_document_live_lane import open_lane
 from ws import document_control
 
@@ -24,7 +24,7 @@ def announcements(live):
 @pytest.mark.asyncio
 async def test_agent_edit_is_announced_with_its_thread_title(tmp_path):
     db = get_db()
-    thread_id = make_session(db, title="Agent Alpha")
+    thread_id = make_thread(db, title="Agent Alpha")
     live, lane = await open_lane(tmp_path)
     seen = announcements(live)
     await lane.submit(Operation("edit", edits=(TextEdit("quote", "quote more"),), actor=WriteActor(thread_id, None)))
@@ -34,7 +34,7 @@ async def test_agent_edit_is_announced_with_its_thread_title(tmp_path):
 @pytest.mark.asyncio
 async def test_untitled_agent_is_named_by_its_thread_id(tmp_path):
     db = get_db()
-    thread_id = make_session(db, title="")
+    thread_id = make_thread(db, title="")
     live, lane = await open_lane(tmp_path)
     seen = announcements(live)
     await lane.submit(Operation("write", content="hello again", actor=WriteActor(thread_id, None),
@@ -51,7 +51,7 @@ async def test_failed_author_lookup_still_lands_the_write(tmp_path, monkeypatch)
 
     monkeypatch.setattr(live_author, "get_thread", broken)
     db = get_db()
-    thread_id = make_session(db, title="Agent Alpha")
+    thread_id = make_thread(db, title="Agent Alpha")
     live, lane = await open_lane(tmp_path)
     seen = announcements(live)
     result = await lane.submit(Operation("edit", edits=(TextEdit("quote", "quote more"),),

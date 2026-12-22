@@ -8,10 +8,13 @@ and ``openai_streaming.py``.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import json_repair
 from loguru import logger
+
+if TYPE_CHECKING:
+    from llm.router import LLMResponse
 
 
 def _messages_to_responses_input(

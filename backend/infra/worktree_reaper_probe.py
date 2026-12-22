@@ -287,15 +287,6 @@ def _inside_generated_tree(directories: list[str], generated: frozenset[str]) ->
     )
 
 
-def is_tool_output_dir(path: Path) -> bool:
-    """Return whether a directory marks itself as a virtualenv or a cache.
-
-    The marker, not the name, decides: a directory merely named ``build`` or
-    ``results_cache`` may hold someone's work.
-    """
-    return (path / "pyvenv.cfg").is_file() or (path / "CACHEDIR.TAG").is_file()
-
-
 def status_skip_reason(
     worktree: Path, git_env: dict[str, str], *, tracked_only: bool = False,
     generated: frozenset[str] = frozenset(),

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from './support/test';
-import { chatComposer, createSession, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
+import { chatComposer, createThread, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
 import { injectMessage, releaseMockGate, seedMockResponses } from './support/mock';
 import { closeCommentThread, commentEditor, commentEditorClosed, openCommentThread, postedComments } from './support/chatComments';
 import { setFocusMode } from './support/focusMode';
@@ -95,7 +95,7 @@ async function queueComments(page: Page, request: any, title: string, count: num
   if (narrow(page)) await page.setViewportSize({ width: 393, height: 852 });
   if (!focus) await setFocusMode(request, false);
   await seedMockResponses(request, [{ content: 'Working on it', completion_gate: 'first-turn' }]);
-  const thread = await createSession(request, title);
+  const thread = await createThread(request, title);
   // Earlier rows keep the commented message clear of the header on a phone.
   await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.\n\n'.repeat(20), metadata: { for_user: true } }, TEST_TOKEN);
   const target = await injectMessage(request, thread, { role: 'assistant', content: text, metadata: { for_user: true } }, TEST_TOKEN);

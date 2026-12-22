@@ -15,6 +15,7 @@ from tools.base import Tool
 from tools.query_helpers import (
     format_projects_list,
     list_projects_query,
+    thread_history_rows,
 )
 
 
@@ -140,7 +141,6 @@ class GetThreadHistoryTool(Tool):
         def _query():
             db = get_db()
             from infra.thread_confinement import Reader
-            from tools.query_helpers import thread_history_rows
 
             try:
                 return thread_history_rows(
@@ -369,7 +369,7 @@ class SetConversationProjectTool(Tool):
             await post_context_boundary_effects(
                 conversation_id,
                 user_id=None,
-                reason="session_context_changed",
+                reason="thread_context_changed",
             )
 
         if project_id:
