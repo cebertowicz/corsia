@@ -1,7 +1,7 @@
 """Fill a saved item into the field an agent named, once the person has approved it for that field's site.
 
 A saved item (infra.saved_items) is filled through the saved-login fill's own pieces, not a copy of them: the same
-browser admission and action lock, the same clean-page check (browser_login_fill.clean_page), the same frame and
+browser admission and action lock, the same clean-page check (browser_login_ready.clean_page), the same frame and
 form checks (browser_login_page), the same saved-fill session limits (browser_saved_fills) and the same approval
 store (through infra.saved_item_fills). What differs is what the item lacks: it has no
 site of its own, so the request carries the https origin of the frame holding the field and the fill happens only
@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_dom_write, browser_login_page as page, browser_saved_fills
-from host_access import browser_grant_records, browser_login_fill, browser_session_commands
+from host_access import browser_grant_records, browser_login_fill, browser_login_ready, browser_session_commands
 from host_access.browser_domain import registrable_domain
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
@@ -107,7 +107,7 @@ async def _fill(thread_id: str, item: saved_items.SavedItem, selector: str, runt
             if site is None:
                 return await asyncio.to_thread(_ask, thread_id, item, origin, requested_seconds)
             domain = registrable_domain(urlsplit(site).hostname or "")
-            if not await browser_login_fill.clean_page(thread_id, session, loader, domain, browser, endpoint):
+            if not await browser_login_ready.clean_page(thread_id, session, loader, domain, browser, endpoint):
                 return _line("not_clean", item, site)
             field = await page.item_field(found.cdp, found.frame_id, found.node, site, saved_logins.normalized_site)
             if isinstance(field, str):
