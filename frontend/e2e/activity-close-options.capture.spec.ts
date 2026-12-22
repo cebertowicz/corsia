@@ -3,6 +3,7 @@ import { test, expect } from './support/test';
 import type { Page, TestInfo } from '@playwright/test';
 import path from 'node:path';
 import { openAppPastLanding } from './support/corsia';
+import { mainColumnAtRest } from './support/phoneColumn';
 
 /**
  * Frames for the Activity item's close options: a task's Won't do / Done row, and a decision's
@@ -43,9 +44,7 @@ async function openItem(page: Page, width: number, item: typeof taskItem, title:
 	if (width === 393) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
 	if (width === 393) {
-		// The open sidebar holds the main column aside. A click on a row there scrolls the shell sideways to reach it, and
-		// the shell stays scrolled after the sidebar closes, so the row is pressed only once the column is back.
-		await expect(page.locator('main.main')).not.toHaveClass(/(^|\s)open(\s|$)/);
+		await mainColumnAtRest(page);
 		await page.locator('[data-activity-row]').filter({ hasText: title }).click();
 	}
 	await expect(page.getByRole('heading', { name: title })).toBeVisible();

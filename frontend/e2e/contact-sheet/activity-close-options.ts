@@ -1,5 +1,6 @@
 import { expect, type Page, type APIRequestContext } from '@playwright/test';
 import { openAppPastLanding } from '../support/corsia';
+import { mainColumnAtRest } from '../support/phoneColumn';
 
 // An Activity item's band with its close options: a person's task (Won't do, Done) and a decision (Answer), in each
 // state the band changes with. The queue is a route mock of `GET /api/attention/queue?view=activity`, shaped
@@ -69,7 +70,10 @@ export async function seed(page: Page, _request: APIRequestContext) {
 		const narrow = (target.viewportSize()?.width ?? 0) <= 768;
 		if (narrow) await target.getByRole('button', { name: 'Toggle sidebar' }).click();
 		await target.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
-		if (narrow) await target.locator('[data-activity-row]').filter({ hasText: title }).click();
+		if (narrow) {
+			await mainColumnAtRest(target);
+			await target.locator('[data-activity-row]').filter({ hasText: title }).click();
+		}
 		await expect(target.getByRole('heading', { name: title })).toBeVisible();
 		if (act) await act(target);
 	}

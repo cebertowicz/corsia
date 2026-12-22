@@ -3,6 +3,7 @@ import path from 'node:path';
 import { test, expect } from './support/test';
 import type { Page, TestInfo } from '@playwright/test';
 import { createThread, openAppPastLanding } from './support/corsia';
+import { mainColumnAtRest } from './support/phoneColumn';
 
 /**
  * Frames for the states a task's two closes pass through in Activity: pending on the button that was pressed, a
@@ -46,8 +47,7 @@ async function open(page: Page, phone: boolean) {
 	if (phone) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
 	if (phone) {
-		// The open sidebar holds the main column aside; a click on a row there scrolls the shell sideways to reach it.
-		await expect(page.locator('main.main')).not.toHaveClass(/(^|\s)open(\s|$)/);
+		await mainColumnAtRest(page);
 		await page.locator('[data-activity-row]').first().click();
 	}
 	await expect(close(page, 'Done')).toBeVisible();
