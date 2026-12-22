@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mount, unmount } from 'svelte';
 import MeasurementBarChart from './MeasurementBarChart.svelte';
-import { desktopGeometry, niceAxis, phoneGeometry, type BarPoint } from './measurementBarChart';
+import { TOO_FEW, alignmentDesktop } from './measurementAlignmentChart';
+import { desktopGeometry, niceAxis, phoneGeometry, type BarPoint, type ChartGeometry } from './measurementBarChart';
 
 let component: Record<string, unknown> | null = null;
 let host: HTMLElement;
@@ -116,10 +117,8 @@ describe('MeasurementBarChart', () => {
 	});
 
 	it('writes desktop states downward only when two of them would run together', () => {
-		const states = (points: BarPoint[], width: number, missingText?: string) => {
-			const g = desktopGeometry({ ...props(points), missingText }, width);
-			return { height: g.height, labels: g.items.flatMap((item) => (item.kind === 'text' && item.cls === 'lo' ? [item] : [])) };
-		};
+		const drawn = (g: ChartGeometry) => ({ height: g.height, labels: g.items.flatMap((item) => (item.kind === 'text' && item.cls === 'lo' ? [item] : [])) });
+		const states = (points: BarPoint[], width: number, missingText?: string) => drawn(desktopGeometry({ ...props(points), missingText }, width));
 		// Across the page a downward label takes one line of text; a horizontal one takes its own length.
 		const smallestGap = (labels: ReturnType<typeof states>['labels']) => {
 			const boxes = labels.map(({ x, text, rotate }) => {
@@ -133,17 +132,21 @@ describe('MeasurementBarChart', () => {
 		const lowDays = row(15, (i) => point(i, 5, 3));
 		const lowDaysAndToday = row(15, (i) => ({ ...point(i, 5, 3), partial: i === 14 }));
 		const withheld = (count: number) => row(count, (i) => point(i, null, 3));
+		// The alignment chart on the same page follows the same rule: 14 days too few, and today.
+		const alignment = (width: number) => drawn(alignmentDesktop(Array.from({ length: 15 }, (_, i) => ({ start: period(i), n: 3, shares: null, issue: TOO_FEW, partial: i === 14 })), 'Share of answered decisions', width));
 
 		// Touching, overlapping, and only a word space apart.
-		for (const tight of [states(lowDaysAndToday, 600), states(withheld(12), 560, 'not recorded'), states(withheld(15), 560)]) {
+		for (const tight of [states(lowDaysAndToday, 600), states(withheld(12), 560, 'not recorded'), states(withheld(15), 560), alignment(560)]) {
 			expect(tight.labels.length).toBeGreaterThan(1);
 			expect(tight.labels.every((label) => label.rotate?.deg === 90)).toBe(true);
 			expect(smallestGap(tight.labels)).toBeGreaterThanOrEqual(6);
+			// The chart grows to hold the longest word, so none is cut off at the bottom.
+			expect(Math.max(...tight.labels.map((label) => label.y + label.text.length * 0.53 * 8.5))).toBeLessThanOrEqual(tight.height);
 		}
 
 		// With room between them the labels stay horizontal and the chart keeps its height.
 		const plain = states(row(15, (i) => point(i, 5)), 560).height;
-		for (const roomy of [states(lowDays, 560), states(lowDaysAndToday, 1100), states(withheld(12), 1100, 'not recorded'), states(withheld(15), 1100)]) {
+		for (const roomy of [states(lowDays, 560), states(lowDaysAndToday, 1100), states(withheld(12), 1100, 'not recorded'), states(withheld(15), 1100), alignment(1100)]) {
 			expect(roomy.labels.every((label) => !label.rotate && label.anchor === 'middle')).toBe(true);
 			expect(smallestGap(roomy.labels)).toBeGreaterThanOrEqual(6);
 			expect(roomy.height).toBe(plain);

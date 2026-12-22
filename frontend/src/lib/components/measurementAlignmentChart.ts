@@ -1,6 +1,6 @@
 /** Geometry for MeasurementAlignmentChart: each period's answered decisions as one 100% stacked bar of its three shares. */
 import type { MeasurementRow } from '$lib/stores/measurement';
-import { startParts, type BarPoint, type ChartGeometry, type ChartItem } from './measurementBarChart';
+import { startParts, stateRow, type BarPoint, type ChartGeometry, type ChartItem } from './measurementBarChart';
 
 /** The three shares of answered decisions, bottom to top, as the stack draws them. */
 export const ALIGNMENT_PARTS = [
@@ -66,7 +66,6 @@ export function alignmentGeometry(periods: AlignmentPeriod[], axisTitle: string,
 	items.push({ kind: 'text', cls: 'nn', x: ML - 4, y: Number(f1(y0 + 3.7 * fs)), anchor: 'end', text: 'n' });
 	const labels: ChartItem[] = [];
 	let prevMonth: number | null = null;
-	let stateLen = 0;
 	periods.forEach((p, i) => {
 		const cx = ML + slot * (i + 0.5);
 		if (p.empty) return;
@@ -87,19 +86,12 @@ export function alignmentGeometry(periods: AlignmentPeriod[], axisTitle: string,
 			prevMonth = month;
 		}
 		items.push({ kind: 'text', cls: 'nn', x: Number(f1(cx)), y: Number(f1(y0 + 3.7 * fs)), anchor: 'middle', text: Math.trunc(p.n).toLocaleString('en-US') });
-		// The running day says so; a period withheld for too few answers says too few; every other issue is told in the table only.
-		const state = p.partial ? 'today so far' : p.issue === TOO_FEW && p.n > 0 ? 'too few' : '';
-		if (state) {
-			if (rot) {
-				const lx = cx - 0.35 * 10, ly = y0 + 4.5 * fs;
-				stateLen = Math.max(stateLen, state.length * 0.56 * 10 + 4);
-				items.push({ kind: 'text', cls: 'lo', x: Number(f1(lx)), y: Number(f1(ly)), anchor: 'start', text: state, rotate: { x: Number(f1(lx)), y: Number(f1(ly)), deg: 90 } });
-			} else items.push({ kind: 'text', cls: 'lo', x: Number(f1(cx)), y: Number(f1(y0 + 4.8 * fs)), anchor: 'middle', text: state });
-		}
 	});
 	items.push(...labels);
-	const height = y0 + (rot ? Math.max(7.6 * fs, 4.5 * fs + stateLen) : 6 * fs) + 8;
-	return { width: W, height: Number(f1(height)), items };
+	// The running day says so; a period withheld for too few answers says too few; every other issue is told in the table only.
+	const states = stateRow(periods.map((p) => (p.empty ? '' : p.partial ? 'today so far' : p.issue === TOO_FEW && p.n > 0 ? 'too few' : '')), ML, slot, y0, fs, rot);
+	items.push(...states.items);
+	return { width: W, height: Number(f1(states.height)), items };
 }
 
 /** The same two viewBoxes as the page's bar charts: a 335 px phone chart and a desktop chart at the card's width. */

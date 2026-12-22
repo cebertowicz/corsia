@@ -71,6 +71,28 @@ export function hasClippedBar(points: BarPoint[], minN: number): boolean {
 	return ok.length > 0 && points.some((p) => p.value !== null && isLow(p, minN) && p.value > Math.max(...ok) * 1.25);
 }
 
+/**
+ * The word under each bar that says its state, and the chart height that holds it; an empty string draws nothing.
+ * A phone writes every word downward so none sits under a neighbour. A wider chart writes them across,
+ * and downward once two of them would touch or read as one phrase.
+ */
+export function stateRow(states: string[], ML: number, slot: number, y0: number, fs: number, rot: boolean): { items: ChartItem[]; height: number } {
+	// The em the layout reckons with: the drawn size on desktop, a little under it on a phone.
+	const em = rot ? 10 : 8.5;
+	const shown = states.flatMap((text, i) => (text ? [{ text, cx: ML + slot * (i + 0.5) }] : []));
+	// 0.53 em a character is the widest any state renders, so words left across always fit; a few that would just fit turn too.
+	const half = (text: string) => (text.length * 0.53 * em) / 2;
+	// Under 6 px, about two word spaces, neighbours read as one phrase.
+	const down = rot || shown.some(({ text, cx }, i) => i > 0 && cx - half(text) < shown[i - 1].cx + half(shown[i - 1].text) + 6);
+	const items = shown.map(({ text, cx }): ChartItem => {
+		if (!down) return { kind: 'text', cls: 'lo', x: Number(f1(cx)), y: Number(f1(y0 + 4.8 * fs)), anchor: 'middle', text };
+		const x = Number(f1(cx - 0.35 * em)), y = Number(f1(y0 + 4.5 * fs));
+		return { kind: 'text', cls: 'lo', x, y, anchor: 'start', text, rotate: { x, y, deg: 90 } };
+	});
+	const length = down ? Math.max(0, ...shown.map(({ text }) => text.length * 0.56 * em + 4)) : 0;
+	return { items, height: y0 + Math.max((rot ? 7.6 : 6) * fs, 4.5 * fs + length) + 8 };
+}
+
 export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number, MT: number, PH: number, fs: number, rot: boolean): ChartGeometry {
 	const { points: pts, minN } = spec;
 	const nrow = spec.showN !== false;
@@ -105,23 +127,8 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 	const needsCompact = rot && pts.length > 0 && Math.max(...pts.map((p) => full(p.n).length)) * 0.6 * 8.5 > slot - 3;
 	const nText = (n: number) => (n >= 10000 || (needsCompact && n >= 1000) ? compact(n) : full(n));
 	const nSize = nrow && pts.length ? Math.max(8.5, Math.min(fs, (slot - 3) / (Math.max(...pts.map((p) => nText(p.n).length)) * 0.6))) : fs;
-	// The state of a period is spelled under its own n; a phone writes it downward so it can never sit under a neighbour,
-	// and a wider chart does the same once two of its states would touch or read as one string.
-	const stateOf = (p: BarPoint) => (p.partial ? 'today so far' : p.value === null ? (isWithheld(p) ? (spec.missingText ?? 'too few') : '') : isLow(p, minN) ? 'low n' : '');
-	const loFs = rot ? 10 : 8.5;
-	let stateEnd = -Infinity;
-	const statesDown = rot || pts.some((p, i) => {
-		const state = p.empty ? '' : stateOf(p);
-		if (!state) return false;
-		// 0.53 em a character is the widest any state renders, so labels that fit stay horizontal.
-		const width = state.length * 0.53 * loFs;
-		const start = slot * (i + 0.5) - width / 2;
-		// Under 6 px, about two word spaces, neighbours read as one phrase.
-		const collides = start < stateEnd + 6;
-		stateEnd = start + width;
-		return collides;
-	});
-	let stateLen = 0;
+	// The state of a period is spelled under its own n.
+	const stateOf = (p: BarPoint) => (p.empty ? '' : p.partial ? 'today so far' : p.value === null ? (isWithheld(p) ? (spec.missingText ?? 'too few') : '') : isLow(p, minN) ? 'low n' : '');
 	// The latest highlight is the last completed period; a running one is outlined instead.
 	let latest = N - 1;
 	while (latest > 0 && pts[latest].partial) latest--;
@@ -162,22 +169,15 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 		if (nrow) {
 			items.push({ kind: 'text', cls: 'nn', x: Number(f1(cx)), y: Number(f1(y0 + 3.7 * fs)), anchor: 'middle', text: nText(p.n), ...(nSize < fs ? { size: Number(nSize.toFixed(1)) } : {}) });
 		}
-		const state = stateOf(p);
-		if (state && statesDown) {
-			const lx = cx - 0.35 * loFs, ly = y0 + 4.5 * fs;
-			stateLen = Math.max(stateLen, state.length * 0.56 * loFs + 4);
-			items.push({ kind: 'text', cls: 'lo', x: Number(f1(lx)), y: Number(f1(ly)), anchor: 'start', text: state, rotate: { x: Number(f1(lx)), y: Number(f1(ly)), deg: 90 } });
-		} else if (state) {
-			items.push({ kind: 'text', cls: 'lo', x: Number(f1(cx)), y: Number(f1(y0 + 4.8 * fs)), anchor: 'middle', text: state });
-		}
 	});
-	const height = y0 + Math.max((rot ? 7.6 : 6) * fs, 4.5 * fs + stateLen) + 8;
+	const states = stateRow(pts.map(stateOf), ML, slot, y0, fs, rot);
+	items.push(...states.items);
 	for (const run of runs) {
 		if (run.length >= 2) items.push({ kind: 'polyline', cls: 'ma', points: run.map(([a, b]) => `${a},${b}`).join(' ') });
 		else if (run.length === 1) items.push({ kind: 'circle', cls: 'ma', cx: run[0][0], cy: run[0][1], r: 2 });
 	}
 	items.push(...labels);
-	return { width: W, height: Number(f1(height)), items };
+	return { width: W, height: Number(f1(states.height)), items };
 }
 
 /** The two viewBoxes the render ships: a 335 px phone chart with rotated labels and a 760 px desktop chart. */
