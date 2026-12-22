@@ -17,7 +17,7 @@ def reviewer_identity(connection, node_id: str, worker: str) -> dict:
     (a checkpoint, its title, a comment or artifact side run) write no turn and are not the
     review. An effort the call could not know is ``None``; nothing here
     guesses one. An empty list means no call was recorded. Bounded by the reviewer's thread
-    and the hand-over time (``idx_llm_usage_session``).
+    and the hand-over time (``idx_llm_usage_thread``).
     """
     from plans.delegation import _latest_attachment
 

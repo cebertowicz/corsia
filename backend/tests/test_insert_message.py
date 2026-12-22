@@ -36,7 +36,7 @@ def _make_db():
             seq INTEGER,
             FOREIGN KEY (thread_id) REFERENCES threads(id)
         );
-        CREATE UNIQUE INDEX idx_messages_session_seq ON messages(thread_id, seq);
+        CREATE UNIQUE INDEX idx_messages_thread_seq ON messages(thread_id, seq);
         INSERT INTO threads (id, user_id, created_at, updated_at)
         VALUES ('s1', 'u1', 't', 't');
     """)
@@ -352,7 +352,7 @@ def _make_file_db(path: pathlib.Path) -> None:
             created_at TEXT NOT NULL,
             seq INTEGER
         );
-        CREATE UNIQUE INDEX idx_messages_session_seq ON messages(thread_id,seq);
+        CREATE UNIQUE INDEX idx_messages_thread_seq ON messages(thread_id,seq);
         INSERT INTO threads (id,user_id,created_at,updated_at)
         VALUES ('s1','u','t','t');
         """

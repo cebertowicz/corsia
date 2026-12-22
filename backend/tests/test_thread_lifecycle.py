@@ -130,7 +130,7 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
             usage_receipts_json TEXT NOT NULL DEFAULT '{}',
             idle_checkpoint_pending INTEGER NOT NULL DEFAULT 0
         );
-        CREATE UNIQUE INDEX idx_messages_session_seq
+        CREATE UNIQUE INDEX idx_messages_thread_seq
             ON messages(thread_id, seq);
         CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT);
 

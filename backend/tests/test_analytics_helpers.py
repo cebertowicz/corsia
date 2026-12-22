@@ -262,6 +262,7 @@ def test_roundtrip_emit_then_query(tmp_db, monkeypatch):
         thread_id="round-trip-sess",
         properties={"model": "haiku", "duration_ms": 250},
     )
+    product_events.flush()
     leaderboard = analytics.top_n(
         group_by="category", metric="*", since=None,
     )

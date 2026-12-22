@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import asyncio
 from collections.abc import Awaitable, Callable
 
@@ -33,7 +32,6 @@ from subagents.codex_runtime_state import (
 )
 from subagents.codex_runtime_broadcast import _default_broadcast, _surface_exit_error
 
-log = logging.getLogger(__name__)
 _UNVERIFIED_INPUT_DELIVERY_DETAIL = (
     "Codex input delivery could not be verified; provider output was discarded."
 )

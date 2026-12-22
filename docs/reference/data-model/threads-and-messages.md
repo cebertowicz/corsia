@@ -47,7 +47,7 @@ Source: `backend/infra/schema.py`.
 | `guidance_load_status` | TEXT | No | No | — | — |
 | `context_manifest_status` | TEXT | No | No | 'unbound' | — |
 
-Indexes: `idx_active_turns_idle_checkpoint_due` (ended_at, turn_order), `idx_active_turns_one_active` (thread_id, partial unique), `idx_active_turns_pending_usage` (turn_order), `idx_active_turns_plan_node` (plan_node_id), `idx_active_turns_session` (thread_id), `idx_active_turns_status` (status), `idx_active_turns_thread_status` (thread_id, status), `sqlite_autoindex_active_turns_1` (id, unique).
+Indexes: `idx_active_turns_idle_checkpoint_due` (ended_at, turn_order), `idx_active_turns_one_active` (thread_id, partial unique), `idx_active_turns_pending_usage` (turn_order), `idx_active_turns_plan_node` (plan_node_id), `idx_active_turns_status` (status), `idx_active_turns_thread` (thread_id), `idx_active_turns_thread_status` (thread_id, status), `sqlite_autoindex_active_turns_1` (id, unique).
 
 ### `automation_schedules`
 
@@ -246,7 +246,7 @@ Source: `backend/infra/message_schema.py`.
 | `next_attempt_at` | TEXT | No | No | — | — |
 | `seq` | INTEGER | No | No | — | — |
 
-Indexes: `idx_measurement_human_messages_time` (thread_id, created_at, id), `idx_messages_active_turn` (active_turn_id, input_order), `idx_messages_checkpoint_hold` (thread_id, target_model, target_execution_epoch), `idx_messages_column_turn_seq` (thread_id, active_turn_id, seq), `idx_messages_delivery_attempt` (delivery_attempt_id, input_order), `idx_messages_id_session` (id, thread_id, unique), `idx_messages_input_order` (thread_id, input_order, partial unique), `idx_messages_installed_boundaries` (thread_id, seq, id), `idx_messages_meta_turn_seq` (thread_id, expression, seq), `idx_messages_queued_inputs` (thread_id, delivery_state, input_order), `idx_messages_retention_stub` (thread_id, seq), `idx_messages_session` (thread_id, created_at), `idx_messages_session_seq` (thread_id, seq, unique), `idx_messages_tool_lineage` (thread_id, role, expression, expression), `idx_messages_turn_calls` (thread_id, role, expression), `sqlite_autoindex_messages_1` (id, unique).
+Indexes: `idx_measurement_human_messages_time` (thread_id, created_at, id), `idx_messages_active_turn` (active_turn_id, input_order), `idx_messages_checkpoint_hold` (thread_id, target_model, target_execution_epoch), `idx_messages_column_turn_seq` (thread_id, active_turn_id, seq), `idx_messages_delivery_attempt` (delivery_attempt_id, input_order), `idx_messages_id_thread` (id, thread_id, unique), `idx_messages_input_order` (thread_id, input_order, partial unique), `idx_messages_installed_boundaries` (thread_id, seq, id), `idx_messages_meta_turn_seq` (thread_id, expression, seq), `idx_messages_queued_inputs` (thread_id, delivery_state, input_order), `idx_messages_retention_stub` (thread_id, seq), `idx_messages_thread` (thread_id, created_at), `idx_messages_thread_seq` (thread_id, seq, unique), `idx_messages_tool_lineage` (thread_id, role, expression, expression), `idx_messages_turn_calls` (thread_id, role, expression), `sqlite_autoindex_messages_1` (id, unique).
 
 ### `presence_focus_rollup`
 
