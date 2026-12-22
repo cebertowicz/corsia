@@ -74,12 +74,18 @@
 		return { duration };
 	}
 
+	let dismissErrorToastId: string | undefined;
+	$: if (dismissErrorToastId && !lines.some((line) => line.kind === 'security')) {
+		toasts.dismiss(dismissErrorToastId);
+		dismissErrorToastId = undefined;
+	}
+
 	async function dismiss() {
 		try {
 			await dismissSecurityAlert(() => { dismissed = lines.some((line) => line.kind === 'security'); });
 		} catch (error) {
 			console.warn('[security] notice dismissal failed', error);
-			toasts.show('Couldn’t dismiss the security notice. Try again.', 'error');
+			dismissErrorToastId = toasts.show('Couldn’t dismiss the security notice. Try again.', 'error');
 		}
 	}
 

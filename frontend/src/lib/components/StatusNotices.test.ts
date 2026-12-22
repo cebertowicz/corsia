@@ -34,6 +34,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	if (component) unmount(component);
+	for (const toast of get(toasts)) toasts.dismiss(toast.id);
 	component = null;
 	host.remove();
 	connectionInterrupted.set(false);
@@ -60,6 +61,22 @@ const turn = (title: string, n: number) => ({
 const alert = { date: '2026-10-14', vulns: 2, errors: 1, report: '/state/security/audit-2026-10-14.md' };
 const kinds = () => [...host.querySelectorAll('.notice-stack > .notice:not(.leaving):not([inert])')].map((n) => n.classList[1]);
 const text = (selector: string) => host.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim();
+const dismissalError = 'Couldn’t dismiss the security notice. Try again.';
+
+function mountWithSecurityAlert() {
+	token.set('test-session');
+	securityAlert.set(alert);
+	component = mount(StatusNotices, { target: host });
+	flushSync();
+	return host.querySelector<HTMLButtonElement>('.notice.security button')!;
+}
+
+async function refuseDismiss() {
+	vi.spyOn(console, 'warn').mockImplementation(() => {});
+	vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 503 })));
+	mountWithSecurityAlert().click();
+	await vi.waitFor(() => expect(get(toasts)).toEqual([expect.objectContaining({ message: dismissalError, type: 'error' })]));
+}
 
 describe('StatusNotices', () => {
 	it('names the one task a restart waits for by its title, never its id', () => {
@@ -237,11 +254,8 @@ describe('StatusNotices', () => {
 		expect(kinds()).toEqual(['security']);
 	});
 
-	it('reports a refused Dismiss, coalesces pending presses and restores keyboard focus on retry', async () => {
-		const toast = vi.spyOn(toasts, 'show').mockReturnValue('toast');
+	it('keeps a refused Dismiss actionable, coalesces pending presses and clears the error on retry', async () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		token.set('test-session');
-		securityAlert.set(alert);
 		const composer = document.createElement('div');
 		composer.tabIndex = 0;
 		composer.setAttribute('data-message-composer', '');
@@ -249,9 +263,7 @@ describe('StatusNotices', () => {
 		let respond!: (response: Response) => void;
 		const request = vi.fn(() => new Promise<Response>((resolveResponse) => { respond = resolveResponse; }));
 		vi.stubGlobal('fetch', request);
-		component = mount(StatusNotices, { target: host });
-		flushSync();
-		const button = host.querySelector<HTMLButtonElement>('.notice.security button')!;
+		const button = mountWithSecurityAlert();
 		const matches = button.matches.bind(button);
 		// jsdom has no native pointer/keyboard modality for :focus-visible.
 		vi.spyOn(button, 'matches').mockImplementation((selector) =>
@@ -261,7 +273,8 @@ describe('StatusNotices', () => {
 		button.click();
 		expect(request).toHaveBeenCalledTimes(1);
 		respond(new Response(null, { status: 503 }));
-		await vi.waitFor(() => expect(toast).toHaveBeenCalledExactlyOnceWith('Couldn’t dismiss the security notice. Try again.', 'error'));
+		await vi.waitFor(() => expect(get(toasts)).toEqual([expect.objectContaining({ message: dismissalError, type: 'error' })]));
+		expect(kinds()).toEqual(['security']);
 		expect(warn).toHaveBeenCalledExactlyOnceWith('[security] notice dismissal failed', expect.objectContaining({ message: expect.stringContaining('503') }));
 		expect(get(securityAlert)).toBe(alert);
 		expect(document.activeElement).toBe(button);
@@ -270,6 +283,38 @@ describe('StatusNotices', () => {
 		respond(new Response(null, { status: 204 }));
 		await vi.waitFor(() => expect(document.activeElement).toBe(composer));
 		expect(get(securityAlert)).toBeNull();
+		expect(get(toasts)).toEqual([]);
+	});
+
+	it.each([
+		['automatic clear', () => securityAlert.set(null), []],
+		['connection loss', () => connectionInterrupted.set(true), ['connection']],
+		['restart', () => drainStatus.set(drain()), ['restart']],
+	] as const)('clears the Dismiss error on %s', async (_event, change, visible) => {
+		await refuseDismiss();
+		flushSync(change);
+		expect(kinds()).toEqual(visible);
+		expect(get(toasts)).toEqual([]);
+	});
+
+	it('keeps a newer unrelated toast when the security notice goes', async () => {
+		await refuseDismiss();
+		const newer = toasts.show('Project saved.', 'success');
+		flushSync(() => securityAlert.set(null));
+		expect(get(toasts).map(({ id }) => id)).toEqual([newer]);
+	});
+
+	it('clears a Dismiss error that arrives after connection loss', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const request = Promise.withResolvers<Response>();
+		vi.stubGlobal('fetch', vi.fn().mockReturnValue(request.promise));
+		mountWithSecurityAlert().click();
+		flushSync(() => connectionInterrupted.set(true));
+		request.resolve(new Response(null, { status: 503 }));
+		await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+		flushSync();
+		expect(kinds()).toEqual(['connection']);
+		expect(get(toasts)).toEqual([]);
 	});
 
 	it('reports a thrown Dismiss request and keeps the notice', async () => {
