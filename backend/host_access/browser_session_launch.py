@@ -323,8 +323,8 @@ async def keep_copy_signins(owner: Any, runtime: Any) -> None:
             current = (await asyncio.wait_for(cdp.call("Storage.getCookies"), browser_cdp.BROWSER_CALL_TIMEOUT)).get("cookies")
         seeded = {_cookie_key(cookie): cookie.get("value")
                   for cookie in await asyncio.to_thread(_read_cookies, browser_launch.copy_path(record.session))}
-        gained = [cookie for cookie in current or () if isinstance(cookie, dict)
-                  and seeded.get(_cookie_key(cookie), object()) != cookie.get("value")]
+        gained = [{**cookie, browser_copy_state.SEEDED: seeded.get(_cookie_key(cookie))} for cookie in current or ()
+                  if isinstance(cookie, dict) and seeded.get(_cookie_key(cookie), object()) != cookie.get("value")]
         if not gained:
             return
         from host_access.browser_grant_copy import merge
@@ -351,17 +351,13 @@ async def keep_copy_signins(owner: Any, runtime: Any) -> None:
 
 
 async def apply_kept_signins(runtime: Any) -> None:
-    """Write kept cookies into the saved profile's browser; Storage.setCookies never navigates a page."""
+    """Write kept cookies into the saved profile's browser, but none it changed since their copy started."""
     from host_access import browser_grant_copy
-    from host_access.browser_cdp import CdpClient
     cookies = await asyncio.to_thread(browser_grant_copy.kept, runtime.record.profile)
     if not cookies or runtime.chrome is None:
         return
-    params = [{key: cookie[key] for key in _COOKIE_PARAMS if key in cookie
-               and not (key == "expires" and cookie.get("session"))} for cookie in cookies]
     try:
-        async with CdpClient(runtime.chrome.endpoint, max_size=None) as cdp:
-            await asyncio.wait_for(cdp.call("Storage.setCookies", cookies=params), browser_cdp.BROWSER_CALL_TIMEOUT)
+        await browser_copy_state.write_back(runtime.chrome.endpoint, cookies, _COOKIE_PARAMS)
     except Exception:
         logger.warning("kept browser sign-ins could not be written yet; they wait for the next launch", exc_info=True)
         return

@@ -35,7 +35,7 @@ class SettledResult:
     content: str
     is_error: bool = False
     synthetic_reason: str | None = None
-    # ``is_error`` is the tool's own verdict, so the text is never read for one.
+    # ``is_error`` was settled when the tool returned, so the text is never read for one.
     is_error_from_tool: bool = False
 
     @classmethod
@@ -88,7 +88,7 @@ def _outcome(settled: SettledResult) -> ToolOutcome | None:
     """Read a settled row's outcome.
 
     A row's stored ``is_error`` counts, since no writer sets it on a success.
-    When that flag is the tool's own verdict (``is_error_from_tool``) it is the
+    When that flag was settled as the tool returned (``is_error_from_tool``) it is the
     whole answer; any other row also keeps the prefix convention of
     ``is_error_result``. CORSIA-authored stubs say what
     happened through their synthetic reason: a stub standing in for a result

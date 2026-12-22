@@ -88,7 +88,7 @@ def test_person_browser_guidance_keeps_the_other_first_run_steps_in_the_shared_b
     system = ROOT / "backend/prompts/system/v1"
     expected_guidance = {
         "skills/conductor-bootstrap/references/browser-person-steps.md": (
-            "Use this whenever you open a page in the shared browser (`browser_open` without `show_window`)"
+            "Use this in the shared browser (`browser_open` without `show_window`)"
         ),
         "skills/conductor-bootstrap/references/web-search.md": (
             "the person watches in the shared browser, so do not set `show_window`"
