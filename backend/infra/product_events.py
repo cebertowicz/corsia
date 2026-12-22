@@ -30,6 +30,10 @@ _warn_once: dict[str, bool] = {
 _warn_lock = threading.Lock()
 _DEFAULT_PROJECT = "corsia"
 
+# Events handed to an executor and not written yet, so that ``flush`` can wait for them.
+_unwritten: set[partial] = set()
+_unwritten_changed = threading.Condition()
+
 
 def _log_failure(kind: str, message: str, exc: BaseException) -> None:
     """Log an analytics failure at WARNING first, DEBUG thereafter."""
@@ -58,7 +62,7 @@ def emit_product_event(
     """Emit an event; on an event loop, without making the loop wait.
 
     The write waits for the store's one connection lock, so on a loop it goes to
-    the default executor, which the loop joins as it closes. The event keeps the
+    the default executor, and ``flush`` waits for it at shutdown. The event keeps the
     time of this call, so events queued behind a busy store still read in order.
     """
     record = partial(
@@ -70,7 +74,27 @@ def emit_product_event(
     except RuntimeError:
         record()
         return
-    loop.run_in_executor(None, record)
+    with _unwritten_changed:
+        _unwritten.add(record)
+    try:
+        loop.run_in_executor(None, _write_queued, record)
+    except RuntimeError as exc:  # the executor is closed, or no thread could start
+        # Not written here instead: after a failed thread start the executor still holds the write.
+        _written(record)
+        _log_failure("capture", "analytics emit could not leave the event loop", exc)
+
+
+def _write_queued(record: partial) -> None:
+    try:
+        record()
+    finally:
+        _written(record)
+
+
+def _written(record: partial) -> None:
+    with _unwritten_changed:
+        _unwritten.discard(record)
+        _unwritten_changed.notify_all()
 
 
 def record_product_event(
@@ -161,8 +185,12 @@ def identify_user(
 
 
 def flush() -> None:
-    """No-op in the DuckDB backend; kept for API compatibility."""
-    return
+    """Wait until every event handed to an executor is written.
+
+    Shutdown calls it: a signal ends the process before the loop joins its executor.
+    """
+    with _unwritten_changed:
+        _unwritten_changed.wait_for(lambda: not _unwritten)
 
 
 def _reset_for_tests() -> None:
