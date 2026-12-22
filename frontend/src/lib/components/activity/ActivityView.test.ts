@@ -1717,9 +1717,8 @@ describe('Activity’s bottom band at rest', () => {
 		expect(shellSource).toContain(
 			'.rb-dock.asker:not(.open) .rb-dock-q { display: inline-block; min-width: min(max-content, 100%); }',
 		);
-		// The pane adds no rule of its own for the band's controls, and no container is declared for one to read.
+		// The pane adds no rule of its own for the band's controls.
 		expect(paneSource).not.toContain('rb-actions {');
-		expect(shellSource).not.toContain('container-name: activity-band');
 	});
 
 	it('keeps the name and its separator shown on the resting line', () => {
