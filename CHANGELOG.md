@@ -8,6 +8,7 @@ the earlier line instead of adding another.
 
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
+- A browser the agents used, or a command left running in the background, no longer keeps running in part after CORSIA stops it. Before, a helper that ignored the first stop request could stay, using the processor, and the next browser on the same saved profile was refused, naming a process that no longer existed.
 - A chat on an account whose login has ended, or that you signed out, now moves to another ready account of the same provider when Roll over when an account hits its limit is on, with the usual "Moved to" line, as it does for a usage limit. Before, it waited until that account was signed in again. With no other ready account, it still waits for the sign-in.
 - A chat that hits a Claude Code limit for one model, such as "You've hit your Fable limit", now moves to another account, or waits for that model's reset, as it does for other usage limits, and other models on the same account keep working. Before, each new message started a turn that failed on the same limit until the reset.
 - A comment answered while the agent works on something else now starts when the agent's last step ran several tools at once, whatever order their results were written in. Before, it often couldn't start, and the comment waited for the agent itself.
