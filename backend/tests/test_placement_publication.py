@@ -74,14 +74,14 @@ def _select_proposal(select) -> int:
     )
 
 
-def _shown_at_next_review(db, entry: int) -> str | None:
+def _shown_at_next_review(db, entry: int) -> str:
     from infra.review_queue import review_queue
 
     row = db.execute(
         "SELECT entry_id,revision,field FROM continuity_entries WHERE entry_id=?", (entry,)
     ).fetchone()
     (offered,) = review_queue(db, "thread-1", 0, [dict(row)])
-    return offered["kept_reason"]
+    return offered["kept_reason"] or ""
 
 
 @LOCAL_ONLY

@@ -176,10 +176,9 @@ def kept_detail(source: str, reason: str | None) -> str:
 
 
 def kept_reason(state: str | None, detail: str | None) -> str | None:
-    """Why a kept entry was kept, to show it when it is offered again.
+    """Why a checkpoint kept an entry, or the worker could not publish it (``stays``).
 
-    A checkpoint kept it (``reaffirmed``), or the worker could not publish it
-    (``stays``). Older keeps and other ``stays`` marks hold plain text, not a reason.
+    Older keeps and other ``stays`` marks hold plain text, not a reason.
     """
     if state not in ("reaffirmed", "stays") or not detail:
         return None
