@@ -9,7 +9,7 @@ from typing import Any
 
 from infra.packed_rows import fetch_all
 from infra.turn_usage_remainder import owes_settled_measurement, pending_measurement_counts
-from plans import service, usage_cost
+from plans import recording_price, service, usage_cost
 from plans.node_cost import settle_known, sum_known
 
 #: The release reasons that mean a try ended in failure. The one definition of
@@ -83,8 +83,9 @@ def _attempt_summary(rows) -> dict[str, int]:
     }
 
 
-def _unmeasured_rows(turns, usage, pending: dict[str, int]) -> int:
-    """Rows no total can include, counted per row rather than per Turn.
+def _unmeasured_rows(owed: list, pending: dict[str, int], unpriced: set[str]) -> tuple[int, int]:
+    """Rows no total can include, counted per row rather than per Turn: one for
+    tokens, one for dollars unless the Turn's model can carry no price.
 
     A Turn is many provider calls, each its own ledger row. Asking whether a
     Turn has *any* row would call a Turn measured while one of its calls is
@@ -92,12 +93,12 @@ def _unmeasured_rows(turns, usage, pending: dict[str, int]) -> int:
     short; so each measurement the ledger owes this commitment counts as one
     unknown, whichever Turn holds it. A settled Turn bound here holding
     neither a row nor a receipt for it has no measurement at all, and counts
-    as one.
+    as one. A settled Turn on a model with no API price (``unpriced``, from
+    ``recording_price.unpriced_turns``) could never add priced dollars, so it
+    leaves the dollars exact; its tokens stay unknown whatever the model.
     """
-    measured = {row["turn_id"] for row in usage if row["turn_id"] is not None}
-    return sum(pending.values()) + sum(
-        owes_settled_measurement(str(row["id"]), row["status"], measured, pending) for row in turns
-    )
+    missing = sum(pending.values()) + len(owed)
+    return missing, missing - sum(1 for row in owed if str(row["id"]) in unpriced)
 
 
 def _load(
@@ -125,7 +126,7 @@ def _load(
         params,
     )
     turns = fetch_all(
-        db, f"""SELECT id,status,plan_commitment_id FROM active_turns
+        db, f"""SELECT id,status,model,plan_commitment_id FROM active_turns
             WHERE plan_commitment_id IN ({marks})""",
         params,
     )
@@ -168,7 +169,7 @@ def _load(
         "turns": _rows_by(turns, "plan_commitment_id"),
         "attempts": _rows_by(attempts, "commitment_id"),
         "effort": _user_effort(db, marks, params),
-        "recording_failures": _recording_failures(db, marks, params),
+        "recording_failures": recording_price.commitment_failures(db, marks, params),
         "pending": pending,
     }
 
@@ -188,21 +189,6 @@ def _user_effort(db, marks: str, params: tuple) -> dict[str, int]:
                 WHERE actor_id LIKE 'user:%'
                   AND commitment_id IN ({marks})
                 GROUP BY commitment_id""",
-            params,
-        ).fetchall()
-    }
-
-
-def _recording_failures(db, marks: str, params: tuple) -> dict[str, int]:
-    """Calls that began but could not be recorded, per commitment."""
-    return {
-        str(row["commitment_id"]): int(row["count"])
-        for row in db.execute(
-            f"""SELECT n.commitment_id, COUNT(*) AS count
-                FROM plan_node_events e JOIN plan_nodes n ON n.id=e.node_id
-                WHERE e.event='usage_recording_failed'
-                  AND n.commitment_id IN ({marks})
-                GROUP BY n.commitment_id""",
             params,
         ).fetchall()
     }
@@ -232,6 +218,21 @@ def project_many(
             usage_cost.usage_dollars(connection, {"plan_commitment_id": ids})["plan_commitment_id"]
             if ledger is None else ledger.dollars
         )
+        # Settled Turns no total can measure, per commitment, so their priceable
+        # Turn models are judged in one batched read (``recording_price``).
+        owed: dict[str, list] = {}
+        for commitment_id in ids:
+            turns = loaded["turns"].get(commitment_id, [])
+            measured = {row["turn_id"] for row in loaded["usage"].get(commitment_id, [])
+                        if row["turn_id"] is not None}
+            pending = loaded["pending"].get(commitment_id, {})
+            owed[commitment_id] = [
+                row for row in turns
+                if owes_settled_measurement(str(row["id"]), row["status"], measured, pending)
+            ]
+        unpriced = recording_price.unpriced_turns(
+            connection, {str(row["id"]) for rows in owed.values() for row in rows},
+        )
         result = {}
         for commitment_id in ids:
             nodes = loaded["nodes"].get(commitment_id, [])
@@ -239,9 +240,10 @@ def project_many(
             priced = usage_cost.amount(dollars, commitment_id)
             turns = loaded["turns"].get(commitment_id, [])
             attempts = loaded["attempts"].get(commitment_id, [])
-            unmeasured = _unmeasured_rows(
-                turns, usage, loaded["pending"].get(commitment_id, {}),
+            unmeasured, dollars_unmeasured = _unmeasured_rows(
+                owed[commitment_id], loaded["pending"].get(commitment_id, {}), unpriced,
             )
+            failures = loaded["recording_failures"].get(commitment_id, (0, 0))
             result[commitment_id] = settle_known({
                 "commitment_id": commitment_id,
                 "attempts": _attempt_summary(attempts),
@@ -254,13 +256,14 @@ def project_many(
                 },
                 "model_cost_usd": {
                     "known": priced["known"],
-                    "unknown_rows": priced["unknown_rows"] + unmeasured,
+                    "unknown_rows": priced["unknown_rows"] + dollars_unmeasured,
                 },
                 # Calls that began but could not be recorded: a defect, so no
-                # total presented here is silently short.
-                "usage_recording_failures": loaded["recording_failures"].get(
-                    commitment_id, 0,
-                ),
+                # total presented here is silently short. The priceable count
+                # is the share whose call could have had a price; only that
+                # share can hide dollars.
+                "usage_recording_failures": failures[0],
+                "priceable_recording_failures": failures[1],
                 "elapsed_seconds": _elapsed(nodes, clock, stable=stable),
                 "user_effort": {
                     "known_plan_actions": loaded["effort"].get(commitment_id, 0),

@@ -16,6 +16,7 @@ function amount(over: Partial<OperatorCostAmount> = {}): OperatorCostAmount {
 		tokens: { known: 6_400_000, unknown_rows: 0 },
 		model_cost_usd: { known: 3.1, unknown_rows: 0 },
 		usage_recording_failures: 0,
+		priceable_recording_failures: 0,
 		execution: { settled_seconds: 19_200, open_starts: [], unknown_turns: 0, turns: TURNS },
 		waiting: { settled_seconds: 0, open_starts: [] },
 		...over,
@@ -131,6 +132,7 @@ describe('the Initiative total line in details', () => {
 		tokens: { known: 25_000_000, unknown_rows: 0 },
 		model_cost_usd: { known: null, unknown_rows: 0 },
 		usage_recording_failures: 0,
+		priceable_recording_failures: 0,
 		elapsed_seconds: { settled_seconds: 60, status: 'in_progress' as const, open_starts: [] },
 		user_effort: { known_plan_actions: 0, status: 'partial' as const },
 	};

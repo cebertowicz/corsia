@@ -14,6 +14,8 @@ export interface OperatorCommitmentCost {
 	tokens: { known: number | null; unknown_rows: number };
 	model_cost_usd: { known: number | null; unknown_rows: number };
 	usage_recording_failures: number;
+	/** The recording failures whose call could have had a price; only this share can hide dollars. */
+	priceable_recording_failures: number;
 	/** Ended time only; add `now - start` for each `open_starts` entry (one while the commitment is open). */
 	elapsed_seconds: { settled_seconds: number; status: 'in_progress' | 'complete'; open_starts: string[] };
 	user_effort: { known_plan_actions: number; status: 'partial' };
@@ -24,6 +26,8 @@ export interface OperatorCostAmount {
 	tokens: { known: number | null; unknown_rows: number };
 	model_cost_usd: { known: number | null; unknown_rows: number };
 	usage_recording_failures: number;
+	/** The recording failures whose call could have had a price; only this share can hide dollars. */
+	priceable_recording_failures: number;
 	/** Time that has ended (`settled_seconds`) plus one start per span still running; read through `liveSeconds`. */
 	execution: {
 		settled_seconds: number;
