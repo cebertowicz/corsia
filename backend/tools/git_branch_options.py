@@ -76,11 +76,6 @@ _LINE_PIECE_RE = re.compile(
     """,
     re.VERBOSE,
 )
-# Options that only choose which branches ``git branch`` prints. ``--format`` and
-# ``--sort`` can name a signature, which Git checks by running another program.
-_PLAIN_LISTING_OPTIONS: frozenset[str] = frozenset({
-    "--all", "--list", "--remotes", "--show-current", "--verbose",
-})
 # Programs that neither write a file nor run another program.
 _READING_PROGRAMS: frozenset[str] = frozenset({
     "cat", "cd", "cut", "echo", "false", "grep", "head", "ls", "printf",
@@ -183,9 +178,10 @@ def changes_branch(args: list[str]) -> bool:
 def _is_known_read(words: list[str]) -> bool:
     """Whether one simple command is a form listed here as a read.
 
-    ``branch`` and ``symbolic-ref`` are the only Git commands listed. Others
-    that change no branch, such as ``diff``, ``log`` and ``status``, can run
-    programs the repository's configuration names.
+    Only two Git commands are listed: ``symbolic-ref`` reading one name, and
+    ``branch --show-current``. Others that change no branch, such as ``diff``,
+    ``status`` and a ``branch`` listing, can run programs the repository's
+    configuration names.
     """
     program, *args = words
     if program != "git":
@@ -194,12 +190,7 @@ def _is_known_read(words: list[str]) -> bool:
         return False
     subcommand, *rest = args
     if subcommand == "branch":
-        options = {
-            option
-            for arg in rest if arg.startswith("-")
-            for option in _options_named_by(arg)
-        }
-        return options <= _PLAIN_LISTING_OPTIONS and not branch_mutates(rest)
+        return rest == ["--show-current"]
     if subcommand == "symbolic-ref":
         # One name is read; a second would be written to it.
         names = [arg for arg in rest if arg not in {"-q", "--quiet", "--short"}]
