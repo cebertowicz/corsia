@@ -160,9 +160,12 @@ def test_controlled_merge_grants_repository_and_keeps_branch_selector_denies(
         policies=[policy],
     )
 
-    assert _repo_subpath_allow(repo) in profile
+    allow = _repo_subpath_allow(repo)
+    assert allow in profile
     for name in ("HEAD", "HEAD.lock"):
-        assert f'(deny file-write* (literal "{repo / ".git" / name}"))' in profile
+        deny = f'(deny file-write* (literal "{repo / ".git" / name}"))'
+        assert deny in profile
+        assert profile.index(deny) > profile.rindex(allow)
 
 
 def test_unknown_controlled_operation_is_refused(monkeypatch, tmp_path):
