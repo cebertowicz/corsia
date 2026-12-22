@@ -10,7 +10,7 @@ import time
 from typing import Literal, Sequence, TypeAlias
 
 from host_access import (
-    browser_cli, browser_grant_effects, browser_identity as identity, browser_orphan,
+    browser_cli, browser_identity as identity, browser_orphan,
     browser_session_commands, browser_session_launch as launch, browser_session_reap,
 )
 from host_access.browser_session_commands import close_thread
@@ -51,6 +51,7 @@ class BrowserSessionOwner(BrowserSessionIO):
         self._native: browser_cli.NativeExecutable | None = None
         self._native_source: tuple[str, str] | None = None
         self._chrome: str | None = None
+        self._chrome_fallback = False  # A download stands in for an installed Chrome that failed its check.
         self._user_agent: str | None = None
         self._native_lock = asyncio.Lock()
         self._owner_lock = asyncio.Lock()
@@ -164,8 +165,7 @@ class BrowserSessionOwner(BrowserSessionIO):
                      session: SessionAdmission = "any") -> BrowserRuntime:
         # Usually resolved before the lock; re-resolve if the previous runtime closes while waiting.
         resolved = thread_id not in self._sessions
-        profile, notice = await launch.resolve_profile(thread_id) if resolved else (None, None)
-        site_profile = await browser_grant_effects.session_profile(thread_id, profile) if resolved else None
+        profile, notice, site_profile = await launch.session_profiles(self, thread_id) if resolved else (None, None, None)
         async with self._owner_lock:
             if self._shutting_down or lease_id in self._closed_leases:
                 raise BrowserSessionError("browser session admission is closed")
@@ -174,8 +174,7 @@ class BrowserSessionOwner(BrowserSessionIO):
                 raise BrowserSessionError("the browser is no longer open")
             if runtime is None:
                 if not resolved:
-                    profile, notice = await launch.resolve_profile(thread_id)
-                    site_profile = await browser_grant_effects.session_profile(thread_id, profile)
+                    profile, notice, site_profile = await launch.session_profiles(self, thread_id)
                 shared, copy_of = launch.assign(self._sessions, profile, thread_id)
                 notice = browser_session_commands.restart_notice(self._restart_notices, thread_id, notice)
                 runtime = BrowserRuntime(BrowserSessionRecord(
@@ -202,8 +201,8 @@ class BrowserSessionOwner(BrowserSessionIO):
         if lease_id is not None and record.lease_id not in {None, lease_id}:
             raise BrowserSessionError("browser session is bound to another lease")
 
-    async def _pin_native(self) -> None:
-        await launch.pin_native(self, changed_message=_EXECUTABLE_CHANGED)
+    async def _pin_native(self, thread_id: str | None = None) -> None:
+        await launch.pin_native(self, thread_id, changed_message=_EXECUTABLE_CHANGED)
 
     def _session_argv(self, runtime: BrowserRuntime, args: Sequence[str]) -> tuple[str, ...]:
         assert self._native is not None

@@ -151,7 +151,7 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
         config = await asyncio.to_thread(browser_cli.check_local_mode, args)
     except identity.BrowserIdentityError as exc:
         raise BrowserSetupError(str(exc)) from exc
-    await owner._pin_native()
+    await owner._pin_native(thread_id)
     runtime = await browser_session_reap.admit(owner, thread_id, lease_id=lease_id, show_window=show_window, session=session)
     if not pane and runtime.chrome is not None and runtime.chrome.exited:
         runtime = await _start_again(owner, runtime, lease_id=lease_id, show_window=show_window, session=session)

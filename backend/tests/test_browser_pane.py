@@ -507,7 +507,7 @@ async def test_browser_opened_is_announced_only_when_an_open_starts_the_session(
         return CommandResult(returncode, "", "failed"), False
 
     monkeypatch.setattr(browser_runtime.browser_cli, "check_local_mode", lambda _args: None)
-    monkeypatch.setattr(owner, "_pin_native", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(owner, "_pin_native", lambda *_args: asyncio.sleep(0))
     monkeypatch.setattr(owner, "_admit", lambda *_args, **_kwargs: asyncio.sleep(0, result=runtime))
     monkeypatch.setattr(owner, "_run_admitted", run_admitted)
     monkeypatch.setattr(browser_control, "announce_browser_opened", seen.append)
@@ -739,7 +739,7 @@ async def test_the_command_path_holds_pane_screencasts_during_an_agent_screensho
         return browser_control.PageAccess(None, False)
 
     monkeypatch.setattr(browser_runtime.browser_cli, "check_local_mode", lambda _args: None)
-    monkeypatch.setattr(owner, "_pin_native", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(owner, "_pin_native", lambda *_args: asyncio.sleep(0))
     monkeypatch.setattr(owner, "_admit", lambda *_args, **_kwargs: asyncio.sleep(0, result=runtime))
     monkeypatch.setattr(owner, "_run_admitted", run_admitted)
     monkeypatch.setattr(browser_control, "check_page_access", page_access)
@@ -772,7 +772,7 @@ def _password_page_owner(monkeypatch, opened):
         opened.append(step.visit)
 
     monkeypatch.setattr(browser_runtime.browser_cli, "check_local_mode", lambda _args: None)
-    monkeypatch.setattr(owner, "_pin_native", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(owner, "_pin_native", lambda *_args: asyncio.sleep(0))
     monkeypatch.setattr(owner, "_admit", lambda *_args, **_kwargs: asyncio.sleep(0, result=runtime))
     monkeypatch.setattr(owner, "_run_admitted", run_admitted)
     monkeypatch.setattr(browser_cdp, "page_password_probe", password_field)

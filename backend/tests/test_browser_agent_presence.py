@@ -43,7 +43,7 @@ def _owner(monkeypatch, password_page):
         return browser_control.PageAccess(None, False)
 
     monkeypatch.setattr(browser_runtime.browser_cli, "check_local_mode", lambda _args: None)
-    monkeypatch.setattr(owner, "_pin_native", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(owner, "_pin_native", lambda *_args: asyncio.sleep(0))
     monkeypatch.setattr(owner, "_admit", lambda *_args, **_kwargs: asyncio.sleep(0, result=runtime))
     monkeypatch.setattr(owner, "_run_admitted", run_admitted)
     monkeypatch.setattr(browser_control, "check_page_access", page_access)

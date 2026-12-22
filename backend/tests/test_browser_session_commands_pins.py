@@ -158,7 +158,7 @@ class Driver:
             _queued_actions = 0
             _native = SimpleNamespace(version="0.31.3")
 
-            async def _pin_native(self):
+            async def _pin_native(self, _thread_id=None):
                 pass
 
             async def _admit(self, *_args, **_kwargs):
