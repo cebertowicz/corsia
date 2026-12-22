@@ -10,7 +10,8 @@ import pytest
 from codex_receipt_stock_fixtures import ResponsesPeer
 from codex_runtime_fixtures import declare_codex_tool_step
 from contract.matrix_environment import guarded_command, isolated_environment
-from llm.codex_rollout_boundary import codex_rollout_opening_send_cut
+from history.types import DurableBoundaryMessage
+from llm.codex_rollout_boundary import codex_rollout_boundary_cut, codex_rollout_opening_send_cut
 from subagents.codex_app_server import CodexAppServerSession
 
 
@@ -128,14 +129,29 @@ async def opening_send(rollout: Path) -> int:
     raise AssertionError(f"no copy of the opening send: {cut}; rollout tail:\n{written}")
 
 
+def assert_parallel_step_is_cut_whole(rollout: Path, events: list) -> None:
+    """Either call's row cuts after both outputs and before the answer that followed them."""
+    written = rollout.read_bytes()
+    calls = [event["id"] for event in events if event["kind"] == "tool_use"]
+    assert len(calls) == 2
+    for call in calls:
+        with rollout.open("rb") as stream:
+            cut = codex_rollout_boundary_cut(
+                stream, DurableBoundaryMessage(role="tool", content="", tool_call_id=call))
+        assert isinstance(cut, int), f"{cut} for {call}; rollout tail:\n{written[-6000:].decode()}"
+        assert written[:cut].count(b"function_call_output") == 2
+        assert b"fixture complete" not in written[:cut] and b"fixture complete" in written[cut:]
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["fresh", "warm", "resume", "fork", "code_mode", "memory_save"])
+@pytest.mark.parametrize("scenario", ["fresh", "warm", "resume", "fork", "code_mode", "memory_save", "parallel"])
 async def test_stock_direct_barrier_and_code_mode_bypass(tmp_path, monkeypatch, isolated_db, scenario):
     code_mode = scenario == "code_mode"
     binary = shutil.which("codex")
     assert binary, "stock Codex CLI is required for this explicitly selected integration test"
-    fixture = ResponsesPeer(code_mode=code_mode, tool_number=1 if scenario in {"fresh", "code_mode", "memory_save"} else 2)
+    fixture = ResponsesPeer(code_mode=code_mode, parallel=scenario == "parallel",
+                            tool_number=2 if scenario in {"warm", "resume", "fork"} else 1)
     server = await asyncio.start_server(fixture.respond, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     env = isolated_environment(tmp_path, tmp_path / "workspace", tmp_path / "state")
@@ -265,6 +281,8 @@ async def test_stock_direct_barrier_and_code_mode_bypass(tmp_path, monkeypatch, 
             calls = [event for event in events if event["kind"] == "call_usage"]
             assert len(calls) == 2  # Early durable + late stdout still bill one first call.
             assert sum(event["usage"]["total_tokens"] for event in calls) == 19400
+        if scenario == "parallel":
+            assert_parallel_step_is_cut_whole(Path(session._tool_requests.rollout_path), events)
         if saved:
             # A session started from that copy sends exactly what the opening send sent, then its own message.
             from llm.codex_rollout_files import copy_codex_rollout_to_isolated_home

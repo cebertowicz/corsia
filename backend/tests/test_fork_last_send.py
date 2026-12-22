@@ -301,7 +301,7 @@ def test_an_answered_opening_send_is_not_copied(codex):
     codex.history.rows[:] = CODEX_ROWS
     codex.rollout.write_bytes(CODEX_SAVED + answer + CODEX_END)
 
-    assert str(_copy("codex")).startswith("boundary_not_found:")
+    assert _copy("codex") == "boundary_not_found:user,opening_send_answered"
 
 
 @pytest.mark.parametrize("order", CODEX_OPENINGS)
@@ -310,7 +310,7 @@ def test_a_codex_opening_message_half_written_gives_no_copy(codex, order):
     codex.history.rows[:] = CODEX_ROWS
     codex.rollout.write_bytes(CODEX_INJECTED + CODEX_OPENINGS[order][0])
 
-    assert str(_copy("codex")).startswith("boundary_not_found:")
+    assert _copy("codex") == "boundary_not_found:user,opening_send_not_found"
 
 
 # Codex marks each call of a step done as it finishes, and writes their outputs once every call is done.
@@ -333,6 +333,98 @@ def test_a_codex_call_done_before_its_output_is_written_is_passed_over(codex, be
 
     assert not isinstance(source, str), source
     assert source.prefix == earlier
+
+
+def _codex_step(*order: str) -> bytes:
+    """Records of one step with calls 2 and 3: ``call``, ``done`` and ``out`` by number, and ``receipt``."""
+    records = {"receipt": _codex_tool_step("", "")[-1]}
+    for number in ("2", "3"):
+        step = _codex_tool_step(f"exec-{number}", f"call-{number}")
+        records |= {f"call-{number}": step[2], f"done-{number}": step[4], f"out-{number}": step[5]}
+    return _rollout_bytes(*(records[name] for name in order))
+
+
+CODEX_EARLIER = _rollout_bytes(*_codex_live_turn("anchor-row"), *_codex_tool_step("exec-1", "call-1"))
+CODEX_PARALLEL_ROWS = (*CODEX_ROWS, _row(5, "row-o", "assistant", "", calls=("exec-2", "exec-3")),
+                       _row(6, "row-2", "tool", "", call_id="exec-2", step="row-o"),
+                       _row(7, "row-3", "tool", "", call_id="exec-3", step="row-o"))
+
+
+@pytest.mark.parametrize("earlier", [CODEX_EARLIER, CODEX_SAVED], ids=["earlier_steps", "a_memory_save"])
+@pytest.mark.parametrize("order", [
+    ("call-2", "call-3", "done-2", "done-3", "out-2", "out-3"),
+    ("call-2", "call-3", "done-3", "done-2", "out-2", "out-3"),
+    ("call-2", "done-2", "call-3", "done-3", "out-2", "out-3"),
+    ("call-2", "call-3", "done-2", "done-3", "out-3", "out-2"),
+], ids=["in_turn", "second_done_first", "done_while_calling", "outputs_swapped"])
+def test_a_finished_codex_parallel_step_is_in_the_copy(codex, order, earlier):
+    step = _codex_step(*order, "receipt")
+    codex.history.rows[:] = CODEX_PARALLEL_ROWS
+    codex.rollout.write_bytes(earlier + step + CODEX_END)
+
+    source = _copy("codex")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == earlier + step
+
+
+@pytest.mark.parametrize("order", [
+    ("call-2", "call-3", "done-2", "done-3"),
+    ("call-2", "call-3", "done-2", "done-3", "out-2"),
+    ("call-2", "call-3", "done-2", "done-3", "out-3"),
+    ("call-2", "call-3", "done-2", "done-3", "out-2", "out-3"),
+    ("call-2", "call-3", "done-2", "done-3", "out-3", "receipt"),
+], ids=["no_output", "first_output", "second_output", "no_receipt", "an_output_missing_at_the_receipt"])
+def test_an_unfinished_codex_parallel_step_is_left_out_whole(codex, order):
+    codex.history.rows[:] = CODEX_PARALLEL_ROWS
+    codex.rollout.write_bytes(CODEX_EARLIER + _codex_step(*order) + CODEX_END)
+
+    source = _copy("codex")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == CODEX_EARLIER
+
+
+def test_a_codex_output_written_before_its_call_is_marked_done_is_in_the_copy(codex, monkeypatch):
+    """The read back stops at the step's start, so history beyond the tail doesn't refuse it."""
+    from llm import codex_rollout_boundary
+
+    step = _codex_step("call-2", "out-2", "done-2", "receipt")
+    monkeypatch.setattr(codex_rollout_boundary, "_ROLLOUT_TAIL_SCAN_BYTES", len(step + CODEX_END) + 400)
+    codex.history.rows[:] = [*CODEX_ROWS, _row(5, "row-o", "assistant", "", calls=("exec-2",)),
+                             _row(6, "row-2", "tool", "", call_id="exec-2", step="row-o")]
+    codex.rollout.write_bytes(CODEX_EARLIER + step + CODEX_END)
+
+    source = _copy("codex")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == CODEX_EARLIER + step
+
+
+def test_a_codex_step_without_its_receipt_never_takes_the_next_step_s(codex):
+    """The next step's receipt proves that step, not the one the row is in."""
+    answered = _rollout_bytes(*_codex_live_turn("anchor-row"))
+    codex.history.rows[:] = CODEX_ROWS
+    codex.rollout.write_bytes(answered + _rollout_bytes(*_codex_tool_step("exec-1", "call-1")[:-1])
+                              + _codex_step("call-2", "done-2", "out-2", "receipt") + CODEX_END)
+
+    source = _copy("codex")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == answered
+
+
+def test_a_codex_opening_send_is_copied_however_much_history_the_save_carried(codex, monkeypatch):
+    from llm import codex_rollout_boundary
+
+    monkeypatch.setattr(codex_rollout_boundary, "_ROLLOUT_TAIL_SCAN_BYTES", len(CODEX_SAVED) // 2)
+    codex.history.rows[:] = CODEX_ROWS
+    codex.rollout.write_bytes(CODEX_SAVED)
+
+    source = _copy("codex")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == CODEX_SAVED
 
 
 # ---- Native: the loop holds what it sent ----
@@ -663,7 +755,7 @@ def test_a_codex_receipt_that_is_still_the_rollout_s_last_line_gives_no_copy(cod
     codex.history.rows[:] = [CODEX_USER, CODEX_ANSWER]
     codex.rollout.write_bytes(_rollout_bytes(*_codex_live_turn("anchor-row")))
 
-    assert _copy("codex") == "receipt_missing:user"
+    assert _copy("codex") == "receipt_missing:user,opening_send_answered"
 
 
 # ---- A switch to another harness and back, or an idle memory save: no copy of the old session's send ----

@@ -29,7 +29,8 @@ from loguru import logger
 
 #: How many of the newest cut rows are tried, newest first, before the copy is called unprovable. A row is
 #: passed over when the provider file doesn't have all of its step yet: the row, another result of the same
-#: step, or Codex's receipt after it. That is the last step or two of a running turn.
+#: step, or Codex's receipt after it. That is the last step or two of a running turn, and a step gives one
+#: row however many calls it made, so eight leaves room to spare while bounding the reads.
 NEWEST_CUTS = 8
 _PASS_OVER = ("boundary_not_found:", "receipt_missing:", "results_unwritten:", "tool_output_missing")
 #: A copy of another account's send: every fork kind starts cold, as it did when the account was checked first.
@@ -150,15 +151,17 @@ async def _codex(thread_id: str, cuts: list, target):
         cut = await asyncio.to_thread(fork_codex.warm_tool_boundary_prefix_bytes, thread_id, durable)
         if isinstance(cut, int):
             return await fork_codex.capture_or_refusal(thread_id, boundary, target=target, prefix_bytes=cut)
+        reason = cut
+        if cut.startswith("boundary_outside_tail:"):
+            break  # Nor will an older row be in the tail; a session a save just opened can be this large.
         if not cut.startswith(_PASS_OVER):
             return cut
-        reason = cut
     # A memory save gives Codex a new session, whose file names none of the rows it was opened with. Until
     # its first reply is complete, what it was opened with is the last send.
-    opening = await asyncio.to_thread(fork_codex.warm_tool_boundary_prefix_bytes, thread_id, None)
+    opening = await asyncio.to_thread(fork_codex.opening_send_prefix_bytes, thread_id)
     if isinstance(opening, int):
         return await fork_codex.capture_or_refusal(thread_id, cuts[0][0], target=target, prefix_bytes=opening)
-    return reason
+    return f"{reason},{opening}"
 
 
 async def fork_request(cold, kind):
