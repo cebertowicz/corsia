@@ -60,6 +60,18 @@ def is_result_notice(meta: dict, content: object) -> bool:
     return _system_type(meta) == "result" and meta.get("is_error") is True and bool(content)
 
 
+def is_model_switch_receipt(meta: dict) -> bool:
+    """Whether a system row's metadata marks it as a model-switch receipt.
+
+    One check for every reader: the transcript kind (``row_kind``) and the
+    history reads that name who switched a model use the same receipt test.
+    """
+    return _system_type(meta) == "activity_receipt" and (
+        meta.get("receipt_type") == "model_switch"
+        or meta.get("event_type") == "model.switched"
+    )
+
+
 def is_usage_limit_notice(meta: dict, content: object) -> bool:
     from subagents.provider_usage_limits import is_provider_usage_or_quota_limit
 
@@ -117,10 +129,7 @@ def row_kind(row: dict) -> str:
         return "account_move"
     if kind == "subagent_done":
         return "subagent_finished"
-    is_model_receipt = kind == "activity_receipt" and (
-        meta.get("receipt_type") == "model_switch" or meta.get("event_type") == "model.switched"
-    )
-    return "model_switch" if kind == "model_switch" or is_model_receipt else "other"
+    return "model_switch" if kind == "model_switch" or is_model_switch_receipt(meta) else "other"
 
 
 def _meta_value(expr: str) -> str:

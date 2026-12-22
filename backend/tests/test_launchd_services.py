@@ -741,7 +741,7 @@ esac
     fake_curl.write_text(
         """#!/bin/sh
 case "$*" in
-    *api/health*) [ -f "$LAUNCHCTL_STATE" ] ;;
+    *api/health*) [ -f "$LAUNCHCTL_STATE" ] || exit 7 ;;
     *api/version*)
         printf '%s' '{"backend":{"full_hash":"abcdef1234567890abcdef1234567890abcdef12","current_head":{"full_hash":"abcdef1234567890abcdef1234567890abcdef12"}},"frontend":{"full_hash":"abcdef1234567890abcdef1234567890abcdef12"}}'
         ;;

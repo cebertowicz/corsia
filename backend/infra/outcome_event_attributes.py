@@ -52,6 +52,7 @@ from core.usage_fields import PATTERNS as USAGE_PATTERNS
 from core.usage_fields import USAGE_EVENT
 from doceditor.health_record_attributes import attributes as document_health_attributes
 from host_access.credential_sanitizer import contains_credential, sanitize_credential_data
+from infra.ask_place_event_attributes import attributes as ask_place_attributes
 from infra.outcome_event_input import OutcomeInputRefusal
 
 MAX_ATTRIBUTES_BYTES = 4 * 1024
@@ -194,6 +195,7 @@ _REVIEW_ATTRS = {
 
 ATTRIBUTE_ALLOWLISTS: dict[str, dict[str, AttributeSpec]] = {
     **document_health_attributes(id_attr, enum_attr, lambda: AttributeSpec("num"), count_attr),
+    **ask_place_attributes(id_attr, enum_attr, pattern_attr),
     MACHINERY_RECORD_EVENT: {
         **{f"{prefix}_{bucket}": count_attr() for prefix in ("c", "b") for bucket in MACHINERY_BUCKETS},
         "skill_count": count_attr(), "skill_bytes": count_attr(),

@@ -1,6 +1,7 @@
-"""The retention sweep's two trims: stale tool payloads and stale ``working/`` files.
+"""The retention sweep's trims: stale tool payloads and stale ``working/`` files, then the
+Activity placement-row pass (``core.thread_lifecycle_ask_places``).
 
-Owned by ``core.thread_lifecycle``'s sweep and run from it; split out so the
+Owned by ``core.thread_lifecycle``'s sweep and run from it (``run_trims``); split out so the
 lifecycle module holds the state machine and its writers.
 """
 
@@ -81,6 +82,15 @@ _TRIMMABLE_TOOL_PAYLOAD = f"""
           )
     )
 """
+
+
+def run_trims(db, now: datetime, cfg: LifecycleConfig, workspace: Path, report: RetentionReport) -> None:
+    """Each trim in turn, the Activity placement-row pass last."""
+    _trim_tool_payloads(db, now, cfg, report)
+    _trim_working_tmp(db, now, cfg, workspace, report)
+    from core.thread_lifecycle_ask_places import trim_ask_places
+
+    trim_ask_places(db, now, report)
 
 
 def _trim_candidates(db, cutoff: str) -> list:

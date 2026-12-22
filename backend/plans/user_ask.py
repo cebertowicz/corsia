@@ -139,16 +139,13 @@ def open_ask_artifacts(db, artifact_id: str | None = None) -> list[dict]:
     return [dict(row) for row in db.execute(sql, () if artifact_id is None else (artifact_id,))]
 
 
-def ask_not_deferred_sql(hold_id_sql: str) -> str:
-    """Whether this particular open ask has not been deferred by the person."""
-    return f"NOT EXISTS (SELECT 1 FROM plan_ask_deferrals d WHERE d.hold_id={hold_id_sql})"
+def ask_exists_sql(artifact_id_sql: str, node_id_sql: str | None = None, *, paused=True) -> str:
+    """EXISTS an open ask on the artifact (from that node); ``paused=False`` drops one a paused plan defers.
 
-
-def ask_exists_sql(artifact_id_sql: str, node_id_sql: str | None = None, *, deferred=True, paused=True) -> str:
-    """EXISTS an open ask on the artifact (from that node); ``False`` drops one the person or a pause defers."""
+    The person's own Later never feeds this: it changes only where the ask sits in Activity
+    (``plans.ask_place``), so an ask he set aside still reads as raised everywhere else.
+    """
     where = f"ask.owner_id={artifact_id_sql}" + ("" if node_id_sql is None else f" AND ask.node_id={node_id_sql}")
-    if not deferred:
-        where += " AND " + ask_not_deferred_sql('ask.hold_id')
     if not paused:
         where += f" AND NOT {operator_display_state.ask_deferred_sql('ask.node_id', plan_state_sql='ask.plan_state')}"
     asks = open_asks_sql("h.id AS hold_id, h.node_id, h.owner_id, p.state AS plan_state", by="all")
@@ -161,7 +158,7 @@ def ask_attention_state_sql(artifact_id_sql: str, *, node_id_sql: str | None = N
     ``node_id_sql`` keeps link projections scoped to their own asking node;
     without it, the scalar summarizes every open ask for the artifact.
     """
-    raised = ask_exists_sql(artifact_id_sql, node_id_sql, deferred=False, paused=False)
+    raised = ask_exists_sql(artifact_id_sql, node_id_sql, paused=False)
     return f"""CASE WHEN {raised} THEN 'raised'
         WHEN {ask_exists_sql(artifact_id_sql, node_id_sql)} THEN 'deferred' ELSE 'cleared' END"""
 
@@ -186,29 +183,21 @@ def _open_ask_rows(db, artifact_id: str) -> list:
     ).fetchall()
 
 
-def defer_asks(db, artifact_id: str) -> int:
-    """Defer every current ask hold for an artifact without revising its nodes.
+def defer_asks(db, artifact_id: str, condition: dict | None = None) -> int:
+    """The person sets a document's ask aside: his Later, with the condition's day if it is a deadline.
 
-    Defers every open ask on the artifact and ignores hold_ids.
+    Writes the person's side through ``plans.ask_place``; the holds and their nodes are untouched.
     """
-    rows = _open_ask_rows(db, artifact_id)
-    now = service._now()
-    for row in rows:
-        db.execute(
-            """INSERT INTO plan_ask_deferrals (hold_id,deferred_at) VALUES (?,?)
-               ON CONFLICT(hold_id) DO UPDATE SET deferred_at=excluded.deferred_at""",
-            (str(row["hold_id"]), now),
-        )
-    _report_touched(db, rows)
-    return len(rows)
+    return _person_move(db, artifact_id, "later", condition)
 
 
-def undefer_asks(db, artifact_id: str) -> int:
-    """Re-raise every current ask hold for an artifact without revising its nodes."""
+def _person_move(db, artifact_id: str, place: str | None, condition: dict | None) -> int:
+    from plans import ask_place
+
     rows = _open_ask_rows(db, artifact_id)
-    for row in rows:
-        db.execute("DELETE FROM plan_ask_deferrals WHERE hold_id=?", (str(row["hold_id"]),))
-    _report_touched(db, rows)
+    if rows:
+        ask_place.person_move_document(db, str(rows[0]["plan_id"]), artifact_id, place, condition)
+        _report_touched(db, rows)
     return len(rows)
 
 
