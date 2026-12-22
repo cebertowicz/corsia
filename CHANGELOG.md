@@ -165,6 +165,7 @@ Released 2026-12-22.
 - Setting CORSIA up from work you already have now follows the same setup steps as starting fresh, and agents setting up a project write its instruction files to one standard.
 - CORSIA’s service log no longer grows without limit: it now starts a new file at 64 MB and keeps one older one. At the first start, a larger old log is cut to its last 64 MB.
 - Failure messages the app writes itself now say “Couldn’t” everywhere, instead of a mix of “Couldn’t” and “Could not”.
+- Updates are no longer refused for lack of disk space when the safety backup would fit. On a disk where that backup can share space with your data, as on a Mac, it needs little room of its own; before, the check asked for room for a full second copy. When there really isn't enough room, the free space shown is now what the disk has; before, it also counted older backups that the update would delete.
 
 ### Measurement
 
