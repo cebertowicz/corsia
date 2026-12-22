@@ -345,6 +345,33 @@ describe('update store', () => {
 		expect(get(updateFailureVerdict)).toBeNull();
 	});
 
+	it('gives the versions the same ten seconds to agree however many other status loads happen', async () => {
+		const state: { status: unknown; versions?: unknown } = { status: completed(), versions: otherVersions };
+		const { fetchMock } = backend(state);
+		vi.stubGlobal('fetch', fetchMock);
+		await loadUpdateStatus();
+		for (let load = 0; load < 14; load += 1) {
+			await vi.advanceTimersByTimeAsync(500);
+			await loadUpdateStatus();
+		}
+		expect(get(updateFailureVerdict)).toBeNull();
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(get(updateFailureVerdict)).toBeNull();
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(get(updateFailureVerdict)?.kind).toBe('version_mismatch');
+
+		resetUpdateStoreForTests();
+		await loadUpdateStatus();
+		for (let load = 0; load < 14; load += 1) {
+			await vi.advanceTimersByTimeAsync(500);
+			await loadUpdateStatus();
+		}
+		state.versions = undefined;
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(get(updateConfirmed)).toEqual({ operationId: 'update-1', version: '2026.10.13' });
+		expect(get(updateFailureVerdict)).toBeNull();
+	});
+
 	it('judges the running versions of an unseen completed update once per page', async () => {
 		const { fetchMock, seen } = backend({ status: completed(), versions: otherVersions });
 		vi.stubGlobal('fetch', fetchMock);

@@ -619,6 +619,26 @@ describe('update screen store', () => {
 			expect(get(updateScreenView)!.percent - awake).toBeLessThan(5);
 		});
 
+		it.each([
+			['had passed before the sleep', 20, 25_000, 'restarting'],
+			['passed during the sleep', 300, 40_000, 'restarting'],
+			['is still ahead', 3_000, 40_000, 'waiting'],
+		] as const)('keeps a paired computer’s bar where it was when the drain cap %s', async (_when, cap, watched, step) => {
+			(window as ShellWindow).__CORSIA_SHELL__ = { mode: 'remote', name: 'Paired computer' };
+			updateStatus.set(status({ ...inFlight(`slept-cap-${cap}`), phase: 'draining', drain_total: 26, blocking: 25, hard_cap_remaining: cap }, 120));
+			updateUnreachable.set(true);
+			watchUntil(watched);
+			const awake = get(updateScreenView)!.percent;
+			vi.setSystemTime(Date.now() + 600_000);
+			vi.advanceTimersByTime(1_000);
+			expect(get(updateScreenView)!.step).toBe(step);
+			expect(get(updateScreenView)!.percent - awake).toBeLessThan(5);
+			// The estimate then goes on from there.
+			vi.advanceTimersByTime(10_000);
+			if (step === 'waiting') expect(get(updateScreenView)!.percent).toBe(awake);
+			else expect(get(updateScreenView)!.percent).toBeGreaterThan(awake + 5);
+		});
+
 		it('does not add up the minutes between a background page’s slowed timers', async () => {
 			await sleepMidRestart('local', 'slowed-timers', 0);
 			for (let minute = 0; minute < 10; minute += 1) {

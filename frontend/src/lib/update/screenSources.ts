@@ -98,11 +98,13 @@ export function readSources(now: number, l: Latch, operation: UpdateOperation | 
 
 /**
  * A page that sleeps or goes to the background stops reading, so its waits and its bar stop too: time it never watched
- * says nothing about CORSIA. The drain deadline is the server's own clock and keeps running.
+ * says nothing about CORSIA. The drain deadline is the server's own clock and keeps running, but the bar's estimate
+ * starts from it, so one that has passed moves too, and one that passed unwatched counts as passing now.
  */
-export function skipUnwatched(l: Latch, gap: number): void {
+export function skipUnwatched(l: Latch, now: number, gap: number): void {
 	if (gap < WATCH_GAP_MS) return;
 	if (l.downAt !== null) l.downAt += gap;
 	if (l.seqChangedAt !== null) l.seqChangedAt += gap;
+	if (l.drainDeadline !== null && l.drainDeadline < now) l.drainDeadline = Math.min(l.drainDeadline + gap, now);
 	l.model.skip(gap);
 }

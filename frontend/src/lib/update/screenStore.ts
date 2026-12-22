@@ -201,7 +201,7 @@ export function startUpdateScreen(onReturnToChat?: () => void | Promise<void>, o
 	returnToChat = onReturnToChat;
 	const recompute = () => {
 		const now = Date.now();
-		if (latch && lastRecomputeAt !== null) skipUnwatched(latch, now - lastRecomputeAt);
+		if (latch && lastRecomputeAt !== null) skipUnwatched(latch, now, now - lastRecomputeAt);
 		lastRecomputeAt = now;
 		tickUpdateScreen(now);
 	};

@@ -38,6 +38,8 @@ export const updateRestarting = derived(
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let versionPollTimer: ReturnType<typeof setInterval> | null = null;
 let terminalCheckRunning = false;
+/** The one waiting recheck. Until it fires, other status loads leave the version alone, so readings stay a second apart. */
+let terminalRecheckTimer: ReturnType<typeof setTimeout> | null = null;
 /** Readings in a row that disagree. Counted, not timed: a page that slept between two of them has not looked for longer. */
 let versionMismatches = 0;
 let noticeToastId: string | null = null;
@@ -132,13 +134,20 @@ function showTerminal(operation: UpdateOperation): void {
 	}
 }
 
+function recheckTerminal(): void {
+	terminalRecheckTimer = setTimeout(() => {
+		terminalRecheckTimer = null;
+		void loadUpdateStatus();
+	}, POLL_MS);
+}
+
 async function verifyComplete(operation: UpdateOperation): Promise<void> {
-	if (terminalCheckRunning || shownOutcomes.has(operation.operation_id)) return;
+	if (terminalCheckRunning || terminalRecheckTimer !== null || shownOutcomes.has(operation.operation_id)) return;
 	terminalCheckRunning = true;
 	try {
 		const version = await readVersionWithinFiveSeconds();
 		if (!version) {
-			setTimeout(() => { void loadUpdateStatus(); }, POLL_MS);
+			recheckTerminal();
 			return;
 		}
 		if (versionHashesAgree(version)) {
@@ -152,7 +161,7 @@ async function verifyComplete(operation: UpdateOperation): Promise<void> {
 		}
 		versionMismatches += 1;
 		if (versionMismatches <= MISMATCH_RETRIES) {
-			setTimeout(() => { void loadUpdateStatus(); }, POLL_MS);
+			recheckTerminal();
 			return;
 		}
 		shownOutcomes.add(operation.operation_id);
@@ -267,6 +276,8 @@ export function resetUpdateStoreForTests(): void {
 	stopStatusPolling();
 	stopVersionPolling();
 	terminalCheckRunning = false;
+	if (terminalRecheckTimer !== null) clearTimeout(terminalRecheckTimer);
+	terminalRecheckTimer = null;
 	versionMismatches = 0;
 	noticeToastId = null;
 	shownOutcomes.clear();
