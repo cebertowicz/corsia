@@ -3,17 +3,22 @@
 Their refusals mostly don't start with "Error", so the prefix rule read them as done
 (corsia#4149): a gws command refused before it ran, Messages off a Mac, a GitHub CLI
 install or sign-in that failed. Each now reports failed itself. gws's own output
-reads done whatever it starts with; only its exit code fails it.
+reads done whatever it starts with; only its exit code fails it. Answers that did
+their job without starting a new action (Messages waiting for the person, a move
+to the trash, a sign-in waiting for its code) still read done.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
 
 from connections.account_errors import AccountError
 from infra.tool_result_errors import is_error_result, reported_failure
+from tests.messages_fixtures import make_chat_db
+from tests.test_github_agent_account import BOT, PERSON, _signed_in
 from tests.test_github_agent_account import agent as agent
 from tests.test_google_workspace import FakeGws, recorded, use
 from tests.test_google_workspace import tool as tool
@@ -138,6 +143,31 @@ async def test_a_gws_command_that_exits_non_zero_still_reads_failed(tool, monkey
     _failed(result)
 
 
+@pytest.mark.asyncio
+async def test_a_delete_moved_to_the_trash_reads_done(tool, monkeypatch):
+    use(monkeypatch, FakeGws(recorded("drive_delete"), {"drive files update": '{"id": "F1"}'}))
+
+    result = await _call(monkeypatch, tool, {"args": ["drive", "files", "delete"],
+                                             "params": {"fileId": "F1", "supportsAllDrives": True}})
+
+    assert result == f'{gws_messages.TRASHED}\n{{"id": "F1"}}'
+    _done(result)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_whose_events_were_saved_first_reads_done(tool, workspace, monkeypatch):
+    event = json.dumps({"id": "EV1", "summary": "Lunch"})
+    use(monkeypatch, FakeGws(recorded("calendar_event_delete"),
+                             lambda words: event if words[:3] == ["calendar", "events", "get"] else ""))
+
+    result = await _call(monkeypatch, tool, {"args": ["calendar", "events", "delete"],
+                                             "params": {"calendarId": "primary", "eventId": "EV1"}})
+
+    [saved] = (workspace / "google-deletions" / "person@example.com").glob("*")
+    assert result == gws_messages.SAVED_FIRST.format(where=saved.relative_to(workspace))
+    _done(result)
+
+
 # --- Messages --------------------------------------------------------------------
 
 
@@ -165,6 +195,43 @@ async def test_every_messages_tool_off_a_mac_reads_failed(monkeypatch, name, par
     assert result == texts.NOT_A_MAC
     _failed(result)
     assert _HINT not in result
+
+
+@pytest.mark.asyncio
+async def test_messages_added_and_waiting_for_the_person_reads_done(monkeypatch):
+    from connections.messages import account
+    from tools import messages_tools
+
+    async def added(_thread_id):
+        return {"state": "off"}, True
+
+    monkeypatch.setattr(messages_db, "is_mac", lambda: True)
+    # The CORSIA-thread check passes: run_in_db(conductor_user, ...) returns without raising.
+    monkeypatch.setattr(messages_tools, "run_in_db", lambda function, *args: asyncio.sleep(0))
+    monkeypatch.setattr(account, "connect", added)
+
+    result = await _call(monkeypatch, messages_tools.MessagesConnectTool(), {})
+
+    assert result == texts.WAITING  # its job was to add the row; the person turns it on
+    _done(result)
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_finds_nothing_reads_done(monkeypatch, tmp_path):
+    from connections.messages import account
+    from tools.messages_tools import MessagesSearchTool
+
+    async def usable(_thread_id):
+        return {"id": "messages-1"}
+
+    monkeypatch.setattr(messages_db, "is_mac", lambda: True)
+    monkeypatch.setattr(messages_db, "CHAT_DB", make_chat_db(tmp_path / "chat.db"))
+    monkeypatch.setattr(account, "usable_for_thread", usable)
+
+    result = await _call(monkeypatch, MessagesSearchTool(), {"query": "no text says this"})
+
+    assert result == texts.NO_MATCH
+    _done(result)
 
 
 # --- github_agent_account --------------------------------------------------------
@@ -203,6 +270,94 @@ async def test_a_connect_whose_login_exits_reads_failed_and_its_check_done(agent
     checked = await _call(monkeypatch, tool, {"action": "check"})  # a check reports the sign-in; it did its job
     assert json.loads(checked)["signin"]["status"] == "failed"
     _done(checked)
+
+
+@pytest.mark.asyncio
+async def test_a_connect_waiting_for_its_code_reads_done(agent, monkeypatch):
+    from connections import account_controls
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    connected = await _call(monkeypatch, GitHubAgentAccountTool(), {"action": "connect"})
+    signin = json.loads(connected)["signin"]
+    try:
+        assert connected == json.dumps({"signin": {
+            "account_id": signin["account_id"], "cause": None, "route": "browser", "status": "waiting",
+            "user_code": "ABCD-1234", "verification_uri": "https://github.com/login/device",
+        }}, sort_keys=True)
+        _done(connected)
+    finally:
+        await account_controls.cancel_signin(signin["account_id"])
+
+
+@pytest.mark.asyncio
+async def test_a_connect_whose_signin_finished_before_the_account_is_checked_reads_done(agent, monkeypatch):
+    from connections import account_controls
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    prompt = account_controls.wait_for_prompt
+
+    async def after_the_signin(account_id, *, timeout):
+        # The person entered the code before the prompt was read.
+        await asyncio.wait_for(asyncio.shield(account_controls._SIGNINS[account_id].task), 10)
+        return await prompt(account_id, timeout=timeout)
+
+    monkeypatch.setattr(account_controls, "wait_for_prompt", after_the_signin)
+    agent.approve.write_text(BOT)
+
+    connected = await _call(monkeypatch, GitHubAgentAccountTool(), {"action": "connect"})
+
+    signin = json.loads(connected)["signin"]
+    assert connected == json.dumps({"signin": {
+        "account_id": signin["account_id"], "cause": None, "duplicate_of": None, "route": "browser",
+        "status": "completed",
+    }}, sort_keys=True)
+    _done(connected)
+
+
+@pytest.mark.asyncio
+async def test_a_connect_with_two_account_rows_reads_failed(agent, monkeypatch):
+    from infra.database import get_db
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    def two_rows():
+        account = _signed_in()
+        db = get_db()
+        db.execute("INSERT INTO vendor_accounts (id,connection_id,name,source_home,runtime_home,state,identity_json,"
+                   "created_at,updated_at) SELECT 'second',connection_id,'Second',source_home||'2',runtime_home||'2',"
+                   "'signed_in','{}',created_at,updated_at FROM vendor_accounts WHERE id=?", (account["id"],))
+        db.commit()
+
+    await asyncio.to_thread(two_rows)
+
+    connected = await _call(monkeypatch, GitHubAgentAccountTool(), {"action": "connect"})
+
+    assert connected == json.dumps({"account_id": None, "cause": "multiple_accounts", "state": "needs_auth"},
+                                   sort_keys=True)
+    _failed(connected)
+
+
+@pytest.mark.asyncio
+async def test_a_connect_that_must_sign_out_first_reads_failed(agent, monkeypatch):
+    from connections import github_agent
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    account = await asyncio.to_thread(_signed_in, PERSON)  # the person's own login, in the agents' home
+    await asyncio.to_thread(github_agent.verify_now)
+
+    connected = await _call(monkeypatch, GitHubAgentAccountTool(), {"action": "connect"})
+
+    assert connected == json.dumps({
+        "account_id": account["id"], "cause": "person_account", "next": "sign_out, then connect as the agents' account",
+        "state": "wrong_account",
+    }, sort_keys=True)
+    _failed(connected)
+
+
+@pytest.mark.parametrize("status", ["failed", "unavailable", "refused", "cancelled", "superseded", "a_new_status"])
+def test_a_connect_with_no_signin_running_or_finished_reads_failed(status):
+    from tools.github_agent_account import _failed as connect_failed
+
+    assert connect_failed("connect", {"signin": {"status": status}})
 
 
 @pytest.mark.asyncio
