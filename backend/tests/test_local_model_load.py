@@ -54,7 +54,11 @@ class Seat:
         db.close()
         monkeypatch.setattr(network_discovery, "_LOADED_BY_SERVER", {SERVER: self.loaded})
         monkeypatch.setattr(local_model_load, "model_room_bytes", lambda: int(self.room_gib * GIB))
-        monkeypatch.setattr("infra.database.get_db", self.connect)
+        # Point the real opener at this database; never replace get_db: a module
+        # first imported during a test would keep a replacement after the patch
+        # is undone (#4385).
+        monkeypatch.setattr("infra.config.DB_PATH", self.path)
+        monkeypatch.setattr("infra.database.DB_PATH", self.path)
         # Locality is llm.locality's to decide; this checks the row and endpoints readiness hands it.
         monkeypatch.setattr("llm.locality.server_on_this_mac", self._locality)
 

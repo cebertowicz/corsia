@@ -79,26 +79,38 @@ def _commit_racer_before_admission(monkeypatch, path, racer: Callable[[], None])
     The racer lands after the unlocked validation and before the writer lock:
     FIFO admission lets a writer in this process commit only then, and at
     BEGIN IMMEDIATE it would be a refused second outermost write on this thread.
+
+    The opener is never replaced (#4385): the database path points at this test's
+    file, and the connections the code opens are recorded through the pool's
+    connection factory instead. A module first imported during the test can only
+    keep the real get_db, which resolves the factory and this patch at call time;
+    both are undone with the test, so nothing carries into a later test.
     """
-    from infra import write_admission
+    from infra import database, write_admission
+
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
 
     admit = write_admission.admit
     opened: list[sqlite3.Connection] = []
     pending = [racer]
+    make_connection = database._make_connection
 
-    def connection():
-        db = sqlite3.connect(path)
-        db.row_factory = sqlite3.Row
+    def observed_make_connection(target: str) -> sqlite3.Connection:
+        db = make_connection(target)
         opened.append(db)
         return db
 
     def admit_after_racer(db, scope):
-        if pending and any(db is commit_db for commit_db in opened):
+        # get_db hands out a close-transparent wrapper; compare the pooled
+        # connection inside it when there is one.
+        raw = getattr(db, "_conn", db)
+        if pending and any(raw is commit_db for commit_db in opened):
             pending.pop()()
         return admit(db, scope)
 
+    monkeypatch.setattr(database, "_make_connection", observed_make_connection)
     monkeypatch.setattr(write_admission, "admit", admit_after_racer)
-    monkeypatch.setattr("infra.database.get_db", connection)
 
 
 def _file_switch(tmp_path, monkeypatch, *, add_tool: bool = False):
@@ -135,7 +147,9 @@ def test_prepared_commit_uses_execution_epoch_without_legacy_retarget(
         opened.row_factory = sqlite3.Row
         return opened
 
-    monkeypatch.setattr("infra.database.get_db", connection)
+    # Point the real opener at this database; never replace get_db (#4385).
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
     _commit_model_switch_transaction(
         preparation,
         user_id="user-1",
@@ -168,12 +182,9 @@ def test_prepared_commit_keeps_render_and_fit_validation_before_write_lock(
     from thread import model_commit, model_source
     path, preparation = _file_switch(tmp_path, monkeypatch)
 
-    def connection():
-        opened = sqlite3.connect(path)
-        opened.row_factory = sqlite3.Row
-        return opened
-
-    monkeypatch.setattr("infra.database.get_db", connection)
+    # Point the real opener at this database; never replace get_db (#4385).
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
     observed: list[tuple[str, bool]] = []
     project_input = model_commit.read_model_switch_fit_input
     resolve_target = model_source._execution_target
@@ -405,7 +416,9 @@ async def test_public_switch_accepts_a_running_turn_without_opening_checkpoint(
         opened.row_factory = sqlite3.Row
         return opened
 
-    monkeypatch.setattr("infra.database.get_db", connection)
+    # Point the real opener at this database; never replace get_db (#4385).
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
     result = await switch_model(
         "thread-1",
         "native/target",

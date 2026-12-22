@@ -1169,15 +1169,11 @@ def run_db(tmp_path, monkeypatch):
             "status TEXT NOT NULL DEFAULT 'ok', result_json TEXT, ran_at TEXT NOT NULL)"
         )
 
-    def factory():
-        db = sqlite3.connect(path)
-        db.row_factory = sqlite3.Row
-        return db
-
-    from jobs import nightly
-
-    monkeypatch.setattr(nightly, "get_db", factory)
-    monkeypatch.setattr("infra.database.get_db", factory)
+    # Point the real opener at this one-table database; never replace get_db:
+    # nightly binds it at module level, so a replacement a module first imported
+    # during a test keeps would carry into later tests (#4385).
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
     # These reaper tests isolate nightly status in a one-table DB; managed-process
     # retirement is an unrelated maintenance stage with its own schema and tests.
     monkeypatch.setattr("automation.managed_process_events.drain_retirements", lambda: ())
