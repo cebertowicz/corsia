@@ -48,15 +48,15 @@ def check_keepable(
         destination = map_destination(place, decision)
     except InvalidDecision:
         return  # a malformed answer goes back through ``stage``'s own report
-    if destination.path is None:
-        return  # proposal and stays carry no file to keep
     entry_id = int(params["entry_id"])
     path, held = destination.path, False
-    if decision.trial is not None:
+    if decision.trial is not None:  # held with no usable name, it still writes its capture
         written = _trial_file(db, thread_id, entry_id, place, decision, destination)
         if written is None:
             return
         path, held = written
+    if path is None:
+        return  # proposal and stays carry no file to keep
     try:
         repo, _why = workspace_repository(Path(WORKSPACE))
         if repo is None:
@@ -92,7 +92,7 @@ def check_keepable(
 def _trial_file(
     db: sqlite3.Connection, thread_id: str, entry_id: int, place: ThreadPlace,
     decision: Decision, destination: Destination,
-) -> tuple[Path, bool] | None:
+) -> tuple[Path | None, bool] | None:
     """The file a trial answer writes and whether it is held; None when ``stage`` refuses it.
 
     An activating trial writes its skill; a held one is captured to its own
@@ -107,7 +107,7 @@ def _trial_file(
         " WHERE thread_id=? AND entry_id=? AND state='active'",
         (thread_id, entry_id),
     ).fetchone()
-    if row is None or destination.path is None or place.tray is None:
+    if row is None or place.tray is None:
         return None
     entry = {"entry_id": entry_id, "history_epoch": int(row["history_epoch"]),
              "revision": int(row["revision"]), "body": json.loads(str(row["body"]))}

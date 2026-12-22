@@ -597,7 +597,10 @@ def test_a_held_trial_at_an_ignored_skill_path_is_staged(
     assert staged.startswith(f"Staged entry {lesson} verdict select")
 
 
-def test_a_held_trial_whose_own_file_is_ignored_is_refused(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("skill_name", ["commit-check", None, "Bad Name"])
+def test_a_held_trial_whose_own_file_is_ignored_is_refused(
+    tmp_path, monkeypatch, skill_name
+) -> None:
     path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch, ".threads/")
     db.close()
     continuity = _tool_db(path, monkeypatch)
@@ -606,7 +609,7 @@ def test_a_held_trial_whose_own_file_is_ignored_is_refused(tmp_path, monkeypatch
         "thread-1", "review",
         {"entry_id": lesson, "verdict": "select",
          "placement": _raw(
-             q2="task_start", skill_name="commit-check",
+             q2="task_start", skill_name=skill_name,
              skill_description="Use when reporting a check result.",
              trial={"kind": "hypothesis", "review_after": "2099-01-01", "boundary": None},
          )},
