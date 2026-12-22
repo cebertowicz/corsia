@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import httpx
 import pytest
@@ -115,3 +116,20 @@ def test_health_is_asked_only_when_a_pinned_model_is_waiting(isolated_db, monkey
     _list(monkeypatch, httpx.Response(200, json={"status": "healthy"}), status=quiet, health_calls=calls)
 
     assert calls == []
+
+
+def test_a_list_read_that_fails_before_the_request_leaves_a_warning(isolated_db, monkeypatch, caplog) -> None:
+    """Nothing below the route records this failure, and the empty list it returns looks like a server with no models."""
+    from llm.providers import omlx_public_auth
+
+    async def refused(cfg, *, url=None):
+        raise omlx_public_auth.OmlxPublicAuthError("oMLX endpoint changed before public request")
+
+    monkeypatch.setattr(omlx_public_auth, "public_headers", refused)
+    with caplog.at_level(logging.WARNING, logger="api.network_daemon_models"):
+        listing = _list(monkeypatch, httpx.Response(200, json={"status": "healthy"}))
+
+    assert listing["loaded"] == [] and listing["available"] == []
+    assert [r.getMessage() for r in caplog.records if r.name == "api.network_daemon_models"] == [
+        "list_models canonical fetch failed: oMLX endpoint changed before public request",
+    ]
