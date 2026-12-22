@@ -25,6 +25,7 @@ import errno
 import os
 import sqlite3
 import sys
+import tempfile
 from pathlib import Path
 
 from infra import startup_progress
@@ -82,6 +83,18 @@ def _clone_file(source: Path, target: Path) -> None:
             raise CloneUnsupported(os.strerror(error.errno)) from error
         raise
     os.close(descriptor)
+
+
+def can_clone_beside(source: Path) -> bool:
+    """Whether ``source``'s folder can clone, found by cloning a one-byte file there and removing it."""
+    try:
+        with tempfile.TemporaryDirectory(prefix=f".{source.name}.clone-check-", dir=source.parent) as folder:
+            original = Path(folder, "original")
+            original.write_bytes(b"x")
+            _clone_file(original, Path(folder, "clone"))
+    except (CloneUnsupported, OSError):
+        return False
+    return True
 
 
 def clone_database(source: Path, target: Path, *, expected_user_version: int) -> None:

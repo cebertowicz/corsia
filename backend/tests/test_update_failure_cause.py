@@ -191,9 +191,11 @@ async def test_update_log_attachment_rejected_does_not_launch(isolated_db, monke
 
 
 def test_update_precheck_credits_prunable_backups(tmp_path, monkeypatch):
-    """The preflight accepts room the migration will make by pruning stale backups."""
+    """Where only a copy is possible, the preflight accepts room the migration will make by pruning."""
     from api import update_preflight
     from infra import database, database_migrations
+
+    monkeypatch.setattr(database_migrations, "can_clone_beside", lambda _source: False)
 
     source = tmp_path / "corsia.db"
     source.write_bytes(b"database")
@@ -224,6 +226,7 @@ def test_update_precheck_credits_prunable_backups(tmp_path, monkeypatch):
     with pytest.raises(database_migrations.BackupRoomError) as refused:
         update_preflight._check_update_backup_room()
     assert refused.value.free_bytes == 3
+    assert refused.value.needed_bytes == len(b"database")
 
 
 @pytest.mark.asyncio
