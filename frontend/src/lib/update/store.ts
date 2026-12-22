@@ -40,8 +40,8 @@ let versionPollTimer: ReturnType<typeof setInterval> | null = null;
 let terminalCheckRunning = false;
 /** The one waiting recheck. Until it fires, other status loads leave the version alone, so readings stay a second apart. */
 let terminalRecheckTimer: ReturnType<typeof setTimeout> | null = null;
-/** Readings in a row that disagree. Counted, not timed: a page that slept between two of them has not looked for longer. */
-let versionMismatches = 0;
+/** One update's readings that disagree. Counted, not timed: a page that slept between two of them has not looked for longer. */
+let versionMismatches = { operationId: '', count: 0 };
 let noticeToastId: string | null = null;
 let latestNoticeStatus: UpdateStatus | null = null;
 // What this page already showed. The durable record of what any device showed is the operation's `outcome_seen_at`.
@@ -151,7 +151,6 @@ async function verifyComplete(operation: UpdateOperation): Promise<void> {
 			return;
 		}
 		if (versionHashesAgree(version)) {
-			versionMismatches = 0;
 			updateConfirmed.set({ operationId: operation.operation_id, version: operation.target_version ?? get(updateStatus)?.target_version ?? null });
 			// A success greets one device; a page that only follows it confirms its own screen quietly.
 			if (operation.outcome_seen_at) shownOutcomes.add(operation.operation_id);
@@ -159,8 +158,9 @@ async function verifyComplete(operation: UpdateOperation): Promise<void> {
 			void loadUpdateStatus();
 			return;
 		}
-		versionMismatches += 1;
-		if (versionMismatches <= MISMATCH_RETRIES) {
+		if (versionMismatches.operationId !== operation.operation_id) versionMismatches = { operationId: operation.operation_id, count: 0 };
+		versionMismatches.count += 1;
+		if (versionMismatches.count <= MISMATCH_RETRIES) {
 			recheckTerminal();
 			return;
 		}
@@ -278,7 +278,7 @@ export function resetUpdateStoreForTests(): void {
 	terminalCheckRunning = false;
 	if (terminalRecheckTimer !== null) clearTimeout(terminalRecheckTimer);
 	terminalRecheckTimer = null;
-	versionMismatches = 0;
+	versionMismatches = { operationId: '', count: 0 };
 	noticeToastId = null;
 	shownOutcomes.clear();
 	followedOperations.clear();
