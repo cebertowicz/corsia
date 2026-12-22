@@ -173,9 +173,9 @@ class BrowserSessionOwner(BrowserSessionIO):
                 runtime = self._sessions.get(thread_id)
                 if runtime is None and session == "existing":
                     raise BrowserSessionError("the browser is no longer open")
-                if runtime is None and opening is None:
-                    continue  # The previous runtime closed while this waited; resolve with the lock released.
                 if runtime is None:
+                    if opening is None:
+                        continue  # The previous runtime closed while this waited; resolve with the lock released.
                     profile, notice, site_profile, stand_in = opening
                     shared, copy_of = launch.assign(self._sessions, profile, thread_id)
                     notice = browser_session_commands.restart_notice(self._restart_notices, thread_id, notice)
