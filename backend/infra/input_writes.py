@@ -379,6 +379,8 @@ async def dispatch_fenced_batch(
     evidence = evidence or ProviderWriteEvidence()
     try:
         result = await dispatcher(evidence)
+    except GeneratorExit:  # discarded, so no await can finish: startup recovery settles the write
+        raise
     except BaseException as error:
         if evidence.turn_owned:
             raise

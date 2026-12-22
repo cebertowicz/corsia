@@ -188,6 +188,7 @@ async def execute_claimed_batch(
     if announce_claim:
         await announce_successor_turn(batch)
     evidence = ProviderWriteEvidence()
+    discarded = False
     try:
         return await _execute_claimed_batch(
             batch,
@@ -199,6 +200,9 @@ async def execute_claimed_batch(
             after_persist_before_dispatch=after_persist_before_dispatch,
             after_manifest_before_dispatch=after_manifest_before_dispatch,
         )
+    except GeneratorExit:  # discarded, so no await can finish: startup recovery ends the Turn
+        discarded = True
+        raise
     except BaseException as error:
         if evidence.turn_owned:
             raise
@@ -207,7 +211,7 @@ async def execute_claimed_batch(
         await settle_failed_batch(batch, error, notify=not (evidence.ambiguous or evidence.accepted))
         raise
     finally:
-        if not evidence.turn_owned:
+        if not (discarded or evidence.turn_owned):
             await _broadcast_batch(batch)
 
 
@@ -291,6 +295,8 @@ async def drive_claimed_batch(
     try:
         thread_row = await run_in_db(_load_thread, batch.thread_id)
         resolved = await resolve_or_hold(batch.target_model, batch)
+    except GeneratorExit:  # discarded, so no await can finish: startup recovery ends the Turn
+        raise
     except BaseException as error:
         from infra.failed_child_admission import settle_failed_batch
 
