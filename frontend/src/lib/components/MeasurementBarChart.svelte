@@ -119,12 +119,13 @@
 	.dsk { display: none; }
 	.lg { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11.5px; color: var(--mbc-muted); margin: 0 0 4px; }
 	.lg i { display: inline-block; vertical-align: -1px; margin-right: 5px; }
-	.lg .b { width: 10px; height: 10px; background: var(--mbc-bar); }
-	.lg .c { width: 10px; height: 10px; background: var(--mbc-current); }
-	.lg .p { width: 10px; height: 10px; border: 1.2px dashed var(--mbc-current); }
-	.lg .h { width: 10px; height: 10px; border: 1.2px solid var(--mbc-bar); }
+	.lg .b, .lg .c, .lg .p, .lg .h, .lg .m { width: 10px; height: 10px; }
+	.lg .b { background: var(--mbc-bar); }
+	.lg .c { background: var(--mbc-current); }
+	.lg .p { border: 1.2px dashed var(--mbc-current); }
+	.lg .h { border: 1.2px solid var(--mbc-bar); }
 	.lg .l { width: 16px; height: 0; border-top: 2px solid var(--mbc-ink); vertical-align: 3px; }
-	.lg .m { width: 10px; height: 10px; background: linear-gradient(45deg, transparent 45%, var(--mbc-muted) 45% 55%, transparent 55%), linear-gradient(-45deg, transparent 45%, var(--mbc-muted) 45% 55%, transparent 55%); }
+	.lg .m { background: linear-gradient(45deg, transparent 45%, var(--mbc-muted) 45% 55%, transparent 55%), linear-gradient(-45deg, transparent 45%, var(--mbc-muted) 45% 55%, transparent 55%); }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 	svg text { fill: var(--mbc-muted); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
 	svg .tk, svg .xl, svg .xm, svg .nn { font-size: 11px; }

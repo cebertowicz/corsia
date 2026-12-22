@@ -82,7 +82,7 @@
 	.lg .s0, svg .s0 { background: var(--green-text); fill: var(--green-text); }
 	.lg .s1, svg .s1 { background: var(--sky); fill: var(--sky); }
 	.lg .s2, svg .s2 { background: var(--text-tertiary); fill: var(--text-tertiary); }
-	.lg .m { width: 10px; height: 10px; background: linear-gradient(45deg, transparent 45%, var(--mac-muted) 45% 55%, transparent 55%), linear-gradient(-45deg, transparent 45%, var(--mac-muted) 45% 55%, transparent 55%); }
+	.lg .m { background: linear-gradient(45deg, transparent 45%, var(--mac-muted) 45% 55%, transparent 55%), linear-gradient(-45deg, transparent 45%, var(--mac-muted) 45% 55%, transparent 55%); }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 	svg text { fill: var(--mac-muted); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
 	svg .tk, svg .xl, svg .xm, svg .nn { font-size: 11px; }
