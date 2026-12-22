@@ -161,7 +161,7 @@ function planEnvelope(tpl: any, m: Made, nodes: any[]) {
 	entry.root_count = nodes.length;
 	entry.display = { label_key: 'waiting', tone_key: 'waiting' };
 	entry.progress = {
-		done: 0, total: nodes.length, open: nodes.length, liveness: 'waiting',
+		done: 0, total: nodes.length, open: nodes.length, open_above: nodes.length, liveness: 'waiting',
 		distribution: { ...entry.progress.distribution, done: 0, active: 1, pending_ready: nodes.length - 1, waiting: 1 },
 	};
 	env.target = { kind: 'thread', id: m.id, label: m.title };
@@ -350,7 +350,7 @@ test('frame 2: Focus chip at 1440, label opens the document', async ({ page, req
 	await view(page, 1440, 900, 'light');
 	await shot(page, '2-focus-chip-1440');
 	await chip.locator('.wait-link').click();
-	await expect(page.getByText('release-checks.md').first()).toBeVisible({ timeout: 10_000 });
+	await expect(page.getByRole('tab', { name: 'release-checks.md' })).toBeVisible({ timeout: 10_000 });
 	console.log('FRAME2 OPEN: document tab visible');
 });
 
