@@ -168,7 +168,7 @@ async def _fetch_omlx_canonical_models(
             response = await client.get(f"{api_base}/models/status", headers=headers)
             canonical = _parse_omlx_status(response)
         except (httpx.HTTPError, RuntimeError, ValueError) as exc:
-            log.warning(f"oMLX /v1/models/status fetch failed: {exc}")
+            log.warning(f"oMLX /v1/models/status fetch failed: {exc!r}")
             raise RuntimeError(
                 f"oMLX authoritative model discovery failed: {exc}"
             ) from exc

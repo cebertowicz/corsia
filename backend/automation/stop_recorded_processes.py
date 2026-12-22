@@ -1,11 +1,12 @@
 """Stop CORSIA's recorded managed processes that outlived a stopped service.
 
 The desktop runs this with the bundled Python before it moves the data folder.
-A process is signalled only through its recorded process group, and only while
-its creation fingerprint still matches (the TERM then KILL rule restart
-recovery uses), never by a bare pid or name. Rows are read, never written: the
-next start records each stopped process as ended. Prints one JSON line per
-handle; exits 1 when any process could not be proven stopped.
+A process is signalled only through its recorded process group, never by a bare
+pid or name, and SIGTERM is sent only while its creation fingerprint still
+matches. ``group_probe.holds_recorded_member`` says when SIGKILL follows, the
+same rule restart recovery uses. Rows are read, never written: the next start
+records each stopped process as ended. Prints one JSON line per handle; exits 1
+when any process could not be proven stopped.
 """
 
 from __future__ import annotations
