@@ -23,8 +23,10 @@ export const KIND_LABEL: Record<ActivityKind, string> = {
 /** Activity's two lists. A document with unread replies is a notification; everything else is a task. */
 export type ActivityTab = 'tasks' | 'notifications';
 export const EMPTY_LINE: Record<ActivityTab, string> = { tasks: 'Nothing needs you.', notifications: 'No unread replies.' };
+export const EMPTY_TODAY = 'Nothing needs you today.';
 /** The pane's line when nothing is open: an empty list says so; a list with rows asks for a pick. */
-export const paneLine = (tab: ActivityTab, rows: number) => (rows === 0 ? EMPTY_LINE[tab]
+export const paneLine = (tab: ActivityTab, rows: number, today = rows) => (rows === 0 ? EMPTY_LINE[tab]
+	: tab === 'tasks' && today === 0 ? EMPTY_TODAY
 	: tab === 'tasks' ? 'Select a task to open it.' : 'Select a notification to open it.');
 export type DecisionDraft = { selected: string | null; picked: string[]; other: string };
 export const tabOf = (item: ActivityQueueItem): ActivityTab => (item.kind === 'document' ? 'notifications' : 'tasks');

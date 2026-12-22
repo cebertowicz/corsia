@@ -309,3 +309,183 @@ def test_message_search_filters_and_labels_durable_sender_class(with_fts):
         "subagent_result",
     )
     db.close()
+
+
+# --- History reads name who switched the model ---
+
+SWITCH_THREAD = "t-switch"
+SWITCH_USER = "u-switch"
+
+
+@pytest.fixture
+def switch_db(isolated_db, monkeypatch):  # noqa: ARG001 - isolated_db builds the schema
+    """One thread with the search indexes, like the chat-comment history tests."""
+    from infra.database import get_db
+    from infra.db_fts import _init_comment_fts, _init_messages_fts
+
+    db = get_db()
+    db.execute(
+        "INSERT INTO threads(id,user_id,model,title,created_at,updated_at) VALUES (?,?,'m','Switches','t','t')",
+        (SWITCH_THREAD, SWITCH_USER),
+    )
+    _init_messages_fts(db)
+    _init_comment_fts(db)
+    db.commit()
+
+    async def inline(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr("tools.query_projects.run_in_db", inline)
+    return db
+
+
+def _receipt_meta(*, reason, actor_thread=None, actor_title=None, with_event_type=True):
+    meta = {
+        "type": "activity_receipt",
+        "receipt_type": "model_switch",
+        "reason": reason,
+        "continuity": "the same harness conversation continues with the selected model",
+    }
+    if with_event_type:
+        meta["event_type"] = "model.switched"
+    if actor_thread:
+        meta["actor_thread"] = actor_thread
+    if actor_title:
+        meta["actor_title"] = actor_title
+    return meta
+
+
+def _store_switch(switch_db, seq, meta, text="Switched to model-b"):
+    switch_db.execute(
+        "INSERT INTO messages(id,thread_id,role,content,metadata,created_at,delivery_state,seq)"
+        " VALUES (?,?,?,?,?,?,'delivered',?)",
+        (f"sw{seq}", SWITCH_THREAD, "system", text, json.dumps(meta),
+         f"2026-12-01T00:00:{seq:02d}Z", seq),
+    )
+    switch_db.commit()
+
+
+async def _history(switch_db) -> str:  # noqa: ARG001 - the fixture points get_db at the isolated db
+    return await GetThreadHistoryTool().execute(SWITCH_THREAD, _user_id=SWITCH_USER)
+
+
+@pytest.mark.asyncio
+async def test_agent_switch_names_the_agent(switch_db):
+    """The receipt written by the real breadcrumb keeps its stored shape."""
+    from thread.model_row import _insert_model_switch_breadcrumb
+
+    _insert_model_switch_breadcrumb(
+        switch_db, SWITCH_THREAD, "model-b", "model-a",
+        now="2026-12-01T00:00:01Z",
+        reason="needs a larger context",
+        actor_thread_id="thread-agent-1",
+        actor_title="Research Lane",
+    )
+    switch_db.commit()
+
+    out = await _history(switch_db)
+
+    assert (
+        'SYSTEM: Switched to model-b (by agent "Research Lane", thread thread-agent-1; '
+        "reason: needs a larger context)" in out
+    )
+
+
+@pytest.mark.asyncio
+async def test_person_switch_says_by_the_person(switch_db):
+    _store_switch(switch_db, 1, _receipt_meta(reason="harness_model_switch"))
+
+    out = await _history(switch_db)
+
+    assert "SYSTEM: Switched to model-b (by the person)" in out
+    assert "harness_model_switch" not in out
+
+
+@pytest.mark.asyncio
+async def test_switch_with_no_actor_records_nothing_as_person(switch_db):
+    _store_switch(switch_db, 1, _receipt_meta(reason="resume after checkpoint"))
+    _store_switch(switch_db, 2, _receipt_meta(reason="", with_event_type=False))
+
+    out = await _history(switch_db)
+
+    assert (
+        "SYSTEM: Switched to model-b (actor not recorded; reason: resume after checkpoint)" in out
+    )
+    assert "SYSTEM: Switched to model-b (actor not recorded)" in out
+
+
+@pytest.mark.asyncio
+async def test_agent_switch_with_the_persons_reason_still_names_the_agent(switch_db):
+    _store_switch(
+        switch_db, 1,
+        _receipt_meta(reason="harness_model_switch", actor_thread="thread-agent-2", actor_title="Ops Lane"),
+    )
+
+    out = await _history(switch_db)
+
+    assert (
+        "SYSTEM: Switched to model-b (by agent \"Ops Lane\", thread thread-agent-2; "
+        "reason: harness_model_switch)" in out
+    )
+
+
+@pytest.mark.asyncio
+async def test_switch_actor_free_text_cannot_fake_a_line(switch_db):
+    _store_switch(
+        switch_db, 1,
+        _receipt_meta(
+            reason="first\n  indented second",
+            actor_thread="thread-agent-3",
+            actor_title="Ops\nLane  Two",
+        ),
+    )
+
+    out = await _history(switch_db)
+
+    line = next(part for part in out.splitlines() if part.startswith("#"))
+    assert line == (
+        "#1 [2026-12-01T00:00] SYSTEM: Switched to model-b "
+        '(by agent "Ops Lane Two", thread thread-agent-3; reason: first indented second)'
+    )
+
+
+@pytest.mark.asyncio
+async def test_other_rows_read_exactly_as_before(switch_db):
+    switch_db.execute(
+        "INSERT INTO messages(id,thread_id,role,content,metadata,created_at,delivery_state,seq)"
+        " VALUES ('plain',?, 'system', 'Summarized earlier context', ?, '2026-12-01T00:00:01Z','delivered', 1)",
+        (SWITCH_THREAD, json.dumps({"type": "context_event", "event_type": "checkpoint"})),
+    )
+    switch_db.execute(
+        "INSERT INTO messages(id,thread_id,role,content,metadata,created_at,delivery_state,seq)"
+        " VALUES ('broken',?, 'system', 'Switched to model-b', 'not json', '2026-12-01T00:00:02Z','delivered', 2)",
+        (SWITCH_THREAD,),
+    )
+    switch_db.commit()
+
+    out = await _history(switch_db)
+
+    assert "SYSTEM: Summarized earlier context" in out
+    assert "SYSTEM: Switched to model-b\n" in out + "\n"  # malformed metadata: text alone
+    assert "actor not recorded" not in out
+    assert "by the person" not in out
+
+
+@pytest.mark.asyncio
+async def test_search_history_names_who_switched(switch_db):
+    from infra.thread_confinement import Reader
+    from tools.query_helpers import format_history_results, search_messages_fts
+
+    _store_switch(
+        switch_db, 1,
+        _receipt_meta(reason="needs a larger context", actor_thread="thread-agent-1", actor_title="Research Lane"),
+    )
+    _store_switch(switch_db, 2, _receipt_meta(reason="harness_model_switch"))
+
+    rows = search_messages_fts(switch_db, "Switched", reader=Reader.person())
+    out = format_history_results(rows, "Switched", SWITCH_THREAD)
+
+    assert (
+        '(by agent "Research Lane", thread thread-agent-1; reason: needs a larger context)' in out
+    )
+    assert "(by the person)" in out
