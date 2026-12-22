@@ -1,4 +1,4 @@
-"""What a process shutdown does with a Turn whose input never reached a provider.
+"""What a process shutdown does with a Turn holding input that never reached a provider.
 
 A shutdown cancels the tasks that drive Turns. Ending such a Turn ``cancelled`` would
 end its input with it, and no later startup would drive that message (#4406). So the
@@ -36,7 +36,8 @@ def left_for_next_startup(
 ) -> TerminalSettlement | None:
     """The result for a Turn to leave running, or None to end it as usual.
 
-    Only a running Turn with input, none of it ever fenced for a write, is left.
+    Only a running Turn that owns an input never fenced for a write is left. Recovery
+    claims that input again and never sends one that was written, or may have been.
     """
     if not shutdown_cancelled(outcome, error):
         return None
@@ -44,9 +45,10 @@ def left_for_next_startup(
     try:
         row = connection.execute(
             "SELECT t.thread_id FROM active_turns AS t WHERE t.id=? AND t.status='running' "
-            "AND EXISTS (SELECT 1 FROM messages WHERE active_turn_id=t.id) "
+            "AND EXISTS (SELECT 1 FROM messages WHERE active_turn_id=t.id "
+            "AND delivery_state='queued' AND write_started_at IS NULL) "
             "AND NOT EXISTS (SELECT 1 FROM messages WHERE active_turn_id=t.id "
-            "AND (delivery_state<>'queued' OR write_started_at IS NOT NULL))",
+            "AND write_started_at IS NOT NULL AND write_outcome IS NULL)",
             (turn_id,),
         ).fetchone()
     finally:

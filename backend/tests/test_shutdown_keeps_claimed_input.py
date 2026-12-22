@@ -1,8 +1,7 @@
 """A backend shutdown keeps a claimed input that was never written to a provider (#4406).
 
-Each test claims a real Turn, shuts down in the lifespan's order (the application loop
-is cleared, Native owners are stopped, the keeper is drained), then runs the real
-startup recovery. Only the point where the drive is held is replaced.
+Each test claims a real Turn, shuts down as the lifespan does (see ``_shut_down``), then
+runs the real startup recovery. Only the point where the drive is held is replaced.
 """
 
 from __future__ import annotations
@@ -42,15 +41,15 @@ def thread(isolated_db, monkeypatch):
     return row
 
 
-def _queue(message_id: str = "claimed-input") -> None:
+def _queue(message_id: str = "claimed-input", *, seq: int = 1, intent: str | None = None) -> None:
     from infra.database import get_db
 
     db = get_db()
     db.execute(
         "INSERT INTO messages(id,thread_id,role,content,created_at,seq,delivery_state,"
-        "input_order,target_model,target_execution_epoch) "
-        "SELECT ?,id,'user','x','t',1,'queued',1,model,execution_epoch FROM threads WHERE id=?",
-        (message_id, THREAD),
+        "input_order,delivery_intent,target_model,target_execution_epoch) "
+        "SELECT ?,id,'user','x','t',?,'queued',?,?,model,execution_epoch FROM threads WHERE id=?",
+        (message_id, seq, seq, intent, THREAD),
     )
     db.commit()
     db.close()
@@ -74,6 +73,20 @@ def _state() -> tuple[tuple, list[str]]:
         db.close()
 
 
+def _inputs() -> list[tuple[str, str, str]]:
+    """Every input's (id, delivery_state, owning Turn), in order."""
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        return [tuple(row) for row in db.execute(
+            "SELECT id,delivery_state,active_turn_id FROM messages "
+            "WHERE thread_id=? AND input_order IS NOT NULL ORDER BY input_order", (THREAD,),
+        )]
+    finally:
+        db.close()
+
+
 def _running_turn() -> str:
     from infra.database import get_db
 
@@ -87,7 +100,11 @@ def _running_turn() -> str:
 
 
 async def _shut_down() -> None:
-    """Stop the way ``lifespan`` does: forget the loop, stop Native owners, drain."""
+    """Forget the loop, stop Native owners and drain, in the order ``lifespan`` does.
+
+    ``lifespan`` also stops the Claude Code and Codex runtimes before it drains. These
+    drives start neither, so that step is left out.
+    """
     import infra.app_loop as app_loop
     from app_shutdown_native import shutdown_native_turns
 
@@ -211,7 +228,11 @@ async def test_a_claim_cancelled_by_shutdown_is_claimed_by_the_next_startup(
 async def test_a_fenced_claim_with_no_write_is_claimed_by_the_next_startup(
     thread, drained, monkeypatch,  # noqa: F811
 ):
-    """The write fence committed, but the adapter never wrote."""
+    """The write fence committed, but the adapter never wrote.
+
+    No runtime is live yet here. Once one is, its own shutdown runs before the drain and
+    records the fenced write ambiguous, so that message is not sent again.
+    """
     _prepared(monkeypatch, thread, "codex")
     reached = _hold(monkeypatch, "infra.send_dispatch.dispatch")
 
@@ -246,6 +267,50 @@ async def test_an_unconfirmed_write_stays_ambiguous_and_is_not_sent_again(
     recovered = _next_startup()
     assert (recovered.settlements, recovered.batches) == ((), ())
     assert _state()[0][:2] == ("ambiguous", "ambiguous")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["accepted", "ambiguous"])
+@pytest.mark.parametrize("harness", ["claude-code", "shared-settlement"])
+async def test_a_second_message_claimed_into_a_running_turn_is_claimed_by_the_next_startup(
+    thread, drained, monkeypatch, harness, first,  # noqa: F811
+):
+    """The Turn's first message was written; the one claimed at its safe boundary was not."""
+    import infra.app_loop as app_loop
+    from core.turn_core import settle_turn_terminal
+    from infra.input_writes import begin_batch_write, settle_batch_write
+    from infra.thread_inputs import claim_safe_boundary, start_idle_turn
+    from infra.thread_input_types import TurnIdentity
+    from subagents.cc_runtime_state import _LIVE, _Live
+    from subagents.cc_shutdown import shutdown_all
+
+    _queue("first")
+    admitted = start_idle_turn(THREAD, turn_id="first-turn", boot_epoch="this-boot", started_at="t1")
+    begin_batch_write(admitted, attempt_id="attempt-1", started_at="t1")
+    settle_batch_write("attempt-1", outcome=first)
+    _queue("second", seq=2, intent="apply_now")
+    assert [item.message_id for item in claim_safe_boundary(THREAD, "first-turn").items] == ["second"]
+
+    app_loop.capture(asyncio.get_running_loop())
+    app_loop.clear()
+    if harness == "claude-code":
+        live = _Live(
+            session=SimpleNamespace(terminate=AsyncMock()), parent_thread_id=None, name="cc",
+            corsia_turn=TurnIdentity("first-turn", admitted.turn_order), turn_active=True,
+        )
+        _LIVE.put(THREAD, live)
+        try:
+            await shutdown_all()
+            assert _LIVE.get(THREAD) is None
+        finally:
+            _LIVE.pop(THREAD, None)
+    else:
+        await settle_turn_terminal("first-turn", "cancelled")
+
+    recovered = _next_startup()
+    assert _inputs() == [("first", "delivered" if first == "accepted" else "ambiguous", "first-turn"),
+                         ("second", "queued", "next-turn")]
+    assert [settled.successor.turn_id for settled in recovered.settlements] == ["next-turn"]
 
 
 def _native(monkeypatch, row: dict) -> AsyncMock:
