@@ -4,6 +4,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import StatusNotices from './StatusNotices.svelte';
+import ToastContainer from './ToastContainer.svelte';
 import {
 	connectionInterrupted,
 	connectionState,
@@ -19,9 +20,10 @@ import { resetUpdateStoreForTests, updateStatus } from '$lib/update/store';
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
+let toastContainer: Record<string, unknown> | null = null;
 
 beforeEach(() => {
-	vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+	vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
 	connectionInterrupted.set(false);
 	connectionState.set('connected');
 	drainStatus.set(null);
@@ -34,8 +36,10 @@ beforeEach(() => {
 
 afterEach(() => {
 	if (component) unmount(component);
+	if (toastContainer) unmount(toastContainer);
 	for (const toast of get(toasts)) toasts.dismiss(toast.id);
 	component = null;
+	toastContainer = null;
 	host.remove();
 	connectionInterrupted.set(false);
 	connectionState.set('disconnected');
@@ -304,17 +308,62 @@ describe('StatusNotices', () => {
 		expect(get(toasts).map(({ id }) => id)).toEqual([newer]);
 	});
 
-	it('clears a Dismiss error that arrives after connection loss', async () => {
+	it('keeps the focused Dismiss error on connection loss until its timer resumes on blur', async () => {
+		vi.useFakeTimers();
+		toastContainer = mount(ToastContainer, { target: host });
+		await refuseDismiss();
+		flushSync();
+		const [error] = get(toasts);
+		const close = host.querySelector<HTMLButtonElement>('.toast--error .toast-close')!;
+		close.focus();
+		expect(document.activeElement).toBe(close);
+
+		flushSync(() => connectionInterrupted.set(true));
+		expect(kinds()).toEqual(['connection']);
+		expect(get(toasts)).toEqual([error]);
+		expect(document.activeElement).toBe(close);
+		vi.advanceTimersByTime(error.duration!);
+		expect(get(toasts)).toEqual([error]);
+
+		close.blur();
+		vi.advanceTimersByTime(error.duration!);
+		expect(get(toasts)).toEqual([]);
+	});
+
+	it('clears the Dismiss error when a pinned toast holds focus on connection loss', async () => {
+		toastContainer = mount(ToastContainer, { target: host });
+		await refuseDismiss();
+		const pinned = toasts.pin('test-progress', { message: 'Saving project…', type: 'progress' });
+		flushSync();
+		const close = host.querySelector<HTMLButtonElement>('.toast--pinned .toast-close')!;
+		close.focus();
+		expect(document.activeElement).toBe(close);
+
+		flushSync(() => connectionInterrupted.set(true));
+		expect(kinds()).toEqual(['connection']);
+		expect(get(toasts).map(({ id }) => id)).toEqual([pinned]);
+		expect(document.activeElement).toBe(close);
+	});
+
+	it('keeps an unrelated toast throughout a Dismiss refusal after connection loss', async () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const request = Promise.withResolvers<Response>();
 		vi.stubGlobal('fetch', vi.fn().mockReturnValue(request.promise));
 		mountWithSecurityAlert().click();
 		flushSync(() => connectionInterrupted.set(true));
-		request.resolve(new Response(null, { status: 503 }));
-		await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
-		flushSync();
-		expect(kinds()).toEqual(['connection']);
-		expect(get(toasts)).toEqual([]);
+		const unrelated = toasts.show('Project saved.', 'success');
+		const history: string[][] = [];
+		const unsubscribe = toasts.subscribe((items) => history.push(items.map(({ id }) => id)));
+		try {
+			request.resolve(new Response(null, { status: 503 }));
+			await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+			flushSync();
+			expect(kinds()).toEqual(['connection']);
+			expect(history).toEqual([[unrelated]]);
+			expect(get(toasts).map(({ id }) => id)).toEqual([unrelated]);
+		} finally {
+			unsubscribe();
+		}
 	});
 
 	it('reports a thrown Dismiss request and keeps the notice', async () => {
