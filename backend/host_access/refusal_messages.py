@@ -112,6 +112,11 @@ _NORMALIZATION_FIXES = {
         "output"
     ),
     "command text is unparseable": "balance its quotes and escapes",
+    "command descriptor values are invalid": (
+        "a reviewed command holds at most 1,024 words, each at most 16,000 "
+        "characters; split it, or put the long script or list in a file and "
+        "have the command read that file"
+    ),
 }
 
 
