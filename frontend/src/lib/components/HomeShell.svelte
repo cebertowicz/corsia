@@ -320,6 +320,8 @@
 		.app-content { transition: none; }
 		/* app.css gives everything a 0.01ms transition here; the inset and the offsets must land in one layout. */
 		:global(.app-content[data-notice-shifting] *), :global(.app-content[data-notice-shifting] *::before), :global(.app-content[data-notice-shifting] *::after) { transition-property: none !important; }
+		/* These follow the notice's live height. A frame late, the header band covers text that has already moved up. */
+		.app-content :global(.shell-header::before), .app-content :global(:is(.fold-toggle, .wait-capsule, .first-load-error, .rail)) { transition-property: none; }
 	}
 	@media (max-width: 1024px) {
 		.main { transition: transform var(--dur-spring) var(--ease-entrance); }
