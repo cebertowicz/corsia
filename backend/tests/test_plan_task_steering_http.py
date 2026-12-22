@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from plans import operator_projection, user_steering
+from plans import operator_projection, service, user_steering
 from plans.boundary import PlanActor, mutate
 from tests.plan_ask_helpers import document_ask
 from tests.plan_execution_helpers import agent_pause
@@ -113,10 +113,15 @@ def test_the_user_pauses_and_resumes_any_open_task(client, db, assignee):
 
 
 def test_the_user_s_own_task_offers_no_pause_but_still_resumes_one(client, db):
-    """Setting it aside does Pause's job and keeps it in Activity; an agent's task keeps Pause."""
+    """Set aside, in the same menu, does Pause's job. An agent's task keeps Pause, and so does one of the
+    user's that isn't waiting on them yet: it has nothing to set aside."""
     plan = _plan(db)
     own = _task(db, plan.id, title="Yours", assignee="user")
     agents = _task(db, plan.id, title="The agent's")
+    not_yet = _task(db, plan.id, title="Yours, after the agent's", assignee="user")
+    service.add_dependency(not_yet.id, agents.id, db=db)
+
+    assert _row_in_pane(db, not_yet.id)["user_actions"] == ["reorder", "mark_done", "pause_node", "close_node"]
 
     assert _row_in_pane(db, own.id)["user_actions"] == ["reorder", "mark_done", "close_node"]
     assert _row_in_pane(db, agents.id)["user_actions"] == ["reorder", "mark_done", "pause_node", "close_node"]
@@ -436,9 +441,9 @@ _WORKER_PAUSED = {"kind": "paused", "reason_key": "delegated_child_paused",
          ["reorder", "mark_done", "resume_node", "close_node"]),
         ({"kind": "task", "assignee": None, "state": "active"}, [_AGENT_PAUSE], "active", None,
          ["reorder", "mark_done", "resume_node", "close_node"]),
-        # The user's own task: set aside in the same menu does Pause's job.
+        # The user's own task keeps Pause until it waits on them (the test above).
         ({"kind": "task", "assignee": "user", "state": "pending"}, [], "active", None,
-         ["reorder", "mark_done", "close_node"]),
+         ["reorder", "mark_done", "pause_node", "close_node"]),
         ({"kind": "task", "assignee": "user", "state": "active"}, [_USER_PAUSE], "active",
          None, ["reorder", "mark_done", "resume_node", "close_node"]),
         # A paused plan's derived cause comes first; only the placed hold counts.

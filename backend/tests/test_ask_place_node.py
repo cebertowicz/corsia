@@ -85,6 +85,20 @@ def test_a_row_that_is_no_ask_on_the_person_names_none(db, person, monkeypatch):
         assert (read["ask"], read["node_revision"]) == (None, None)
 
 
+def test_a_task_on_a_plan_no_thread_owns_names_none_as_activity_lists_none(db, person, monkeypatch):  # noqa: F811
+    node_id, key = _task_ask(db)
+    client = _client(db, monkeypatch)
+    assert _node_ask(client, node_id)["ask"]["key"] == key
+    db.execute("INSERT OR IGNORE INTO projects (id,name,created_at,updated_at) VALUES ('shared','Shared','t','t')")
+    db.execute("UPDATE threads SET project_id='shared' WHERE id='owner'")
+    db.execute("UPDATE plans SET owner_kind='project_scope', owner_id='shared' WHERE id=(SELECT plan_id FROM plan_nodes WHERE id=?)", (node_id,))
+    # A task with no owner there reads "assignment missing", which is no ask either; this one has an owner.
+    db.execute("UPDATE plan_nodes SET owner_thread_id='owner' WHERE id=?", (node_id,))
+    db.commit()
+    assert key not in [item["key"] for item in _activity(client)["items"]]
+    assert _node_ask(client, node_id)["ask"] is None
+
+
 def test_a_paused_plan_offers_no_set_aside_as_activity_lists_nothing(db, person, monkeypatch):  # noqa: F811
     node_id, key = _task_ask(db)
     db.execute("UPDATE plans SET state='paused'")

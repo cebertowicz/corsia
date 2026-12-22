@@ -99,9 +99,8 @@ def present_node(node: dict, review_targets: dict[str, dict], state: dict, plan_
         "user_actions": user_steering.offered(
             node, review_targets.get(node["id"]), execution["causes"],
             plan_state=plan_state,
-            worker_plan_state=(
-                node["child_plan"].plan["state"] if node["child_plan"] else None
-            ),
+            worker_plan_state=node["child_plan"].plan["state"] if node["child_plan"] else None,
+            waits_on_person=state["requires_user_action"],
         ),
         "discussion_artifact_id": discussion,
         "artifacts": [

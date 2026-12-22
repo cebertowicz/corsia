@@ -75,7 +75,7 @@ def _pause_control(
 
 def offered(
     node: dict, review: dict | None, causes, *,
-    plan_state: str, worker_plan_state: str | None,
+    plan_state: str, worker_plan_state: str | None, waits_on_person: bool = False,
 ) -> list[str]:
     """Return the controls the pane shows on this row, in display order.
 
@@ -84,8 +84,9 @@ def offered(
     whatever holds it (``plans.user_settle``). A task adds Pause, or Resume
     when a pause holds it; a task handed to a live worker offers Pause while the
     worker's plan is active and Resume while it is paused and this plan is not.
-    The user's own task offers no Pause: setting it aside, in the same menu, does
-    that job and keeps it in Activity. One already paused still offers Resume.
+    The user's own task offers no Pause while it waits on them: the same menu sets it
+    aside, which keeps it in Activity and places no hold on the plan. One that isn't
+    waiting on them yet has nothing to set aside, so it keeps Pause; a paused one offers Resume.
     A question put to the user offers Pause (or Resume) and Won't do, never
     Done: answering it, in the attention queue, is what finishes it.
     """
@@ -99,7 +100,7 @@ def offered(
         _pause_control(causes, worker_plan_state, plan_state)
         if node["kind"] == "task" else None
     )
-    if control is not None and not (control == "pause_node" and node["assignee"] == "user"):
+    if control is not None and not (control == "pause_node" and node["assignee"] == "user" and waits_on_person):
         actions.append(control)
     return [*actions, "close_node"]
 

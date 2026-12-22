@@ -24,6 +24,8 @@ _NOTHING: dict[str, Any] = {"ask": None, "node_revision": None}
 def for_node(db, user_id: str, node_id: str, ranker: dict | None) -> dict[str, Any]:
     """``ask`` (key, place, place_reason) or None when the row is no ask in this person's Activity.
 
+    ``node_revision`` is for Won't do on a question's Activity row, which knows its plan row but not its revision.
+
     A row that is missing, finished, in a paused plan or not this person's answers the same None,
     so the read says nothing about a plan they can't see.
     """
@@ -36,7 +38,7 @@ def for_node(db, user_id: str, node_id: str, ranker: dict | None) -> dict[str, A
     actor = PlanActor(None, user_id, None, kind="user")
     if plan is None or not activity_projection.counted_plan_ids([plan["id"]], actor=actor, db=db):
         return {**_NOTHING, **clock}
-    row = _decision(db, plan["id"], node_id) or _review(db, node_id) or _task(db, dict(plan), node_id)
+    row = _decision(db, plan["id"], node_id) or _review(db, node_id) or _task(db, user_id, dict(plan), node_id)
     if row is None:
         return {**_NOTHING, **clock}
     annotate(db, user_id, [row], ranker, now=now)
@@ -68,10 +70,10 @@ def _review(db, node_id: str) -> dict[str, Any] | None:
     return {"kind": "review", "key": f"review:{ask['artifact_id']}", "detail": {"hold_ids": holds}}
 
 
-def _task(db, plan: dict[str, Any], node_id: str) -> dict[str, Any] | None:
+def _task(db, user_id: str, plan: dict[str, Any], node_id: str) -> dict[str, Any] | None:
     # A document's comment task has no row in Your tasks while its replies show in Notifications, and telling
     # which needs Activity's whole reply read, so its plan row offers no set aside.
-    if person_comment_task.comment_tasks(db, [node_id]):
+    if person_comment_task.comment_tasks(db, [node_id]) or not activity_rows.person_task_plans(db, user_id, plan["id"]):
         return None
     if not any(node["id"] == node_id for node in activity_rows._due_person_tasks(db, {plan["id"]: plan})):
         return None

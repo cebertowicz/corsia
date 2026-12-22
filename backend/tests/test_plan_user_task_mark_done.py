@@ -126,7 +126,7 @@ def test_archive_removes_the_users_task(db):
 )
 def test_the_plan_pane_offers_mark_done_and_won_t_do_on_any_open_row(node, review, actions):
     assert user_steering.offered(
-        node, review, (), plan_state="active", worker_plan_state=None,
+        node, review, (), plan_state="active", worker_plan_state=None, waits_on_person=node["assignee"] == "user",
     ) == actions
 
 
