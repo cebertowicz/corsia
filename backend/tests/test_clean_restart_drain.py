@@ -961,7 +961,7 @@ async def test_abort_releases_the_hold_without_awaiting_resumed_turns(
     the CLI's five-second budget, so a cancel that had already committed was
     reported to the operator as 'Could not cancel drain mode'.
     """
-    from automation import restart
+    from automation import restart, restart_resumption
     from infra import thread_execution
 
     _without_projection(monkeypatch)
@@ -998,7 +998,7 @@ async def test_abort_releases_the_hold_without_awaiting_resumed_turns(
     assert not released.is_set()
     released.set()
     release_tasks = release_detached_tasks()
-    assert release_tasks, "the keeper holds no release-detached tasks for this loop"
+    assert restart_resumption._RESUME_THREAD in {task.get_name() for task in release_tasks}
     await asyncio.gather(*release_tasks)
     assert started_drive.is_set()
 
