@@ -19,9 +19,6 @@ from tools.base import Tool
 class UserPresenceTool(Tool):
     """Whether the user is in this conversation now, and since the last reply."""
 
-    # Its failure already says what to do next: call again, or treat presence as unknown.
-    self_describing_errors = True
-
     @property
     def name(self) -> str:
         return "user_presence"

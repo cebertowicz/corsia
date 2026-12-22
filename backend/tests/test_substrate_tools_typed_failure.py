@@ -276,7 +276,7 @@ async def test_event_rules_refusal_is_failed(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_event_rules_refusal_carries_the_generic_hint(monkeypatch):
+async def test_event_rules_refusal_reads_the_same_through_the_registry(monkeypatch):
     from events.rule_actions import RuleRefused
     from tools.event_rules import EventRulesTool
 
@@ -286,10 +286,7 @@ async def test_event_rules_refusal_carries_the_generic_hint(monkeypatch):
     _rules(monkeypatch, refuse)
     out = await _through_registry(monkeypatch, EventRulesTool(), {"operation": "create"})
     _failed(out)
-    assert out == (
-        "Refused: connector and event_type are required"
-        "\n\n[Analyze the error above and try a different approach.]"
-    )
+    assert out == "Refused: connector and event_type are required"
 
 
 @pytest.mark.asyncio
