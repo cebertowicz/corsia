@@ -149,29 +149,24 @@ def get_display_name(litellm_model: str) -> str:
 def update_model(model_id: str, updates: dict) -> bool:
     """Update fields on a model row. Returns True if row existed.
 
-    Setting ``enabled`` is someone's choice, which later releases never change;
-    ``None`` hands a Claude Code or Codex model back to the default. It covers the
-    model's second names too, or switching it off would list it again under one.
+    ``enabled`` is someone's choice, which later releases never change. It covers a Claude Code or
+    Codex model's second names too, or switching it off would list it again under one.
     """
-    from llm.harness_catalog import DEFAULT_OFFER, second_names
+    from llm.harness_catalog import KEPT_ON, second_names
 
     allowed = {"enabled", "alias", "available", "context_window", "display_name", "description"}
     filtered = {k: v for k, v in updates.items() if k in allowed}
     if not filtered:
         return False
     filtered["updated_at"] = _now()
-    offer = ""
-    if "enabled" in filtered:
-        to_default = filtered["enabled"] is None
-        if to_default:
-            filtered["enabled"] = 1
-        change = "json_set({}, '$.{}', 1)" if to_default else "json_remove({}, '$.{}')"
-        offer = ", metadata_json = " + change.format("COALESCE(metadata_json, '{}')", DEFAULT_OFFER)
+    names = second_names(model_id) if "enabled" in filtered else []
+    kept = (f", metadata_json = json_set(COALESCE(metadata_json, '{{}}'), '$.{KEPT_ON}', 1)"
+            if filtered.get("enabled") and model_id.partition("/")[0] in ("claude-code", "codex") else "")
     with write_transaction(None, scope="update_model") as db:
-        set_parts = ", ".join(f"{k} = ?" for k in filtered) + offer
+        set_parts = ", ".join(f"{k} = ?" for k in filtered) + kept
         params = list(filtered.values()) + [model_id]
         found = db.execute(f"UPDATE models SET {set_parts} WHERE id = ?", params).rowcount > 0
-        for name in second_names(model_id, db=db) if offer else ():
-            db.execute(f"UPDATE models SET enabled = ?, updated_at = ?{offer} WHERE id = ?",
-                       (filtered["enabled"], filtered["updated_at"], name))
+        if names:
+            db.execute(f"UPDATE models SET enabled = ?, updated_at = ?{kept} WHERE id IN ({','.join('?' * len(names))})",
+                       (filtered["enabled"], filtered["updated_at"], *names))
         return found

@@ -81,30 +81,27 @@ def test_what_a_person_switched_stays_through_later_releases(accounts):  # noqa:
     assert _offered() == {"gpt-6.3-sol", "gpt-6.1-sol"}
 
 
-def test_a_model_can_go_back_to_the_default(accounts):  # noqa: F811
-    from api.discovered_models import patch_model
-
+def test_an_existing_install_gets_the_short_list_and_keeps_what_was_switched_off(accounts):  # noqa: F811
+    """Earlier versions stored every model switched on, so only a stored off was anyone's choice."""
     db, default, _, _ = accounts
-    _discover(db, "codex", default, _listed("gpt-6.2-sol", "gpt-6.1-sol"))
-
-    def switch(value) -> set[str]:
-        assert asyncio.run(patch_model("codex/gpt-6.1-sol", {"enabled": value}))["ok"]
-        return _offered()
-
-    assert switch(True) == {"gpt-6.2-sol", "gpt-6.1-sol"}
-    assert switch(None) == {"gpt-6.2-sol"}
-
-
-def test_a_row_saved_before_this_default_keeps_what_it_says(accounts):  # noqa: F811
-    db, default, _, _ = accounts
-    db.execute(
-        "INSERT INTO models(id,display_name,litellm_model,provider,provider_model_id,harness,backend,source,enabled,"
-        "metadata_json,created_at,updated_at) VALUES ('codex/gpt-6.1-sol','GPT-6.1-Sol','codex/gpt-6.1-sol','codex',"
-        "'gpt-6.1-sol','codex','codex','account_discovery',1,'{}','t','t')")
+    for name, enabled in (("gpt-6.2-sol", 1), ("gpt-6.1-sol", 1), ("gpt-6-luna", 0)):
+        db.execute(
+            "INSERT INTO models(id,display_name,litellm_model,provider,provider_model_id,harness,backend,source,enabled,"
+            "metadata_json,created_at,updated_at) VALUES (?,?,?,'codex',?,'codex','codex','account_discovery',?,'{}','t','t')",
+            (f"codex/{name}", name, f"codex/{name}", name, enabled))
     db.commit()
-    _discover(db, "codex", default, _listed("gpt-6.2-sol", "gpt-6.1-sol"))
+    _discover(db, "codex", default, _listed("gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"))
 
-    assert _offered() == {"gpt-6.2-sol", "gpt-6.1-sol"}
+    assert _offered() == {"gpt-6.2-sol"}
+
+
+def test_a_newer_model_that_cannot_start_does_not_replace_the_one_that_can(accounts):  # noqa: F811
+    db, default, _, _ = accounts
+    rows = _listed("gpt-6.2-sol", "gpt-6.1-sol")
+    rows[0]["context_window"] = None
+    _discover(db, "codex", default, rows)
+
+    assert _settings()["gpt-6.1-sol"] == (True, True)
 
 
 def test_an_older_model_stays_while_an_account_has_nothing_newer(accounts):  # noqa: F811
@@ -121,6 +118,8 @@ def test_an_older_model_stays_while_an_account_has_nothing_newer(accounts):  # n
     (("sol-next", "sol"), {}, {"sol-next", "sol"}),  # no version to compare
     (("gpt-6-sol", "gpt-6-sol-mini"), {}, {"gpt-6-sol", "gpt-6-sol-mini"}),  # two tiers, not two versions
     (("gpt-6.10-sol", "gpt-6.9-sol"), {}, {"gpt-6.10-sol"}),  # versions compare as numbers
+    (("gpt-6-sol", "gpt-5.6-terra"), None, {"gpt-6-sol", "gpt-5.6-terra"}),  # successor in another tier
+    (("gpt-6-sol", "gpt-5.5"), None, {"gpt-6-sol"}),  # successor's name extends this one
     (("gpt-6-sol", "gpt-5.5"), {"gpt-5.5": "gpt-7-sol"}, {"gpt-6-sol", "gpt-5.5"}),  # successor not offered here
 ])
 def test_only_a_known_successor_in_the_same_list_switches_a_model_off(accounts, names, upgrades, offered):  # noqa: F811
@@ -230,7 +229,7 @@ def test_switching_a_model_off_covers_its_second_names(claude):
     selected, refusal = eligible_delegation_model("claude-code/opus[1m]")
     assert selected is None and "hidden" in refusal
 
-    update_model("claude-code/opus", {"enabled": None})
+    update_model("claude-code/opus", {"enabled": 1})
     assert _names_offered() == {"claude-code/opus"}
 
 

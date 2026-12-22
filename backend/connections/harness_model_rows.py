@@ -34,22 +34,27 @@ def _tier_and_version(identity: str) -> tuple[tuple[str, ...], tuple[int, ...]]:
     return tuple(tier), tuple(version)
 
 
-def _mark_superseded(models: list[dict[str, Any]], upgrades: dict[str, str]) -> None:
-    """Mark each model this same list also offers a newer one for.
+def superseded_models(listed: dict[str, dict[str, Any]]) -> set[str]:
+    """The models one account lists a newer one for, among those of its models that can start.
 
-    Newer is the same name at a higher version, or the successor the vendor names. Both are read
-    from the list, so a new release needs no change here, and a name with no version stays as it is.
+    Newer is the same name at a higher version. The successor a vendor names counts only when its
+    name extends this one (``gpt-5.5`` to ``gpt-6-sol``), so the latest model of a tier stays when
+    its vendor points it at another tier. Names are read from the list, so a release needs no change here.
     """
-    listed = {row["selector_id"] for row in models}
+    names = {model: _tier_and_version(str(row.get("resolved_identity") or "")) for model, row in listed.items()
+             if row.get("available") is True and row.get("context_window")}
     newest: dict[tuple[str, ...], tuple[int, ...]] = {}
-    for row in models:
-        tier, version = _tier_and_version(row["resolved_identity"])
+    for tier, version in names.values():
         newest[tier] = max(newest.get(tier, ()), version)
-    for row in models:
-        tier, version = _tier_and_version(row["resolved_identity"])
-        upgrade = upgrades.get(row["selector_id"])
-        if (version and version < newest[tier]) or (upgrade in listed and upgrade != row["selector_id"]):
-            row["superseded"] = True
+
+    def replaced(model: str) -> bool:
+        tier, version = names[model]
+        if version and version < newest[tier]:
+            return True
+        successor = f"{model.partition('/')[0]}/{listed[model].get('upgrade')}"
+        return successor != model and successor in names and names[successor][0][:len(tier)] == tier
+
+    return {model for model in names if replaced(model)}
 
 
 def _row(
@@ -173,7 +178,6 @@ def normalize_claude_models(
                 (row for row in matching if "alias_of" not in row),
                 matching[0],
             )["is_default"] = True
-    _mark_superseded(models, {})
     return models
 
 
@@ -202,6 +206,8 @@ def normalize_codex_models(
             harness_version=harness_version, source=CODEX_SOURCE,
             timestamp=timestamp,
         )
+        if raw.get("upgrade"):
+            row["upgrade"] = str(raw["upgrade"])
         context = raw.get("contextMetadata")
         if isinstance(context, dict):
             raw_tokens = _positive_int(context.get("context_window"))
@@ -218,9 +224,6 @@ def normalize_codex_models(
                     observed_at=timestamp,
                 )
         models.append(row)
-    _mark_superseded(models, {
-        str(raw.get("id") or "").strip(): str(raw["upgrade"]) for raw in payload.get("data") or [] if raw.get("upgrade")
-    })
     return models
 
 

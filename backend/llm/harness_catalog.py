@@ -12,9 +12,9 @@ from connections import fact_memo
 # Stored metadata a refresh used to write; the live projection owns these now.
 _DISCOVERED = ('resolved_identity', 'discovered_capabilities', 'is_default', 'alias_of', 'availability_reason',
                'discovery_order', 'harness_version', 'context_observation', 'reference_only')
-#: Stored metadata key: nobody has switched this model on or off, so what accounts list now decides.
-#: A row without it, every row an earlier version stored included, keeps the switch it was saved with.
-DEFAULT_OFFER = 'offered_by_default'
+#: Stored metadata key: someone switched this model on, so a newer release leaves it on. Discovery
+#: stores every model on, so an "on" without it was nobody's choice.
+KEPT_ON = 'kept_on'
 _LIVE_COLUMNS = ('available', 'context_window', 'supports_vision', 'supports_reasoning', 'display_name',
                  'description', 'last_error')
 
@@ -63,6 +63,7 @@ def account_rows_from_accounts(accounts: list[dict]) -> dict[str, dict]:
     of the account rows alone (no clock, file or other table).
     """
     from connections.account_evidence import current_ready_discovery
+    from connections.harness_model_rows import superseded_models
     from llm.context_window import discovered_window
 
     rows: dict[str, dict] = {}
@@ -74,13 +75,15 @@ def account_rows_from_accounts(accounts: list[dict]) -> dict[str, dict]:
         discovery = current_ready_discovery(account)
         if discovery is None:
             continue
-        for model, evidence in discovery.get('models', {}).items():
-            if not model.startswith(vendor + '/') or not isinstance(evidence, dict):
+        listed = {model: row for model, row in discovery.get('models', {}).items() if isinstance(row, dict)}
+        superseded = superseded_models(listed)
+        for model, evidence in listed.items():
+            if not model.startswith(vendor + '/'):
                 continue
             previous = rows.get(model)
             available = evidence.get('available') is True
             window = discovered_window(evidence)
-            if available and not evidence.get('superseded'):
+            if available and model not in superseded:
                 newest.add(model)
             if previous is not None and (previous['available'] or not available):
                 if available and window and previous['context_window']:
@@ -110,6 +113,7 @@ def account_rows_from_accounts(accounts: list[dict]) -> dict[str, dict]:
     for model, row in rows.items():
         if row['available'] and model not in newest:
             row['enabled'] = 0
+            row['metadata_json'] = json.dumps({**json.loads(row['metadata_json']), 'superseded': True})
     return rows
 
 
@@ -118,21 +122,27 @@ def is_offered(enabled, metadata: dict, current: dict | None) -> bool:
 
     Discovery stores every model switched on, so a stored off is always someone's choice.
     """
-    return bool(enabled and (current is None or current['enabled'] or not metadata.get(DEFAULT_OFFER)))
+    return bool(enabled and (current is None or current['enabled'] or metadata.get(KEPT_ON)))
 
 
-def second_names(model: str, *, db) -> list[str]:
+def second_names(model: str) -> list[str]:
     """The other names accounts list for ``model`` (each one's ``alias_of``)."""
+    from infra.database import get_db
+
     provider = model.partition('/')[0]
     if provider not in ('claude-code', 'codex'):
         return []
-    return [name for name, row in account_rows(db=db, provider=provider).items()
-            if json.loads(row['metadata_json']).get('alias_of') == model]
+    db = get_db()
+    try:
+        rows = account_rows(db=db, provider=provider)
+    finally:
+        db.close()
+    return [name for name, row in rows.items() if json.loads(row['metadata_json']).get('alias_of') == model]
 
 
 def off_only_by_default(row: dict) -> bool:
     """A projected row left out because a newer model replaced it, not because a person switched it off."""
-    return not row['enabled'] and bool(json.loads(row.get('metadata_json') or '{}').get(DEFAULT_OFFER))
+    return not row['enabled'] and bool(json.loads(row.get('metadata_json') or '{}').get('superseded'))
 
 
 def catalog_rows(stored: list[dict], *, named: str | None = None) -> list[dict]:
@@ -189,8 +199,6 @@ def project_stored_rows(rows, *, db) -> list[dict]:
         if row.get('harness') in ('claude-code', 'codex'):
             stored = json.loads(row.get('metadata_json') or '{}')
             meta = {key: value for key, value in stored.items() if key not in _DISCOVERED}
-            if not row.get('enabled'):
-                meta.pop(DEFAULT_OFFER, None)
             current = live.get(row['litellm_model'])
             # A harness has no catalog inference defaults; an older row's schema-stamped ones never apply.
             row.update(default_temperature=None, default_max_tokens=None)
@@ -200,9 +208,11 @@ def project_stored_rows(rows, *, db) -> list[dict]:
                 meta['availability_reason'] = 'not_returned_by_discovery'
             else:
                 row.update({key: current[key] for key in _LIVE_COLUMNS})
-                if DEFAULT_OFFER in meta:
-                    row['enabled'] = int(is_offered(row['enabled'], meta, current))
+                switched_on = row['enabled']
+                row['enabled'] = int(is_offered(switched_on, meta, current))
                 meta.update(json.loads(current['metadata_json']))
+                if not switched_on:  # off by someone's choice, whatever a release did
+                    meta.pop('superseded', None)
                 observed = stored.get('context_observation')
                 if (isinstance(observed, dict) and observed.get('resolved_identity')
                         and observed['resolved_identity'] == meta['resolved_identity']):

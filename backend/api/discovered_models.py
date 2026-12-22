@@ -55,16 +55,14 @@ async def list_all_models_for_settings():
 # Harness row ids carry their CLI prefix (``codex/gpt-5.6-sol``), so the id is a path.
 @router.patch("/{model_id:path}")
 async def patch_model(model_id: str, body: dict):
-    """Update a model (enable/disable, alias). ``enabled: null`` returns a Claude Code or Codex model to the default."""
+    """Update a model (enable/disable, alias)."""
     m = model_catalog.get_model(model_id)
     if not m:
         raise HTTPException(404, f"Model not found: {model_id}")
 
     updates = {}
     if "enabled" in body:
-        if body["enabled"] is None and m.get("harness") not in ("claude-code", "codex"):
-            raise HTTPException(400, "enabled must be true or false for this model")
-        updates["enabled"] = None if body["enabled"] is None else int(bool(body["enabled"]))
+        updates["enabled"] = 1 if body["enabled"] else 0
     if "alias" in body:
         alias = body["alias"]
         if alias is not None and not isinstance(alias, str):
