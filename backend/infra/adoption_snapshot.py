@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -17,6 +18,9 @@ from automation.restart_rule import parse, row_is_active
 from infra.database_migrations import backup_room, pre_migration_backups
 from infra.fs_durability import fsync_directory, fsync_file
 from infra.ignored_environment import IGNORED_VARIABLES
+from infra.sqlite_clone import CloneInconsistent, CloneUnsupported, clone_database
+
+log = logging.getLogger(__name__)
 
 #: Exit status of :func:`preflight_main` when adoption is refused with a message
 #: that is safe to show; any other failure is not forwarded.
@@ -292,6 +296,27 @@ def create_adoption_snapshot(state_root: Path) -> Path:
     return snapshot
 
 
+def _put_back_database(saved: Path, target: Path) -> None:
+    """Write the snapshot's database to the new file ``target``, as a clone where the disk can.
+
+    A pre-migration backup the restore keeps can be a clone of the database just deleted. That
+    deletion then freed almost nothing, so a page copy would need room for one more whole
+    database, with the live one already gone. A clone needs almost none.
+    """
+    try:
+        with closing(sqlite3.connect(saved, isolation_level=None)) as held:
+            version = int(held.execute("PRAGMA user_version").fetchone()[0])
+            held.execute("BEGIN IMMEDIATE")  # clone_database needs its source's write lock
+            clone_database(saved, target, expected_user_version=version)
+        return
+    except CloneUnsupported as unsupported:
+        log.info("Adoption restore copies the database's pages: %s", unsupported)
+    except (CloneInconsistent, OSError, sqlite3.Error):
+        log.warning("Adoption restore could not clone %s; copying pages", saved, exc_info=True)
+    with closing(sqlite3.connect(saved)) as source, closing(sqlite3.connect(target)) as copy:
+        source.backup(copy)
+
+
 def restore_adoption_snapshot(state_root: Path, snapshot: Path) -> None:
     """Restore the full state-root snapshot after the app service is stopped.
 
@@ -317,8 +342,7 @@ def restore_adoption_snapshot(state_root: Path, snapshot: Path) -> None:
     restoring = state_root / ".corsia.db.adoption-restore"
     restoring.unlink(missing_ok=True)
     try:
-        with closing(sqlite3.connect(database_copy)) as saved, closing(sqlite3.connect(restoring)) as target:
-            saved.backup(target)
+        _put_back_database(database_copy, restoring)
         restoring.chmod(database_copy.stat().st_mode & 0o777)
         fsync_file(restoring)
     except BaseException:
