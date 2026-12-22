@@ -273,9 +273,11 @@ def test_dev_commits_that_change_source_wheels_save_them_for_every_pull_request(
     triggers = workflow.split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
     push = triggers.split("\n  push:\n", 1)[1]
     assert push.startswith("    branches: [dev]\n    paths:\n")
-    # Every input to the wheels: the pins, the script that picks them, and the build commands.
+    # Every input to the wheel and pip cache keys, so dev saves a new copy when one changes.
     assert re.findall(r"^      - (\S+)$", push, re.MULTILINE) == [
         "backend/requirements.lock",
+        "backend/requirements.txt",
+        "backend/requirements-test.txt",
         "backend/requirements_314t.py",
         ".github/workflows/unit-tests.yml",
     ]
@@ -286,6 +288,12 @@ def test_dev_commits_that_change_source_wheels_save_them_for_every_pull_request(
         job = _workflow_job(workflow, name)
         # Saved before the tests, so a failing test does not lose the wheels.
         assert job.index("uses: actions/cache/save@v4") < job.index("-m pytest"), name
+        # The build commands and interpreter live in the workflow file. Without it in the key, a
+        # change to them would restore the old wheels and pass without its own build ever running.
+        assert (
+            "key: source-wheels-${{ runner.os }}-py3.14t-"
+            "${{ hashFiles('.ci-314t-source-builds.txt', '.github/workflows/unit-tests.yml') }}"
+        ) in job, name
 
 
 def test_live_reviewer_proof_is_a_separate_static_workflow_dispatch_job() -> None:
