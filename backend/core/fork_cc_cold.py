@@ -20,6 +20,7 @@ from core.fork_types import (
 )
 
 _CONTEXT_ADMISSION_TIMEOUT_S = 30.0
+_MCP_RECHECK_S = 0.5  # between looks at a CORSIA server that is still connecting
 
 
 def _corsia_mcp_status(record: dict, *, key: str) -> str:
@@ -152,7 +153,7 @@ async def _mcp_status(
             deadline_at,
             diagnostics,
         )
-    except (ProviderForkRejected, TimeoutError):
+    except (ProviderForkRejected, TimeoutError, BrokenPipeError, ConnectionResetError):
         return "unavailable"
     payload = response.get("response")
     if response.get("subtype") != "success" or not isinstance(payload, dict):
@@ -178,17 +179,16 @@ async def _loaded_context(
         if log_cold:
             logger.info(
                 "checkpoint.cold_admission thread={} checkpoint={} outcome={} init_status={} "
-                "spawn_to_init_s={} spawn_to_context_s={} elapsed_s={}",
+                "spawn_to_init_s={} spawn_to_context_s={} elapsed_s={} mcp_statuses={}",
                 request.thread_id, request.fork_id, outcome, diagnostics["init_status"],
                 diagnostics.get("init_elapsed"), diagnostics.get("context_elapsed"),
-                time.monotonic() - spawned_at,
+                time.monotonic() - spawned_at, ">".join(diagnostics.get("mcp_statuses", ())) or None,
             )
 
 
-async def _read_loaded_context(
-    process: Any, request: ProviderForkRequest, spawned_at: float, deadline_at: float,
-    diagnostics: dict[str, Any],
-) -> tuple[int, int]:
+async def _read_context(
+    process: Any, spawned_at: float, deadline_at: float, diagnostics: dict[str, Any],
+) -> dict:
     try:
         response = await _request_control(
             process,
@@ -208,14 +208,45 @@ async def _read_loaded_context(
     context = response.get("response")
     if response.get("subtype") != "success" or not isinstance(context, dict):
         raise ProviderForkRejected("Claude could not report its loaded cold context")
-    if request.mcp_config and not _has_loaded_mcp_tools(context):
+    return context
+
+
+async def _wait_for_mcp_tools(
+    process: Any, context: dict, spawned_at: float, deadline_at: float, diagnostics: dict[str, Any],
+) -> dict:
+    """Return a context with the tools loaded, waiting out a server that is still connecting.
+
+    Only a server seen pending is waited for. It can report connected a moment before its tools
+    count, so the wait lasts until they do, until it reports anything else, or to the deadline.
+    """
+    seen: list[str] = diagnostics.setdefault("mcp_statuses", [])
+    while not _has_loaded_mcp_tools(context):
         status = await _mcp_status(process, spawned_at, deadline_at, diagnostics)
-        raise ProviderForkRejected(_admission_detail(
-            "Claude did not load the configured fork MCP tools",
-            spawned_at,
-            status,
-            source="status",
-        ))
+        expired = time.monotonic() >= deadline_at
+        if expired and seen and status == "unavailable":
+            status = seen[-1]  # the deadline cut this look short; name what was last reported
+        if not seen or seen[-1] != status:
+            seen.append(status)
+        if expired or "pending" not in seen or status not in {"pending", "connected"}:
+            raise ProviderForkRejected(_admission_detail(
+                "Claude did not load the configured fork MCP tools",
+                spawned_at,
+                status,
+                source="status",
+            ))
+        await asyncio.sleep(min(_MCP_RECHECK_S, max(0.0, deadline_at - time.monotonic())))
+        if status == "connected":
+            context = await _read_context(process, spawned_at, deadline_at, diagnostics)
+    return context
+
+
+async def _read_loaded_context(
+    process: Any, request: ProviderForkRequest, spawned_at: float, deadline_at: float,
+    diagnostics: dict[str, Any],
+) -> tuple[int, int]:
+    context = await _read_context(process, spawned_at, deadline_at, diagnostics)
+    if request.mcp_config:
+        context = await _wait_for_mcp_tools(process, context, spawned_at, deadline_at, diagnostics)
     return _validated_context(context, request)
 
 
