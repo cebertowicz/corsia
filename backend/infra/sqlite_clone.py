@@ -25,6 +25,7 @@ import errno
 import logging
 import os
 import sqlite3
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -104,6 +105,54 @@ def can_clone_beside(source: Path) -> bool:
         log.warning("Could not check whether %s can clone; assuming it cannot", source.parent, exc_info=True)
         return False
     return True
+
+
+def _darwin_private_size(path: Path) -> int | None:
+    """The private size macOS reports for ``path``, or None when it cannot be read.
+
+    Layout from ``sys/attr.h``: ``ATTR_BIT_MAP_COUNT`` (5), ``ATTR_CMNEXT_PRIVATESIZE`` (0x8) in
+    forkattr, requested with ``FSOPT_ATTR_CMN_EXTENDED`` (0x20).
+    """
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        getattrlist = libc.getattrlist
+
+        class AttrList(ctypes.Structure):
+            _fields_ = [("bitmapcount", ctypes.c_uint16), ("reserved", ctypes.c_uint16)] + [
+                (name, ctypes.c_uint32) for name in ("commonattr", "volattr", "dirattr", "fileattr", "forkattr")]
+
+        wanted = AttrList(5, 0, 0, 0, 0, 0, 0x8)
+        buffer = ctypes.create_string_buffer(64)
+        getattrlist.argtypes = [
+            ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
+        ]
+        if getattrlist(os.fsencode(path), ctypes.byref(wanted), buffer, 64, 0x20) != 0:
+            return None
+        length, = struct.unpack_from("=I", buffer)
+        if length < 12:
+            return None
+        private, = struct.unpack_from("=q", buffer, 4)
+        return private
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def bytes_freed_by_deleting(path: Path) -> int:
+    """How many bytes deleting ``path`` would really free.
+
+    On a file system that clones (APFS, btrfs, XFS) the file may be a clone sharing disk blocks
+    with the live database, so deleting it can free almost nothing. macOS answers that with the
+    file's private size; the figure counts whole disk blocks, so it is capped at the file's size.
+    Where the figure cannot be read, a file in a clone-capable folder is credited as if it were a
+    clone (0) and elsewhere its full size. Two clones sharing blocks only with each other are each
+    credited less than deleting both would free, which errs toward keeping backups.
+    """
+    size = path.stat().st_size
+    if sys.platform == "darwin":
+        private = _darwin_private_size(path)
+        if private is not None:
+            return max(0, min(private, size))
+    return 0 if can_clone_beside(path) else size
 
 
 def clone_database(source: Path, target: Path, *, expected_user_version: int) -> None:

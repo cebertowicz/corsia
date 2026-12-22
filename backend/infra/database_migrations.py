@@ -95,7 +95,12 @@ from pathlib import Path
 
 import infra.startup_progress as startup_progress
 from infra.checkpoint_schema import CHECKPOINT_ENTRY_SEARCH_SCHEMA_SQL
-from infra.sqlite_clone import CloneUnsupported, can_clone_beside, clone_database
+from infra.sqlite_clone import (
+    CloneUnsupported,
+    bytes_freed_by_deleting,
+    can_clone_beside,
+    clone_database,
+)
 from infra.database import write_transaction
 from infra.checkpoint_entry_index import backfill_checkpoint_entry_search
 from infra.db_fts import _init_checkpoint_entry_search_fts
@@ -1095,10 +1100,12 @@ def backup_room(source: Path) -> tuple[int, int]:
 
     Superseded backups the migration will prune come off the need, not onto the
     free figure: a refusal shows both numbers, and the second must be the one
-    the person's own computer reports.
+    the person's own computer reports. Each is credited only with the bytes its
+    deletion would really free; on a file system that clones, a backup can share
+    the database's blocks and free almost nothing.
     """
     required, free, stale = _backup_room_state(source)
-    return required - sum(path.stat().st_size for path in stale), free
+    return required - sum(bytes_freed_by_deleting(path) for path in stale), free
 
 
 def _backup_room_error(
@@ -1212,7 +1219,8 @@ def _ensure_backup_room(source: Path, from_version: int) -> None:
     removed: list[Path] = []
     reclaimed = 0
     for path in stale:
-        reclaimed += path.stat().st_size
+        # Read before the unlink: after it, the real private size is gone with the file.
+        reclaimed += bytes_freed_by_deleting(path)
         path.unlink()
         removed.append(path)
         if shutil.disk_usage(source.parent).free >= required:
@@ -1252,8 +1260,9 @@ def _write_backup(conn: sqlite3.Connection, from_version: int) -> Path | None:
     # A copy-on-write clone takes milliseconds where the page copy below takes about a minute on a
     # 25 GB database, all of it inside this write hold before the app can start. It writes at most
     # the WAL's pages, so it needs that plus the reserve, not room for a full copy; and it runs
-    # before the copy's room check, which credits a backup's whole size as space its deletion
-    # frees and would prune clones that free almost nothing.
+    # before the copy's room check, which credits a backup only with the bytes its deletion really
+    # frees: a clone backup that frees almost nothing must be taken here, or the check could
+    # prune it for room a clone never needed.
     if shutil.disk_usage(source.parent).free >= _clone_room(source):
         try:
             clone_database(source, target, expected_user_version=from_version)
