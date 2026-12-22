@@ -32,9 +32,9 @@ def unchanged(actual, expected):
 
 
 # Runs inside the sandbox before each test's command: write a token where writes
-# are allowed, read it back, then become the command, so its exit code and
+# are allowed, copy it back out, then become the command, so its exit code and
 # output are its own.
-LAUNCH_PROOF = 'printf %s "$1" > "$2" && cat "$2" > "$2.read"; exec /bin/bash -c "$3"'
+LAUNCH_PROOF = 'printf %s "$1" > "$2" && cat "$2" > "$3"; exec /bin/bash -c "$4"'
 
 
 def test_worktree_profile_is_identical_at_zero_and_400_worktrees(tmp_path, monkeypatch):
@@ -85,16 +85,18 @@ class RepositorySandbox:
         ))
         # Some cases remove the worktree first; the fixture root stays writable.
         proof = (self.own if self.own.is_dir() else self.root) / "launch-check"
+        # Outside the repository, so a command that moves the worktree can't take it along.
+        read_back = self.root / "launch-check.read"
         token = uuid.uuid4().hex
         result = subprocess.run(
             [self.safehouse, "--workdir=", f"--add-dirs={self.root}",
              "--trust-workdir-config=false", f"--append-profile={profile}",
-             "--", "/bin/bash", "-c", LAUNCH_PROOF, "/bin/bash", token, str(proof), command],
+             "--", "/bin/bash", "-c", LAUNCH_PROOF, "/bin/bash",
+             token, str(proof), str(read_back), command],
             cwd=cwd, env=self.env, capture_output=True, text=True, timeout=20,
         )
         # Fail on a broken launch, or a sandbox that refuses every write,
         # instead of mistaking it for confinement.
-        read_back = proof.with_name("launch-check.read")
         assert read_back.is_file() and read_back.read_text() == token, (
             "the sandbox did not launch with working writes",
             command, result.returncode, result.stdout, result.stderr,
@@ -192,6 +194,13 @@ def test_each_launch_needs_its_own_proof(stand_in_sandbox):
     Path(sandbox.safehouse).write_text('#!/bin/bash\necho "Operation not permitted" >&2\nexit 1\n')
     with pytest.raises(AssertionError, match="did not launch with working writes"):
         sandbox.denied("true")
+
+
+@pytest.mark.parametrize("moved", ["own", "trees"])
+def test_moving_the_worktree_is_a_breach_not_a_broken_launch(stand_in_sandbox, moved):
+    sandbox = stand_in_sandbox('exec "$@"\n')
+    with pytest.raises(ConfinementBreach):
+        sandbox.denied(f"mv {getattr(sandbox, moved)} {sandbox.root / 'moved'}")
 
 
 def test_the_profile_is_built_from_the_original_command(stand_in_sandbox, monkeypatch):
