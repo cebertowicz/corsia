@@ -33,16 +33,10 @@ MAIL = (
     'Not available here: email goes through the email tools. The one Gmail change here is '
     '`gmail users messages modify` or `batchModify` removing only `INBOX` (archive) or `UNREAD` (mark read).'
 )
-NO_PREVIEW = (
-    "This command can't be checked before it runs, so it isn't available here. "
-    "Use a different command, or tell the person it can't be done here."
-)
+NO_PREVIEW = "This command can't be checked before it runs, so it isn't available here."
 PATHS = 'upload and output must be files in your workspace.'
 TRASH = "Emptying the trash isn't available here; Google empties it after 30 days."
-CANT_UNDO = (
-    "This delete can't be undone, so it isn't available here. "
-    "Tell the person, who can decide whether to delete it in Google."
-)
+CANT_UNDO = "This delete can't be undone, so it isn't available here."
 DOCS_GUARD = (
     'Read the document just before, then send its revisionId as '
     'writeControl.requiredRevisionId to delete or replace anything.'
@@ -52,15 +46,8 @@ ACCOUNT = 'Name the account: one of {addresses}.'
 # Results of a delete made recoverable (tools.gws_deletions) and of running gws itself.
 TRASHED = "Moved to the trash, not deleted: Google keeps it for 30 days and the person can restore it."
 SAVED_FIRST = "Done. Any events it could remove were saved first in {where}."
-# The save runs before the delete or update, so when it fails nothing was removed.
-NOT_SAVED = (
-    "Not done: the events it could remove couldn't be saved first, so nothing was removed. "
-    "Fix the cause, then retry: {detail}"
-)
-NOT_FOUND = (
-    "Google Workspace isn't available right now: CORSIA couldn't find its gws program. "
-    "Ask the person to reinstall CORSIA, which puts it back."
-)
+NOT_SAVED = "Not done: the events it could remove couldn't be saved first. {detail}"
+NOT_FOUND = "Google Workspace isn't available right now: CORSIA couldn't find its gws program."
 BAD_ARGS = 'Error: args must be the words after gws, for example ["drive","files","list"].'
 FAILED = "Error: Couldn't run the Google Workspace command. Try again later."
 CUT = (

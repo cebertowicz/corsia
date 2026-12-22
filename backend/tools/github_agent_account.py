@@ -19,13 +19,6 @@ _PROMPT_SECONDS = 15.0
 _ACCOUNT_NAME = "Agents"
 _PROMPT_NEXT = "retry connect; if it repeats, update GitHub CLI or report its prompt format"
 _LOGIN_FAILURE_NEXT = "retry connect; if it exits again, check the GitHub CLI installation"
-_INSTALL_NEXT = "retry install once; if it fails again, tell the person the reason"
-# The shipped skill's remedy for this cause (skill github, agent-account.md, the needs_auth row).
-_MULTIPLE_NEXT = "ask the person to remove the extra agents' GitHub account, then connect"
-_CANCELLED_NEXT = "ask the person before starting it again"
-_IN_PROGRESS_NEXT = "another sign-in is already open; ask the person to finish or cancel it, then connect"
-_MISSING_NEXT = "install, then connect"
-_RETRY_NEXT = "retry connect once; if it fails again, read skill github (agent-account.md)"
 
 
 def _signin_with_next(signin: dict[str, Any]) -> dict[str, Any]:
@@ -38,32 +31,13 @@ def _signin_with_next(signin: dict[str, Any]) -> dict[str, Any]:
     return signin
 
 
-def _signin_done(signin: dict[str, Any]) -> bool:
-    """The sign-in finished, or waits with a ``user_code`` for the person to enter."""
-    return signin.get("status") == "completed" or (signin.get("status") == "waiting" and bool(signin.get("user_code")))
-
-
-def _connect_next(signin: dict[str, Any]) -> dict[str, Any]:
-    """A failed connect's sign-in with a next step; one with a next already, or not failed, is as it was."""
-    if "next" in signin or _signin_done(signin):
-        return signin
-    if signin.get("status") == "cancelled":
-        return signin | {"next": _CANCELLED_NEXT}
-    if signin.get("status") == "refused" and signin.get("held_by"):
-        # Another account of this provider holds the one sign-in it may have open (``start_signin``).
-        return signin | {"next": _IN_PROGRESS_NEXT}
-    if signin.get("cause") == "github_executable_missing":
-        return signin | {"next": _MISSING_NEXT}  # retrying can't help until gh is installed
-    return signin | {"next": _RETRY_NEXT}
-
-
 def _failed(action: str, result: dict[str, Any]) -> bool:
     """Whether the action did not do its job; status, check and sign_out report state and never fail here.
 
     A connect did its job, as its description promises, only when the account is ready, the sign-in finished
     (``completed``), or the sign-in waits with a ``user_code`` for the person to enter. Every other answer is
-    failed: a sign-in waiting with no code, any other status, or no sign-in at all (several rows, or a login
-    to sign out first), when the account's state is not ready.
+    failed: a sign-in waiting with no code, any other status, or no sign-in at all (several rows, or a row
+    already signed in), when the account's state is not ready.
     """
     if action == "install":
         return result.get("state") == "failed"
@@ -71,7 +45,8 @@ def _failed(action: str, result: dict[str, Any]) -> bool:
         return False
     if "signin" not in result:
         return result.get("state") != "ready"
-    return not _signin_done(result["signin"])
+    signin = result["signin"]
+    return not (signin.get("status") == "completed" or (signin.get("status") == "waiting" and signin.get("user_code")))
 
 
 def _account_row(account_id: str | None) -> dict | None:
@@ -102,7 +77,7 @@ async def _install() -> dict[str, Any]:
     try:
         binary = await asyncio.to_thread(ensure_runtime, "gh")
     except ManagedRuntimeError as error:
-        return {"state": "failed", "reason": str(error), "next": _INSTALL_NEXT}
+        return {"state": "failed", "reason": str(error)}
     return {
         "state": "installed",
         "binary": str(binary.with_name("gh")),
@@ -118,7 +93,7 @@ async def _connect() -> dict[str, Any]:
     if account.state == "ready":
         return await _status(announce=True)
     if account.cause == "multiple_accounts":
-        return await _status() | {"next": _MULTIPLE_NEXT}
+        return await _status()
     account_id = account.account_id
     if account_id is None:
         account_id = (await run_in_db(add_account, github_agent.PROVIDER, _ACCOUNT_NAME))["id"]
@@ -129,7 +104,7 @@ async def _connect() -> dict[str, Any]:
     started = await account_controls.start_signin(account_id)
     if started.get("status") == "waiting":
         started = await account_controls.wait_for_prompt(account_id, timeout=_PROMPT_SECONDS)
-    return {"signin": _connect_next(_signin_with_next(started))}
+    return {"signin": _signin_with_next(started)}
 
 
 async def _check() -> dict[str, Any]:
@@ -165,7 +140,7 @@ async def _sign_out() -> dict[str, Any]:
 class GitHubAgentAccountTool(Tool):
     """Read and drive the agents' own GitHub account through the product's sign-in."""
 
-    # A failed install or connect names its own next step (its cause, ``next``, or skill github).
+    # A failed install or connect answers in JSON; the registry's hint, appended after it, would break that JSON.
     self_describing_errors = True
 
     @property

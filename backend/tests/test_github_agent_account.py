@@ -269,10 +269,7 @@ async def test_install_reports_managed_runtime_failure(agent, monkeypatch):
 
     result = json.loads(await github_agent_account.GitHubAgentAccountTool().execute(action="install"))
 
-    assert result == {
-        "state": "failed", "reason": "download failed",
-        "next": "retry install once; if it fails again, tell the person the reason",
-    }
+    assert result == {"state": "failed", "reason": "download failed"}
 
 
 @pytest.mark.asyncio
