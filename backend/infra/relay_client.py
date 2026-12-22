@@ -19,11 +19,15 @@ import logging
 import random
 import sqlite3
 import time
+import traceback
+import uuid
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from loguru import logger
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
@@ -39,8 +43,9 @@ from infra.settings import get_setting, set_setting
 
 SETTING = "relay_connection"
 CONTEXT = b"corsia-relay-v1\0"
-# The relay's own limit: a 64 KB batch, at worst about doubled by JSON escaping, and the frame around it.
-FRAME_LIMIT = 160 * 1024
+# The protocol's largest batch frame: a 64 KB body, of which JSON writes any one byte as at most six (a control
+# character as \u0000), and under 1 KB of frame around it.
+FRAME_LIMIT = 6 * 64 * 1024 + 1024
 # The relay leaves at most 20 batches unacknowledged. Room for more than that keeps the socket reading while a
 # batch waits its turn, so pings are still answered.
 QUEUE_FRAMES = 32
@@ -48,6 +53,11 @@ QUEUE_FRAMES = 32
 REPLY_SECONDS = 15
 # The relay pings at the same pace. It is how a socket that died while the computer slept is noticed.
 PING_SECONDS = 30
+# A connection this old has answered a ping, so it was a working one: the next wait starts short again.
+WORKED_SECONDS = 2 * PING_SECONDS
+# Nothing depends on the relay answering a goodbye, since what wasn't acknowledged comes again. CORSIA's shutdown
+# waits for this, so it is what the measure receiver, the next to close, gets there.
+CLOSE_SECONDS = 2
 # Waits double up to this, so a relay that is down for days is still tried every few minutes.
 LONGEST_WAIT = 300
 # The same wait the measure receiver gives its senders while CORSIA is restarting.
@@ -55,12 +65,13 @@ RESTART_WAIT = 5.0
 # How a database says "not now": busy, locked, out of memory, read-only, interrupted, I/O error, damaged,
 # full, can't open, lock protocol. The batch is fine, and those behind it would meet the same, so it is held.
 _NOT_NOW = {5, 6, 7, 8, 9, 10, 11, 13, 14, 15}
+# Closed for a reason that lasts until someone changes something.
 _CLOSED = {
+    1009: "the relay sent a batch larger than the protocol allows",
     4401: "the relay doesn't know this key; enrol the public key there",
     4408: "another connection with this key took over",
     4409: "another connection is already using this key",
 }
-log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -112,7 +123,7 @@ def saved() -> Connection | None:
     try:
         return Connection(**value) if value else None
     except TypeError:
-        log.error("the saved relay connection isn't in a form this version knows")
+        logger.error("the saved relay connection isn't in a form this version knows")
         return None
 
 
@@ -149,16 +160,44 @@ def _not_now(error: Exception) -> bool:
     return isinstance(error, (OSError, MemoryError))
 
 
-def _give_up(agent: str, body: str, reason: str) -> int:
-    """Count every record of a batch that can never be stored, where its agent sees refusals; returns how many."""
+@dataclass(frozen=True)
+class _Unstorable:
+    """A batch that can never be stored: why, and how many records it held (1 when it can't be read)."""
+
+    reason: str
+    records: int
+
+
+async def _admit(agent: str, body: str) -> otlp_batch.Admitted | _Unstorable:
     try:
-        count = max(1, otlp_decode.count_records(otlp_decode.parse(body.encode(), otlp_decode.JSON)))
-    except otlp_decode.MalformedRequest:
-        count = 1
-    text = f"a batch from the relay was dropped: {reason}."
+        return await otlp_batch.admit(agent, body.encode(), otlp_decode.JSON)
+    except otlp_decode.MalformedRequest as error:
+        return _Unstorable(str(error), 1)
+    except otlp_batch.TooManyRecords as error:
+        return _Unstorable(str(error), error.count)
+
+
+def _give_up(agent: str, batch: _Unstorable) -> None:
+    """Count every record of a batch that can never be stored, where its agent sees refusals."""
+    text = f"a batch from the relay was dropped: {batch.reason}."
     with write_transaction(None, scope="relay_give_up") as db:
-        refuse_line(db, agent, text, event_name="", count=count)
-    return count
+        refuse_line(db, agent, text, event_name="", count=batch.records)
+
+
+def _where(error: Exception) -> str:
+    """The error's type and the lines it came through. Never its message, which can carry what was sent."""
+    steps = " > ".join(
+        f"{Path(frame.f_code.co_filename).name}:{line}" for frame, line in traceback.walk_tb(error.__traceback__))
+    return f"{type(error).__name__} at {steps}"
+
+
+async def _hold(ws: ClientConnection, seconds: float) -> None:
+    """Wait before trying a batch again, or raise ConnectionClosed as soon as the connection it came on is gone."""
+    try:
+        await asyncio.wait_for(ws.wait_closed(), seconds)
+    except TimeoutError:
+        return
+    raise ws.protocol.close_exc
 
 
 class RelayClient:
@@ -192,7 +231,7 @@ class RelayClient:
         try:
             connection = await run_read(saved)
         except Exception as error:  # noqa: BLE001 - an optional connection must not stop the app starting
-            log.error("the saved relay connection could not be read: %s", type(error).__name__)
+            logger.error("the saved relay connection could not be read: {}", _where(error))
             self._now("stopped", "the saved connection could not be read")
             return
         if connection is not None:
@@ -210,32 +249,53 @@ class RelayClient:
             await asyncio.gather(task, return_exceptions=True)
         self._reset("off")
 
+    def _report(self, connection: Connection, detail: str) -> None:
+        """Tell the CORSIA agent, who can change the connection, and note it for the agent whose measurements stopped."""
+        from automation.update_failure_notice import tell_relay_stuck_detached
+
+        REGISTRY.note(connection.agent_thread_id, f"no measurements are arriving over the relay: {detail}.")
+        tell_relay_stuck_detached(
+            connection.user_id,
+            f"The measurement relay connection isn't working and won't recover by itself: {detail}. Until it is fixed, "
+            f"no measurements reach agent {connection.agent_thread_id} over it. GET /api/relay/connection shows its state; "
+            "PUT saves it again and restarts it, and DELETE removes it with its key.",
+            delivery_id=f"relay-connection-stuck:{uuid.uuid4().hex}",
+        )
+
     async def _run(self, connection: Connection) -> None:
-        wait = 1.0
+        wait, reported = 1.0, False
         while True:
-            began = time.monotonic()
+            began, stuck = time.monotonic(), False  # stuck: it stays like this until someone changes something
             try:
                 await self._session(connection)
                 detail = "the relay closed the connection"
             except (Stopped, relay_key.KeyUnusable) as error:
                 self._now("stopped", str(error))
-                log.error("relay connection stopped: %s", error)
+                logger.error("relay connection stopped: {}", error)
+                self._report(connection, str(error))
                 return
             except ConnectionClosed as error:
-                detail = _CLOSED.get(error.rcvd.code if error.rcvd else 0, "the connection was lost")
+                closed = error.rcvd or error.sent
+                stuck = closed is not None and closed.code in _CLOSED
+                detail = _CLOSED[closed.code] if stuck else "the connection was lost"
             except InvalidStatus as error:
                 detail = f"the address answered {error.response.status_code} instead of connecting"
+                stuck = error.response.status_code < 500
             except _BadFrame:
-                detail = "the relay sent something this version doesn't understand"
+                detail, stuck = "the relay sent something this version doesn't understand", True
             except (OSError, TimeoutError, WebSocketException) as error:
                 detail = f"can't reach the relay ({type(error).__name__})"
             except Exception as error:  # noqa: BLE001 - a bug here must not end the connection for good
-                detail = f"an unexpected error ({type(error).__name__})"
-                log.error("relay connection failed: %s", type(error).__name__)
+                detail, stuck = f"an unexpected error ({type(error).__name__})", True
+                logger.error("relay connection failed: {}", _where(error))
             if detail != self.detail:
-                log.warning("relay connection: %s; trying again", detail)
+                logger.warning("relay connection: {}; trying again", detail)
             self._now("waiting", detail)
-            wait = 1.0 if time.monotonic() - began > 60 else wait
+            if time.monotonic() - began > WORKED_SECONDS:
+                wait, reported = 1.0, False
+            if stuck and not reported and wait == LONGEST_WAIT:  # the quick tries are used up
+                self._report(connection, detail)
+                reported = True
             await asyncio.sleep(wait * random.uniform(0.5, 1.0))
             wait = min(wait * 2, LONGEST_WAIT)
 
@@ -245,19 +305,19 @@ class RelayClient:
         quiet.setLevel(logging.CRITICAL)  # its own lines can carry frames
         async with _connect_here(
             connection.address, proxy=None, max_size=FRAME_LIMIT, max_queue=QUEUE_FRAMES, compression=None,
-            open_timeout=REPLY_SECONDS, close_timeout=2, ping_interval=PING_SECONDS, ping_timeout=PING_SECONDS,
-            logger=quiet,
+            open_timeout=REPLY_SECONDS, close_timeout=CLOSE_SECONDS, ping_interval=PING_SECONDS,
+            ping_timeout=PING_SECONDS, logger=quiet,
         ) as ws:
             await self._sign_in(ws, key, urlsplit(connection.address).hostname or "")
             self._now("connected")
             self.failed_batches = 0  # the relay sends every one of them again now
-            log.info("relay connected")
+            logger.info("relay connected")
             async for raw in ws:
                 event = _frame(raw, "ev")
                 seq, body = event.get("seq"), event.get("body")
                 if type(seq) is not int or not isinstance(body, str):
                     raise _BadFrame("incomplete batch")
-                if (refused := await self._store(connection, body)) is not None:
+                if (refused := await self._store(connection, ws, seq, body)) is not None:
                     await ws.send(json.dumps({"t": "ack", "seq": seq, "refused": refused}))
 
     async def _sign_in(self, ws: ClientConnection, key: Ed25519PrivateKey, host: str) -> None:
@@ -275,12 +335,15 @@ class RelayClient:
         if ready.get("role") != "receive":
             raise Stopped("the relay enrolled this key to send, not to receive")
 
-    async def _store(self, connection: Connection, body: str) -> int | None:
+    async def _store(self, connection: Connection, ws: ClientConnection, seq: int, body: str) -> int | None:
         """Store one batch, holding it while nothing can be stored; returns how many records were refused.
+
+        However often it is tried, it counts once against the agent's records a minute.
 
         None when it failed for a reason of its own: it stays with the relay, and the next one gets its turn.
         """
         agent, wait = connection.agent_thread_id, 1.0
+        batch: otlp_batch.Admitted | _Unstorable | None = None
         while True:
             if not await run_read(_owner_present, connection):
                 raise Stopped("the agent these measurements belong to is gone")
@@ -288,37 +351,38 @@ class RelayClient:
                 if await run_read(is_draining):
                     pause = RESTART_WAIT
                 else:
-                    return await self._take(agent, body)
+                    batch = batch or await _admit(agent, body)
+                    return await self._take(agent, batch)
             except otlp_batch.OverCap as error:
                 pause = error.wait
             except Exception as error:  # noqa: BLE001 - sorted here into "not now" and "not this one"
                 kind = type(error).__name__
                 if not _not_now(error):
                     self.failed_batches += 1
-                    log.error("a relay batch failed and stays with the relay: %s", kind)
-                    REGISTRY.note(agent, f"a batch from the relay failed ({kind}); it comes again on the next connection.")
+                    logger.error("relay batch {} failed and stays with the relay: {}", seq, _where(error))
+                    REGISTRY.note(agent, f"batch {seq} from the relay failed ({kind}); it comes again on the next connection.")
                     return None
-                log.warning("a relay batch could not be stored yet: %s", kind)
+                logger.warning("relay batch {} could not be stored yet: {}", seq, _where(error))
                 self._now("connected", f"a batch can't be stored yet ({kind}); trying again")
                 pause, wait = wait, min(wait * 2, LONGEST_WAIT)
-            await asyncio.sleep(pause)
+            await _hold(ws, pause)
 
-    async def _take(self, agent: str, body: str) -> int:
+    async def _take(self, agent: str, batch: otlp_batch.Admitted | _Unstorable) -> int:
         """Store one batch, or refuse all of it when it can never be stored; returns how many records were refused."""
-        try:
-            taken = await otlp_batch.take(agent, body.encode(), otlp_decode.JSON, measurement_only=True)
-            records, refused = taken.records, len(taken.refused)
-        except (otlp_decode.MalformedRequest, otlp_batch.TooManyRecords) as error:
-            records = refused = await run_in_db(_give_up, agent, body, str(error))
+        if isinstance(batch, _Unstorable):
+            await run_in_db(_give_up, agent, batch)
+            refused = batch.records
             self.dropped_batches += 1
-            log.error("a relay batch was dropped: %s", error)
+            logger.error("a relay batch was dropped: {}", batch.reason)
+        else:
+            refused = len((await otlp_batch.take(agent, batch, measurement_only=True)).refused)
         self.batches += 1
-        self.records += records
+        self.records += batch.records
         self.refused += refused
         self.last_batch_at = time.time()
         self._now("connected")
         emit_product_event(
-            "otlp_intake", "relay_batch_taken", thread_id=agent, properties={"records": records, "rejected": refused},
+            "otlp_intake", "relay_batch_taken", thread_id=agent, properties={"records": batch.records, "rejected": refused},
         )
         return refused
 

@@ -1,12 +1,11 @@
 """Who may see, set up and remove the relay connection, and what each call does."""
 from __future__ import annotations
 
-import logging
-
 import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
+from loguru import logger
 
 from api.relay import router
 from auth_fixtures import OTHER_USER, OWNER_USER
@@ -44,8 +43,9 @@ def bearer(kind: str = "session", user: str = OWNER_USER) -> dict[str, str]:
     return {"Authorization": "Bearer " + accounts.issue_token(user, kind=kind)[0]}
 
 
-async def test_a_person_sets_up_reads_and_removes_the_connection(api, caplog) -> None:
-    caplog.set_level(logging.INFO, logger="corsia.relay_audit")
+async def test_a_person_sets_up_reads_and_removes_the_connection(api) -> None:
+    logged: list[str] = []
+    sink = logger.add(logged.append, level="INFO", format="{message}")  # where the server prints from
     who = bearer()
     assert (await api.get(URL, headers=who)).json() == {"configured": False}
     made = (await api.put(URL, headers=who, json=BODY)).json()
@@ -57,7 +57,8 @@ async def test_a_person_sets_up_reads_and_removes_the_connection(api, caplog) ->
     assert (await api.delete(URL, headers=who)).json() == {"configured": False}
     assert not relay_key._path().exists() and relay_client.saved() is None and relay_client.client.state == "off"
     for word in ("saved", "removed"):
-        assert f"relay connection {word} by person {OWNER_USER}: address={BODY['address']} agent={AGENT}" in caplog.text
+        assert f"relay connection {word} by person {OWNER_USER}: address={BODY['address']} agent={AGENT}" in "".join(logged)
+    logger.remove(sink)
 
 
 async def test_the_corsia_agent_may_and_every_other_caller_may_not(api) -> None:

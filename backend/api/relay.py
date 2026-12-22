@@ -6,9 +6,9 @@ and nothing here returns the private key or says where it is.
 from __future__ import annotations
 
 import asyncio
-import logging
 
 from fastapi import APIRouter, Depends, HTTPException
+from loguru import logger
 
 import infra.relay_key as relay_key
 from infra import relay_client
@@ -17,7 +17,6 @@ from infra.database import get_db
 from infra.db_async import run_off_db, run_in_db, run_read
 
 router = APIRouter(prefix="/api/relay", tags=["relay"])
-log = logging.getLogger("corsia.relay_audit")
 _REFUSAL = "Only the signed-in person or the CORSIA agent can see or change the relay connection."
 _changing = asyncio.Lock()  # one change at a time, so a key and its saved connection always match
 
@@ -35,14 +34,14 @@ async def _allowed(user: dict = Depends(require_user_header_only)) -> dict:
         return user
     if user.get("token_kind") == "internal" and thread_id and await run_read(_is_corsia_agent, thread_id):
         return user
-    log.warning("relay connection call refused: token_kind=%s thread=%s", user.get("token_kind"), thread_id)
+    logger.warning("relay connection call refused: token_kind={} thread={}", user.get("token_kind"), thread_id)
     raise HTTPException(403, _REFUSAL, headers={"X-Corsia-Agent-Remedy": _REFUSAL})
 
 
 def _audit(action: str, user: dict, connection: relay_client.Connection | None) -> None:
     who = f"person {user['id']}" if is_person_session(user) else f"agent {user['thread_id']}"
-    log.info("relay connection %s by %s: address=%s agent=%s", action, who,
-             connection and connection.address, connection and connection.agent_thread_id)
+    logger.info("relay connection {} by {}: address={} agent={}", action, who,
+                connection and connection.address, connection and connection.agent_thread_id)
 
 
 def _public_key() -> str | None:

@@ -14,12 +14,15 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from loguru import logger
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from websockets.asyncio.server import serve
 
 import infra.relay_key as relay_key
+from automation import update_failure_notice
 from infra import config, otlp_batch, otlp_state, relay_client
+from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
 from infra.measure_registry import REGISTRY, sync
 from infra.measure_status import status
@@ -96,7 +99,9 @@ class StandInRelay:
         self.signed_in = self.reached = 0
         self.lose_acks = 0  # drop the socket instead of taking this many acknowledgements
         self.first_frame: str | None = None
+        self.sockets: list = []
         self.role = "receive"
+        self.refuse = False  # answer every key as unknown
         self.port = 0
 
     def put(self, body: str) -> int:
@@ -114,12 +119,16 @@ class StandInRelay:
         await ws.send(self.first_frame or json.dumps({"t": "hello", "v": 1, "nonce": base64.b64encode(nonce).decode()}))
         auth = json.loads(await ws.recv())
         signed = b"corsia-relay-v1\0" + b"127.0.0.1" + b"\0" + nonce
+        known = not self.refuse
         try:
             Ed25519PublicKey.from_public_bytes(base64.b64decode(auth["key"])).verify(base64.b64decode(auth["sig"]), signed)
         except InvalidSignature:
+            known = False
+        if not known:
             await ws.close(4401, "refused")
             return
         self.signed_in += 1
+        self.sockets.append(ws)
         await ws.send(json.dumps({"t": "ready", "role": self.role}))
         for seq, (ident, body) in sorted(self.waiting.items()):
             await ws.send(json.dumps({"t": "ev", "seq": seq, "id": ident, "body": body}))
@@ -141,6 +150,24 @@ def install(isolated_db, tmp_path, monkeypatch):
     monkeypatch.setattr(relay_client, "random", SimpleNamespace(uniform=lambda *_: 0.02))
     mk_thread(OWNER)
     declare(DECLARATION)
+
+
+@pytest.fixture
+def told(monkeypatch) -> list[tuple[str, str]]:
+    """What the CORSIA agent is told: whose connection, and the text."""
+    seen: list[tuple[str, str]] = []
+    monkeypatch.setattr(update_failure_notice, "tell_relay_stuck_detached",
+                        lambda user, text, *, delivery_id: seen.append((user, text)))
+    return seen
+
+
+@pytest.fixture
+def logged():
+    """Every line the server would print: its own logger, at the level it prints from."""
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="INFO", format="{level} {message}")
+    yield lines
+    logger.remove(sink)
 
 
 @pytest_asyncio.fixture
@@ -251,7 +278,49 @@ async def test_a_batch_is_held_while_it_cannot_be_stored_yet(world, monkeypatch)
     assert client.state == "connected" and client.detail is None
 
 
-async def test_a_batch_that_fails_stays_with_the_relay_and_the_next_arrives(world, monkeypatch) -> None:
+async def test_a_batch_tried_many_times_counts_once_against_the_minute(world, monkeypatch) -> None:
+    relay, client, connection = world
+    monkeypatch.setattr(relay_client, "LONGEST_WAIT", 0.02)
+    monkeypatch.setattr(otlp_state, "RECORDS_PER_MINUTE", 3)
+    real, busy = otlp_batch.run_in_db, [_busy() for _ in range(5)]
+
+    async def write(fn, *args, **kwargs):
+        if busy:
+            raise busy.pop()
+        return await real(fn, *args, **kwargs)
+
+    monkeypatch.setattr(otlp_batch, "run_in_db", write)
+    relay.put(batch(rec("a"), rec("b")))
+    await client.start(connection)
+    await until(lambda: relay.acks)
+    assert not busy and relay.acks == [(1, 0)] and rows() == 2
+    assert otlp_state.CAPS.charge_records(OWNER, 1) is None  # 2 of the 3 were used, not 12
+
+
+async def test_a_connection_lost_while_a_batch_is_held_is_seen_at_once(world, monkeypatch) -> None:
+    relay, client, connection = world
+    left = _failing(monkeypatch, _busy())
+    monkeypatch.setattr(relay_client, "random", SimpleNamespace(uniform=lambda *_: 30))
+    real = relay_client._hold
+    monkeypatch.setattr(relay_client, "_hold", lambda ws, _seconds: real(ws, 60))
+    relay.put(batch(rec("a")))
+    await client.start(connection)
+    await until(lambda: "can't be stored yet" in (client.detail or ""))
+    await relay.sockets[0].close(1011, "gone")
+    await until(lambda: client.state == "waiting")
+    assert client.detail == "the connection was lost" and not left and list(relay.waiting) == [1]
+
+
+async def test_the_largest_batch_the_protocol_allows_is_taken(world) -> None:
+    relay, client, connection = world
+    relay.put("\x00" * 64 * 1024)  # JSON's worst case: every byte is written as six
+    relay.put(batch(rec("good")))
+    await client.start(connection)
+    await until(lambda: len(relay.acks) == 2)
+    assert relay.acks == [(1, 1), (2, 0)] and relay.signed_in == 1
+
+
+async def test_a_batch_that_fails_stays_with_the_relay_and_the_next_arrives(world, monkeypatch, logged) -> None:
     relay, client, connection = world
     _failing(monkeypatch, KeyError("secret-value"))
     relay.put(batch(rec("a"), rec("b")))
@@ -260,7 +329,9 @@ async def test_a_batch_that_fails_stays_with_the_relay_and_the_next_arrives(worl
     await until(lambda: relay.acks)
     assert relay.acks == [(2, 0)] and list(relay.waiting) == [1] and rows() == 1
     assert client.status()["failed_batches"] == 1 and client.state == "connected"
-    assert "failed (KeyError)" in notes() and "secret-value" not in notes()
+    assert "batch 1 from the relay failed (KeyError)" in notes() and "secret-value" not in notes()
+    line = next(line for line in logged if "relay batch 1 failed" in line)
+    assert "KeyError at relay_client.py:" in line and "test_relay_connection.py:" in line and "secret-value" not in line
     await client.start(connection)
     await until(lambda: not relay.waiting)
     assert relay.acks == [(2, 0), (1, 0)] and rows() == 3
@@ -270,10 +341,10 @@ async def test_failed_batches_counts_the_ones_stuck_on_this_connection(world, mo
     relay, client, connection = world
     real = otlp_batch.take
 
-    async def take(agent, body, *args, **kwargs):
-        if b"stuck" in body:
+    async def take(agent, admitted, **kwargs):
+        if "stuck" in str(admitted.request):
             raise KeyError("a bug")
-        return await real(agent, body, *args, **kwargs)
+        return await real(agent, admitted, **kwargs)
 
     monkeypatch.setattr(otlp_batch, "take", take)
     relay.lose_acks = 1
@@ -338,12 +409,62 @@ async def test_a_signature_names_the_configured_host(world) -> None:
     assert relay.signed_in == 0 and "doesn't know this key" in client.detail
 
 
-async def test_a_missing_key_stops_the_connection_and_makes_no_new_one(world) -> None:
+async def test_a_missing_key_stops_the_connection_and_makes_no_new_one(world, told) -> None:
     relay, client, connection = world
     relay_key.remove()
     await client.start(connection)
     await until(lambda: client.state == "stopped")
     assert "missing" in client.detail and not relay_key._path().exists() and relay.reached == 0
+    [(user, text)] = told
+    assert user == PERSON and OWNER in text and client.detail in text and str(relay_key._path()) not in text
+    assert "no measurements are arriving over the relay" in notes()
+
+
+async def test_a_key_the_relay_does_not_know_is_reported_once_the_quick_tries_are_used_up(world, told, monkeypatch) -> None:
+    relay, client, connection = world
+    monkeypatch.setattr(relay_client, "LONGEST_WAIT", 4.0)
+    relay.refuse = True
+    await client.start(connection)
+    await until(lambda: relay.reached == 2)
+    assert not told  # someone setting it up may still be enrolling the key
+    await until(lambda: relay.reached == 8)
+    [(_, text)] = told
+    assert "doesn't know this key" in text
+
+
+async def test_the_report_reaches_the_corsia_agent(world, monkeypatch) -> None:
+    _, client, connection = world
+    mk_thread("corsia-1")
+    set_corsia_agent("corsia-1")
+    sent: list[tuple[str, str]] = []
+
+    async def send(thread_id, _row, content, **_kwargs):
+        sent.append((thread_id, content))
+
+    monkeypatch.setattr("events.delivery.send_thread_input", send)
+    relay_key.remove()
+    for _ in range(2):  # each start that finds it broken says so: no later one is taken for a repeat
+        await client.start(connection)
+        await until(lambda: client.state == "stopped")
+    await until(lambda: len(sent) == 2)
+    assert {thread for thread, _ in sent} == {"corsia-1"}
+    assert "[EVENT: system.relay_connection_stuck]" in sent[0][1] and "key file is missing" in sent[0][1]
+
+
+async def test_a_relay_that_is_down_is_retried_and_nobody_is_told(world, told, monkeypatch) -> None:
+    _, client, connection = world
+    monkeypatch.setattr(relay_client, "LONGEST_WAIT", 1.0)
+    tries = []
+    real = client._session
+
+    async def session(where):
+        tries.append(where)
+        await real(where)
+
+    monkeypatch.setattr(client, "_session", session)
+    await client.start(relay_client.Connection("ws://127.0.0.1:9/v1/connect", OWNER, PERSON))
+    await until(lambda: len(tries) == 5)
+    assert client.state == "waiting" and not told
 
 
 def test_the_key_sits_where_every_sandbox_profile_is_closed(install) -> None:
@@ -378,7 +499,7 @@ async def test_the_connection_stops_when_its_agent_is_gone(world) -> None:
     assert relay.waiting and not relay.acks and rows() == 0
 
 
-async def test_a_key_enrolled_to_send_stops_and_a_strange_frame_is_never_logged(world, caplog) -> None:
+async def test_a_key_enrolled_to_send_stops_and_a_strange_frame_is_never_logged(world, logged) -> None:
     relay, client, connection = world
     relay.role = "send"
     await client.start(connection)
@@ -386,7 +507,7 @@ async def test_a_key_enrolled_to_send_stops_and_a_strange_frame_is_never_logged(
     relay.first_frame = json.dumps({"t": "hello", "nonce": "leak-me"})
     await client.start(connection)
     await until(lambda: client.state == "waiting")
-    assert "leak-me" not in caplog.text and "leak-me" not in client.detail
+    assert logged and "leak-me" not in "".join(logged) and "leak-me" not in client.detail
 
 
 @pytest.mark.parametrize("address", [

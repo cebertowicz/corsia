@@ -22,6 +22,10 @@ from infra.otlp_state import CAPS, RECORDS_PER_REQUEST
 class TooManyRecords(ValueError):
     """The body holds more records than one request may."""
 
+    def __init__(self, count: int) -> None:
+        super().__init__(f"more than {RECORDS_PER_REQUEST} records in one request; send smaller batches")
+        self.count = count
+
 
 class OverCap(Exception):
     """The agent is over its records for this minute; nothing was written."""
@@ -29,6 +33,14 @@ class OverCap(Exception):
     def __init__(self, wait: int) -> None:
         super().__init__("too many records this minute")
         self.wait = wait
+
+
+@dataclass(frozen=True)
+class Admitted:
+    """A decoded body whose records are counted against the agent's minute. Writing it again costs nothing more."""
+
+    request: Any
+    records: int
 
 
 @dataclass(frozen=True)
@@ -48,21 +60,27 @@ def _lookup(agent: str, wire: list[decode.WireRecord]) -> admission.Lookup:
     return admission.read_lookup(get_db(), agent, wire)
 
 
-async def take(agent: str, body: bytes, content_type: str, *, measurement_only: bool = False) -> Taken:
-    """Write every record ``agent`` may send and refuse the rest, one by one.
-
-    With ``measurement_only``, an event declared to reach event intake (``use: route`` or ``both``)
-    is refused at the moment of writing, so what arrives this way can't start agent work directly.
+async def admit(agent: str, body: bytes, content_type: str) -> Admitted:
+    """Decode one body and count its records against the agent's minute, once.
 
     Raises :class:`decode.MalformedRequest` or :class:`TooManyRecords` for a body that will never be
     accepted, and :class:`OverCap` for one that will be once the minute has passed.
     """
     request, count = await run_off_db(_parse, body, content_type)
     if count > RECORDS_PER_REQUEST:
-        raise TooManyRecords(f"more than {RECORDS_PER_REQUEST} records in one request; send smaller batches")
+        raise TooManyRecords(count)
     if count and (wait := CAPS.charge_records(agent, count)) is not None:
         raise OverCap(wait)
-    wire = await run_off_db(decode.records, request)
+    return Admitted(request, count)
+
+
+async def take(agent: str, admitted: Admitted, *, measurement_only: bool = False) -> Taken:
+    """Write every record ``agent`` may send and refuse the rest, one by one. Safe to call again if it raises.
+
+    With ``measurement_only``, an event declared to reach event intake (``use: route`` or ``both``)
+    is refused at the moment of writing, so what arrives this way can't start agent work directly.
+    """
+    wire = await run_off_db(decode.records, admitted.request)
     lookup = await run_read(_lookup, agent, wire)
     workflows = await run_off_db(admission.workflow_stamps, agent, wire)
     items = await run_off_db(admission.prepare, agent, wire, lookup, workflows)
@@ -73,7 +91,7 @@ async def take(agent: str, body: bytes, content_type: str, *, measurement_only: 
         for position, item in enumerate(items):
             if item.route and (text := await _route(agent, lookup.project_id, item)) is not None:
                 refused[position] = text
-    return Taken(count, refused)
+    return Taken(admitted.records, refused)
 
 
 async def _route(agent: str, project_id: str | None, item: admission.Item) -> str | None:

@@ -103,7 +103,7 @@ class OtlpReceiver:
         try:
             if headers.get("content-encoding", "").lower() == "gzip":
                 body = await run_off_db(decode.inflate, body, INFLATED_LIMIT)
-            taken = await batch.take(agent, body, content_type)
+            taken = await batch.take(agent, await batch.admit(agent, body, content_type))
         except decode.TooLarge:
             raise _Refused(413, "too_large", "the inflated body is over 4 MiB", agent) from None
         except decode.MalformedRequest as exc:
