@@ -2,7 +2,7 @@ import { test } from './support/test';
 import { expect } from '@playwright/test';
 import {
 	chatComposer,
-	createSession,
+	createThread,
 	openAppByUrl,
 	saveEvidenceScreenshot,
 	sendButton,
@@ -28,7 +28,7 @@ test.describe('@surface:chat image attachment classification', () => {
 		});
 
 		const title = `Image attachment ${testInfo.project.name} ${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const subscriptions = watchThreadSubscriptions(page);
 		await openAppByUrl(page);
 		if ((page.viewportSize()?.width ?? 0) <= 768) {

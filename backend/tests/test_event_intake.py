@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -125,6 +126,54 @@ def _digested(db, thread: str, like: str) -> int:
 def test_declared_intake_refusal_codes(intake_world, kwargs, code):
     result = _admit(**kwargs)
     assert result.accepted is False and result.refusal and result.refusal.code == code
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("facts", "accepted"), [({"code": "ok"}, True), ({"code": 3}, False)])
+async def test_pool_close_waits_for_an_admission_and_for_its_refusal_receipt(
+    intake_world, monkeypatch, facts, accepted,
+):
+    """Closing a pooled connection under a running statement can crash the interpreter (#3790),
+    so the pool must count intake's writes as its own jobs. Each is held in its open transaction."""
+    from infra import db_async
+
+    held, release, at_gate = threading.Event(), threading.Event(), threading.Event()
+    drained: list[bool] = []
+    order: list[str] = []
+    prune, wait_for = intake._prune_expired, db_async._admission.wait_for
+
+    def held_write(conn):
+        held.set()
+        assert release.wait(30)  # a hang guard, not a timing assertion
+        prune(conn)
+        order.append("written")
+
+    def observed_wait(predicate, timeout=None):
+        # close_pool holds the admission lock here, so this is the count it decides on.
+        drained.append(predicate())
+        at_gate.set()
+        return wait_for(predicate, timeout)
+
+    monkeypatch.setattr("events.platform.enqueue_event_wake", lambda *args, **kwargs: None)
+    monkeypatch.setattr(intake, "_prune_expired", held_write)
+    monkeypatch.setattr(db_async._admission, "wait_for", observed_wait)
+    admission = asyncio.create_task(admit_event(
+        event_id="held", origin="emitter", producer=OWNER, event_type="qa.route", facts=facts))
+    closing = None
+    try:
+        assert await asyncio.to_thread(held.wait, 30)
+        closing = asyncio.create_task(asyncio.to_thread(db_async.close_pool, lambda: order.append("closed")))
+        assert await asyncio.to_thread(at_gate.wait, 30)
+        assert drained == [False]
+        assert order == []
+
+        release.set()
+        assert (await admission).accepted is accepted
+        await closing
+        assert order == ["written", "closed"]
+    finally:
+        release.set()
+        await asyncio.gather(admission, *([closing] if closing else []), return_exceptions=True)
 
 
 def test_record_only_type_is_refused_with_its_own_code_and_fix(intake_world):
@@ -260,7 +309,7 @@ def test_an_agents_own_emit_tool_event_does_not_come_back_to_it(intake_world, mo
     own = _admit(event_id="own-turn", origin="agent")
     explained = rule_authoring.explain(intake_world, project_id="project-a", event_id="own-turn")
 
-    # Only the emit tool knows its sender; a CLI emit as the session still reaches it (test above).
+    # Only the emit tool knows its sender; a CLI emit as the thread still reaches it (test above).
     assert own.accepted and own.rules_matched == 1
     assert _decisions(intake_world, "own-turn") == {("to-owner", OWNER, "held", "sent by this chat")}
     assert explained["decisions"][0]["reason"] == "sent by this chat"

@@ -8,7 +8,7 @@ import httpx
 from loguru import logger
 
 from infra.db_async import run_in_db
-from infra.tool_result_errors import ToolResultText, reports_own_failure
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.mcp_config import (
     MCPConfigError, _active_auth, allowed_names, http_options, protect_transport_logs, public_name, safe_error,
@@ -151,7 +151,6 @@ class MCPToolWrapper(Tool):
     def parameters(self) -> dict[str, Any]:
         return self._parameters
 
-    @reports_own_failure
     async def execute(self, **kwargs: Any) -> str:
         from mcp import types
 

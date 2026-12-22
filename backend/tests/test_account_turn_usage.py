@@ -155,7 +155,7 @@ def _cc_live(monkeypatch, *, turn_id: str):
     )
     live.provider_reported_model = "opus"
     live.corsia_turn = TurnIdentity(turn_id, 1)
-    _persist_turn("cc-session", turn_id)
+    _persist_turn("cc-thread", turn_id)
     live.turn_active = True
     _stub_cc_terminal(monkeypatch)
     return live
@@ -207,7 +207,7 @@ async def _finish_cc_turn(monkeypatch, turn_id: str) -> None:
     live.turn_active = True
     stub_cc_terminal(monkeypatch)
     with patch("subagents.cc_event_result.insert_message", return_value="marker"):
-        on_event = _make_on_event(live, "cc-session", MagicMock(), db=None)
+        on_event = _make_on_event(live, "cc-thread", MagicMock(), db=None)
         # No call reported a measurement: the terminal total is all there is.
         await on_event({"kind": "result", "stop_reason": "end_turn"})
 
@@ -228,7 +228,7 @@ async def _finish_codex_turn(monkeypatch, turn_id: str, *, measured: bool) -> No
         event["usage"] = {"input_tokens": 1, "cached_input_tokens": 1}
         event["token_volume"] = from_codex({"inputTokens": 1, "cachedInputTokens": 1})
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-session", MagicMock())
+        on_event = codex_runtime._make_on_event(live, "codex-thread", MagicMock())
         await on_event(event)
         await live.delivery_event_tail
 
@@ -1052,15 +1052,15 @@ async def test_claude_code_result_records_provider_usage(isolated_db, monkeypatc
     )
     live.provider_reported_model = "opus"
     live.corsia_turn = TurnIdentity("cc-turn", 1)
-    _persist_turn("cc-session", "cc-turn")
-    binding = _bind_plan_turn("cc-session", "cc-turn")
+    _persist_turn("cc-thread", "cc-turn")
+    binding = _bind_plan_turn("cc-thread", "cc-turn")
     live.turn_active = True
     _stub_cc_terminal(monkeypatch)
 
     with patch(
         "subagents.cc_event_result.insert_message", return_value="marker",
     ):
-        on_event = _make_on_event(live, "cc-session", MagicMock(), db=None)
+        on_event = _make_on_event(live, "cc-thread", MagicMock(), db=None)
         await on_event({
             "kind": "final_call_usage",
             "message_id": "msg_01",
@@ -1096,7 +1096,7 @@ async def test_claude_code_bills_every_call_in_a_multi_call_turn(
     with patch(
         "subagents.cc_event_result.insert_message", return_value="marker",
     ):
-        on_event = _make_on_event(live, "cc-session", MagicMock(), db=None)
+        on_event = _make_on_event(live, "cc-thread", MagicMock(), db=None)
         for index, call in enumerate((
             {
                 "input_tokens": 100,
@@ -1156,7 +1156,7 @@ async def test_claude_post_retarget_usage_collapse_forces_cold_reconstruction(
     )
     live.provider_reported_model = "sonnet"
     live.corsia_turn = TurnIdentity("cc-retarget-collapse", 1)
-    _persist_turn("cc-session", "cc-retarget-collapse")
+    _persist_turn("cc-thread", "cc-retarget-collapse")
     live.turn_active = True
     caplog.set_level(logging.ERROR, logger="subagents.cc_runtime_events")
     _stub_cc_terminal(monkeypatch)
@@ -1164,7 +1164,7 @@ async def test_claude_post_retarget_usage_collapse_forces_cold_reconstruction(
     with patch(
         "subagents.cc_event_result.insert_message", return_value="marker",
     ):
-        on_event = _make_on_event(live, "cc-session", MagicMock(), db=None)
+        on_event = _make_on_event(live, "cc-thread", MagicMock(), db=None)
         await on_event({
             "kind": "final_call_usage",
             "message_id": "msg_01",
@@ -1209,15 +1209,15 @@ async def test_codex_result_records_provider_usage(isolated_db, monkeypatch):
     )
     live.provider_reported_model = "gpt-5-codex"
     live.corsia_turn = TurnIdentity("codex-turn", 1)
-    _persist_turn("codex-session", "codex-turn")
-    binding = _bind_plan_turn("codex-session", "codex-turn")
+    _persist_turn("codex-thread", "codex-turn")
+    binding = _bind_plan_turn("codex-thread", "codex-turn")
     _stub_codex_terminal(monkeypatch)
 
     with patch(
         "subagents.codex_runtime_events.insert_message", return_value="marker",
     ):
         on_event = codex_runtime._make_on_event(
-            live, "codex-session", MagicMock(),
+            live, "codex-thread", MagicMock(),
         )
         await on_event({
             "kind": "result",
@@ -1265,7 +1265,7 @@ async def test_cc_usage_write_failure_is_loud_without_blocking_terminal(
     )
 
     with patch("subagents.cc_event_result.insert_message", return_value="marker"):
-        on_event = _make_on_event(live, "cc-session", bcast, db=None)
+        on_event = _make_on_event(live, "cc-thread", bcast, db=None)
         await on_event({
             "kind": "final_call_usage",
             "usage": {"input_tokens": 1, "output_tokens": 1},
@@ -1290,14 +1290,14 @@ async def test_cc_malformed_usage_is_loud_and_writes_an_unknown_row(
     live = _Live(session=None, parent_thread_id=None, name="cc", model="opus")
     live.provider_reported_model = "opus"
     live.corsia_turn = TurnIdentity("cc-malformed-usage", 1)
-    persist_turn("cc-session", "cc-malformed-usage")
+    persist_turn("cc-thread", "cc-malformed-usage")
     live.turn_active = True
     bcast = MagicMock()
     caplog.set_level(logging.WARNING, logger="subagents.cc_runtime_events")
     stub_cc_terminal(monkeypatch)
 
     with patch("subagents.cc_event_result.insert_message", return_value="marker"):
-        on_event = _make_on_event(live, "cc-session", bcast, db=None)
+        on_event = _make_on_event(live, "cc-thread", bcast, db=None)
         await on_event({
             "kind": "final_call_usage",
             "usage": {"input_tokens": "not-a-token-count"},
@@ -1340,7 +1340,7 @@ async def test_codex_usage_write_failure_is_loud_without_blocking_terminal(
     )
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-session", bcast)
+        on_event = codex_runtime._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": 1, "cached_input_tokens": 1},
@@ -1377,7 +1377,7 @@ async def test_codex_terminal_marker_carries_a_usage_failure_the_entry_could_not
     )
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker") as insert:
-        on_event = codex_runtime._make_on_event(live, "codex-session", bcast)
+        on_event = codex_runtime._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": 1, "cached_input_tokens": 1},
@@ -1407,13 +1407,13 @@ async def test_codex_malformed_usage_is_loud_and_writes_an_unknown_row(
     )
     live.provider_reported_model = "gpt-5-codex"
     live.corsia_turn = TurnIdentity("codex-malformed-usage", 1)
-    persist_turn("codex-session", "codex-malformed-usage")
+    persist_turn("codex-thread", "codex-malformed-usage")
     bcast = MagicMock()
     caplog.set_level(logging.WARNING, logger="subagents.codex_runtime_events")
     stub_codex_terminal(monkeypatch)
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-session", bcast)
+        on_event = codex_runtime._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": "not-a-token-count"},
@@ -1461,7 +1461,7 @@ async def test_cc_plan_bound_usage_failure_still_completes_the_turn(
     )
 
     with patch("subagents.cc_event_result.insert_message", return_value="marker"):
-        on_event = _make_on_event(live, "cc-session", bcast, db=None)
+        on_event = _make_on_event(live, "cc-thread", bcast, db=None)
         await on_event({
             "kind": "final_call_usage",
             "usage": {"input_tokens": 1, "output_tokens": 1},
@@ -1501,7 +1501,7 @@ async def test_codex_plan_bound_usage_failure_still_completes_the_turn(
     )
 
     with patch("subagents.codex_runtime_events.insert_message", return_value="marker"):
-        on_event = codex_runtime._make_on_event(live, "codex-session", bcast)
+        on_event = codex_runtime._make_on_event(live, "codex-thread", bcast)
         await on_event({
             "kind": "result",
             "usage": {"input_tokens": 1, "cached_input_tokens": 1},
@@ -1587,8 +1587,8 @@ def test_the_bound_usage_error_never_escapes_any_of_its_call_sites():
 async def test_cc_turn_total_without_a_measurement_is_the_bound_tasks_defect(
     isolated_db, monkeypatch,
 ):
-    persist_turn("cc-session", "cc-unmeasured")
-    _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn("cc-session", "cc-unmeasured")
+    persist_turn("cc-thread", "cc-unmeasured")
+    _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn("cc-thread", "cc-unmeasured")
 
     await _finish_cc_turn(monkeypatch, "cc-unmeasured")
 
@@ -1602,8 +1602,8 @@ async def test_cc_turn_total_without_a_measurement_is_the_bound_tasks_defect(
 async def test_cc_turn_total_that_cannot_persist_is_the_bound_tasks_defect(
     isolated_db, monkeypatch,
 ):
-    persist_turn("cc-session", "cc-unwritable")
-    _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn("cc-session", "cc-unwritable")
+    persist_turn("cc-thread", "cc-unwritable")
+    _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn("cc-thread", "cc-unwritable")
     _refuse_writes(monkeypatch)
 
     await _finish_cc_turn(monkeypatch, "cc-unwritable")
@@ -1618,9 +1618,9 @@ async def test_cc_turn_total_that_cannot_persist_is_the_bound_tasks_defect(
 async def test_codex_turn_total_without_a_measurement_is_the_bound_tasks_defect(
     isolated_db, monkeypatch,
 ):
-    persist_turn("codex-session", "codex-unmeasured")
+    persist_turn("codex-thread", "codex-unmeasured")
     _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn(
-        "codex-session", "codex-unmeasured",
+        "codex-thread", "codex-unmeasured",
     )
 
     await _finish_codex_turn(monkeypatch, "codex-unmeasured", measured=False)
@@ -1635,9 +1635,9 @@ async def test_codex_turn_total_without_a_measurement_is_the_bound_tasks_defect(
 async def test_codex_turn_total_that_cannot_persist_is_the_bound_tasks_defect(
     isolated_db, monkeypatch,
 ):
-    persist_turn("codex-session", "codex-unwritable")
+    persist_turn("codex-thread", "codex-unwritable")
     _plan, node_id, _attempt, commitment_id, _role = bind_plan_turn(
-        "codex-session", "codex-unwritable",
+        "codex-thread", "codex-unwritable",
     )
     _refuse_writes(monkeypatch)
 

@@ -251,7 +251,7 @@ async def set_local_only(
             },
         )
     emit_product_event(
-        "session",
+        "thread",
         "local_only.changed",
         thread_id=thread_id,
         user_id=user["id"],
@@ -275,11 +275,11 @@ async def _patch_metadata(thread_id: str, user_id: str, body: dict):
         raise HTTPException(status_code, result["detail"])
     if result.get("context_boundary_changed"):
         await runtime_boundary.post_context_boundary_effects(
-            thread_id, user_id=user_id, reason="session_context_changed"
+            thread_id, user_id=user_id, reason="thread_context_changed"
         )
     if title:
         emit_product_event(
-            "session",
+            "thread",
             "renamed",
             thread_id=thread_id,
             user_id=user_id,
@@ -287,7 +287,7 @@ async def _patch_metadata(thread_id: str, user_id: str, body: dict):
         )
     if body.get("archived") and result.get("archive_changed"):
         emit_product_event(
-            "session",
+            "thread",
             "ended",
             thread_id=thread_id,
             user_id=user_id,
@@ -326,6 +326,6 @@ async def delete_thread(thread_id: str, token: str):
     if status == "turn_raced":
         raise HTTPException(409, "A successor turn raced thread deletion")
     emit_product_event(
-        "session", "deleted", thread_id=thread_id, user_id=user["id"]
+        "thread", "deleted", thread_id=thread_id, user_id=user["id"]
     )
     return {"ok": True}

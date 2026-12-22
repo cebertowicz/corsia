@@ -1454,7 +1454,7 @@ async def _steer_live_input(
     steer = _async_method(session, "steer")
     if steer is None:
         log.warning(
-            "codex_runtime: session %s has a live turn without steer support", thread_id,
+            "codex_runtime: thread %s has a live turn without steer support", thread_id,
         )
         return False
     await bind_input_turn(live.corsia_turn.turn_id, None)
@@ -1559,7 +1559,7 @@ async def _feed_live(
         refresh_prepared_context=refresh_prepared_context,
     )
     if _async_method(live.session, "steer") is None:
-        log.warning("codex_runtime: live session %s has no steer support", thread_id)
+        log.warning("codex_runtime: live thread %s has no steer support", thread_id)
         return None
     switching_model = _live_model_switch_requested(
         live,
@@ -1641,7 +1641,7 @@ async def _feed_existing_codex(
 ) -> TurnIdentity | None:
     if effort:
         log.info(
-            "codex_runtime: effort=%r ignored for live session %s; applies on "
+            "codex_runtime: effort=%r ignored for live thread %s; applies on "
             "next respawn",
             effort,
             thread_id,
@@ -1701,7 +1701,7 @@ async def _spawn_missing_codex(
     )
     if not codex_thread_id and not allow_fresh:
         log.warning(
-            "codex_runtime: no thread_id for session %s and a fresh start is "
+            "codex_runtime: no Codex thread_id for thread %s and a fresh start is "
             "not allowed",
             thread_id,
         )
@@ -1863,7 +1863,7 @@ async def ensure_live_then_feed(
     try:
         async with lock:
             if thread_id in _DEAD:
-                log.warning("codex_runtime: session %s is dead/archived", thread_id)
+                log.warning("codex_runtime: thread %s is dead/archived", thread_id)
                 return None
             prepared_context, admitted_cold_start = await _prepare_dispatch_context(
                 thread_id, text, catalog_model_id=target.catalog_id,
@@ -2075,7 +2075,7 @@ async def _retire_locked(
 async def retire(thread_id: str, *, db=None, broadcast=None) -> bool:
     """Clear Codex continuation state without permanently marking it dead.
 
-    Used when CORSIA's source-of-truth context changes underneath a session:
+    Used when CORSIA's source-of-truth context changes underneath a thread:
     model switch, role/scope assignment change, or message history truncation.
     A later send may start a reconstructed Codex provider thread from CORSIA
     DB truth, but it must not reuse the stale app-server session or captured

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { test, expect } from '../support/test';
-import { createSession, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
 import { injectMessage } from '../support/mock';
 import { isolatedDb } from '../support/imageRegionComments';
 
@@ -10,8 +10,8 @@ for (const width of [1440, 393]) {
   test(`Activity keeps document replies and excludes chat replies at ${width}`, async ({ page, request }, info) => {
     test.skip(process.env.CORSIA_E2E_MOCK !== '1' || info.project.name !== 'chromium-desktop');
     test.setTimeout(120_000);
-    const thread = await createSession(request, `Reply agent ${width}`);
-    const owner = await createSession(request, `Document owner ${width}`);
+    const thread = await createThread(request, `Reply agent ${width}`);
+    const owner = await createThread(request, `Document owner ${width}`);
     const target = await injectMessage(request, thread, { role: 'assistant', content: 'Message being commented on.', metadata: { for_user: true } }, TEST_TOKEN);
     const answer = await injectMessage(request, thread, { role: 'assistant', content: '[c1.1] Chat answer.', metadata: { for_user: true } }, TEST_TOKEN);
     isolatedDb([

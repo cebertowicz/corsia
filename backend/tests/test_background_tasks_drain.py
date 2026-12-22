@@ -4,33 +4,9 @@ import asyncio
 import threading
 
 import pytest
-from loguru import logger
 
 from infra.background_tasks import background_tasks, drain, remaining, track_background_task
-
-# A hang guard, not a latency budget: each guarded wait is one cross-thread cancel
-# round trip or a loop stop and join, measured at 18 ms worst of 200 unloaded (stop
-# and join under 1 ms), or a task the code under test just scheduled on this loop
-# reaching its first await, a few loop iterations with no I/O. 20 s matches
-# test_app_lifecycle_shutdown's hang guard and leaves a busy CI host three orders of
-# magnitude of room.
-_HANG_GUARD_SECONDS = 20
-
-
-@pytest.fixture
-async def drained():
-    """Drain whatever this test tracked, so the process keeper is left as found."""
-    yield
-    await drain()
-
-
-@pytest.fixture
-def warnings_logged():
-    """The keeper's warning lines, captured from loguru."""
-    lines: list[str] = []
-    sink = logger.add(lambda message: lines.append(str(message)), level="WARNING")
-    yield lines
-    logger.remove(sink)
+from tests.background_tasks_helpers import _HANG_GUARD_SECONDS, drained, warnings_logged  # noqa: F401  (fixtures)
 
 
 def _strand_on_a_closed_loop() -> asyncio.Task:
@@ -333,6 +309,62 @@ async def test_drain_cancels_the_two_thread_title_tasks(drained, monkeypatch) ->
     for name, tasks in observed.items():
         assert all(task.cancelled() for task in tasks), f"{name} survived the drain"
     assert remaining() == 0
+
+
+@pytest.mark.asyncio
+async def test_drain_cancels_the_first_use_image_check(drained, monkeypatch) -> None:
+    """A successful reply's image check hands its task to the keeper, so drain cancels it.
+
+    The check outlives the reply that triggered it and can hold an outbound request
+    open, so shutdown has to end it before the storage teardown that follows.
+    """
+    from llm import external_image_input as image
+
+    async def blocking(*_args) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(image, "_detect_first_use", blocking)
+    image.schedule_first_use_detection("s1", "m1")
+    await asyncio.sleep(0)
+    loop = asyncio.get_running_loop()
+    checks = [task for task in background_tasks
+              if task.get_name() == "external_image_input:first_use:s1/m1"
+              and task.get_loop() is loop]
+    assert len(checks) == 1, f"first-use image checks the keeper tracks on this loop: {checks}"
+    (check,) = checks
+    await drain()
+    assert check.cancelled(), "the image check survived the drain"
+    assert remaining() == 0
+
+
+@pytest.mark.asyncio
+async def test_drain_cancels_the_merged_pr_worktree_reap(drained, monkeypatch) -> None:
+    """The merged-PR reap is the process keeper's task, so shutdown drains it.
+
+    The reap body runs in a worker thread, so the drain cancels its task here and
+    the thread is released afterwards to let it finish.
+    """
+    from infra import worktree_reaper_pr
+
+    release = threading.Event()
+
+    def blocking(_payload: dict) -> None:
+        release.wait(_HANG_GUARD_SECONDS)
+
+    monkeypatch.setattr(worktree_reaper_pr, "_reap_merged_pr_safely", blocking)
+    loop = asyncio.get_running_loop()
+    try:
+        worktree_reaper_pr.schedule_merged_pr_reap({})
+        await asyncio.sleep(0)
+        reaps = [task for task in background_tasks
+                 if task.get_name() == "worktree_reaper_pr:merged_pr_reap"
+                 and task.get_loop() is loop]
+        assert len(reaps) == 1, f"the merged-PR reap is not kept by the keeper: {reaps}"
+        await drain()
+        assert all(task.cancelled() for task in reaps), "the reap survived the drain"
+        assert remaining() == 0
+    finally:
+        release.set()
 
 
 @pytest.mark.asyncio

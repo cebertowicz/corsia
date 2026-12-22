@@ -3,14 +3,14 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	sidebarThread,
 	TEST_TOKEN,
 } from '../support/corsia';
 
-function enableMeasurementForThread(sessionId: string): void {
+function enableMeasurementForThread(threadId: string): void {
 	const stateRoot = process.env.CORSIA_E2E_STATE_DIR;
 	const python = process.env.CORSIA_E2E_BACKEND_PYTHON;
 	if (!stateRoot || !python) throw new Error('Artifact desktop proof requires the disposable E2E state and Python');
@@ -19,7 +19,7 @@ function enableMeasurementForThread(sessionId: string): void {
 		'connection = sqlite3.connect(sys.argv[1])',
 		'connection.execute("UPDATE threads SET agent_enabled = 1, agent_status = \'active\', agent_responsibility = \'Owns artifacts\' WHERE id = ?", (sys.argv[2],))',
 		'connection.commit()',
-	].join('\n'), `${stateRoot}/corsia.db`, sessionId]);
+	].join('\n'), `${stateRoot}/corsia.db`, threadId]);
 }
 
 test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact leaf desktop shell', () => {
@@ -31,7 +31,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		const stamp = Date.now();
 		const threadTitle = `artifact-leaf-${stamp}`;
 		const fileName = `artifact-leaf-${stamp}.md`;
-		const sessionId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -48,13 +48,13 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 					path: artifact.path,
 					text: '# Artifact leaf E2E\n\nThread-scoped document body.',
 					project_id: null,
-					thread_id: sessionId,
+					thread_id: threadId,
 					create: true,
 				},
 			});
 			expect(seed.ok(), `seed failed: ${seed.status()} ${await seed.text()}`).toBeTruthy();
 		}
-		enableMeasurementForThread(sessionId);
+		enableMeasurementForThread(threadId);
 		const docPath = tabs[0].path;
 
 		await page.addInitScript(
@@ -80,7 +80,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 					}),
 				);
 			},
-			{ threadId: sessionId, artifactTabs: tabs },
+			{ threadId, artifactTabs: tabs },
 		);
 
 		await loginByUrl(page);
@@ -248,7 +248,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		const stamp = Date.now();
 		const threadTitle = `ordinary-artifact-${stamp}`;
 		const fileName = `ordinary-artifact-${stamp}.md`;
-		const sessionId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
 		const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
@@ -256,7 +256,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		expect(workspaceRoot).toEqual(expect.any(String));
 		const artifactPath = path.join(workspaceRoot, fileName);
 		const seed = await request.put(`/api/files/content?token=${tok}`, {
-			data: { path: artifactPath, text: '# Ordinary artifact\n\nCanvas evidence.', project_id: null, thread_id: sessionId, create: true },
+			data: { path: artifactPath, text: '# Ordinary artifact\n\nCanvas evidence.', project_id: null, thread_id: threadId, create: true },
 		});
 		expect(seed.ok(), `seed failed: ${seed.status()} ${await seed.text()}`).toBeTruthy();
 		await page.addInitScript(
@@ -264,7 +264,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 				threads: { [threadId]: { tabs: [{ artifactId: null, path: openPath, title, loadedRevision: null, status: 'loading' }], activeTabId: `path:${openPath}`, visible: true, activeSurface: 'artifact' } },
 				splitWidth: null,
 			})),
-			{ threadId: sessionId, openPath: artifactPath, title: fileName },
+			{ threadId, openPath: artifactPath, title: fileName },
 		);
 		await loginByUrl(page);
 		await sidebarThread(page, threadTitle).click();

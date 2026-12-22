@@ -1,7 +1,7 @@
 
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, e2eModel, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
+import { createThread, e2eModel, loginByUrl, saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 
 test.describe('@flow:sidebar @surface:navigation sidebar renders', () => {
 	test('surfaces the scope-filtered conversation switcher + empty-state UI', async ({ page, request }, testInfo) => {
@@ -38,9 +38,9 @@ test.describe('@flow:sidebar @surface:navigation sidebar renders', () => {
 		const updateTitle = `Update first ${stamp}`;
 		const failedTitle = `Failed but updated ${stamp}`;
 		const quietTitle = `Quiet ${stamp}`;
-		const updateId = await createSession(request, updateTitle);
-		const failedId = await createSession(request, failedTitle);
-		const quietId = await createSession(request, quietTitle);
+		const updateId = await createThread(request, updateTitle);
+		const failedId = await createThread(request, failedTitle);
+		const quietId = await createThread(request, quietTitle);
 		const longSummary = 'A meaningful update stays readable here and remains available through its accessible name';
 		const failedSummary = 'The release needs follow-up before it can ship';
 

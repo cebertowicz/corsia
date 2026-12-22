@@ -946,9 +946,9 @@ def test_editor_save_of_a_guidance_file_commits_as_the_user(integration_client, 
     _git(["init", "--quiet"], cwd=workspace)  # history home for this test
     auth = "?" + "token=" + OWNER_TOKEN
 
-    session = integration_client.post("/api/threads" + auth, json={"title": "editor-guidance", "project_id": None})
-    assert session.status_code == 200, session.text
-    thread_id = session.json()["thread_id"]
+    response = integration_client.post("/api/threads" + auth, json={"title": "editor-guidance", "project_id": None})
+    assert response.status_code == 200, response.text
+    thread_id = response.json()["thread_id"]
 
     skill = workspace / ".threads" / thread_id / "skills" / "demo" / "SKILL.md"
     body = {"path": str(skill), "text": SKILL_BODY, "thread_id": thread_id, "create": True}

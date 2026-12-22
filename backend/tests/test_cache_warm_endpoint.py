@@ -793,7 +793,7 @@ def test_probe_memory_hot_requires_every_complete_block():
     })
 
 
-def test_warm_endpoint_deduplicates_same_session_model_prefix(monkeypatch):
+def test_warm_endpoint_deduplicates_same_thread_model_prefix(monkeypatch):
     from api import thread_cache_warm as api_runtime
     from infra import state
 

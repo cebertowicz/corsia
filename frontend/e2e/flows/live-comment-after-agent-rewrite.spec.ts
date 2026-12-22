@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sendChatMessage } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage } from '../support/corsia';
 import { openLiveDocument, serverText, type LiveDocument } from '../support/liveDocument';
 import { observeCreates, storedComments, submitButton } from '../support/liveCommentProof';
 import { agentCreatesSharedDocument, demoteAgent } from '../support/sharedLiveDocument';
@@ -29,7 +29,7 @@ const NEW_WORDS = ['Almost no pine row gets them', 'green tips', 'on Ridge B'];
 async function open(browser: Browser, request: APIRequestContext, stamp: string) {
 	const context = await browser.newContext({ viewport: { width: 1280, height: 960 } });
 	const viewer = await context.newPage();
-	const id = await createSession(request, `Writer ${stamp}`);
+	const id = await createThread(request, `Writer ${stamp}`);
 	promoted.push(id);
 	const page = await context.newPage();
 	await loginByUrl(page);

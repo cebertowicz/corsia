@@ -56,19 +56,19 @@ def _rel_set(output: str) -> set[str]:
     return {line.strip() for line in output.splitlines() if line.strip()}
 
 
-async def _grep(ws, *, all_threads=False, session=_CUR):
+async def _grep(ws, *, all_threads=False, thread_id=_CUR):
     return _rel_set(
         await GrepTool(workspace=ws).execute(
             pattern="NEEDLE", output_mode="files",
-            all_threads=all_threads, _thread_id=session,
+            all_threads=all_threads, _thread_id=thread_id,
         )
     )
 
 
-async def _glob(ws, *, all_threads=False, session=_CUR):
+async def _glob(ws, *, all_threads=False, thread_id=_CUR):
     return _rel_set(
         await GlobTool(workspace=ws).execute(
-            pattern="**/*.md", all_threads=all_threads, _thread_id=session,
+            pattern="**/*.md", all_threads=all_threads, _thread_id=thread_id,
         )
     )
 

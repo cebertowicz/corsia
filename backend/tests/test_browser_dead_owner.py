@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import signal
@@ -16,7 +17,9 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from host_access import browser_identity, browser_orphan, browser_owner_lock, browser_ports, browser_session_launch, processes
+from host_access import (
+    browser_identity, browser_orphan, browser_owner_lock, browser_ports, browser_session_launch, group_probe, processes,
+)
 from tests.browser_process_fixture import synthetic_browser as synthetic_browser
 
 SESSION = "session123456"
@@ -250,18 +253,20 @@ def test_sweep_logs_what_it_left_unchecked(recovery, monkeypatch, caplog):
 REAL_STOP = processes.stop_orphan_group
 
 
+@pytest.mark.parametrize("survivor", ["recorded", "stranger"])
 @pytest.mark.parametrize("path", ["record", "launch"])
-def test_a_helper_outliving_its_leader_is_unverified_on_both_paths(recovery, monkeypatch, caplog, path):
-    """One answer for a group whose leader exits on SIGTERM while a helper lives on.
+def test_a_helper_outliving_its_leader_is_stopped_only_when_recorded(recovery, monkeypatch, caplog, path, survivor):
+    """One answer on both paths for a group whose leader exits on SIGTERM while a helper lives on (#2504).
 
-    Nothing proves a leaderless group ours, so the record-driven stop and the launch-time
-    close_orphans both stop after SIGTERM and report it unverified; neither sends SIGKILL.
+    A helper recorded while the leader was still proven ours carries that proof to SIGKILL. A process
+    with the same pid but another birth proves nothing, so the stop ends after SIGTERM, unverified.
     """
     root, fake, _ = recovery
     directory = make_dir(root, "helper")
     browser_owner_lock.record_chrome(directory, SESSION, 102, 123.0, "/tmp/profile")
     fake[102] = FakeProcess(102, directory, chrome=True)
-    leader = fake[102]
+    leader, helper = fake[102], FakeProcess(103, directory, birth=124.0)
+    members = {102: leader, 103: helper}
     sent = []
 
     def lookup(pid):
@@ -272,25 +277,93 @@ def test_a_helper_outliving_its_leader_is_unverified_on_both_paths(recovery, mon
     def send(pgid, selected):
         sent.append(selected)
         if selected == signal.SIGTERM:
-            del fake[pgid]  # the leader exits; a helper that ignored SIGTERM keeps the group alive
+            del fake[pgid], members[pgid]  # the leader exits; the helper ignores SIGTERM
+            helper.birth = 124.0 if survivor == "recorded" else 999.0
+        else:
+            members.clear()
+
+    def getpgid(pid):
+        if pid not in members:
+            raise ProcessLookupError
+        return 102
 
     clock = iter(range(1000))
     monkeypatch.setattr(browser_identity, "process_for_identity", lookup)
     monkeypatch.setattr(processes, "stop_orphan_group", REAL_STOP)
-    monkeypatch.setattr(processes, "_group_pids", lambda pgid, **_: (pgid,))
+    monkeypatch.setattr(processes, "_group_pids", lambda pgid, **_: (pgid,) if members else ())
+    monkeypatch.setattr(group_probe, "psutil", SimpleNamespace(
+        pids=lambda: list(members), Process=lambda pid: members[pid], Error=psutil.Error))
+    monkeypatch.setattr(os, "getpgid", getpgid)
     monkeypatch.setattr(processes, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None))
     monkeypatch.setattr(os, "killpg", send)
+    stopped = survivor == "recorded"
     if path == "record":
         browser_orphan.close_dead_sessions(root / "own", root=root)
-        assert "browser orphan could not be verified pid=102" in caplog.text
+        assert ("browser orphan could not be verified pid=102" in caplog.text) is not stopped
     else:
         profile = root / "profile"
         profile.mkdir()
         (profile / "SingletonLock").symlink_to(f"{socket.gethostname()}-102")
         leader.profile = str(profile)
-        with pytest.raises(browser_orphan.BrowserProfileInUse, match="102"):
+        with contextlib.nullcontext() if stopped else pytest.raises(browser_orphan.BrowserProfileInUse, match="102"):
             browser_orphan.close_orphans(str(profile), frozenset())
-    assert sent == [signal.SIGTERM]
+    assert sent == ([signal.SIGTERM, signal.SIGKILL] if stopped else [signal.SIGTERM])
+
+
+HELPER_IGNORES_TERM = """
+import os, signal, sys, time
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print(os.getpid(), flush=True)
+time.sleep(60)
+"""
+
+
+def test_a_real_helper_that_ignores_sigterm_is_killed_after_its_leader_exits():
+    """The same stop against the kernel: a real leader dies on SIGTERM and its real helper does not."""
+    leader = subprocess.Popen([sys.executable, "-c", HELPER_IGNORES_TERM], start_new_session=True,
+                              stdout=subprocess.PIPE, text=True)
+    reaper = threading.Thread(target=leader.wait, daemon=True)
+    try:
+        helper = int(leader.stdout.readline())
+        if helper not in group_probe.group_member_births(leader.pid):
+            pytest.skip("this sandbox refuses the process list the backend reads")
+        reaper.start()
+        ours = lambda: True if leader.returncode is None else None  # noqa: E731
+        assert REAL_STOP(leader.pid, ours, ignore_zombie_leader=True) == "stopped"
+        assert leader.returncode == -signal.SIGTERM
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(leader.pid, signal.SIGKILL)
+        leader.stdout.close()
+
+
+LEADER_IGNORES_TERM = """
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print("ready", flush=True)
+time.sleep(60)
+"""
+
+
+def test_a_real_leader_that_ignores_sigterm_and_stops_answering_its_check_is_killed():
+    """The leader is a recorded member too: once proven ours, a later unreadable check does not spare it."""
+    leader = subprocess.Popen([sys.executable, "-c", LEADER_IGNORES_TERM], start_new_session=True,
+                              stdout=subprocess.PIPE, text=True)
+    reaper = threading.Thread(target=leader.wait, daemon=True)
+    try:
+        assert leader.stdout.readline().strip() == "ready"
+        if leader.pid not in group_probe.group_member_births(leader.pid):
+            pytest.skip("this sandbox refuses the process list the backend reads")
+        reaper.start()
+        answers = iter((True, None))
+        assert REAL_STOP(leader.pid, lambda: next(answers), ignore_zombie_leader=True) == "stopped"
+        reaper.join()
+        assert leader.returncode == -signal.SIGKILL
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(leader.pid, signal.SIGKILL)
+        leader.stdout.close()
 
 
 def test_a_stale_record_never_signals_the_process_now_holding_its_pid(tmp_path, monkeypatch, caplog):

@@ -155,7 +155,7 @@ async def test_j1_6_reopening_the_thread_shows_the_same_transcript_and_no_stop(
         snapshot = await reopened.collect(
             thread_id, until=("thread_snapshot",), timeout=1,
         )
-        assert snapshot == [], "a socket that never subscribed received session state"
+        assert snapshot == [], "a socket that never subscribed received thread state"
         await reopened.subscribe(thread_id)
         after = await journeys.messages(thread_id)
 

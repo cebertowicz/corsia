@@ -369,7 +369,7 @@ class SetConversationProjectTool(Tool):
             await post_context_boundary_effects(
                 conversation_id,
                 user_id=None,
-                reason="session_context_changed",
+                reason="thread_context_changed",
             )
 
         if project_id:

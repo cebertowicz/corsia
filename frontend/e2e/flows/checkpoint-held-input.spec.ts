@@ -3,7 +3,7 @@ import { expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chatComposer, createSession, lastAssistantMessage, saveEvidenceScreenshot, TEST_TOKEN, watchThreadSubscriptions } from '../support/corsia';
+import { chatComposer, createThread, lastAssistantMessage, saveEvidenceScreenshot, TEST_TOKEN, watchThreadSubscriptions } from '../support/corsia';
 import { focusSetting, openOutcomeThread } from '../support/focusOutcomeProof';
 import { setFocusMode } from '../support/focusMode';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
@@ -55,7 +55,7 @@ for (const intent of ['apply_now', 'queue_after_turn'] as const) {
 	test(`@flow:chat @surface:chat deterministic checkpoint refusal ${intent} is visible and retryable`, async ({ page, request }, testInfo) => {
 		test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state');
 		const title = `e2e checkpoint refusal ${intent} ${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const profile = `/api/models/mock-test-model/profile?token=${encodeURIComponent(TEST_TOKEN)}`;
 		expect((await request.patch(profile, { data: { context_window: 128_000 } })).ok()).toBeTruthy();
 		try {

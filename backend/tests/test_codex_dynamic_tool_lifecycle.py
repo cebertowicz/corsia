@@ -351,13 +351,13 @@ async def test_quiesce_stops_exact_foreground_group_before_waiting_for_request(
     class _ProcessOwner:
         async def terminate_turn(
             self,
-            exact_session_id: str,
+            terminated_thread_id: str,
             turn_id: str,
             *,
             foreground_only: bool,
             reason: str,
         ):
-            assert exact_session_id == thread_id
+            assert terminated_thread_id == thread_id
             assert turn_id == live.corsia_turn.turn_id
             assert foreground_only is True
             assert reason == "codex_turn_interrupted"

@@ -225,7 +225,7 @@ async def test_recovery_observation_rejects_terminal_without_snapshot(
     recovered, violation = await driver.observe_recovery("s1", timeout=0.01)
 
     assert recovered == received
-    assert violation == "subscription never delivered an authoritative session snapshot"
+    assert violation == "subscription never delivered an authoritative thread snapshot"
 
 
 def _states(rows: list[dict]) -> list[tuple]:

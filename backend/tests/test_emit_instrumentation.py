@@ -16,7 +16,7 @@ if _BACKEND_DIR not in sys.path:
 
 
 
-def test_session_started_emits_on_create(mock_posthog, monkeypatch):
+def test_thread_started_emits_on_create(mock_posthog, monkeypatch):
     from api import threads as threads_mod
 
     fake_user = {"id": "steve"}
@@ -27,7 +27,7 @@ def test_session_started_emits_on_create(mock_posthog, monkeypatch):
         "title": "Test",
         "model": None,
         "project_id": None,
-        "parent_session_id": None,
+        "parent_thread_id": None,
         "spawned_by": None,
         "created_at": "2026-06-17T00:00:00",
         "updated_at": "2026-06-17T00:00:00",
@@ -48,8 +48,8 @@ def test_session_started_emits_on_create(mock_posthog, monkeypatch):
     ))
     sid = result["thread_id"]
 
-    assert ("session.started", sid) in mock_posthog
-    props = mock_posthog.by_event("session.started")[0]
+    assert ("thread.started", sid) in mock_posthog
+    props = mock_posthog.by_event("thread.started")[0]
     assert props["project_id"] is None
 
 
@@ -179,7 +179,7 @@ def test_attachment_added_emits_on_upload(mock_posthog, monkeypatch, tmp_path):
     import io
 
     monkeypatch.setattr(uploads, "authenticate", lambda token: {"id": "steve"})
-    monkeypatch.setattr(uploads, "_thread_upload_root", lambda session_id, user_id: tmp_path)
+    monkeypatch.setattr(uploads, "_thread_upload_root", lambda thread_id, user_id: tmp_path)
     monkeypatch.setattr(uploads.registry_service, "register_upload", lambda *args, **kwargs: None)
 
     upload = UploadFile(

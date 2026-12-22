@@ -171,7 +171,7 @@ def cancel_queued_liveness_wakes(connection: sqlite3.Connection, thread_id: str)
 
     rows = connection.execute(
         "SELECT id,delivery_revision FROM messages WHERE thread_id=? "
-        "AND delivery_state='queued' AND active_turn_id IS NULL "
+        "AND input_order IS NOT NULL AND delivery_state='queued' AND active_turn_id IS NULL "
         "AND json_extract(continuation_condition,'$.kind')=? ORDER BY input_order",
         (thread_id, LivenessSource.kind),
     ).fetchall()

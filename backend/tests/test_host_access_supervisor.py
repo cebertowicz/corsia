@@ -1960,7 +1960,7 @@ async def test_action_verdict_is_durable_and_has_exact_effect(
     )
 
     async def review_action(_target, _application, action):
-        assert action["session_id"] == "child"
+        assert action["thread_id"] == "child"
         return _action_review(verdict)
 
     monkeypatch.setattr(supervisor, "_invoke_action_review", review_action)
@@ -2555,7 +2555,7 @@ async def test_first_reviewed_action_after_activation_reviews_and_keeps_lease(
     """Regression for lease cc54c91a: the first action must never kill a lease.
 
     Immediately after approve_and_activate, the first reviewed action for the
-    same session that holds the lease resolves, reviews, grants a permit, and
+    same thread that holds the lease resolves, reviews, grants a permit, and
     leaves the lease active and resolvable.
     """
     from host_access import supervisor
@@ -2669,15 +2669,15 @@ async def test_review_failure_distinguishes_causes_for_the_holder(
         ("badoutput", HostAccessReviewValidationError("bad"), "invalid_output"),
     )
     seen: list[str] = []
-    for session, error, expected_cause in cases:
-        _seed_thread(isolated_db, session)
+    for thread, error, expected_cause in cases:
+        _seed_thread(isolated_db, thread)
 
         async def explode(_target, _payload, *, auto_approve=False, _err=error):
             raise _err
 
         monkeypatch.setattr(supervisor, "_invoke_application_review", explode)
         lease = await supervisor.request_reviewed_lease(
-            session,
+            thread,
             purpose="Inspect host state",
             plan=["Read process state"],
             duration_seconds=60,

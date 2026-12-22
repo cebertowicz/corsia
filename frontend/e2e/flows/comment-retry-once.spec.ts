@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { openLiveDocument, seedLiveDocument } from '../support/liveDocument';
 import { beginComment } from '../support/liveCommentProof';
 import { at, composer, drag, openThread, seedImage } from '../support/imageRegionComments';
@@ -109,7 +109,7 @@ test.describe('@flow:document-comments a comment pressed again after an unanswer
 		const stamp = Date.now();
 		const twins: string[] = [];
 		for (const n of [1, 2]) {
-			const id = await createSession(request, `Twin reviewer ${stamp}`);
+			const id = await createThread(request, `Twin reviewer ${stamp}`);
 			const promoted = await request.patch(`/api/agents/${id}`, { headers: auth(), data: { active: true, responsibility: `Reviews the document (${n}).` } });
 			expect(promoted.ok(), await promoted.text()).toBeTruthy();
 			twins.push(id);
@@ -165,7 +165,7 @@ test.describe('@flow:document-comments a comment pressed again after an unanswer
 		await page.setViewportSize({ width: 1440, height: 900 });
 		const stamp = Date.now();
 		const title = `retry-doc-image-${stamp}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const tree = await (await request.get('/api/files/tree', { params: token() })).json();
 		const workspace = (tree.roots as Array<{ kind: string; path: string }>).find((root) => root.kind === 'workspace')!.path;
 		const dir = path.join(workspace, title);

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	sidebarThread,
 	saveEvidenceScreenshot,
@@ -18,7 +18,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 
 		const stamp = Date.now();
 		const threadTitle = `artifact-compact-${stamp}`;
-		const sessionId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -34,7 +34,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 					path: docPath,
 					text: `# Compact ${i === 0 ? 'first' : 'second'}\n\nBody ${i}.`,
 					project_id: null,
-					thread_id: sessionId,
+					thread_id: threadId,
 					create: true,
 				},
 			});
@@ -67,7 +67,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 				);
 			},
 			{
-				threadId: sessionId,
+				threadId,
 				tabs: paths.map((p, i) => ({ instanceId: `tab-${i}`, path: p, title: names[i] })),
 			},
 		);
@@ -126,7 +126,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 
 		const stamp = Date.now();
 		const threadTitle = `artifact-backstack-${stamp}`;
-		const sessionId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -135,7 +135,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		const fileName = `backstack-${stamp}.md`;
 		const docPath = path.join(workspaceRoot, fileName);
 		const seed = await request.put(`/api/files/content?token=${tok}`, {
-			data: { path: docPath, text: '# Back stack\n\nBody.', project_id: null, thread_id: sessionId, create: true },
+			data: { path: docPath, text: '# Back stack\n\nBody.', project_id: null, thread_id: threadId, create: true },
 		});
 		expect(seed.ok()).toBeTruthy();
 
@@ -164,7 +164,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 					}),
 				);
 			},
-			{ threadId: sessionId, artifactPath: docPath, artifactTitle: fileName },
+			{ threadId, artifactPath: docPath, artifactTitle: fileName },
 		);
 
 		await loginByUrl(page);

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from './support/test';
 import { expect, type Page, type Route, type WebSocketRoute } from '@playwright/test';
-import { createSession, loginByUrl, replacePreviousFixtureThread, sidebarThread } from './support/corsia';
+import { createThread, loginByUrl, replacePreviousFixtureThread, sidebarThread } from './support/corsia';
 import { isolatedDb, setDebugVersionOverlay } from './support/heldComments';
 import { CONFIRMATION_HOLD_MS } from '../src/lib/confirmationHold';
 
@@ -42,7 +42,7 @@ async function pageImage(page: Page, width: number, height: number, scheme: 'lig
 }
 
 /** Test residue off the screen, by the means the contact sheet uses: no build strip, a real model name, the person's own first name in the greeting. */
-async function cleanData(page: Page, request: Parameters<typeof createSession>[0]) {
+async function cleanData(page: Page, request: Parameters<typeof createThread>[0]) {
 	await setDebugVersionOverlay(request, false);
 	isolatedDb(['cursor = connection.execute("UPDATE models SET display_name=? WHERE id=?", ("Claude Sonnet 5.5", "mock-test-model"))', 'assert cursor.rowcount == 1']);
 	await page.context().routeWebSocket('**/ws', (socket) => {
@@ -56,7 +56,7 @@ async function cleanData(page: Page, request: Parameters<typeof createSession>[0
 	});
 }
 
-async function openPane(page: Page, request: Parameters<typeof createSession>[0], scheme: 'light' | 'dark') {
+async function openPane(page: Page, request: Parameters<typeof createThread>[0], scheme: 'light' | 'dark') {
 	Object.assign(server, { offer: null, save: 200, saveBody: {}, saves: 0, notNows: 0, gets: 0 });
 	await page.addInitScript((value) => localStorage.setItem('corsia_theme', value), scheme);
 	// The Saved line's hold and fade run on the page's clock, so a spec that wants to look at the fade steps that clock itself.
@@ -75,7 +75,7 @@ async function openPane(page: Page, request: Parameters<typeof createSession>[0]
 	await page.route(/\/api\/saved-logins\/offer\/save/, (route: Route) => { server.saves++; return route.fulfill({ status: server.save, json: server.save === 200 ? { saved: true } : server.saveBody }); });
 	await page.route(/\/api\/saved-logins\/offer\/not-now/, (route: Route) => { server.notNows++; return route.fulfill({ status: 200, json: {} }); });
 	const title = 'Sign in to the example site for me';
-	await replacePreviousFixtureThread(request, await createSession(request, title));
+	await replacePreviousFixtureThread(request, await createThread(request, title));
 	await loginByUrl(page);
 	// The rail sits behind the main surface, which slides right to open it; wide windows start with it open, so toggle only a closed one.
 	const railOpen = async () => ((await page.locator('main.main').boundingBox())?.x ?? 0) > 40;

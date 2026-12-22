@@ -16,8 +16,8 @@ import threading
 
 import pytest
 
-# The db fixture and session helper come from the plan-read suites.
-from tests.test_current_plan_delivery import _session, db  # noqa: F401
+# The db fixture and thread helper come from the plan-read suites.
+from tests.test_current_plan_delivery import _insert_thread, db  # noqa: F401
 
 
 # ---------------------------------------------------------------------------
@@ -30,8 +30,8 @@ def _reader_and_owner(db) -> None:
             "INSERT INTO projects (id,name,created_at,updated_at) VALUES (?,?,?,?)",
             (project, project, "t", "t"),
         )
-    _session(db, "reader", project_id="project-a")
-    _session(db, "owner", user_id="user-1", project_id="project-a")
+    _insert_thread(db, "reader", project_id="project-a")
+    _insert_thread(db, "owner", user_id="user-1", project_id="project-a")
     db.commit()
 
 

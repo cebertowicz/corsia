@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from infra.tool_result_errors import ToolResultText, reports_own_failure
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 from tools.html_parse_lock import HTML_PARSE_LOCK as _HTML_PARSE_LOCK
 from tools.web_keyless_search import keyless_search
@@ -74,7 +74,6 @@ class WebSearchTool(Tool):
     def __init__(self, max_results: int = 5):
         self.max_results = max_results
 
-    @reports_own_failure
     async def execute(self, query: str, count: int | None = None, **kwargs: Any) -> str:
         from infra.db_async import run_in_db
         from infra.key_store import WEB_SEARCH, KeyStoreError, resolve_builtin
@@ -121,7 +120,6 @@ class WebFetchTool(Tool):
     def __init__(self, max_chars: int = 15000):
         self.max_chars = max_chars
 
-    @reports_own_failure
     async def execute(self, url: str, extractMode: str = "markdown", maxChars: int | None = None, **kwargs: Any) -> str:
         max_chars = maxChars or self.max_chars
 

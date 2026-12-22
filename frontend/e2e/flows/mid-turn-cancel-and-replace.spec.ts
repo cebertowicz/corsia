@@ -3,7 +3,7 @@ import { expect, type Page } from '@playwright/test';
 import {
 	assistantMessages,
 	captureConsoleErrors,
-	createSession,
+	createThread,
 	saveEvidenceScreenshot,
 	sendChatMessage,
 	TEST_TOKEN,
@@ -14,7 +14,7 @@ import { releaseMockGate, seedMockResponses } from '../support/mock';
 import { setFocusMode } from '../support/focusMode';
 
 type MessagesAddedReceipt = {
-	sessionId: string;
+	threadId: string;
 	messages: Array<Record<string, unknown>>;
 };
 
@@ -32,7 +32,7 @@ function watchMessagesAdded(page: Page): MessagesAddedReceipt[] {
 				return;
 			}
 			receipts.push({
-				sessionId: data.thread_id,
+				threadId: data.thread_id,
 				messages: data.messages.filter(
 					(message): message is Record<string, unknown> => typeof message === 'object' && message !== null,
 				),
@@ -52,7 +52,7 @@ test.describe('@flow:chat @surface:chat same-boundary mid-turn Send', () => {
 		const consoleErrors = captureConsoleErrors(page);
 		const threadTitle = `e2e same-boundary batch ${Date.now()}`;
 		const completionGate = `wave-h-turn-a-${Date.now()}`;
-		const sessionId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await setFocusMode(request, false);
 		const messagesAddedReceipts = watchMessagesAdded(page);
 
@@ -161,7 +161,7 @@ test.describe('@flow:chat @surface:chat same-boundary mid-turn Send', () => {
 		// settled (delivered, sequenced). The durable-order proof is the
 		// settled receipt, so that is the one this must pin.
 		const matchingReceipts = () => messagesAddedReceipts.filter(receipt =>
-			receipt.sessionId === sessionId
+			receipt.threadId === threadId
 			&& receipt.messages.length === 2
 			&& receipt.messages[0]?.content === messageB
 			&& receipt.messages[1]?.content === messageC

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-	chatComposer, createSession, lastAssistantMessage, lastUserMessage,
+	chatComposer, createThread, lastAssistantMessage, lastUserMessage,
 	saveEvidenceScreenshot, TEST_TOKEN, watchThreadSubscriptions,
 } from '../support/corsia';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
@@ -65,7 +65,7 @@ test.afterEach(async ({ request }) => {
 
 test('@flow:chat @surface:chat ownerless Stop clears both tabs and permits the next answer', async ({ page, context, request }, testInfo) => {
 	const title = `e2e ownerless Stop ${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	await setFocusMode(request, false);
 	await openThread(page, title, threadId, true);
 	seedOwnerlessTurn(threadId);

@@ -15,26 +15,26 @@ class TestThreadCreateEffort:
     def test_create_thread_with_effort_persists(self, integration_client):
         resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
-            json={"title": "Effort session", "reasoning_effort": "high"},
+            json={"title": "Effort thread", "reasoning_effort": "high"},
         )
         assert resp.status_code == 200
         sid = resp.json()["thread_id"]
 
-        sessions = integration_client.get(f"/api/threads?token={_TOKEN}").json()["threads"]
-        row = next((s for s in sessions if s["id"] == sid), None)
+        threads = integration_client.get(f"/api/threads?token={_TOKEN}").json()["threads"]
+        row = next((s for s in threads if s["id"] == sid), None)
         assert row is not None
         assert row["reasoning_effort"] == "high"
 
     def test_create_thread_without_effort_is_null(self, integration_client):
         resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
-            json={"title": "No effort session"},
+            json={"title": "No effort thread"},
         )
         assert resp.status_code == 200
         sid = resp.json()["thread_id"]
 
-        sessions = integration_client.get(f"/api/threads?token={_TOKEN}").json()["threads"]
-        row = next((s for s in sessions if s["id"] == sid), None)
+        threads = integration_client.get(f"/api/threads?token={_TOKEN}").json()["threads"]
+        row = next((s for s in threads if s["id"] == sid), None)
         assert row is not None
         assert row.get("reasoning_effort") is None
 
@@ -45,7 +45,7 @@ class TestThreadCreate:
     def test_create_thread_returns_thread_id(self, integration_client):
         resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
-            json={"title": "Integration test session"},
+            json={"title": "Integration test thread"},
         )
         assert resp.status_code == 200
         data = resp.json()
@@ -107,13 +107,13 @@ class TestThreadList:
     def test_list_threads_includes_created(self, integration_client):
         create_resp = integration_client.post(
             f"/api/threads?token={_TOKEN}",
-            json={"title": "Listed session"},
+            json={"title": "Listed thread"},
         )
         sid = create_resp.json()["thread_id"]
 
         list_resp = integration_client.get(f"/api/threads?token={_TOKEN}")
-        sessions = list_resp.json()["threads"]
-        ids = [s["id"] for s in sessions]
+        threads = list_resp.json()["threads"]
+        ids = [s["id"] for s in threads]
         assert sid in ids
 
     def test_list_threads_reads_every_row_in_one_packed_step(self, integration_client, monkeypatch):
@@ -340,7 +340,7 @@ class TestThreadArchiveLifecycle:
         integration_client.patch(
             f"/api/threads/{sid}?token={_TOKEN}", json={"archived": False}
         )
-        ended = [event for event in events if event[0][:2] == ("session", "ended")]
+        ended = [event for event in events if event[0][:2] == ("thread", "ended")]
         assert len(ended) == 1
 
 

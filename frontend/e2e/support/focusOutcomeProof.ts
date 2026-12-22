@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { TEST_TOKEN, createSession, openAppByUrl, openSettings } from './corsia';
+import { TEST_TOKEN, createThread, openAppByUrl, openSettings } from './corsia';
 
 export async function seedOutcomes(request: APIRequestContext, label: string) {
 	const titles = [`Outcome composition ${label}`, `Passive history ${label}`, `Assigned failures ${label}`];
-	const ids = await Promise.all(titles.map(title => createSession(request, title)));
+	const ids = await Promise.all(titles.map(title => createThread(request, title)));
 	const python = process.env.CORSIA_E2E_BACKEND_PYTHON;
 	const workspace = process.env.CORSIA_E2E_WORKSPACE;
 	const state = process.env.CORSIA_E2E_STATE_DIR;

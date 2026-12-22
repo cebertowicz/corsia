@@ -63,7 +63,7 @@ async def _build_eval_agent(
     return agent, added_tools
 
 
-def _new_eval_session_id() -> str:
+def _new_eval_thread_id() -> str:
     return f"eval-{uuid.uuid4().hex[:12]}"
 
 
@@ -79,7 +79,7 @@ async def open_eval_thread(
     from infra.db_async import run_in_db
     from infra.fresh_threads import create_fresh_thread
 
-    thread_id = thread_id or _new_eval_session_id()
+    thread_id = thread_id or _new_eval_thread_id()
     await run_in_db(partial(
         create_fresh_thread, user_id=user_id, thread_id=thread_id,
         title=title, model=model, project_id=project_id,

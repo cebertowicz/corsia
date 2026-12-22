@@ -2228,7 +2228,7 @@ def test_full_sweep_is_idempotent(tmp_path):
 def test_purge_destroys_continuity_with_the_transcript(tmp_path):
     """Continuity is condensed conversation; it must not outlive the thread.
 
-    Purge keeps the sessions row, so the foreign-key cascade never fires here.
+    Purge keeps the threads row, so the foreign-key cascade never fires here.
     Only the explicit delete stops a purged thread's constraints surviving.
     """
     db = _db()

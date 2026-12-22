@@ -30,7 +30,7 @@ _THREAD_EVENT_FIELDS = (
     "title",
     "model",
     "project_id",
-    "parent_session_id",
+    "parent_thread_id",
     "spawned_by",
     "local_only",
     "reasoning_effort",
@@ -51,17 +51,9 @@ def _field(row: Any, key: str) -> Any:
     return None
 
 
-# The event shape is the wire contract and keeps the serialized name; the row it
-# is built from is a database row and uses the canonical column.
-_EVENT_FIELD_SOURCE = {"parent_session_id": "parent_thread_id"}
-
-
 def thread_payload(row: Any) -> dict:
     """Return the stable client-visible thread shape for creation events."""
-    return {
-        key: _field(row, _EVENT_FIELD_SOURCE.get(key, key))
-        for key in _THREAD_EVENT_FIELDS
-    }
+    return {key: _field(row, key) for key in _THREAD_EVENT_FIELDS}
 
 
 

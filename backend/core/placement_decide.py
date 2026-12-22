@@ -109,6 +109,12 @@ class Decision:
     originating_subjects: tuple[str, ...] = ()
 
 
+#: Strings a model writes in place of JSON null. They mean "no value": kept as a
+#: value, "none" passes the skill-name pattern and files the lesson in a skill
+#: literally named none, where its agent never looks for it.
+_NULL_PLACEHOLDERS = frozenset({"none", "null"})
+
+
 def _optional(raw: dict[str, Any], key: str) -> str | None:
     value = raw.get(key)
     if value is None:
@@ -116,6 +122,8 @@ def _optional(raw: dict[str, Any], key: str) -> str | None:
     if not isinstance(value, str):
         raise InvalidDecision(f"{key} must be a string or null")
     value = value.strip()
+    if value.lower() in _NULL_PLACEHOLDERS:
+        return None
     return value or None
 
 
@@ -240,6 +248,10 @@ def destination_texts(place: ThreadPlace) -> dict[str, Any]:
     skills = []
     if place.tray is not None and (place.tray / "skills").is_dir():
         for skill in sorted((place.tray / "skills").glob("*/SKILL.md"))[:20]:
+            # A folder filed under a null placeholder is no skill name the
+            # model can answer with: _optional reads that name as no value.
+            if skill.parent.name.lower() in _NULL_PLACEHOLDERS:
+                continue
             skills.append({
                 "name": skill.parent.name,
                 "description": skill_description(skill.read_text()) or "",

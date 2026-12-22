@@ -27,7 +27,7 @@ def test_thread_created_broadcasts_rich_thread_frame(monkeypatch):
         "title": "Fresh Worker",
         "model": "codex/gpt-5-codex",
         "project_id": "corsia-project",
-        "parent_session_id": None,
+        "parent_thread_id": None,
         "spawned_by": None,
         "created_at": "2026-06-17T00:00:00",
         "updated_at": "2026-06-17T00:00:00",

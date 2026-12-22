@@ -76,7 +76,7 @@ async def tree(token: str, project_id: str | None = None, nodes: bool = True):
 
 @router.get("/content")
 async def content(token: str, path: str, project_id: str | None = None, thread_id: str | None = None, raw: bool = False):
-    """One file's text. With ``session_id``, registers the open to that thread.
+    """One file's text. With ``thread_id``, registers the open to that thread.
 
     ``raw`` serves an image file's bytes with its image Content-Type instead.
     """
@@ -196,7 +196,7 @@ async def write_content(token: str, body: WriteBody):
     (409 ``stale_base``) unless the file still holds those bytes, so an outside edit
     is never overwritten; without it (an older client, or a base the client cannot
     hash) the write is a plain overwrite, as it always was. Registers the write to the
-    session when one is in scope (register-on-write, registry §0.0 1.4).
+    thread when one is in scope (register-on-write, registry §0.0 1.4).
     """
     user = authenticate(token)
     if not user:

@@ -278,6 +278,10 @@ def test_startup_runs_the_conversion(
     monkeypatch.setattr(
         stored_errors, "convert_stored_errors", record("stored_errors"),
     )
+    # So is the analytics store's open, which carries its thread-name conversion.
+    monkeypatch.setattr(
+        app_lifecycle.app_startup_init, "_open_analytics_store", record("analytics"),
+    )
 
     class QuietLogger:
         def info(self, *_args: object) -> None:
@@ -291,4 +295,5 @@ def test_startup_runs_the_conversion(
 
     assert "paths" in calls
     assert "stored_errors" in calls
+    assert "analytics" in calls
     assert _stored_pin() == "main"

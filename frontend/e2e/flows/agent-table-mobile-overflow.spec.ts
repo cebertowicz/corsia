@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { captureConsoleErrors, createSession, openAppPastLanding, TEST_TOKEN, waitForWsConnected, sidebarThread } from '../support/corsia';
+import { captureConsoleErrors, createThread, openAppPastLanding, TEST_TOKEN, waitForWsConnected, sidebarThread } from '../support/corsia';
 import { setFocusMode } from '../support/focusMode';
 import { injectMessage } from '../support/mock';
 
@@ -27,11 +27,11 @@ test.describe('@flow:agent-table-mobile-overflow @surface:chat agent-sent table 
 		await setFocusMode(request, false);
 		const consoleErrors = captureConsoleErrors(page);
 		const threadTitle = `e2e agent-table-mobile-overflow ${Date.now()}`;
-		const sessionId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 
 		await injectMessage(
 			request,
-			sessionId,
+			threadId,
 			{
 				role: 'user',
 				content: WIDE_TABLE,

@@ -380,7 +380,7 @@ class TestMainModeRobustness:
 
 
 class TestModelSwitch:
-    def test_session_model_resolves_through_canonical_target(self, main_db):
+    def test_thread_model_resolves_through_canonical_target(self, main_db):
         from llm.resolution import ModelUnavailableError, resolve_execution_target
 
         target = resolve_execution_target("claude-code/opus", db=main_db)
