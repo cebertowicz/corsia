@@ -84,7 +84,7 @@ def test_frame_for_another_users_thread_is_refused(pdb):
     assert row(pdb, thread) is None
     assert queued == [None]
     assert socket.sent == [{
-        "type": "error", "thread_id": thread, "message": "not_authorized_for_session",
+        "type": "error", "thread_id": thread, "message": "not_authorized_for_thread",
     }]
 
 
@@ -212,7 +212,13 @@ def test_socket_cleanup_releases_its_claims(pdb):
         )
         assert presence.live_view(USER, thread) == ("here", None)
         cleanup_ws(USER, socket)
-        await asyncio.gather(*presence_control._release_tasks)
+        from infra.background_tasks import background_tasks
+
+        loop = asyncio.get_running_loop()
+        releasing = [task for task in background_tasks
+                     if task.get_name() == "presence_control:release_socket"
+                     and task.get_loop() is loop]
+        await asyncio.gather(*releasing)
 
     asyncio.run(_scenario())
 

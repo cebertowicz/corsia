@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 from infra import startup_progress
+from infra.fs_durability import fsync_file
 
 #: Linux ``FICLONE`` ioctl request number (``_IOW(0x94, 9, int)``).
 _FICLONE = 0x40049409
@@ -83,15 +84,6 @@ def _clone_file(source: Path, target: Path) -> None:
     os.close(descriptor)
 
 
-def _flush(path: Path) -> None:
-    """Push the file's written pages down before cloning, whichever process wrote them."""
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
 def clone_database(source: Path, target: Path, *, expected_user_version: int) -> None:
     """Snapshot ``source`` (and its WAL) into the new self-contained file ``target``.
 
@@ -101,9 +93,10 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
     """
     wal = source.with_name(f"{source.name}-wal")
     has_wal = wal.exists() and wal.stat().st_size > 0
-    _flush(source)
+    # Push the written pages down before cloning, whichever process wrote them.
+    fsync_file(source)
     if has_wal:
-        _flush(wal)
+        fsync_file(wal)
     _clone_file(source, target)
     target_wal = target.with_name(f"{target.name}-wal")
     try:

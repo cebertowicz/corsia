@@ -121,7 +121,7 @@ describe('artifact leaf renderer choice', () => {
 		host.querySelector('img')!.dispatchEvent(new Event('error'));
 		await settle();
 
-		expect(host.textContent).toContain("Couldn't load this image.");
+		expect(host.textContent).toContain("Couldn’t load this image.");
 		expect(host.querySelector('img')).toBeNull();
 		expect(get(threadWorkspaces)[THREAD].tabs[0].status).toBe('error');
 	});
@@ -142,7 +142,7 @@ describe('artifact leaf renderer choice', () => {
 		host.querySelector('img')!.dispatchEvent(new Event('load'));
 		await settle();
 
-		expect(host.textContent).not.toContain("Couldn't load this image.");
+		expect(host.textContent).not.toContain("Couldn’t load this image.");
 		expect(get(threadWorkspaces)[THREAD].tabs[0].status).toBe('ready');
 	});
 
@@ -174,7 +174,7 @@ describe('artifact leaf renderer choice', () => {
 		await settle();
 
 		expect(host.querySelector<HTMLImageElement>('.image-viewer img')?.alt).toBe('legacy.png');
-		expect(host.textContent).not.toContain("Couldn't open this document.");
+		expect(host.textContent).not.toContain("Couldn’t open this document.");
 		expect(JSON.stringify(get(threadWorkspaces)[THREAD])).not.toMatch(/image|renderer/i);
 	});
 

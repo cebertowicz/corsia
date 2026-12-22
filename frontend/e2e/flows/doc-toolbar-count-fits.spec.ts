@@ -2,7 +2,7 @@ import path from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { test } from '../support/test';
 import { expect, type Page, type Route } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { closeDetails, documentBarHost, expectBarHitAreas, expectOneRow, expectTouchTargets, openDetails, paintedBoxes, type Box } from '../support/documentBar';
 import { raiseAsk } from '../support/reviewAsk';
 import { expectAskPlacement } from '../support/askPlacement';
@@ -115,7 +115,7 @@ for (const { width, scheme, resolved } of CASES) {
 		await setDebugVersionOverlay(request, false);
 		const params = { token: TEST_TOKEN };
 		const title = `toolbar-count-${width}-${scheme}-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const tree = await request.get('/api/files/tree', { params });
 		const workspace = (await tree.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path;
 		const fileName = `${title}.md`;
@@ -291,7 +291,7 @@ test('@flow:doc-toolbar-count-fits @surface:documents the bar\'s counts stay who
 	await setMockCorsiaAgentModel(request);
 	await setDebugVersionOverlay(request, false);
 	const title = `toolbar-worst-${Date.now()}-a-document-title-long-enough-to-prove-the-bar-keeps-its-tools-together`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const doc = await seedTextDocument(request, threadId, title, 'worst');
 	await seedHeldComments(request, doc.artifactId, 101);
 	// Seeding releases the hold on its way out, and a long sweep would then see the 101 delivered; keep the hold for the whole run and drop it afterwards, so the shared isolated DB keeps no trigger for a later spec.
@@ -437,7 +437,7 @@ for (const { name, project, width, height, split, sheet, max } of NEEDS_CASES) {
 		await page.setViewportSize({ width, height });
 		await setDebugVersionOverlay(page.request, false);
 		const title = `needs-${width}-${Date.now()}`;
-		const threadId = await createSession(page.request, title);
+		const threadId = await createThread(page.request, title);
 		const doc = await seedSkillDocument(page, threadId, title);
 		raiseAsk(threadId, doc.artifactId, ASK_TEXT);
 		await answerOverdue(page);
@@ -530,7 +530,7 @@ for (const { label, fileName, whole } of [
 		await page.setViewportSize({ width: 393, height: 852 });
 		await setDebugVersionOverlay(page.request, false);
 		const title = `name-${whole ? 'typical' : 'long'}-${Date.now()}`;
-		const threadId = await createSession(page.request, title);
+		const threadId = await createThread(page.request, title);
 		const doc = await seedEvalDocument(page, threadId, title, fileName);
 		await installWorkspace(page, threadId, [doc], 0);
 		await openThread(page, threadId, title);
@@ -572,7 +572,7 @@ test(`@flow:doc-toolbar-count-fits @surface:documents every width from 360 to 43
 	test.setTimeout(300_000);
 	await setDebugVersionOverlay(request, false);
 	const title = `toolbar-history-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const doc = await seedTextDocument(request, threadId, title, 'history');
 	const shown = { threads: 123, unread: 45, resolved: 3 }; // the count is the 120 open threads; 3 more are resolved
 	await page.route(new RegExp(`/api/artifacts/${doc.artifactId}/comments(\\?|$)`), async (route) => {
@@ -644,7 +644,7 @@ for (const { split, atMin, scheme, name, width = 1440, wide = false } of TAB_CLO
 		test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state');
 		await setDebugVersionOverlay(request, false);
 		const title = `tab-close-${Date.now()}`;
-		const threadId = await createSession(request, title);
+		const threadId = await createThread(request, title);
 		const doc = await seedSkillDocument(page, threadId, title, name);
 		await page.setViewportSize({ width, height: 900 });
 		await installWorkspace(page, threadId, [doc], 0, { splitWidth: split });

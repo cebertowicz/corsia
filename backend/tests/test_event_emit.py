@@ -14,7 +14,7 @@ import cli as corsia_cli
 
 from infra.database import get_db
 from infra.measure_registry import REGISTRY, sync
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from events import rule_authoring
 from tools.event_rules import EventRulesTool
 
@@ -24,8 +24,8 @@ OWNER, OTHER = "emit-owner", "emit-other"
 @pytest.fixture
 def emit_world(isolated_db, tmp_path: Path):
     REGISTRY.reset()
-    mk_session(OWNER, project_id="project-a")
-    mk_session(OTHER, project_id="project-a")
+    mk_thread(OWNER, project_id="project-a")
+    mk_thread(OTHER, project_id="project-a")
     text = """schema: corsia.measures/1
 namespace: qa
 events:
@@ -70,7 +70,7 @@ def _cli(*args: str) -> list[str]:
     return ["event", "emit", *args, "--as-session", OWNER]
 
 
-def test_cli_accepted_event_delivers_to_its_session_and_retries(emit_world, capsys):
+def test_cli_accepted_event_delivers_to_its_thread_and_retries(emit_world, capsys):
     args = _cli("qa.route", "--facts", '{"code":"ok"}', "--id", "hook-1")
     rc, out, err = _run(args, capsys)
     again, repeat_out, repeat_err = _run(args, capsys)
@@ -138,7 +138,7 @@ def test_cli_defect_is_logged_and_never_told_to_retry(emit_world, capsys, monkey
     assert any(record.exc_info for record in caplog.records)
 
 
-def test_cli_session_defaults_to_the_shell_thread(emit_world, capsys, monkeypatch):
+def test_cli_thread_defaults_to_the_shell_thread(emit_world, capsys, monkeypatch):
     args = ["event", "emit", "qa.route", "--facts", '{"code":"ok"}']
     monkeypatch.delenv("CORSIA_THREAD_ID", raising=False)
     missing, missing_out, missing_err = _run(args, capsys)

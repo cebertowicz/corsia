@@ -122,7 +122,7 @@ def _application_hash(
 ) -> str:
     payload = {
         "version": _APPLICATION_VERSION,
-        "requesting_session_id": thread_id,
+        "requesting_thread_id": thread_id,
         "requesting_project_id": requesting_project_id,
         "user_id": user_id,
         "application": application,
@@ -300,7 +300,7 @@ def request_lease(
 ) -> dict[str, Any]:
     """Create an immutable reviewing lease for the exact requesting thread."""
     if not isinstance(thread_id, str) or not thread_id.strip():
-        raise LeaseValidationError("requesting session is required")
+        raise LeaseValidationError("requesting thread is required")
     thread_id = thread_id.strip()
     application = with_saved_items(thread_id, normalize_application(
         purpose=purpose,
@@ -316,14 +316,14 @@ def request_lease(
         timestamp_value = _now(now)
         timestamp = timestamp_value.isoformat()
         _expire_due(connection, timestamp_value)
-        session = connection.execute(
+        thread_row = connection.execute(
             "SELECT id,user_id,project_id FROM threads WHERE id=?",
             (thread_id,),
         ).fetchone()
-        if session is None or not session["user_id"]:
-            raise LeaseLineageError("requesting session identity is unavailable")
-        user_id = session["user_id"]
-        requesting_project_id = session["project_id"]
+        if thread_row is None or not thread_row["user_id"]:
+            raise LeaseLineageError("requesting thread identity is unavailable")
+        user_id = thread_row["user_id"]
+        requesting_project_id = thread_row["project_id"]
         (
             repo_policy_snapshot,
             repo_policy_snapshot_json,
@@ -561,7 +561,7 @@ def record_action_review(
     db: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Append one exact action-review audit row without granting authority."""
-    session = text(
+    thread_id = text(
         thread_id,
         "thread_id",
         required=True,
@@ -643,7 +643,7 @@ def record_action_review(
                 review_id,
                 lease_id,
                 lease_revision,
-                session,
+                thread_id,
                 tool,
                 action_hash,
                 encoded_descriptor,
@@ -976,7 +976,7 @@ def revoke_lease(
         )
 
 
-def get_open_lease_for_session(
+def get_open_lease_for_thread(
     thread_id: str,
     *,
     now: datetime | None = None,
@@ -984,12 +984,12 @@ def get_open_lease_for_session(
 ) -> dict[str, Any] | None:
     """Return the requesting thread's own open lease, or ``None``.
 
-    Exactly one nonterminal lease can exist per root session (enforced by a
+    Exactly one nonterminal lease can exist per root thread (enforced by a
     unique partial index), so this resolves the caller's own lease without
     trusting a caller-supplied lease id.
     """
     if not isinstance(thread_id, str) or not thread_id.strip():
-        raise LeaseValidationError("requesting session is required")
+        raise LeaseValidationError("requesting thread is required")
     with _transaction(db) as connection:
         _expire_due(connection, _now(now))
         row = connection.execute(
@@ -1014,7 +1014,7 @@ def release_lease(
 
     This is the holder giving up its own authority, so it is recorded as
     ``agent_released`` rather than a user revocation. It is bound to the exact
-    root session, so one thread can never end another thread's lease.
+    root thread, so one thread can never end another thread's lease.
     """
     with _transaction(db) as connection:
         timestamp = _now(now)

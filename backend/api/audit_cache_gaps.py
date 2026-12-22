@@ -171,7 +171,9 @@ _BUCKET_COLUMNS = ", ".join(
 #: gap in minutes, the P term, the bin, whether an installed checkpoint fell
 #: inside the gap, and the hit-share bucket of target and control calls.
 #: Aggregated at the finest grain the report folds: kind, bin, checkpoint
-#: split and vendor account.
+#: split and vendor account. Calls at the same instant are ordered by the
+#: ledger's primary key, so the same rows always give the same previous call
+#: whatever order they were written or scanned in.
 #:
 #: The whole-turn exclusion is a ``NOT IN`` over the derived id set, not a join
 #: against it: the planner bloom-filters an ``IN``/``NOT IN`` subquery, so the
@@ -179,6 +181,19 @@ _BUCKET_COLUMNS = ", ".join(
 #: ``json_each`` scans the set for every candidate row -- at census volume
 #: (35k ids over 240k rows) that never finishes (measured: >300 s unbounded,
 #: 2026-12-15).
+#:
+#: ``flagged`` is MATERIALIZED so the checkpoint test runs once per call. As a
+#: plain block it is merged into every block that names ``cp_inside`` and the
+#: correlated EXISTS is planned once per reference (14 copies on SQLite 3.53.1
+#: and 3.54.1), each probing ``checkpoints_listing`` for the call's thread. A
+#: checkpoint row keeps ``installed_at`` after four large text columns, so each
+#: probe walks the overflow pages of every checkpoint on the thread when those
+#: columns hold text (measured at 5 to 50 KB a column; a copy whose text is
+#: ``'{}'`` has no overflow). The test itself is unchanged and exact: any
+#: installed checkpoint on the thread counts, whenever it started. Bounding the
+#: probe by ``started_at`` would be cheaper and wrong for a checkpoint installed
+#: long after it started (``reconcile_startup`` publishing a captured row after
+#: the server was down), so no bound is used.
 _MAIN_SQL = (
     "WITH scanned AS (\n"
     "  SELECT u.id, u.thread_id, u.created_at, u.prompt_tokens,\n"
@@ -198,7 +213,7 @@ _MAIN_SQL = (
     "         LAG(s.prompt_tokens+s.cache_creation_tokens+s.cache_read_tokens) OVER w AS prev_prompt,\n"
     "         julianday(s.created_at) AS jd\n"
     "  FROM scanned s\n"
-    "  WINDOW w AS (PARTITION BY s.thread_id, s.is_review ORDER BY s.created_at)\n"
+    "  WINDOW w AS (PARTITION BY s.thread_id, s.is_review ORDER BY s.created_at, s.id)\n"
     "),\n"
     "gapped AS (\n"
     "  SELECT c.kind, c.thread_id, c.prompt_tokens, c.cache_creation_tokens,\n"
@@ -218,7 +233,7 @@ _MAIN_SQL = (
     "    ELSE 3 END AS bin\n"
     "  FROM gapped g\n"
     "),\n"
-    "flagged AS (\n"
+    "flagged AS MATERIALIZED (\n"
     "  SELECT b.kind, b.bin, b.vendor_account_id, b.prompt_tokens,\n"
     "         b.cache_creation_tokens, b.cache_read_tokens, b.p_term,\n"
     "         CASE WHEN b.bin=2 AND EXISTS (\n"

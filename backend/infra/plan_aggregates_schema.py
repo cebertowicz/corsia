@@ -64,7 +64,6 @@ PLAN_AGGREGATE_COLUMNS: tuple[tuple[str, str], ...] = tuple(
 )
 
 NODE_AGGREGATE_NAMES = frozenset(name for name, _ in NODE_AGGREGATE_COLUMNS)
-PLAN_AGGREGATE_NAMES = frozenset(name for name, _ in PLAN_AGGREGATE_COLUMNS)
 
 #: Every ``plan_nodes`` column that existed before the aggregates. The plan
 #: revision trigger fires on an update of these only, so a hook write that

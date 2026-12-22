@@ -6,6 +6,7 @@ import json
 from connections.account_policy import (
     NOT_CONFIGURED, PROJECT_POLICY_MISSING, AccountAdmissionError, account_reason, missing_project_reason,
     thread_scope,
+    require_claim,
 )
 from connections.vendor_accounts import get_account
 from infra.time import utc_now_iso
@@ -239,7 +240,6 @@ def refresh_model_hold(thread_id: str, model: str, *, wake: bool = True, db) -> 
 
 def model_account_hold(thread_id: str, model: str, *, db) -> str | None:
     """Name an execution hold for the saved model without substituting it."""
-    from connections.account_policy import require_claim
     from infra.vendor_turn_binding import model_vendor
 
     provider = model_vendor(model, db=db)

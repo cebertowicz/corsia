@@ -65,7 +65,7 @@ def _call(db, usage_id, thread, at, *, prompt, write, read, completion=1, source
         vendor_account_id=account)
 
 
-def _install(db, checkpoint_id, thread, installed_at):
+def _install(db, checkpoint_id, thread, installed_at, started_at="t1"):
     """A captured checkpoint installed at ``installed_at``, through the writers."""
     from core.checkpoint_types import CheckpointRequest
     from infra.checkpoints import capture, create_running, install
@@ -75,7 +75,7 @@ def _install(db, checkpoint_id, thread, installed_at):
         through_seq=3, through_message_id=f"{thread}-m3", trigger="pressure", mode="warm",
         source_harness="native", source_model="native/test", writer_harness="native",
         writer_model="native/test", originating_turn_id="turn-1", first_included_seq=1,
-        started_at="t1"), db=db)
+        started_at=started_at), db=db)
     capture(checkpoint_id, raw_result="summary", usage_json='{"input_tokens":1}',
             captured_at="t2", db=db)
     install(checkpoint_id, installed_at=installed_at, db=db)

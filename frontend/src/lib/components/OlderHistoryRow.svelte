@@ -17,7 +17,7 @@
 	</div>
 {:else if failed && hasMore}
 	<div class="loading-older older-error">
-		<span>Couldn't load older messages.</span>
+		<span>Couldn’t load older messages.</span>
 		<Button size="sm" variant="secondary" ariaLabel="Retry loading older messages" onclick={() => onLoadOlder?.()}>Retry</Button>
 	</div>
 {:else if hasMore && hasRows}

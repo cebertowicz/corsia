@@ -28,7 +28,7 @@ from connections.account_evidence import readiness_reason
 from connections.account_signin_commit import SameAccount, commit_signed_in
 from connections.corsia_agent_account import FirstRunBind, finish_signin
 from connections.harness_process import killed_on_exit
-from connections.vendor_accounts import VENDORS, AccountError, duplicate_of, get_account
+from connections.vendor_accounts import VENDORS, AccountError, get_account
 from infra.db_async import run_in_db
 
 

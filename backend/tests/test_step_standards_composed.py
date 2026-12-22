@@ -14,7 +14,7 @@ from infra.database import get_db
 from plans import admission, service
 from plans.boundary import PlanActor, mutate
 from registry import service as registry_service
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.project_ref_helpers import select_workspace
 from tests.plan_execution_helpers import execute_as, open_turn, registry_of
 from tests.test_workflow_runs import SHIP_BODY, SHIP_STEPS, Run
@@ -36,7 +36,7 @@ def _standards(tmp_path, monkeypatch, text="Be careful.\n", *, register=True, ow
     monkeypatch.setattr(registry_service, "get_allowed_dirs_rw", lambda **_kwargs: [workspace])
     db = get_db()
     try:
-        lead = mk_session("lead-agent")
+        lead = mk_thread("lead-agent")
         assert set_scope_coordinator(WORKSPACE_SCOPE, lead, db=db)
         db.commit()
         path = workspace / "shared" / "standards" / "ship.md"
@@ -158,7 +158,7 @@ async def test_delivery_and_an_ownership_change_read_the_workflows_owner_the_sam
 async def test_the_persons_file_attaches_and_another_agents_does_not(isolated_db, tmp_path, monkeypatch, owner, attached):
     run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, SHIP_STEPS)})
     if owner != "ui":
-        mk_session(owner)
+        mk_thread(owner)
     _standards(tmp_path, monkeypatch, owner=owner)
     draft, *_ = await _steps(run)
     started = await run.update("start", {"node_id": draft, "expected_revision": run.revision(draft)})
@@ -170,8 +170,8 @@ async def test_a_workers_first_read_delivers_once(isolated_db, tmp_path, monkeyp
     run = Run(tmp_path, monkeypatch, {"ship": (SHIP_BODY, SHIP_STEPS)})
     _standards(tmp_path, monkeypatch)
     draft, review, _ = await _steps(run)
-    worker = mk_session("step-worker", spawned_by=run.thread_id)
-    bystander = mk_session("step-bystander", spawned_by=run.thread_id)
+    worker = mk_thread("step-worker", spawned_by=run.thread_id)
+    bystander = mk_thread("step-bystander", spawned_by=run.thread_id)
     await run.update("start", {"node_id": draft, "expected_revision": run.revision(draft)})
     await run.update("mark_done", {
         "node_id": draft, "expected_revision": run.revision(draft), "verification_result": "passed",

@@ -308,13 +308,13 @@ def test_revision_follows_active_identity_path_even_when_old_file_still_exists(
 def test_revision_hides_foreign_artifact_identity_without_enumerating_it(integration_client, integration_workspace):
     from infra.database import get_db
     from registry import models as registry_models
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     foreign_file = integration_workspace / f"foreign-{uuid.uuid4().hex[:8]}.md"
     foreign_file.write_text("# Private\n")
     db = get_db()
     try:
-        foreign_thread = make_session(db, prefix="foreign", user_id="leksi")
+        foreign_thread = make_thread(db, prefix="foreign", user_id="leksi")
         foreign = registry_models.register_artifact(
             integration="workspace",
             type="document",

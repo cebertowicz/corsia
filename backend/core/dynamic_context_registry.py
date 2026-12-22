@@ -15,6 +15,13 @@ from typing import Any
 
 from core.effective_context import ContextSourceEntry
 from core.installed_context import InstalledDelivery
+from core.installed_context import (
+    ADOPTION_RETAINED,
+    ROLE_FACTS,
+    read_boundary,
+    restore_sources,
+    serialize_sources,
+)
 
 log = logging.getLogger(__name__)
 
@@ -48,19 +55,6 @@ def provider_context_prompt(
             f"[{source.origin_section}] {source.label}\n{source.prompt_content}"
         )
     return "\n\n".join(chunks)
-
-
-def _table_exists(db, table: str) -> bool:
-    if db is None:
-        return False
-    try:
-        row = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-            (table,),
-        ).fetchone()
-    except sqlite3.Error:
-        return False
-    return row is not None
 
 
 def _thread_context_dir_entries(
@@ -263,10 +257,6 @@ def collect_context_sources(
     (``core.installed_context``); collection itself never writes.
     """
     from core.agent_context_sources import installed_owner_map
-    from core.installed_context import (
-        ADOPTION_RETAINED, ROLE_FACTS, read_boundary, restore_sources,
-        serialize_sources,
-    )
 
     try:
         boundary_id, stored = (

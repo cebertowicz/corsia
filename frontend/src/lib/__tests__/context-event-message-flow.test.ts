@@ -6,7 +6,7 @@ import {
 	_resetTurnStateForTests,
 } from '../ws/turnState';
 
-const THREAD_ID = 'test-session-chip';
+const THREAD_ID = 'test-thread-chip';
 
 const CONTEXT_EVENT_MSG = {
 	id: 'chip-01',
@@ -51,8 +51,8 @@ describe('context event message flow (L2 WS → store)', () => {
 		expect(chip?.metadata?.url).toBe('https://github.com/o/r/pull/5');
 	});
 
-	it('message_added for a different session does NOT appear in store', () => {
-		activeThreadId.set('other-session');
+	it('message_added for a different thread does NOT appear in store', () => {
+		activeThreadId.set('other-thread');
 
 		handleMessage(
 			{

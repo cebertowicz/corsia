@@ -31,7 +31,7 @@ describe('enterThreadScope', () => {
 		uiScope.set(null);
 	});
 
-	it('enters the project scope for a project-scoped session when the project is already known', async () => {
+	it('enters the project scope for a project-scoped thread when the project is already known', async () => {
 		_setProjectsForTests([{ id: 'p1', name: 'Proj', status: 'active', accent_color: '#16a34a' }]);
 		await enterThreadScope(thread('p1'));
 		expect(get(uiScope)).toEqual({ id: 'p1', name: 'Proj', color: '#16a34a' });
@@ -47,13 +47,13 @@ describe('enterThreadScope', () => {
 		expect(get(uiScope)?.name).toBe('Late');
 	});
 
-	it('exits to the workspace scope for an unassigned session', async () => {
+	it('exits to the workspace scope for an unassigned thread', async () => {
 		uiScope.set({ id: 'p1', name: 'Proj', color: '#16a34a' });
 		await enterThreadScope(thread(null));
 		expect(get(uiScope)).toBe(null);
 	});
 
-	it('leaves the scope untouched for an unknown session row (hidden subagent)', async () => {
+	it('leaves the scope untouched for an unknown thread row (hidden subagent)', async () => {
 		uiScope.set({ id: 'p1', name: 'Proj', color: '#16a34a' });
 		await enterThreadScope(undefined);
 		expect(get(uiScope)).toEqual({ id: 'p1', name: 'Proj', color: '#16a34a' });

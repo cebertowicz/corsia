@@ -122,7 +122,7 @@ Source: `backend/infra/artifact_registration_schema.py`.
 | `created_at` | TEXT | No | Yes | — | — |
 | `updated_at` | TEXT | No | Yes | — | — |
 
-Indexes: `idx_artifact_registrations_artifact` (artifact_id, relationship_state), `idx_artifact_registrations_thread` (parent_thread_id, updated_at), `sqlite_autoindex_artifact_registrations_1` (id, unique), `sqlite_autoindex_artifact_registrations_2` (artifact_id, parent_thread_id, unique).
+Indexes: `idx_artifact_registrations_artifact` (artifact_id, relationship_state), `idx_artifact_registrations_origin_node` (origin_plan_node_id), `idx_artifact_registrations_thread` (parent_thread_id, updated_at), `sqlite_autoindex_artifact_registrations_1` (id, unique), `sqlite_autoindex_artifact_registrations_2` (artifact_id, parent_thread_id, unique).
 
 ### `artifact_relocation_intents`
 

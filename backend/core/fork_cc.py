@@ -15,7 +15,7 @@ from llm.resolution import ExecutionTarget
 from core import fork_cc_commands
 from subagents.cc_invocation import CONFINEMENT_NONE, ClaudeInvocation
 
-from core.fork_runtime import ForkKind
+from core.fork_runtime import ForkKind, running_fork
 from core.fork_failures import ForkBinaryResolutionError
 from core.fork_types import (
     ProviderForkRejected,
@@ -192,7 +192,6 @@ def _fork_env(source: CCWarmSource | None, request: ProviderForkRequest):
     env = clean_claude_env()
     env["CORSIA_THREAD_ID"] = request.thread_id
     env["CORSIA_FORK_ID"] = request.fork_id
-    from core.fork_runtime import running_fork
 
     handle = running_fork(request.thread_id, request.fork_id)
     if handle is not None:

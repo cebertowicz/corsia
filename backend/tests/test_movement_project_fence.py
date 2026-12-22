@@ -9,7 +9,7 @@ from infra import config
 from infra.conductor import set_project_conductor
 from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.mark.parametrize('breach', [False, True])
@@ -24,8 +24,8 @@ def test_movement_paths_filtered_before_delivery(isolated_db, monkeypatch, tmp_p
         db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('private','private','t','t')")
         db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('private',1)")
         db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('ordinary','ordinary','t','t')")
-        workspace = make_session(db, prefix='workspace')
-        owner = make_session(db, project_id='private', prefix='owner')
+        workspace = make_thread(db, prefix='workspace')
+        owner = make_thread(db, project_id='private', prefix='owner')
         assert set_corsia_agent(workspace, db=db)
         assert set_project_conductor('private', owner, db=db)
         db.commit()
@@ -96,7 +96,7 @@ def test_agent_scoped_filter_keeps_own_project(isolated_db, monkeypatch, tmp_pat
         for name in ('own', 'other'):
             db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,'t','t')", (name, name))
             db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES (?,1)", (name,))
-        owner = make_session(db, project_id='own', prefix='owner')
+        owner = make_thread(db, project_id='own', prefix='owner')
         refs = [str(tmp_path / 'projects' / name / 'file.md') for name in ('own', 'other')]
         report = MovementReport.parse({'scope': f'agent:{owner}', 'report_date': '2026-10-15', 'breach': False,
             'moves': [{'series_id': 's', 'owner_agent': owner, 'value': 3, 'normal_range': [0, 1],

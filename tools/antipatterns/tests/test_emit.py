@@ -12,9 +12,6 @@ just the dev-tool emit-point contract.
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import pytest
 
 from antipatterns import cli as ap_cli

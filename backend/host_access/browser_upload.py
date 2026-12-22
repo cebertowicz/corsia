@@ -19,11 +19,12 @@ import secrets
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn, Sequence
 
 from websockets.exceptions import WebSocketException
 
 from host_access import browser_cli
-from host_access.browser_cdp import CdpClient, RunCommand, loader_id, page_endpoint
+from host_access.browser_cdp import CdpClient, RunCommand, loader_id
 from host_access.browser_dom_hit import isolated_context
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
@@ -38,16 +39,21 @@ NOT_TOP_DOCUMENT = (
     "new snapshot and use the page's own file field: its ref, or, for a hidden field not inside a component, a CSS "
     "selector such as 'input[type=file]'.")
 NO_WEBSITE = "Error: nothing was uploaded. The current page isn't a website (it has no address to upload to)."
+PAGE_CHANGED = ("Error: nothing was uploaded. The page changed, or couldn't be read, before the files could be attached "
+                "to the field that was checked. Take a new snapshot and check the page before going on.")
 _MARK = "data-corsia-upload-check"
 _CHUNK = 1024 * 1024
 
 
 @dataclass(frozen=True)
 class Landing:
-    """The document the top-document check marked: its loader (which document) and its address."""
+    """A page's top document: its loader (which document) and its address."""
 
     loader: str
     url: str
+
+
+_UNREADABLE = (BrowserSessionError, OSError, TimeoutError, ValueError, WebSocketException)
 
 
 @dataclass(frozen=True)
@@ -69,8 +75,21 @@ def _owner_dir() -> Path:
     return PROCESS_OWNER.browser_sessions().socket_dir
 
 
+def staging_dir(owner_dir: Path, thread_id: str) -> Path:
+    """The folder under ``owner_dir`` that holds this thread's staged copies."""
+    return owner_dir / STAGING_FOLDER / hashlib.sha256(thread_id.encode()).hexdigest()[:24]
+
+
 def _thread_dir(thread_id: str) -> Path:
-    return _owner_dir() / STAGING_FOLDER / hashlib.sha256(thread_id.encode()).hexdigest()[:24]
+    return staging_dir(_owner_dir(), thread_id)
+
+
+def is_staged(path: str, folder: os.PathLike[str] | None) -> bool:
+    """Whether ``path`` is absolute and resolves to somewhere below the staging ``folder``."""
+    if folder is None or not os.path.isabs(path):
+        return False
+    root, real = os.path.realpath(folder), os.path.realpath(path)
+    return real != root and os.path.commonpath((real, root)) == root
 
 
 def stage(thread_id: str, fd: int, name: str) -> StagedFile:
@@ -141,11 +160,19 @@ def _remove(path: Path, whose: str) -> None:
 _MARK_FIELDS = """(token) => {
   const marked = [];
   const visit = (root) => {
-    for (const field of root.querySelectorAll('input[type=file]')) { field.setAttribute(%s, token); marked.push(field); }
+    for (const field of root.querySelectorAll('input[type=file]')) { field.setAttribute(%s, token + ' ' + marked.length); marked.push(field); }
     for (const host of root.querySelectorAll('*')) { if (host.shadowRoot) visit(host.shadowRoot); }
   };
   visit(document);
   return marked.length;
+}""" % json.dumps(_MARK)
+_MARKED_FIELD = """(mark) => {
+  const visit = (root) => {
+    for (const field of root.querySelectorAll('input[type=file]')) { if (field.getAttribute(%s) === mark) return field; }
+    for (const host of root.querySelectorAll('*')) { const found = host.shadowRoot && visit(host.shadowRoot); if (found) return found; }
+    return null;
+  };
+  return visit(document);
 }""" % json.dumps(_MARK)
 _UNMARK_FIELDS = """() => {
   const visit = (root) => {
@@ -157,59 +184,88 @@ _UNMARK_FIELDS = """() => {
 }""" % (_MARK, json.dumps(_MARK))
 
 
-async def require_top_document_field(run: RunCommand, endpoint: str, selector: str, timeout: float,
-                                    thread_id: str) -> Landing:
-    """Refuse unless the agent's target is a file field in the page's top document, and return that document.
+async def attach(run: RunCommand, endpoint: str, selector: str, files: Sequence[str], timeout: float,
+                 thread_id: str) -> str:
+    """Attach the files to the agent's target if it is a file field in the page's top document; the tool's result.
 
-    Every file field of the top document (open shadow roots included, frames not) is marked with a one-time token
-    from a world of ours, then agent-browser reads the target's mark the way its upload will resolve the target.
-    Only the top document's own file fields carry the token, so a field in a frame, or a target that isn't a file
-    field, reads none. The marks are removed before the upload runs. The document is read on the same connection
-    just before marking, so the site the reply names is the one whose fields were checked; landed() confirms it
-    still is once the upload ran.
+    Every file field of the top document (open shadow roots included, frames not) is marked with a one-time token and
+    its own number from a world of ours, then agent-browser reads the target's mark the way it resolves a target. Only
+    the top document's own file fields carry the token, so a field in a frame, or a target that isn't a file field,
+    reads none. The field carrying the mark read is taken on this connection before the marks are removed, and the
+    files are attached to it here. agent-browser never attaches them: it moves to any page Chrome opens, so a popup
+    opened after the check would take them (#3849). Taking the field and attaching to it end at one command timeout,
+    as agent-browser's `upload`, which did both, did; the reads before and after keep the bounds they had. The result
+    names the document that was checked, and the address showing after the attach if a new document replaced it, or
+    none if that can't be read.
     """
     token = secrets.token_hex(16)
     async with CdpClient(endpoint) as cdp:
-        landing = _landing(await cdp.call("Page.getFrameTree"))
-        if url_domain(landing.url) is None:
-            await asyncio.to_thread(emit_product_event, "browser_pane", "agent_upload_refused", thread_id=thread_id,
-                                    properties={"reason": "no_website"})
-            raise BrowserSessionError(NO_WEBSITE.removeprefix("Error: "))
+        checked = _landing(await cdp.call("Page.getFrameTree"))
+        if url_domain(checked.url) is None:
+            await _refused(thread_id, "no_website", NO_WEBSITE)
         context = await isolated_context(cdp)
         await _call(cdp, context, _MARK_FIELDS, token)
+        lost = False
         try:
-            result = await run(("get", "attr", selector, _MARK), timeout)
+            mark = read_attribute(await run(("get", "attr", selector, _MARK), timeout))
+            attach_by = asyncio.get_running_loop().time() + timeout
+            try:
+                async with asyncio.timeout_at(attach_by):
+                    field = await _field(cdp, context, mark) if mark and mark.startswith(f"{token} ") else None
+            except TimeoutError:
+                raise BrowserSessionError(browser_cli.BROWSER_BUSY) from None
+            except BrowserSessionError:  # the checked document, and the world the field was taken in, went away
+                lost = True
         finally:
-            await _call(cdp, context, _UNMARK_FIELDS)
-    if read_attribute(result) != token:
-        await asyncio.to_thread(emit_product_event, "browser_pane", "agent_upload_refused", thread_id=thread_id,
-                                properties={"reason": "not_top_document"})
-        raise BrowserSessionError(NOT_TOP_DOCUMENT.removeprefix("Error: "))
-    return landing
-
-
-async def landed(run: RunCommand, checked: Landing) -> str:
-    """The upload's result for the tool: the checked document's address, and the address now showing if it changed.
-
-    Read right after the upload on the page agent-browser shows then, resolved again because that is the page it
-    uploaded into, and a popup the checked page opened can have become it. The same document still showing means the
-    files went to the checked page's field; a different one (the page moved, or the popup is now the one shown) means
-    the reply can't say which received them. A page that can't be resolved or read can't confirm the document either,
-    so it reports no address now.
-    """
-    try:
-        async with CdpClient(await page_endpoint(run)) as cdp:
+            unmarked = await _unmarked(cdp, context)
+        if lost or not unmarked:  # the checked document went away (its marks with it) before anything was attached
+            await _refused(thread_id, "page_changed", PAGE_CHANGED)
+        if field is None:
+            await _refused(thread_id, "not_top_document", NOT_TOP_DOCUMENT)
+        try:
+            async with asyncio.timeout_at(attach_by):
+                await cdp.call("DOM.setFileInputFiles", files=list(files), objectId=field)
+        except TimeoutError:
+            raise BrowserSessionError(browser_cli.BROWSER_BUSY) from None
+        except BrowserSessionError:  # the checked document went away with its field
+            await _refused(thread_id, "page_changed", PAGE_CHANGED)
+        try:
             now = _landing(await cdp.call("Page.getFrameTree"))
-    except (BrowserSessionError, OSError, TimeoutError, WebSocketException):
-        return json.dumps({"url": checked.url, "now": None})
+        except _UNREADABLE:
+            return json.dumps({"url": checked.url, "now": None})
     if now.loader and now.loader == checked.loader:
         return json.dumps({"url": checked.url})
     return json.dumps({"url": checked.url, "now": now.url})
 
 
+async def _refused(thread_id: str, reason: str, reply: str) -> NoReturn:
+    await asyncio.to_thread(emit_product_event, "browser_pane", "agent_upload_refused", thread_id=thread_id,
+                            properties={"reason": reason})
+    raise BrowserSessionError(reply.removeprefix("Error: "))
+
+
 def _landing(tree: dict) -> Landing:
     url = ((tree.get("frameTree") or {}).get("frame") or {}).get("url")
     return Landing(loader_id(tree), url if isinstance(url, str) else "")
+
+
+async def _field(cdp: CdpClient, context: int, mark: str) -> str | None:
+    """The object id, on this connection, of the top-document file field carrying ``mark``, or None."""
+    expression = f"({_MARKED_FIELD})({json.dumps(mark)})"
+    outcome = await cdp.call("Runtime.evaluate", expression=expression, contextId=context, silent=True)
+    found = outcome.get("result")
+    if "exceptionDetails" in outcome or not isinstance(found, dict) or found.get("subtype") != "node":
+        return None
+    return found.get("objectId") if isinstance(found.get("objectId"), str) else None
+
+
+async def _unmarked(cdp: CdpClient, context: int) -> bool:
+    """Remove the check's marks; False when the page can't be reached to do it."""
+    try:
+        await _call(cdp, context, _UNMARK_FIELDS)
+    except BrowserSessionError:
+        return False
+    return True
 
 
 async def _call(cdp: CdpClient, context: int, function: str, *arguments: str) -> None:

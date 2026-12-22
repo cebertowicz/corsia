@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from infra import database, db_hold_spans
+from infra import database, db_hold_spans, proc_rusage
 
 
 class Clock:
@@ -138,13 +138,16 @@ def test_slow_hold_reports_process_cpu_and_page_ins_after_held_cpu(tmp_path, cap
         SimpleNamespace(ru_utime=11.25, ru_stime=2.5, ru_majflt=107, ru_inblock=52, ru_oublock=30),
     ])
     monkeypatch.setattr(db_hold_spans.resource, "getrusage", lambda _who: next(readings))
+    proc_readings = iter([(1_000, 4_096), (1_033, 4_096 + 70 * 1024)])
+    monkeypatch.setattr(proc_rusage, "snapshot", lambda: next(proc_readings))
     db = sqlite3.connect(tmp_path / "usage.db")
     try:
         with database.write_transaction(db, scope="usage"):
             clock.now = 2
         line = next(r.getMessage() for r in caplog.records if "scope=usage" in r.getMessage())
         assert line.startswith("SQLite write transaction held: scope=usage held=2.000s spans=commit:1/0.000s callers=")
-        assert line.endswith(" held_cpu=1.000s proc_cpu=1.750s majflt=7 inblock=12 oublock=21")
+        assert line.endswith(" held_cpu=1.000s proc_cpu=1.750s majflt=7 inblock=12 oublock=21"
+                             " proc_pageins=33 proc_disk_read_kb=70")
     finally:
         db.close()
 
@@ -173,5 +176,56 @@ def test_slow_commit_is_named_in_the_hold(tmp_path, caplog, monkeypatch):
             clock.now = 1
         line = next(r.getMessage() for r in caplog.records if "scope=slow_commit" in r.getMessage())
         assert "scope=slow_commit held=6.000s spans=commit:1/5.000s callers=" in line
+    finally:
+        db.close()
+
+
+def test_slow_hold_reports_device_disk_reads_when_the_counter_answers(tmp_path, caplog, monkeypatch):
+    """A hold with no CPU has to say whether it waited on the device.
+
+    ``inblock`` comes from ``getrusage``, which on the Mac that runs production stayed
+    at zero through a real 256 MiB read off the device: there the same read moved
+    ``proc_disk_read_kb`` by the file's whole 262144 KB while ``ru_inblock`` read 0.
+    So ``inblock=0 oublock=0`` is not evidence of no disk wait, and the warning carries
+    the device figure whenever the counter answers, and no field when it does not.
+
+    The counter answers on macOS only and the Linux L1 job runs this file, so the
+    answering case is stood in for here: the field is proved on every platform, not
+    only on the one whose kernel keeps it. No wall-clock budget is used; the fake Clock
+    moves time, so nothing in this test waits.
+    """
+    clock = Clock()
+    monkeypatch.setattr(database, "time", clock)
+    monkeypatch.setattr(database, "thread_time", clock.thread_time)
+    monkeypatch.setattr(db_hold_spans, "time", clock)
+    monkeypatch.setattr(database, "WRITE_TRANSACTION_SLOW_SECONDS", 0.01)
+    # No CPU and no block I/O: the shape the Dec 20 holds had, where the only figure
+    # left to read is the one this change adds.
+    monkeypatch.setattr(db_hold_spans.resource, "getrusage", lambda _who: SimpleNamespace(
+        ru_utime=1.0, ru_stime=0.5, ru_majflt=0, ru_inblock=0, ru_oublock=0))
+    db = sqlite3.connect(tmp_path / "disk_read.db")
+
+    def counter(*readings):
+        """A snapshot that answers with these readings in order, then runs out."""
+        remaining = iter(readings)
+        return lambda: next(remaining)
+
+    cases = (
+        ("answered", counter((1_000, 4_096), (1_033, 4_096 + 256 * 1024 * 1024)),
+         " proc_pageins=33 proc_disk_read_kb=262144"),
+        ("silent", lambda: None, ""),
+    )
+    try:
+        for scope, readings, expected in cases:
+            monkeypatch.setattr(proc_rusage, "snapshot", readings)
+            clock.now = 0
+            with database.write_transaction(db, scope=scope):
+                clock.now = 4
+            line = next(r.getMessage() for r in caplog.records if f"scope={scope} " in r.getMessage())
+            assert line.endswith("held_cpu=2.000s proc_cpu=0.000s majflt=0 inblock=0 oublock=0" + expected), line
+        answered = next(r.getMessage() for r in caplog.records if "scope=answered " in r.getMessage())
+        silent = next(r.getMessage() for r in caplog.records if "scope=silent " in r.getMessage())
+        assert "proc_disk_read_kb=262144" in answered
+        assert "proc_disk_read_kb=" not in silent
     finally:
         db.close()

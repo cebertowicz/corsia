@@ -37,6 +37,9 @@ def initialize_startup(logger) -> None:
     key_store_values.sweep_at_startup()
     sweep_private_launch_files()
     convert_legacy_project_paths(WORKSPACE_SELECTION)
+    _convert_short_form_pins(logger)
+    _convert_stored_errors(logger)
+    _open_analytics_store(logger)
     elapsed = time.monotonic() - phase_started
     logger.info("startup phase: database initialization complete in {:.1f}s", elapsed)
     recover_write_intents()
@@ -99,6 +102,47 @@ def _hand_priorities_to_person(workspace, logger) -> None:
             migrate_priorities_ownership(workspace, db=db)
     except Exception:
         logger.exception("priorities ownership repair failed; it runs again at the next start")
+
+
+def _convert_short_form_pins(logger) -> None:
+    """Rewrite pins saved in Git's short form (#1000); on error, log it and retry at the next start."""
+    from infra.short_form_pin_conversion import convert_short_form_pins
+
+    try:
+        convert_short_form_pins()
+    except Exception:
+        logger.exception("short-form pin conversion failed; it runs again at the next start")
+
+
+def _convert_stored_errors(logger) -> None:
+    """Convert script errors stored before #4212 was fixed; on error, retry at the next start."""
+    from automation.stored_error_conversion import convert_stored_errors
+
+    try:
+        convert_stored_errors()
+    except Exception:
+        logger.exception("stored error conversion failed; it runs again at the next start")
+
+
+def _open_analytics_store(logger) -> None:
+    """Open the analytics store here, off the loop, so its thread-name conversion never runs on a request.
+
+    The first open of a store written before the rename converts it, which takes seconds on a large
+    store while holding the analytics lock. On error, log it; the first analytics write opens it.
+    """
+    from infra.product_events import analytics_disabled
+
+    if analytics_disabled():
+        return
+    from infra import analytics_db
+
+    try:
+        with analytics_db.connection():
+            pass
+    except ImportError:
+        return
+    except Exception:
+        logger.exception("analytics store open failed; the first analytics write opens it")
 
 
 async def initialize_startup_off_loop(logger) -> None:

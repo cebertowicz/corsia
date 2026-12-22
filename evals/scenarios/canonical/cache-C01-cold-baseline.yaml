@@ -38,19 +38,19 @@ pre_conditions:
     args:
       model: "qwen-3.6-27b-instruct"
       pin: true
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_cache
-      session_id: sess_c01_cold
+      thread_id: sess_c01_cold
 
 steps:
   - action: user_send
     args:
-      session_id: sess_c01_cold
+      thread_id: sess_c01_cold
       content: "Say hi in one short sentence."
   - action: wait_for_event
     args:
-      session_id: sess_c01_cold
+      thread_id: sess_c01_cold
       event: turn_completed
       timeout_ms: 60000
 

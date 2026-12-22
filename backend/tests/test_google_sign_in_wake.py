@@ -318,11 +318,11 @@ async def test_a_drive_that_fails_changes_nothing_the_person_sees(google, conduc
 async def test_a_wake_the_thread_refuses_is_reported_to_its_owner_and_that_owner_is_driven(
     google, conductor, client_file, monkeypatch, drives,
 ):
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     db = get_db()
     try:
-        child = make_session(db, prefix="child")
+        child = make_thread(db, prefix="child")
     finally:
         db.close()
     adopt(child, conductor)

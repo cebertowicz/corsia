@@ -242,7 +242,8 @@ async def test_a_smaller_window_gets_a_smaller_batch_and_a_tiny_one_none(
     path, db = setup
     _many_facts(db, 12)
     db.close()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(path)))
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
 
     sizes = {}
     for window in (1_000_000, 200_000, 100_000, 32_000):
@@ -257,7 +258,8 @@ async def test_a_smaller_window_gets_a_smaller_batch_and_a_tiny_one_none(
 
 
 def test_fork_room_is_the_launch_reserve_less_output_and_one_tool_round_trip() -> None:
-    from core.fork_fit import CHECKPOINT_INSTRUCTION_BUDGET_TOKENS, soft_pressure_remaining
+    from core.fork_pressure import CHECKPOINT_INSTRUCTION_BUDGET_TOKENS
+    from core.fork_pressure import soft_pressure_remaining
     from core.checkpoint_room import fork_instruction_room
     from core.fork_types import FORK_OUTPUT_TOKENS, FORK_TOOL_ROUND_TRIP_TOKENS
 
@@ -275,7 +277,8 @@ def test_fork_room_is_the_launch_reserve_less_output_and_one_tool_round_trip() -
 
 
 def test_a_checkpoint_does_not_launch_earlier_than_before() -> None:
-    from core.fork_fit import WARM_FORK_RESERVE_TOKENS, soft_pressure_remaining
+    from core.fork_pressure import WARM_FORK_RESERVE_TOKENS
+    from core.fork_pressure import soft_pressure_remaining
 
     assert WARM_FORK_RESERVE_TOKENS == 16_384 + 8_192 + 4_096
     assert soft_pressure_remaining(200_000) == 28_672
@@ -448,7 +451,8 @@ async def test_a_window_that_is_not_known_skips_the_review_and_says_so(
     _add(db, "facts", _lesson("a fact"))
     _open(db)
     db.close()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(path)))
+    monkeypatch.setattr("infra.config.DB_PATH", path)
+    monkeypatch.setattr("infra.database.DB_PATH", path)
     request = _checkpoint_request(None)  # type: ignore[arg-type]
     messages, sink = _logs()
     try:

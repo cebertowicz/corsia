@@ -6,7 +6,8 @@ import sqlite3
 
 def migrate_118_to_119(conn: sqlite3.Connection) -> None:
     """Create the idempotent check-observation store without changing lesson files."""
-    conn.executescript("""
+    # One statement at a time: executescript would commit the ladder's transaction.
+    for statement in """
         CREATE TABLE IF NOT EXISTS lesson_placement_checks (
             thread_id TEXT NOT NULL REFERENCES threads(id),
             history_epoch INTEGER NOT NULL,
@@ -20,4 +21,6 @@ def migrate_118_to_119(conn: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_lesson_placement_checks_thread
             ON lesson_placement_checks(thread_id, check_name);
-    """)
+    """.split(";"):
+        if statement.strip():
+            conn.execute(statement)

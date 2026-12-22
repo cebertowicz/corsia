@@ -85,7 +85,7 @@ def test_restart_without_reclaim_exits_at_the_last_confirmation(pdb, pacific):
 
 
 def test_two_sessions_are_one_visit_from_first_in_to_last_out(pdb):
-    thread = new_thread(pdb, "two-sessions")
+    thread = new_thread(pdb, "two-windows")
     claim(pdb, thread, at(0), session="phone")
     claim(pdb, thread, at(20), session="desktop")
     release(pdb, at(40), session="phone")

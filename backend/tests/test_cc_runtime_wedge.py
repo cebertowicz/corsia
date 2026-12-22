@@ -80,8 +80,9 @@ def _install_stop_feed_stubs(monkeypatch, thread_id, new_session):
 
     async def resume_child(*_args, **_kwargs):
         from subagents import cc_runtime as rt
+        from subagents import cc_runtime_state
 
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=new_session,
             seed_file="/dev/null",
             parent_thread_id=None,
@@ -130,7 +131,8 @@ class TestCCWedgeRegression:
         self,
         child_db,
     ):
-        from subagents import cc_runtime as rt
+        from subagents import cc_accept
+        from subagents import cc_runtime_state
         from subagents.cc_process_exit import _CommittedTerminalFailure
         from core.turn_core import drive_turn_settlement
 
@@ -158,7 +160,7 @@ class TestCCWedgeRegression:
             snapshot=SimpleNamespace(to_dict=lambda: snapshot),
             continuity_accounting=ContinuityAccounting.not_delivered(),
         )
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=RejectingSession(),
             parent_thread_id=None,
             name="cc",
@@ -177,7 +179,7 @@ class TestCCWedgeRegression:
         )
 
         with pytest.raises(_CommittedTerminalFailure) as failure:
-            await rt._accept_reconstructed_input(
+            await cc_accept.accept_reconstructed_input(
                 thread_id,
                 live,
                 reconstruction,
@@ -207,7 +209,8 @@ class TestCCWedgeRegression:
     async def test_natural_exit_persists_last_call_occupancy_once(self, child_db):
         import json
 
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_lifecycle
+        from subagents import cc_runtime_state
         from subagents.child_thread import persist_assistant_text
 
         thread_id = "cc-measured-natural-exit"
@@ -226,7 +229,7 @@ class TestCCWedgeRegression:
             turn_id=identity.turn_id,
             db=child_db,
         )
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=SimpleNamespace(
                 session_id=thread_id,
                 transport_generation_id=(
@@ -253,10 +256,10 @@ class TestCCWedgeRegression:
         casts: list[tuple[str, dict]] = []
         bcast = lambda sid, message: casts.append((sid, message))
 
-        first = await rt._finish_process_exit(
+        first = await cc_runtime_lifecycle.finish_process_exit(
             thread_id, live, 1, "provider exited", bcast, child_db,
         )
-        duplicate = await rt._finish_process_exit(
+        duplicate = await cc_runtime_lifecycle.finish_process_exit(
             thread_id, live, 1, "provider exited again", bcast, child_db,
         )
 
@@ -281,7 +284,8 @@ class TestCCWedgeRegression:
     async def test_natural_exit_releases_event_lock_with_turn_state_settled(
         self, child_db
     ):
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_lifecycle
+        from subagents import cc_runtime_state
 
         thread_id = "cc-natural-exit-lock-boundary"
         _seed_parent(child_db, sid=thread_id)
@@ -294,7 +298,7 @@ class TestCCWedgeRegression:
         )
         settle_test_input(batch)
         identity = batch.identity
-        live = rt._Live(
+        live = cc_runtime_state._Live(
             session=None,
             parent_thread_id=None,
             name="cc",
@@ -320,7 +324,7 @@ class TestCCWedgeRegression:
         lock = TrackingLock()
         live.event_lock = lock
 
-        result = await rt._finish_process_exit(
+        result = await cc_runtime_lifecycle.finish_process_exit(
             thread_id, live, 1, "provider exited", lambda *_args: None, child_db
         )
 
@@ -332,6 +336,7 @@ class TestCCWedgeRegression:
         self, child_db, monkeypatch
     ):
         import subagents.cc_runtime as rt
+        from subagents import cc_runtime_state
         from core.turn_core import BOOT_EPOCH
         from infra import thread_execution
         from infra.thread_driver import admit_input
@@ -356,7 +361,7 @@ class TestCCWedgeRegression:
         )
         settle_test_input(old_batch)
 
-        rt._LIVE.put(sid, rt._Live(
+        rt._LIVE.put(sid, cc_runtime_state._Live(
             session=old_session, seed_file="/dev/null",
             parent_thread_id=None, name="test", model="opus",
             corsia_turn=old_batch.identity,
@@ -450,6 +455,8 @@ class TestCCWedgeRegression:
     async def test_close_live_pops_live_even_if_close_hangs(self, monkeypatch):
         import asyncio
         import subagents.cc_runtime as rt
+        from subagents import cc_runtime_lifecycle
+        from subagents import cc_runtime_state
         import subagents.cc_handle_close as handle_close
 
         terminate_called: list = []
@@ -466,13 +473,13 @@ class TestCCWedgeRegression:
         monkeypatch.setattr(handle_close, "_CLOSE_LIVE_TIMEOUT_S", 0.05)
 
         sid = "hang-c"
-        rt._LIVE.put(sid, rt._Live(
+        rt._LIVE.put(sid, cc_runtime_state._Live(
             session=_HangClose(), seed_file="/dev/null",
             parent_thread_id=None, name="test", model=None,
         ))
 
         events: list = []
-        result = await rt._close_live(sid, lambda s, m: events.append(m))
+        result = await cc_runtime_lifecycle.retire_live(sid, lambda s, m: events.append(m))
 
         assert result is True
         assert sid not in rt._LIVE, \
@@ -485,6 +492,7 @@ class TestCCWedgeRegression:
     @pytest.mark.asyncio
     async def test_feed_main_zombie_cleared_and_respawned(self, monkeypatch):
         import subagents.cc_runtime as rt
+        from subagents import cc_runtime_state
         from subagents import cc_feed_transition
 
         # feed_main now routes through the single accept path; a dead main is
@@ -511,7 +519,7 @@ class TestCCWedgeRegression:
                 pass
 
         sid = "wedge-main"
-        rt._LIVE.put(sid, rt._Live(
+        rt._LIVE.put(sid, cc_runtime_state._Live(
             session=_Dead(), seed_file="/dev/null",
             parent_thread_id=None, name="test", model="opus",
         ))
@@ -532,6 +540,7 @@ class TestCCWedgeRegression:
     @pytest.mark.asyncio
     async def test_feed_child_zombie_cleared_and_resumed(self, child_db, monkeypatch):
         import subagents.cc_runtime as rt
+        from subagents import cc_runtime_state
         from subagents import cc_feed_transition
 
         resumed: list = []
@@ -564,7 +573,7 @@ class TestCCWedgeRegression:
         )
         child_db.commit()
 
-        rt._LIVE.put(sid, rt._Live(
+        rt._LIVE.put(sid, cc_runtime_state._Live(
             session=_Dead(), seed_file="/dev/null",
             parent_thread_id=None, name="test", model=None,
         ))
@@ -600,14 +609,14 @@ class TestCCWedgeRegression:
             "thread.model_runtime.emit_product_event", lambda *a, **kw: None)
 
         await post_model_switch_effects(
-            "codex-session",
+            "codex-thread",
             new_model="anthropic/claude-3-5-sonnet",
             user_id="u1",
             source_harness="codex",
             source_runtime_owner=source_owner,
         )
 
-        assert retire_calls == ["codex-session"], \
+        assert retire_calls == ["codex-thread"], \
             "model switch must retire Codex continuation state too"
 
     @pytest.mark.asyncio
@@ -647,6 +656,7 @@ class TestCCWedgeRegression:
         self, main_db, fake_claude, tmp_path, monkeypatch
     ):
         import subagents.cc_runtime as rt
+        from subagents import cc_runtime_state
         from tests.conftest import _wait
 
         claude_dir = str(tmp_path / "c")
@@ -684,7 +694,7 @@ class TestCCWedgeRegression:
             async def close(self):
                 pass
 
-        rt._LIVE.put("main-1", rt._Live(
+        rt._LIVE.put("main-1", cc_runtime_state._Live(
             session=_Dead(), seed_file=seed,
             parent_thread_id=None, name="conductor", model="opus",
         ))

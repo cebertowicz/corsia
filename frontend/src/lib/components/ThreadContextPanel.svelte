@@ -93,7 +93,7 @@
 			updateThreadFiles(body.files ?? files);
 		} catch (exc) {
 			updateThreadFiles(previous);
-			error = exc instanceof Error ? exc.message : "Couldn't update thread context";
+			error = exc instanceof Error ? exc.message : "Couldn’t update thread context";
 		} finally {
 			busy = false;
 		}
@@ -119,7 +119,7 @@
 			createOpen = false;
 			updateThreadFiles(body.files ?? threadFiles);
 		} catch (exc) {
-			error = exc instanceof Error ? exc.message : "Couldn't create thread context";
+			error = exc instanceof Error ? exc.message : "Couldn’t create thread context";
 		} finally {
 			busy = false;
 		}

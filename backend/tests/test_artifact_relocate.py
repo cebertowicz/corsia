@@ -23,7 +23,7 @@ from registry.relocate import (
     recover_interrupted_relocations,
     relocate_artifact,
 )
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -41,8 +41,8 @@ def workspace_zone() -> Path:
     return zone
 
 
-def _mk_session(db) -> str:
-    return make_session(db, prefix="relocate")
+def _mk_thread(db) -> str:
+    return make_thread(db, prefix="relocate")
 
 
 def _register_file(db, sid: str, path, *, content: str = "content") -> dict:
@@ -64,7 +64,7 @@ def _paths(workspace_zone):
 class TestRelocateSuccess:
     def test_moves_file_and_preserves_identity(self, workspace_zone):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = _register_file(db, sid, source)
 
@@ -80,7 +80,7 @@ class TestRelocateSuccess:
         import json
 
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = _register_file(db, sid, source)
         user_id = str(db.execute("SELECT user_id FROM threads WHERE id=?", (sid,)).fetchone()[0])
@@ -105,7 +105,7 @@ class TestRelocateSuccess:
         self, workspace_zone,
     ):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = _register_file(db, sid, source)
 
@@ -127,7 +127,7 @@ class TestRelocateSuccess:
 
     def test_intent_row_is_cleaned_up_after_success(self, workspace_zone):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = _register_file(db, sid, source)
 
@@ -143,8 +143,8 @@ class TestRelocateSuccess:
 class TestRelocateValidation:
     def test_rejects_non_owner(self, workspace_zone):
         db = get_db()
-        owner = _mk_session(db)
-        other = _mk_session(db)
+        owner = _mk_thread(db)
+        other = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = _register_file(db, owner, source)
 
@@ -158,7 +158,7 @@ class TestRelocateValidation:
 
     def test_rejects_existing_target(self, workspace_zone):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         target.write_text("already here")
         art = _register_file(db, sid, source)
@@ -172,7 +172,7 @@ class TestRelocateValidation:
 
     def test_rejects_cross_device_target(self, workspace_zone, monkeypatch):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = _register_file(db, sid, source)
 
@@ -206,7 +206,7 @@ class TestRelocateValidation:
 
     def test_rejects_missing_source_file(self, workspace_zone):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = models.register_artifact(
             integration="workspace", type="document", external_id=str(source),
@@ -228,7 +228,7 @@ class TestRelocateInterruptionRecovery:
         update — recovery must forward-complete, never re-run the rename
         (source no longer exists)."""
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = _register_file(db, sid, source)
 
@@ -272,7 +272,7 @@ class TestRelocateInterruptionRecovery:
         """A 'recorded' intent whose rename never actually happened yet must
         complete forward normally (source still present)."""
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = _register_file(db, sid, source)
 
@@ -315,7 +315,7 @@ class TestRelocateInterruptionRecovery:
         """An ambiguous intent must not abort recovery for the others, and must
         not be able to keep the backend from starting."""
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         stuck_source, stuck_target = _paths(workspace_zone)
         stuck = _register_file(db, sid, stuck_source)
         stuck_target.write_text("also here")  # both present: ambiguous
@@ -363,7 +363,7 @@ class TestRelocationRecoveryIsWiredIntoStartup:
         self, workspace_zone, monkeypatch,
     ):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = _register_file(db, sid, source)
         intent_id = _seed_intent(db, art, sid, source, target, phase="recorded")
@@ -445,7 +445,7 @@ class TestRelocateDoesNotForkIdentity:
         from registry import service
 
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         tag = uuid.uuid4().hex[:8]
         source = workspace_zone / f"notes-{tag}.md"
         target = workspace_zone / f"notes-{tag}.py"
@@ -474,7 +474,7 @@ class TestRelocateDoesNotForkIdentity:
 
     def test_an_explicit_title_survives_a_move(self, workspace_zone):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         source.write_text("content")
         art = models.register_artifact(
@@ -495,7 +495,7 @@ class TestRelocateDoesNotForkIdentity:
         from registry import service
 
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         tag = uuid.uuid4().hex[:8]
         source = workspace_zone / f"src-{tag}.md"
         occupied = workspace_zone / f"dst-{tag}.md"
@@ -523,8 +523,8 @@ class TestRelocateRespectsThreadIsolation:
         """Registrability is not authority: every thread's tray is registrable,
         but only its own thread may write into it."""
         db = get_db()
-        actor = _mk_session(db)
-        other = _mk_session(db)
+        actor = _mk_thread(db)
+        other = _mk_thread(db)
         source, _unused = _paths(workspace_zone)
         art = _register_file(db, actor, source)
         foreign = workspace_zone / ".threads" / other / "working" / "stolen.md"
@@ -540,7 +540,7 @@ class TestRelocateRespectsThreadIsolation:
 
     def test_allows_a_target_inside_the_actors_own_tray(self, workspace_zone):
         db = get_db()
-        actor = _mk_session(db)
+        actor = _mk_thread(db)
         source, _unused = _paths(workspace_zone)
         art = _register_file(db, actor, source)
         mine = workspace_zone / ".threads" / actor / "working" / "kept.md"
@@ -557,7 +557,7 @@ class TestRelocateAuditTrail:
         import json
 
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = _register_file(db, sid, source)
 
@@ -604,7 +604,7 @@ class TestRelocateOnlyHandlesWorkspaceIdentities:
 
     def test_rejects_a_non_workspace_artifact(self, workspace_zone):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = self._upload(db, sid, source)
 
@@ -623,7 +623,7 @@ class TestRelocateOnlyHandlesWorkspaceIdentities:
 
     def test_rejection_leaves_no_relocation_intent_behind(self, workspace_zone):
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = self._upload(db, sid, source)
 
@@ -644,7 +644,7 @@ class TestRelocateOnlyHandlesWorkspaceIdentities:
         surfaced from the identity UPDATE.
         """
         db = get_db()
-        sid = _mk_session(db)
+        sid = _mk_thread(db)
         source, target = _paths(workspace_zone)
         art = _register_file(db, sid, source)
         occupant = _register_file(db, sid, target)

@@ -5,8 +5,6 @@ import sys
 from typing import Any
 from unittest.mock import patch
 
-import httpx
-
 from eval.credentials import AUTH_QUERY_KEY as _AUTH_KEY, mint_disposable_token
 
 

@@ -9,7 +9,7 @@ from loguru import logger
 from infra import state
 from infra.auth import authenticate, narrow_to_listener
 from core.turn_core import TurnIdentity
-from core.turn_core import active_turn_thread_ids, active_turns_for_owner
+from core.turn_core import active_turns_for_owner
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
@@ -18,11 +18,6 @@ from ws.presence_control import release_socket
 
 
 OwnedThread = Callable[[dict, str], Awaitable[object | None]]
-
-
-def active_turn_ids() -> set[str]:
-    """Canonical thread ids with a durable generation in progress."""
-    return active_turn_thread_ids()
 
 
 async def authenticate_ws(ws: WebSocket) -> dict | None:
@@ -128,7 +123,7 @@ async def handle_subscribe(
         try:
             await state.send_to_client(ws, {
                 "type": "error", "thread_id": thread_id,
-                "message": "not_authorized_for_session",
+                "message": "not_authorized_for_thread",
             })
         except (RuntimeError, ConnectionError, AttributeError):
             pass
@@ -159,7 +154,7 @@ async def handle_subscribe(
     started_at = active_turns[0].get("started_at") if active_turns else None
     try:
         await state.send_to_client(ws, {
-            "type": "session_snapshot",
+            "type": "thread_snapshot",
             "thread_id": thread_id,
             "turn_id": turn_id,
             "turn_order": turn_order,
@@ -188,7 +183,7 @@ def handle_unsubscribe(ws: WebSocket, thread_id: str) -> None:
 
 
 async def owned_thread(user: dict, thread_id: str):
-    """Fetch a session row (``SELECT *``) scoped to ``user``, or None if missing/unowned."""
+    """Fetch a thread row (``SELECT *``) scoped to ``user``, or None if missing/unowned."""
     if not thread_id:
         return None
 

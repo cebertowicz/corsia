@@ -6,7 +6,7 @@ Only the currently observed layouts are supported:
 * ``threads/<id>`` is moved as its already-structured directory.
 
 This module deliberately has no generalized migration registry.  Its callers
-provide DB-known session IDs, dry-runs validate exactly what apply would move,
+provide DB-known thread IDs, dry-runs validate exactly what apply would move,
 and the entire supplied scope is preflighted before a single source changes.
 """
 
@@ -71,7 +71,7 @@ def migrate_scope(
 ) -> MigrationResult:
     """Directly migrate known legacy thread directories in one scope.
 
-    ``thread_ids`` is mandatory: only session IDs obtained from the database are
+    ``thread_ids`` is mandatory: only thread IDs obtained from the database are
     eligible.  A destination by itself is an idempotent no-op.  Any destination
     plus legacy source, both legacy sources, malformed identity, or symlinked
     source/target rejects the whole scope before mutation.
@@ -242,41 +242,41 @@ def _move_structured_layout(plan: _PlannedMove) -> None:
     shutil.move(str(plan.source), str(plan.destination))
 
 
-def _repoint_entry(entry: str, sid: str) -> str:
-    """Rewrite only this session's legacy bootloader paths into ``.threads``."""
-    working = _legacy_entry_match(entry, _WORKING, sid)
+def _repoint_entry(entry: str, thread_id: str) -> str:
+    """Rewrite only this thread's legacy bootloader paths into ``.threads``."""
+    working = _legacy_entry_match(entry, _WORKING, thread_id)
     if working is not None:
         prefix, tail = working
         destination = _thread_dest_relpath(tail, {tail})
-        return f"{prefix}.threads/{sid}/{destination}"
-    structured = _legacy_entry_match(entry, "threads", sid)
+        return f"{prefix}.threads/{thread_id}/{destination}"
+    structured = _legacy_entry_match(entry, "threads", thread_id)
     if structured is not None:
         prefix, tail = structured
-        return f"{prefix}.threads/{sid}/{tail}"
+        return f"{prefix}.threads/{thread_id}/{tail}"
     return entry
 
 
-def _legacy_entry_match(entry: str, layout: str, sid: str) -> tuple[str, str] | None:
+def _legacy_entry_match(entry: str, layout: str, thread_id: str) -> tuple[str, str] | None:
     """Return the scope prefix and tail for one exact legacy path segment."""
-    match = re.search(rf"(^|/){re.escape(layout)}/{re.escape(sid)}/", entry)
+    match = re.search(rf"(^|/){re.escape(layout)}/{re.escape(thread_id)}/", entry)
     if not match:
         return None
     prefix = entry[: match.start()] + match.group(1)
     return prefix, entry[match.end() :]
 
 
-def session_working_relpaths(entries: list[str], sid: str) -> set[str]:
-    """Return configured relpaths below this session's legacy working directory."""
+def thread_working_relpaths(entries: list[str], thread_id: str) -> set[str]:
+    """Return configured relpaths below this thread's legacy working directory."""
     relpaths: set[str] = set()
     for entry in entries:
-        match = _legacy_entry_match(str(entry), _WORKING, sid)
+        match = _legacy_entry_match(str(entry), _WORKING, thread_id)
         if match is not None and match[1]:
             relpaths.add(match[1])
     return relpaths
 
 
-def repoint_session_bootloader_paths(db, *, dry_run: bool = False) -> int:
-    """Repoint only owning-session bootloader entries from legacy layouts.
+def repoint_thread_bootloader_paths(db, *, dry_run: bool = False) -> int:
+    """Repoint only owning-thread bootloader entries from legacy layouts.
 
     Legacy ``working/<own-id>`` entries route through the durable router,
     legacy ``threads/<own-id>`` entries receive a direct prefix replacement,
@@ -288,7 +288,7 @@ def repoint_session_bootloader_paths(db, *, dry_run: bool = False) -> int:
     ).fetchall()
     rewritten = 0
     for row in rows:
-        sid = row["id"] if hasattr(row, "keys") else row[0]
+        thread_id = row["id"] if hasattr(row, "keys") else row[0]
         raw = row["bootloader_files"] if hasattr(row, "keys") else row[1]
         try:
             entries = json.loads(raw)
@@ -297,13 +297,13 @@ def repoint_session_bootloader_paths(db, *, dry_run: bool = False) -> int:
         if not isinstance(entries, list):
             continue
         original = [str(entry) for entry in entries]
-        updated = [_repoint_entry(entry, str(sid)) for entry in original]
+        updated = [_repoint_entry(entry, str(thread_id)) for entry in original]
         if updated == original:
             continue
         rewritten += 1
         if not dry_run:
             db.execute(
                 "UPDATE threads SET bootloader_files = ? WHERE id = ?",
-                (json.dumps(updated), sid),
+                (json.dumps(updated), thread_id),
             )
     return rewritten

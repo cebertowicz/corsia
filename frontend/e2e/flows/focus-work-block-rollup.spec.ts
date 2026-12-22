@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type Page, type TestInfo } from '@playwright/test';
-import { createSession, openAppByUrl, TEST_TOKEN, waitForWsConnected, watchSessionSubscriptions } from '../support/corsia';
+import { createThread, openAppByUrl, TEST_TOKEN, waitForWsConnected, watchThreadSubscriptions } from '../support/corsia';
 import { injectMessage } from '../support/mock';
 
 type LiveState =
@@ -112,14 +112,14 @@ for (const theme of ['light', 'dark'] as const) {
 	test(`@surface:focus-work-block-rollup Focus work-block states in ${theme}`, async ({ page, request }, testInfo) => {
 		test.setTimeout(120_000);
 		const title = `focus-work-block-rollup-${theme}-${Date.now()}`;
-		const parentId = await createSession(request, title);
+		const parentId = await createThread(request, title);
 		await injectMessage(request, parentId, {
 			role: 'assistant', content: 'Background preparation.', metadata: { turn_id: 'parent-turn', tool_calls: [{ id: 'background-one', name: 'read_file', arguments: {} }] },
 		}, TEST_TOKEN);
 		await injectMessage(request, parentId, {
 			role: 'assistant', content: 'Background follow-up.', metadata: { turn_id: 'parent-turn', tool_calls: [{ id: 'background-two', name: 'read_file', arguments: {} }] },
 		}, TEST_TOKEN);
-		const subscriptions = watchSessionSubscriptions(page);
+		const subscriptions = watchThreadSubscriptions(page);
 		await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await openThread(page, title);

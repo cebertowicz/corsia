@@ -7,7 +7,6 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from core.measurement_token_contract import priceable_usage_predicate
 from host_access.failure_reasons import safe_rejection
@@ -16,7 +15,7 @@ from infra.config import DB_PATH
 from infra.product_events import emit_product_event
 from infra.queries import thread_available_sql
 from infra.audit_stored_messages import STORED_MESSAGES_SQL
-from infra.sqlite_deadline import stop_at
+from infra.sqlite_deadline import Deadline, DeadlineConnection, DeadlineExpired
 from llm.error_cause import harness_cause_kind
 from infra.audit_checkpoint_health import checkpoint_health
 from infra.audit_plan_activity import plan_activity
@@ -217,6 +216,38 @@ def _register_functions(db: sqlite3.Connection) -> None:
     )
 
 
+def _metric_rows(
+    db: sqlite3.Connection,
+    metric: str,
+    actor: sqlite3.Row,
+    start: datetime | None,
+    end: datetime | None,
+    readers: Mapping[str, Callable[..., list]] | None,
+    deadline: Deadline,
+) -> list:
+    """The rows one metric asks for, from whichever reader owns that metric."""
+    if metric in _READER_METRICS:
+        assert start is not None and end is not None
+        hours_metric = metric in _HOURS_READER_METRICS
+        reader = (readers or {}).get(metric)
+        if reader is None:
+            raise AuditReadError("unavailable", "This metric's reader was not supplied by the "
+                                  "caller; report it as a defect. A host lease will not fix it.")
+        # Hours metrics also take the metric name; restart_holds takes the project scope.
+        rows = (reader(db, metric, actor["user_id"], actor["project_id"], start, end,
+                       MAX_ROWS + 1) if hours_metric else
+                reader(db, actor["user_id"], *((actor["project_id"],)
+                       if metric == "restart_holds" else ()), start, end, MAX_ROWS + 1))
+        if len(rows) > MAX_ROWS:
+            raise AuditReadError("result_limit", "Audit result exceeds the fixed row limit; narrow the window.")
+        return rows
+    if metric in _WINDOWED_READERS:
+        assert start is not None and end is not None
+        return _WINDOWED_READERS[metric](db, actor["user_id"], start, end)
+    return _query(db, metric, actor["user_id"], actor["project_id"], start, end,
+                  deadline.expires_at)
+
+
 def _read_audit_metric(
     actor_thread_id: str,
     user_id: str | None,
@@ -225,20 +256,30 @@ def _read_audit_metric(
     since: str | None = None,
     until: str | None = None,
     readers: Mapping[str, Callable[..., list]] | None = None,
+    deadline: Deadline | None = None,
 ) -> dict:
-    """Read one fixed metric after binding the actor to its owned project."""
+    """Read one fixed metric after binding the actor to its owned project.
+
+    ``deadline`` is the caller's: one an event loop can interrupt stops this read when the
+    deadline passes, however long a single step takes (#4049).
+    """
     if metric not in AUDIT_METRICS:
         raise AuditReadError("invalid_metric", "Choose one of: " + ", ".join(AUDIT_METRICS) + ".")
     start, end = _window(metric, since, until)
     if not actor_thread_id:
         raise AuditReadError("scope_denied", "An authenticated caller thread is required.")
-    deadline = time.monotonic() + TIMEOUT_SECONDS
+    deadline = deadline if deadline is not None else Deadline(TIMEOUT_SECONDS)
+    # The window starts here, where the read begins in its pool thread and before the
+    # connection opens, exactly as before the deadline belonged to the caller.
+    deadline.begin()
     try:
-        with closing(sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+        db = sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=0.25,
+                             factory=DeadlineConnection)
+        try:
+            deadline.hold(db)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA query_only=ON")
             db.execute("PRAGMA busy_timeout=250")
-            stop_at(db, deadline)
             _register_functions(db)
             # Bind identity and all metric rows to one read snapshot.
             db.execute("SAVEPOINT scoped_audit_read")
@@ -255,30 +296,18 @@ def _read_audit_metric(
                 raise AuditReadError(
                     "scope_denied", "Audit reads require a caller-owned thread in a project."
                 )
-            if metric in _READER_METRICS:
-                assert start is not None and end is not None
-                hours_metric = metric in _HOURS_READER_METRICS
-                reader = (readers or {}).get(metric)
-                if reader is None:
-                    raise AuditReadError("unavailable", "This metric's reader was not supplied by the "
-                                          "caller; report it as a defect. A host lease will not fix it.")
-                # Hours metrics also take the metric name; restart_holds takes the project scope.
-                rows = (reader(db, metric, actor["user_id"], actor["project_id"], start, end,
-                               MAX_ROWS + 1) if hours_metric else
-                        reader(db, actor["user_id"], *((actor["project_id"],)
-                               if metric == "restart_holds" else ()), start, end, MAX_ROWS + 1))
-                if len(rows) > MAX_ROWS:
-                    raise AuditReadError("result_limit", "Audit result exceeds the fixed row limit; narrow the window.")
-            elif metric in _WINDOWED_READERS:
-                assert start is not None and end is not None
-                rows = _WINDOWED_READERS[metric](db, actor["user_id"], start, end)
-            else:
-                rows = _query(db, metric, actor["user_id"], actor["project_id"], start, end, deadline)
-            if time.monotonic() >= deadline:
+            rows = _metric_rows(db, metric, actor, start, end, readers, deadline)
+            if time.monotonic() >= deadline.expires_at:
                 raise _timeout_error(metric, since)
             db.execute("RELEASE scoped_audit_read")
+        finally:
+            # Let go before the close: an interrupt arriving here must not touch a closed
+            # connection, and this read's connection is never reused by another statement.
+            deadline.release()
+            db.close()
     except sqlite3.Error as exc:
-        if "interrupted" in str(exc).lower() or time.monotonic() >= deadline:
+        if (isinstance(exc, DeadlineExpired) or "interrupted" in str(exc).lower()
+                or time.monotonic() >= deadline.expires_at):
             raise _timeout_error(metric, start) from exc
         # SQLite's own message names its error class (malformed JSON, locked), never a row.
         logging.getLogger(__name__).warning(
@@ -307,12 +336,14 @@ def read_audit_metric(
     since: str | None = None,
     until: str | None = None,
     readers: Mapping[str, Callable[..., list]] | None = None,
+    deadline: Deadline | None = None,
 ) -> dict:
     """Read a fixed metric and count success or denial without private contents."""
     metric_name = metric if metric in AUDIT_METRICS else "invalid"
     try:
         result = _read_audit_metric(
             actor_thread_id, user_id, metric, since=since, until=until, readers=readers,
+            deadline=deadline,
         )
     except AuditReadError as exc:
         emit_product_event(

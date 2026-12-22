@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { test, expect } from '../support/test';
-import { createSession, loginByUrl } from '../support/corsia';
+import { createThread, loginByUrl } from '../support/corsia';
 
 /** Seed a person step the shared browser's guard opened, in a thread whose browser has no page. */
 function seedGuardStep(thread: string, title: string): void {
@@ -28,7 +28,7 @@ test('Activity shows the shared browser for a guard step even when its thread ha
 	const phone = info.project.name === 'chromium-mobile';
 	await page.setViewportSize(phone ? { width: 393, height: 852 } : { width: 1440, height: 900 });
 	const title = `activity-no-browser-${Date.now()}`;
-	const thread = await createSession(request, title);
+	const thread = await createThread(request, title);
 	seedGuardStep(thread, 'Sign in to the fixture');
 	await loginByUrl(page);
 	if (phone) await page.getByRole('button', { name: 'Toggle sidebar' }).click();

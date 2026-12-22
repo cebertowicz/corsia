@@ -1,4 +1,4 @@
-"""Session message actions, paging, and tool-result routes."""
+"""Thread message actions, paging, and tool-result routes."""
 
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ async def get_messages(
     from_id: str | None = None,
     to_id: str | None = None,
 ):
-    """Fetch one display page of messages for a session (cursor pagination).
+    """Fetch one display page of messages for a thread (cursor pagination).
 
     - limit: max DISPLAY messages to return (after tool-row collapse). When
       omitted without `before`, the full transcript is returned. `before`
@@ -249,7 +249,7 @@ async def get_tool_result(
     tool_call_id: str,
     token: str,
 ):
-    """Fetch one click-gated tool result from an authorized session."""
+    """Fetch one click-gated tool result from an authorized thread."""
     user = authenticate(token)
     if not user:
         raise HTTPException(401)

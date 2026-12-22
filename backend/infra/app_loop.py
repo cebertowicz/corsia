@@ -17,6 +17,8 @@ from typing import Any, TypeVar
 
 from loguru import logger
 
+from infra.background_tasks import track_background_task
+
 _LOOP: asyncio.AbstractEventLoop | None = None
 _LOCK = threading.RLock()
 _AWAITED: set[_Handoff] = set()
@@ -60,8 +62,6 @@ def submit(coroutine: Coroutine[Any, Any, Any]) -> None:
 
 
 def _start(coroutine: Coroutine[Any, Any, Any]) -> None:
-    from ws.ingress import track_background_task
-
     track_background_task(asyncio.get_running_loop().create_task(coroutine))
 
 

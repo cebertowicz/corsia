@@ -13,13 +13,13 @@ from core import thread_lifecycle_trims as lifecycle_trims
 from infra.database import TransactionOwnershipError
 from registry import service
 from tests.test_thread_lifecycle import (
-    CFG, NOW, _add_artifact_identity, _add_artifact_registration, _add_session,
+    CFG, NOW, _add_artifact_identity, _add_artifact_registration, _add_thread,
     _db, _peer_db, _thread_root,
 )
 
 
 def _purge_candidate(db, workspace):
-    _add_session(db, "owner", state="archived", archived_reason="dormancy",
+    _add_thread(db, "owner", state="archived", archived_reason="dormancy",
                  archived_at=NOW - timedelta(days=181),
                  last_activity=NOW - timedelta(days=250))
     root = _thread_root(workspace, "owner")
@@ -52,7 +52,7 @@ def _reconcile(db, workspace, *, single=False):
 def test_working_sweep_batches_retirement_for_all_threads(tmp_path):
     db = _db()
     for thread_id in ("s1", "s2"):
-        _add_session(db, thread_id, last_activity=NOW - timedelta(days=1))
+        _add_thread(db, thread_id, last_activity=NOW - timedelta(days=1))
         missing = _thread_root(tmp_path, thread_id) / "working" / "missing.txt"
         artifact_id = f"{thread_id}-missing"
         _add_artifact_identity(db, artifact_id, path=missing, retention="ephemeral")
@@ -296,10 +296,10 @@ def test_late_missing_retirement_failure_rolls_back_the_whole_batch(tmp_path):
 def test_provider_retirement_obeys_caller_rollback(isolated_db, operation):
     from infra.database import get_db, write_transaction
     from subagents import cc_resume_transition, cc_shutdown, codex_runtime
-    from tests.registry_helpers import make_session, seed_artifact
+    from tests.registry_helpers import make_thread, seed_artifact
 
     db = get_db()
-    owner = make_session(db)
+    owner = make_thread(db)
     for name in ("first", "second"):
         seed_artifact(db, artifact_id=name,
                       integration="codex" if operation == "codex" else "claude-code",
@@ -335,10 +335,10 @@ def test_missing_cc_retirement_keeps_a_replaced_registration(isolated_db):
     from infra.database import get_db
     from registry import models
     from subagents import cc_resume_transition
-    from tests.registry_helpers import make_session, seed_artifact
+    from tests.registry_helpers import make_thread, seed_artifact
 
     db = get_db()
-    owner = make_session(db)
+    owner = make_thread(db)
     seed_artifact(
         db, artifact_id="replacement", integration="claude-code", type="session",
         external_id="new-session", parent_thread_id=owner,
@@ -356,10 +356,10 @@ def test_missing_cc_retirement_keeps_a_replaced_registration(isolated_db):
 def test_codex_retirement_batch_does_not_commit_a_successful_prefix(isolated_db):
     from infra.database import get_db
     from subagents import codex_runtime
-    from tests.registry_helpers import make_session, seed_artifact
+    from tests.registry_helpers import make_thread, seed_artifact
 
     db = get_db()
-    owner = make_session(db)
+    owner = make_thread(db)
     for name in ("first", "second", "keep"):
         seed_artifact(db, artifact_id=name, integration="codex", type="thread",
                       external_id=name, parent_thread_id=owner)

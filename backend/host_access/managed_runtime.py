@@ -8,13 +8,14 @@ import os
 from typing import TYPE_CHECKING, Any, Awaitable
 
 from host_access.managed_log import (
+    MarkerRedactor,
     open_new_log,
     read_log_tail,
     retain_tail,
     tail_log_path,
 )
 from host_access.process_launch import close_fd, discard_refused_launch
-from host_access.redaction import REDACTED
+from infra.db_async import run_off_db
 
 if TYPE_CHECKING:
     from host_access.processes import BackgroundProcessResult, ProcessRecord, _RuntimeProcess
@@ -24,7 +25,6 @@ DEFAULT_STALL_AFTER_SECONDS = 900
 LONG_RUNNING_POLL_SECONDS = 30.0
 LONG_RUNNING_HEAD_BYTES = 256 * 1024
 LONG_RUNNING_TAIL_BYTES = 4 * 1024 * 1024
-_FRAGMENT_REDACT_BYTES = 8
 
 
 class ManagedRuntimeMixin:
@@ -310,14 +310,21 @@ class ManagedRuntimeMixin:
         stdout: asyncio.StreamReader,
     ) -> None:
         cap = self.max_log_bytes
-        redactor = _MarkerRedactor(runtime.owner_marker)
+        redactor = MarkerRedactor(runtime.owner_marker)
         written = 0
         with open_new_log(runtime.record.log_path) as log_file:
 
-            def emit(data: bytes, *, output: bool) -> None:
-                nonlocal written
+            def touch(data: bytes, *, output: bool) -> None:
                 if output or data:
                     self._touch_output(runtime, truncated=written + len(data) > cap)
+
+            def emit(data: bytes) -> None:
+                """The blocking file writes, off the loop (``run_off_db``).
+
+                ``run_off_db`` joins the writer on cancellation, so a cancelled
+                spool never closes these handles under a running write.
+                """
+                nonlocal written
                 accepted = data[: max(0, cap - written)]
                 log_file.write(accepted)
                 log_file.flush()
@@ -325,9 +332,13 @@ class ManagedRuntimeMixin:
 
             try:
                 while chunk := await stdout.read(64 * 1024):
-                    emit(redactor.feed(chunk), output=True)
+                    data = redactor.feed(chunk)
+                    touch(data, output=True)
+                    await run_off_db(emit, data)
             finally:
-                emit(redactor.flush(), output=False)
+                held = redactor.flush()
+                touch(held, output=False)
+                await run_off_db(emit, held)
 
     async def _spool_head_and_tail(
         self,
@@ -337,14 +348,22 @@ class ManagedRuntimeMixin:
         head_path = runtime.record.log_path
         tail_path = tail_log_path(head_path)
         tail_cap = self.long_running_tail_bytes
-        redactor = _MarkerRedactor(runtime.owner_marker)
+        redactor = MarkerRedactor(runtime.owner_marker)
         head_written = tail_size = total = 0
+        truncated = False
         tail = open_new_log(tail_path)
         try:
             with open_new_log(head_path) as head:
 
                 def emit(chunk: bytes, *, output: bool) -> None:
-                    nonlocal head_written, tail_size, total, tail
+                    """One chunk's blocking file writes, off the loop (``run_off_db``).
+
+                    The tail is rewritten only once it would pass twice its cap, back to
+                    its last cap bytes: every reader reads from the end, so the last cap
+                    bytes are all any of them needs. The on-disk bound is therefore up to
+                    twice the tail cap per log.
+                    """
+                    nonlocal head_written, tail_size, total, truncated, tail
                     if not output and not chunk:
                         return
                     total += len(chunk)
@@ -354,45 +373,26 @@ class ManagedRuntimeMixin:
                         head.flush()
                         head_written += len(accepted)
                     tail_chunk = chunk[-tail_cap:]
-                    retained = tail_cap - len(tail_chunk)
-                    if tail_size > retained:
+                    if tail_size + len(tail_chunk) > 2 * tail_cap:
                         tail.close()
-                        tail_size = retain_tail(tail_path, retained)
+                        tail_size = retain_tail(tail_path, tail_cap)
                         tail = tail_path.open("ab")
                     tail.write(tail_chunk)
                     tail.flush()
                     tail_size += len(tail_chunk)
-                    self._touch_output(runtime, truncated=total > tail_size)
+                    truncated = total > tail_size
 
                 try:
                     while raw := await stdout.read(64 * 1024):
-                        emit(redactor.feed(raw), output=True)
+                        data = redactor.feed(raw)
+                        # Each chunk's writes are awaited before the next read, so
+                        # chunks stay in order and output cannot pile up in memory.
+                        await run_off_db(emit, data, output=True)
+                        self._touch_output(runtime, truncated=truncated)
                 finally:
-                    emit(redactor.flush(), output=False)
+                    held = redactor.flush()
+                    if held:
+                        await run_off_db(emit, held, output=False)
+                        self._touch_output(runtime, truncated=truncated)
         finally:
             tail.close()
-
-
-class _MarkerRedactor:
-    def __init__(self, marker: str) -> None:
-        self._marker = marker.encode()
-        self._held = b""
-
-    def feed(self, chunk: bytes) -> bytes:
-        if not self._marker:
-            return chunk
-        data = (self._held + chunk).replace(self._marker, REDACTED.encode())
-        keep = next(
-            (
-                size
-                for size in range(min(len(self._marker) - 1, len(data)), 0, -1)
-                if data.endswith(self._marker[:size])
-            ),
-            0,
-        )
-        self._held = data[len(data) - keep :] if keep else b""
-        return data[: len(data) - keep]
-
-    def flush(self) -> bytes:
-        held, self._held = self._held, b""
-        return REDACTED.encode() if len(held) >= _FRAGMENT_REDACT_BYTES else held

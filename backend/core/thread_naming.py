@@ -146,19 +146,17 @@ async def _call_title_llm(prompt: str, model: str, *, thread_id: str | None = No
     return _clean_title(raw)
 
 
-# Strong references keep each detached usage write alive until it lands.
-_usage_writes: set[asyncio.Task[None]] = set()
-
-
 def _record_title_usage_detached(observed: list[Any], thread_id: str | None) -> None:
     """Start the usage write in a task of its own, so the title never waits on the ledger."""
     # llm_usage.thread_id is NOT NULL, so a title call with no thread has no row to write.
     if thread_id is None or not observed:
         return
     try:
-        task = asyncio.get_running_loop().create_task(_record_title_usage(observed, thread_id))
-        _usage_writes.add(task)
-        task.add_done_callback(_usage_writes.discard)
+        from infra.background_tasks import track_background_task
+
+        task = asyncio.get_running_loop().create_task(
+            _record_title_usage(observed, thread_id), name="thread_naming:title_usage")
+        track_background_task(task)
     except Exception as exc:
         logger.warning("thread title usage telemetry not started: {}", type(exc).__name__)
 

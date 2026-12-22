@@ -146,7 +146,7 @@ describe('ConnectAppFlow', () => {
 		type('What it runs', 'npx -y @example/app');
 		press('Continue');
 		press('Connect');
-		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't connect: no response"));
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t connect: no response"));
 		expect(document.body.textContent).toContain("The app didn't respond within 10 seconds. Go back and compare What it runs with the app's setup instructions, then try again. It may also need something that isn't installed on your computer; its setup instructions say what.");
 		expect(document.body.textContent).toContain('Retry');
 		press('Back');
@@ -161,7 +161,7 @@ describe('ConnectAppFlow', () => {
 		type('What it runs', 'npx -y @example/app');
 		press('Continue');
 		press('Connect');
-		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't connect: download failed"));
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t connect: download failed"));
 		expect(document.body.textContent).toContain("CORSIA couldn't download what this app needs to run on this computer. Check that you're connected to the internet, then try again. If it keeps happening, your network may be blocking the download.");
 	});
 

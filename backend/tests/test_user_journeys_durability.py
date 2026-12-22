@@ -104,7 +104,7 @@ async def test_j7_a_waiting_input_offers_both_exits_and_retry_is_idempotent(
     must work, and pressing one twice must be harmless. A control that works
     once and then 500s is a control the user cannot trust the first time.
     """
-    thread_id = await journeys.create_session("J7 exits")
+    thread_id = await journeys.create_thread("J7 exits")
     await journeys.seed_replies([HELD])
 
     async with TurnDriver(journeys.backend) as driver:
@@ -149,7 +149,7 @@ async def test_j8_the_queue_journey_repeats_in_the_same_thread(journeys) -> None
     The second round must behave identically AND must not disturb the first:
     the round-one rows keep the sequences they earned.
     """
-    thread_id = await journeys.create_session("J8 repeat")
+    thread_id = await journeys.create_thread("J8 repeat")
     landed: list[int] = []
 
     for round_number in (1, 2):
@@ -198,7 +198,7 @@ async def test_j9_a_second_surface_sees_the_queue_and_its_delivery(journeys) -> 
     that it stopped being queued — otherwise the other device keeps a chip on
     screen for a message that is already in the transcript.
     """
-    thread_id = await journeys.create_session("J9 two surfaces")
+    thread_id = await journeys.create_thread("J9 two surfaces")
     await journeys.seed_replies([
         {"content": "HOLD_2S", "completion_gate": GATE, "finish_reason": "stop"},
         {"content": "DRAINED_2S", "finish_reason": "stop"},
@@ -259,7 +259,7 @@ async def test_j10_a_crash_leaves_the_transcript_intact_and_offers_no_stop(
     the turn that died. Because the process died after provider dispatch, that
     exact input becomes visibly ambiguous and is never replayed automatically.
     """
-    thread_id = await journeys.create_session("J10 crash and boot")
+    thread_id = await journeys.create_thread("J10 crash and boot")
     await journeys.seed_replies([{"content": "BEFORE_CRASH", "finish_reason": "stop"}])
     await one_turn(journeys, thread_id, "finished before the crash")
     before = await journeys.messages(thread_id)
@@ -327,7 +327,7 @@ async def test_j10_past_the_thread_answers_the_next_message_after_a_boot(
     message and getting an answer — with no repair call, no Retry press, and
     nothing to clean up first.
     """
-    thread_id = await journeys.create_session("J10 use the thread after a boot")
+    thread_id = await journeys.create_thread("J10 use the thread after a boot")
     # The crash must land MID-TURN, which is when recovery has work to do and
     # writes the recovery event this journey trips over. A crash on an idle
     # thread recovers cleanly and would hide the defect.
@@ -375,7 +375,7 @@ async def test_j11_a_model_switch_leaves_the_thread_usable(journeys) -> None:
     The prior turns stay exactly as they were: a switch re-targets what comes
     NEXT and rewrites no history.
     """
-    thread_id = await journeys.create_session("J11 model switch")
+    thread_id = await journeys.create_thread("J11 model switch")
     await journeys.seed_replies([{"content": "ON_THE_FIRST_MODEL",
                                   "finish_reason": "stop"}])
     await one_turn(journeys, thread_id, "before the switch")
@@ -383,7 +383,7 @@ async def test_j11_a_model_switch_leaves_the_thread_usable(journeys) -> None:
 
     switched = await journeys.switch_model(thread_id, "mock/pressure-model")
     assert switched, "the model switch returned nothing the client can render"
-    assert (await journeys.session_row(thread_id))["model"] == (
+    assert (await journeys.thread_row(thread_id))["model"] == (
         "mock/pressure-model"
     ), "the switch reported success and the thread kept its old model"
 
@@ -429,7 +429,7 @@ async def test_j11_past_a_switch_into_a_smaller_model_never_asks(
     """
     from tests.contract.matrix_runner import CHECKPOINT_REPLY, TOKEN
 
-    thread_id = await journeys.create_session("J11 switch into a smaller model")
+    thread_id = await journeys.create_thread("J11 switch into a smaller model")
     await journeys.seed_pressured_history(thread_id)
     roomier_profile = f"/api/models/mock-test-model/profile?token={TOKEN}"
     await journeys._request(
@@ -437,7 +437,7 @@ async def test_j11_past_a_switch_into_a_smaller_model_never_asks(
     )
 
     await journeys.switch_model(thread_id, "mock/test-model")
-    assert (await journeys.session_row(thread_id))["model"] == "mock/test-model"
+    assert (await journeys.thread_row(thread_id))["model"] == "mock/test-model"
     # The successful-pressure fixture must fit its own checkpoint request.
     # Add delivered history here so this separate downshift really exceeds
     # the smaller destination even without a new foreground input.
@@ -456,12 +456,12 @@ async def test_j11_past_a_switch_into_a_smaller_model_never_asks(
 
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
-        if (await journeys.session_row(thread_id))["model"] == (
+        if (await journeys.thread_row(thread_id))["model"] == (
             "mock/pressure-model"
         ):
             break
         await asyncio.sleep(1)
-    assert (await journeys.session_row(thread_id))["model"] == (
+    assert (await journeys.thread_row(thread_id))["model"] == (
         "mock/pressure-model"
     ), f"the unattended switch never landed (accepted as {accepted})"
     assert await journeys.call_count() == 1, "downshift must checkpoint exactly once"

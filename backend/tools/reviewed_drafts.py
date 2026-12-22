@@ -17,7 +17,7 @@ from core.workspace_layout import resolve_project_root, resolve_thread_working_r
 from infra import config
 from infra.database import get_db
 from infra.db_async import run_in_db
-from tools.action_drafts import DraftError, create_draft, record_draft
+from tools.action_drafts import create_draft, record_draft
 from tools.action_gate import _read_bytes
 from tools.filesystem import WriteFileTool
 

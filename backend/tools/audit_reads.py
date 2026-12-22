@@ -6,8 +6,10 @@ import json
 from typing import Any
 
 from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
+from infra import audit_reads as audit_metric_reads
 from infra.audit_reads import AUDIT_METRICS, MAX_ROWS, AuditReadError, read_audit_metric
 from infra.db_async import run_in_db
+from infra.sqlite_deadline import interrupt_at
 from tools.base import Tool
 
 
@@ -277,16 +279,21 @@ class AuditReadTool(Tool):
             usage_rollup.schedule_refresh()
 
         try:
-            result = await run_in_db(
-                lambda: read_audit_metric(
-                    thread_id,
-                    None,
-                    kwargs["metric"],
-                    since=kwargs.get("since"),
-                    until=kwargs.get("until"),
-                    readers=READERS,
+            # The loop's own timer interrupts the read when the deadline passes, so a read whose
+            # steps are slow stops near the deadline instead of running on (#4049). The timeout
+            # is read from the module that owns it, so one value governs the read and its timer.
+            async with interrupt_at(audit_metric_reads.TIMEOUT_SECONDS) as deadline:
+                result = await run_in_db(
+                    lambda: read_audit_metric(
+                        thread_id,
+                        None,
+                        kwargs["metric"],
+                        since=kwargs.get("since"),
+                        until=kwargs.get("until"),
+                        readers=READERS,
+                        deadline=deadline,
+                    )
                 )
-            )
         except AuditReadError as exc:
             return json.dumps(
                 {"error": exc.category, "next": exc.detail}, separators=(",", ":")

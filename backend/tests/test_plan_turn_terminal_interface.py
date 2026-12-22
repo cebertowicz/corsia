@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from infra.database import write_transaction
 from plans import admission, service, tool_dispatches
-from tests.test_clean_turn_terminal import _db, _session
+from tests.test_clean_turn_terminal import _db, _insert_thread
 from tests.test_plan_turn_terminal_settlement import (
     THREAD,
     _attempt,
@@ -34,7 +34,7 @@ def test_settle_turn_keeps_a_valid_selection_and_is_idempotent() -> None:
     """Orphaned calls close as unknown by Turn id; valid work stays selected."""
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         _plan, task, attempt_id = _selected_task(db, THREAD)
         _open_dispatch(db, attempt_id, "turn-crashed")
 
@@ -59,7 +59,7 @@ def test_settle_turn_after_a_park_only_closes_the_call() -> None:
     """
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         plan, task_a, attempt_a = _selected_task(db, THREAD)
         task_b = _task(db, plan.id, "Task B", 1)
         service.transition_node(task_b.id, "active", db=db)
@@ -90,7 +90,7 @@ def test_settle_turn_releases_a_selection_left_on_a_closed_task() -> None:
     """
     db = _db()
     try:
-        _session(db, THREAD)
+        _insert_thread(db, THREAD)
         plan, task_a, attempt_a = _selected_task(db, THREAD)
         task_b = _task(db, plan.id, "Task B", 1)
         service.transition_node(task_b.id, "active", db=db)

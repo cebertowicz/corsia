@@ -12,11 +12,11 @@ from fastapi.testclient import TestClient
 
 from infra.database import TransactionOwnershipError, get_db, write_transaction
 from registry import models, reconcile
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 def _seed(db, tmp_path, *, retention="durable"):
-    owner = make_session(db, user_id="fixture-user")
+    owner = make_thread(db, user_id="fixture-user")
     artifact = models.register_artifact(
         integration="workspace", type="document", external_id=str(tmp_path / "missing.md"),
         parent_thread_id=owner, path=str(tmp_path / "missing.md"),

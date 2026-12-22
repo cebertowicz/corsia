@@ -31,9 +31,9 @@ def test_warm_capacity_uses_terminal_receipt_plus_exact_tail(
     from infra.context_receipts import ContextReceiptIdentity, attach_context_receipt
     from infra.database import get_db
     from infra.queries import insert_message
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
-    _insert_session("thread-receipt", model="claude-code/sonnet", spawned_by=None)
+    _insert_thread("thread-receipt", model="claude-code/sonnet", spawned_by=None)
     identity = ContextReceiptIdentity(
         "claude-code",
         "claude-code/sonnet",

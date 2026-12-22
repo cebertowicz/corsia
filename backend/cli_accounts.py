@@ -118,7 +118,6 @@ def _delegate_token_path() -> Path:
 
 def _prompt_username(owners: list[str]) -> str:
     """Ask for a username, offering the login name when it is a valid one."""
-    from infra import accounts
 
     if owners:
         return input("Username: ")

@@ -9,7 +9,8 @@ def migrate_88_to_89(conn) -> None:
     # This migration reads rows by name; leave the startup connection as found.
     caller_factory, conn.row_factory = conn.row_factory, sqlite3.Row
     try:
-        conn.executescript("""
+        # One statement at a time: executescript would commit the ladder's transaction.
+        for statement in """
             CREATE TABLE provider_policies (
                 project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
                 provider_key TEXT NOT NULL CHECK (length(trim(provider_key)) > 0),
@@ -23,7 +24,9 @@ def migrate_88_to_89(conn) -> None:
                 project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
                 revision INTEGER NOT NULL DEFAULT 0
             );
-        """)
+        """.split(";"):
+            if statement.strip():
+                conn.execute(statement)
         revisions: dict[str, int] = {}
         rows = conn.execute("SELECT project_id,provider,allowlist_json,default_account_id,revision,switch_on_limit FROM project_vendor_accounts").fetchall()
         for row in rows:
