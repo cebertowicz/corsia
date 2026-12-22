@@ -41,6 +41,8 @@
 	let openedFor = $state<string | null>(null);
 
 	function closeThenOpen(openDecision: () => void): void {
+		// A sheet the person already closed, while the press was still being read, will report no close: open now.
+		if (!open && !closing) return openDecision();
 		afterClose = openDecision;
 		closing = true;
 		open = false;
