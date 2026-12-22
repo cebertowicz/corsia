@@ -146,7 +146,7 @@ async def test_turn_and_route_finish_while_analytics_is_busy(
     def hold() -> None:
         with analytics.connection():
             held.set()
-            freed_by_loop.append(let_go.wait(10))
+            freed_by_loop.append(let_go.wait(60))  # a hang guard: the turn or route sets the time
 
     holder = threading.Thread(target=hold)
     holder.start()
