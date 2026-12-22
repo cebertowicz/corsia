@@ -88,10 +88,14 @@ class World:
     def place(self, thread: str, user: str, project: str | None) -> None:
         self.db.execute("UPDATE threads SET user_id=?, project_id=? WHERE id=?", (user, project, thread))
 
-    async def step(self, folder: Path, *events: str, project: str | None = None) -> None:
-        """The lead registers a script kept in ``folder``; one step run of it prints a record per event."""
+    async def step(self, folder: Path, *events: str | dict, project: str | None = None) -> None:
+        """The lead registers a script kept in ``folder``; one step run of it prints a record per event.
+
+        A dict is printed as the measure itself, so a test can print a malformed one.
+        """
         async def run(*args, **kwargs):
-            lines = [{"measure": {"event.name": event, "attributes": {"item": "i1"}}} for event in events]
+            lines = [{"measure": event if isinstance(event, dict) else {"event.name": event, "attributes": {"item": "i1"}}}
+                     for event in events]
             return ScriptRun(0, "\n".join(json.dumps(line) for line in [*lines, VERDICT]).encode(), b"", False)
 
         async def call(owned, fn, *args, **kwargs):
@@ -115,6 +119,9 @@ class World:
              json.loads(row["attributes"]).get("workflow_version"))
             for row in self.db.execute("SELECT event_name,agent_thread_id,attributes FROM outcome_events ORDER BY id")
         ]
+
+    def last_measures(self) -> str:
+        return self.db.execute("SELECT last_measures FROM automation_schedules").fetchone()[0]
 
     def refused(self) -> list[tuple]:
         return [tuple(row) for row in self.db.execute(
@@ -158,6 +165,22 @@ async def test_a_step_script_cannot_record_another_agents_event_or_its_registran
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("good", [(), ("gate.done",)])
+async def test_a_step_scripts_malformed_lines_are_refused_as_the_workflows_owners(world: World, good: tuple) -> None:
+    await world.step(world.gate, {"event.name": "gate.done", "attributes": [1]}, *good)
+    assert [tuple(row) for row in world.db.execute(
+        "SELECT agent_thread_id,event_name,n FROM outcome_event_counters WHERE counter='record_refused'",
+    )] == [(GATE, "gate.done", 1)]
+    assert set(REGISTRY.refusals) == {GATE}
+
+
+@pytest.mark.asyncio
+async def test_the_registrants_status_line_names_whose_measure_status_holds_the_refusals(world: World) -> None:
+    await world.step(world.gate, "gate.done", "other.done")
+    assert world.last_measures() == f"measures: 1 recorded, 1 refused (measure_status of agent {GATE})"
+
+
+@pytest.mark.asyncio
 async def test_a_failed_workflow_lookup_of_any_kind_never_costs_the_step_its_verdict(world: World) -> None:
     def broken(*_args):
         raise KeyError("a kind of failure nobody listed")
@@ -173,6 +196,7 @@ async def test_a_step_script_kept_in_no_workflow_records_as_its_registrant(world
     await world.step(world.root / ".threads" / LEAD / "scripts", "lead.done", "gate.done")
     assert world.rows() == [("lead.done", LEAD, None, None)]
     assert world.refused() == [("namespace_not_owned", LEAD, 1)]
+    assert world.last_measures() == "measures: 1 recorded, 1 refused (measure_status)"
 
 
 @pytest.mark.asyncio

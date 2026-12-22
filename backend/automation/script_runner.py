@@ -194,7 +194,7 @@ async def _stamped(schedule: Schedule, report: RunReport, *, step: bool = False)
     admitted as the registrant's, so another agent's event stays refused.
     """
     workflow = (schedule.payload or {}).get("workflow")
-    if not (report.measures or report.events) or not (workflow or step):
+    if not (report.measures or report.measure_refusals or report.events) or not (workflow or step):
         return report
 
     project = None if schedule.scope_id == WORKSPACE_SCOPE else schedule.scope_id

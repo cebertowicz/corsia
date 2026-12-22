@@ -26,10 +26,12 @@ class MeasureOutcome:
     recorded: int = 0
     refused: int = 0
     accepted: int = 0  # lines admission took, including ones deduped against an earlier row
+    other_owner: str | None = None  # the agent the lines counted for, when not the registrant who reads ``line``
 
     @property
     def line(self) -> str:
-        return f"measures: {self.recorded} recorded, {self.refused} refused (measure_status)"
+        whose = f" of agent {self.other_owner}" if self.other_owner else ""
+        return f"measures: {self.recorded} recorded, {self.refused} refused (measure_status{whose})"
 
 
 def run_stamps(schedule: Schedule, report: RunReport) -> MeasureStamps:
@@ -91,4 +93,4 @@ def settle_measures(db: sqlite3.Connection, schedule: Schedule, report: RunRepor
             event_name=UNNAMED_LINE, count=report.measures_over_cap,
         )
     refused = len(report.measure_refusals) + report.measures_over_cap + (len(report.measures) - accepted)
-    return MeasureOutcome(recorded, refused, accepted)
+    return MeasureOutcome(recorded, refused, accepted, owner if owner != schedule.thread_id else None)
