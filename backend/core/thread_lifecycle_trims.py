@@ -89,7 +89,9 @@ def run_trims(db, now: datetime, cfg: LifecycleConfig, workspace: Path, report: 
     _trim_tool_payloads(db, now, cfg, report)
     _trim_working_tmp(db, now, cfg, workspace, report)
     from core.thread_lifecycle_ask_places import trim_ask_places
+    from core.thread_lifecycle_waiting_drafts import record_missing_draft_files
 
+    record_missing_draft_files(db, workspace)
     trim_ask_places(db, now, report)
 
 

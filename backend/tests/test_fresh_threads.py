@@ -77,7 +77,7 @@ def fresh_db(tmp_path, monkeypatch):
             delivery_error TEXT, delivery_revision INTEGER NOT NULL DEFAULT 1,
             active_turn_id TEXT, write_outcome TEXT, delivery_intent TEXT
         );
-        CREATE UNIQUE INDEX idx_messages_session_seq ON messages(thread_id, seq);
+        CREATE UNIQUE INDEX idx_messages_thread_seq ON messages(thread_id, seq);
         CREATE TABLE active_turns (thread_id TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT);
         CREATE TABLE projects (
             id TEXT PRIMARY KEY, name TEXT, path TEXT
