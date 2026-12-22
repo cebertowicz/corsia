@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any
 
 from host_access.redaction import CommandRedactionError, validate_action_descriptor
-from host_access.refusal_messages import normalization_refusal
+from host_access.refusal_messages import length_refusal, normalization_refusal
+from infra.host_access_lease_types import MAX_ACTION_DESCRIPTOR_CHARS
 from tools.host_access_errors import HostAccessBlocked
 
 
@@ -29,6 +30,9 @@ class PreparedAction:
 
     def review_descriptor(self) -> dict[str, Any]:
         """The descriptor a reviewer reads; an action no reviewer could be shown is refused here."""
+        # The lease store measures this same encoding when it records the review.
+        if len(self.descriptor_json) > MAX_ACTION_DESCRIPTOR_CHARS:
+            raise HostAccessBlocked(length_refusal(len(self.descriptor_json)))
         value = json.loads(self.descriptor_json)
         if not isinstance(value, dict):
             raise HostAccessBlocked("Host action descriptor is invalid.")
