@@ -1,12 +1,14 @@
 """An installed Chrome that fails its signature check costs one session its sign-ins, never the saved profile (#3965)."""
+import asyncio
 import logging
 import subprocess
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 from host_access import browser_cli, browser_download, browser_executables, browser_grant_cleanup as cleanup
-from host_access import browser_agent_verbs, browser_grant_records as records, browser_identity as identity, browser_launch
+from host_access import browser_agent_verbs, browser_chrome_choice, browser_grant_records as records, browser_identity as identity, browser_launch
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
 
 MISSED = "Saved sign-in wasn't used this time"
@@ -15,12 +17,15 @@ MISSED = "Saved sign-in wasn't used this time"
 @pytest.fixture
 def chromes(monkeypatch, tmp_path):
     """An installed Chrome, a private download, and a check that fails while ``failing`` names a cause."""
-    state = {"installed": tmp_path / "Installed Chrome", "download": tmp_path / "Private Chrome", "failing": None, "checks": []}
+    state = {"installed": tmp_path / "Installed Chrome", "download": tmp_path / "Private Chrome", "failing": None, "checks": [],
+             "hold": None}
     for name in ("installed", "download"):
         state[name].touch()
 
     def trusted(path):
         state["checks"].append(path)
+        if state["hold"] is not None:
+            assert state["hold"].wait(20)
         if state["failing"] is not None:
             raise identity.BrowserIdentityError("fixture check failed") from state["failing"]
         return path
@@ -100,12 +105,48 @@ async def test_while_the_check_keeps_failing_no_session_opens_the_saved_profile(
     await fake.owner.shutdown()
 
 
+async def test_a_session_started_again_after_its_stand_in_exited_checks_the_installed_chrome(synthetic_browser, chromes):
+    fake = synthetic_browser
+    chromes["failing"] = _timeout()
+    await fake.owner.run("a", ["open", "about:blank"])
+    chromes["failing"] = None
+    fake.owner._sessions["a"].chrome.exited = True
+    rendered = await fake.owner.run("a", ["open", "about:blank"])
+    assert "started again" in rendered and MISSED not in rendered
+    assert len(chromes["checks"]) == 2
+    assert fake.chrome_calls[1][0] == str(chromes["installed"]) and _on_saved_profile(fake.chrome_calls[1])
+    await fake.owner.shutdown()
+
+
+async def test_a_running_browser_answers_while_sessions_opening_share_one_check(synthetic_browser, chromes):
+    fake = synthetic_browser
+    chromes["failing"] = _timeout()
+    await fake.owner.run("a", ["open", "about:blank"])
+    chromes["hold"] = threading.Event()
+    opening = [asyncio.create_task(fake.owner.run(thread, ["open", "about:blank"])) for thread in ("b", "c", "d")]
+    try:
+        async with asyncio.timeout(10):
+            while len(chromes["checks"]) < 2:
+                await asyncio.sleep(0.01)
+            await fake.owner.run("a", ["snapshot"])
+            assert not await fake.owner.has_session("b")
+        opening[0].cancel()  # One session giving up doesn't end the check the others wait for.
+        with pytest.raises(asyncio.CancelledError):
+            await opening[0]
+        assert not opening[1].done() and not opening[2].done()
+    finally:
+        chromes["hold"].set()
+    assert all(MISSED in rendered for rendered in await asyncio.gather(*opening[1:]))
+    assert len(chromes["checks"]) == 2 and len(fake.chrome_calls) == 3
+    await fake.owner.shutdown()
+
+
 async def test_a_fallback_session_keeps_a_saved_sign_ins_limits_for_its_whole_life(synthetic_browser, chromes):
     fake = synthetic_browser
     chromes["failing"] = _timeout()
     await fake.owner.run("a", ["open", "about:blank"])
-    # Another session finds the installed Chrome sound again; this one still runs the stand-in.
-    fake.owner._chrome_fallback = False
+    chromes["failing"] = None  # The installed Chrome is found sound again; this session still runs the stand-in.
+    assert await browser_chrome_choice.for_new_session(fake.owner) is False
     ran = len(fake.calls)
     with pytest.raises(cleanup.BrowserSessionError) as refused:
         await fake.owner.run("a", ["eval", "document.title"])

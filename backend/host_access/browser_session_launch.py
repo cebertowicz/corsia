@@ -13,7 +13,6 @@ import contextlib
 import json
 import logging
 import os
-import subprocess
 import sys
 import time
 from dataclasses import replace
@@ -55,22 +54,14 @@ async def _acquire_owner_lock(owner: Any) -> None:
         raise identity.BrowserIdentityError("browser owner lock is unavailable")
 
 
-async def pin_native(owner: Any, thread_id: str | None = None, *, changed_message: str) -> None:
-    """Resolve and pin both native executables before session admission.
-
-    A verified Chrome stays pinned. The fallback for an installed Chrome that failed its check does not: when
-    ``thread_id`` is about to open a browser, the installed Chrome is checked again, so one failed check signs
-    out only the session it happened to.
-    """
-    from host_access.browser_session_state import BrowserSetupError
+async def pin_native(owner: Any, *, changed_message: str) -> None:
+    """Resolve and pin agent-browser before session admission; browser_chrome_choice picks the Chrome at admission."""
     async with owner._native_lock:
-        try:
+        with browser_chrome_choice.setup_errors():
             path, fingerprint = await asyncio.to_thread(browser_cli.resolve_native, owner.binary)
             if owner._native is not None:
                 if (path, fingerprint) != owner._native_source:
                     raise identity.BrowserIdentityChanged(changed_message)
-                if owner._chrome_fallback and thread_id is not None and thread_id not in owner._sessions:
-                    await browser_chrome_choice.choose(owner, owner._native.path)
                 return
             source_identity = (path, fingerprint)
             if sys.platform == "darwin":
@@ -88,15 +79,9 @@ async def pin_native(owner: Any, thread_id: str | None = None, *, changed_messag
             version = browser_cli.admitted_version(result.stdout)
             if await asyncio.to_thread(browser_cli.resolve_native, owner.binary) != source_identity:
                 raise identity.BrowserIdentityChanged(changed_message)
-            await browser_chrome_choice.choose(owner, path)
             await asyncio.to_thread(prepare_directories)
             owner._native_source = source_identity
             owner._native = browser_cli.NativeExecutable(path, fingerprint, version)
-        except identity.BrowserIdentityError as exc:
-            # Setup refusal precedes admission; it never enters cleanup state.
-            raise BrowserSetupError(str(exc)) from exc
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            raise BrowserSetupError("Shared browser setup could not complete; try browser setup again") from exc
 
 
 async def start_chrome(owner: Any, runtime: Any) -> None:
@@ -170,7 +155,7 @@ async def close_after_failure(runtime: Any, cause: BaseException | None = None) 
 async def session_profiles(owner: Any, thread_id: str) -> tuple[str | None, str | None, str | None, bool]:
     """The profile to launch on, its notice, the owner's profile the session's grants are recorded under, and
     whether this browser stands in for one on that profile (never for a thread with no known owner)."""
-    fallback = owner._chrome_fallback  # Read once, so every answer describes the same browser.
+    fallback = await browser_chrome_choice.for_new_session(owner)
     profile, notice = await resolve_profile(thread_id, fallback=fallback)
     site_profile = await browser_grant_effects.session_profile(thread_id, profile, fallback=fallback)
     return profile, notice, site_profile, fallback and site_profile is not None

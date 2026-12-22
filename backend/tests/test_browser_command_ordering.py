@@ -19,7 +19,7 @@ async def test_pane_navigation_cannot_overtake_guarded_command(monkeypatch):
     class Owner:
         _queued_actions = 0
 
-        async def _pin_native(self, _thread_id=None):
+        async def _pin_native(self):
             pass
 
         async def _admit(self, *_args, **_kwargs):

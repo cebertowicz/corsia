@@ -75,7 +75,8 @@ async def test_linux_never_downloads_on_first_use(synthetic_browser, monkeypatch
     monkeypatch.setattr(cli, 'chrome_executable', lambda: ('/opt/corsia/chromium/chrome', 'system'))
     monkeypatch.setattr(cli, 'chrome_download_missing', lambda: pytest.fail('Linux tried to download'))
     await synthetic_browser.owner._pin_native()
-    assert synthetic_browser.owner._native is not None
+    assert await browser_chrome_choice.for_new_session(synthetic_browser.owner) is False
+    assert synthetic_browser.owner._chrome == '/opt/corsia/chromium/chrome'
     await synthetic_browser.owner.shutdown()
 
 
