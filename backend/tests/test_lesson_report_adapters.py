@@ -6,7 +6,6 @@ from contextlib import contextmanager
 import json
 import sqlite3
 import threading
-import time
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -732,6 +731,39 @@ async def test_cancelled_tool_report_stops_its_query_and_frees_the_bulk_lane(
         logger.remove(sink)
         if not call.done():
             call.cancel()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_tool_report_still_queued_does_not_wait_for_the_bulk_lane(report_target, monkeypatch):
+    """A cancelled call whose job no worker has started is withdrawn, not held until the lane frees."""
+    from core import lesson_report_access, lesson_report_pool
+    from infra import agent_pool_route, db_async
+
+    _db, _app, tool = report_target
+    release, collected = threading.Event(), threading.Event()
+    busy = [threading.Event() for _ in range(db_async.bulk_worker_count())]
+
+    def hold(index):
+        busy[index].set()
+        release.wait(timeout=30)
+
+    monkeypatch.setattr(lesson_report_access, "collect_for_identity", lambda **_kwargs: collected.set())
+    monkeypatch.setattr(agent_pool_route, "enabled", lambda: False)
+    holders = [asyncio.create_task(db_async.run_bulk(hold, index)) for index in range(len(busy))]
+    try:
+        for event in busy:
+            assert await asyncio.to_thread(event.wait, 10), "a lane worker never started"
+        call = asyncio.create_task(lesson_report_pool.report_for_tool(
+            workspace=tool.workspace, caller_thread_id="owner", scope="all", range="all"))
+        await asyncio.sleep(0.1)
+        call.cancel()
+        done, _pending = await asyncio.wait([call], timeout=10)
+        assert done and call.cancelled(), "the cancelled call waited for the busy lane"
+        assert not release.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(*holders)
+    assert not collected.is_set()
 
 
 def test_private_snapshot_allows_unset_or_absent_cancellation_event(report_target, tmp_path):

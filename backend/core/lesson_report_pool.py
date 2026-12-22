@@ -38,9 +38,9 @@ async def _server_report(**kwargs: Any) -> dict[str, Any]:
 
     ``db_async._run_shielded`` waits for a running DB worker before it lets a
     cancellation through, so an event set after a plain await only fires once the
-    slow query has already ended. Running the report as its own task lets the
-    fallback set the event while the query still runs; the caller still sees its
-    own ``CancelledError``, and the task's end (its one call log) is awaited here.
+    slow query has already ended. Running the report as its own task lets the event
+    be set first, which ends a running query; the cancellation then follows into the
+    task, which withdraws a job still waiting for a lane worker.
     """
     from core.lesson_report_access import report_for_identity
     cancellation = Event()
@@ -49,22 +49,14 @@ async def _server_report(**kwargs: Any) -> dict[str, Any]:
         return await asyncio.shield(report)
     except asyncio.CancelledError:
         cancellation.set()
+        report.cancel()
         while not report.done():
             try:
-                await asyncio.shield(report)
+                await asyncio.wait([report])
             except asyncio.CancelledError:
-                # Repeated cancellation still cannot abandon the running task.
-                continue
-            except BaseException:
-                # The caller's cancellation stays the visible end.
-                break
+                continue  # Repeated cancellation still cannot abandon the running task.
         if not report.cancelled():
-            try:
-                report.result()
-            except BaseException:
-                # Consumed so the task's own end cannot surface later as an
-                # unobserved exception; the cancellation remains the outcome.
-                pass
+            report.exception()  # Read, so it is not reported later as never retrieved.
         raise
 
 
