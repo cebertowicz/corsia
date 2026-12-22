@@ -1,8 +1,8 @@
-"""How ``git branch`` reads its own options.
+"""How ``git branch`` reads its own arguments.
 
-Git accepts any prefix of a long option that names exactly one of them, so an
-abbreviation such as ``--unset-up`` is the option ``--unset-upstream``. This
-module resolves option names that way instead of comparing them exactly.
+Git reads them left to right: an option may take the next word as its value, a
+later option may undo an earlier one, and any prefix of a long option that names
+exactly one of them is that option. This module reads them in the same order.
 """
 
 from __future__ import annotations
@@ -23,20 +23,43 @@ BRANCH_LONG_OPTIONS: frozenset[str] = frozenset({
     "--no-ignore-case", "--no-recurse-submodules", "--no-format",
 })
 
-MUTATING_LONG_OPTIONS: frozenset[str] = frozenset({
+SHORT_OPTIONS: dict[str, str] = {
+    "a": "--all", "c": "--copy", "C": "--copy", "d": "--delete",
+    "D": "--delete", "f": "--force", "i": "--ignore-case", "l": "--list",
+    "m": "--move", "M": "--move", "q": "--quiet", "r": "--remotes",
+    "t": "--track", "u": "--set-upstream-to", "v": "--verbose",
+}
+
+MUTATING_OPTIONS: frozenset[str] = frozenset({
     "--copy", "--create-reflog", "--delete", "--edit-description", "--force",
     "--move", "--no-track", "--recurse-submodules", "--set-upstream",
     "--set-upstream-to", "--track", "--unset-upstream",
 })
 
-QUERY_LONG_OPTIONS: frozenset[str] = frozenset({
-    "--all", "--contains", "--format", "--list", "--merged", "--no-contains",
-    "--no-merged", "--points-at", "--remotes", "--show-current", "--sort",
-    "--with", "--without",
+# With one of these, git lists or stops with an error; it never creates the
+# branch a bare name would. --sort and --format are not among them.
+LISTING_OPTIONS: frozenset[str] = frozenset({
+    "--all", "--contains", "--list", "--merged", "--no-contains", "--no-merged",
+    "--points-at", "--remotes", "--show-current", "--with", "--without",
+})
+UNDOES_LISTING: dict[str, str] = {
+    "--no-list": "--list", "--no-points-at": "--points-at",
+    "--no-show-current": "--show-current",
+}
+
+# Written without "=", these take the next word as their value, whatever it is.
+TAKES_NEXT_WORD: frozenset[str] = frozenset({
+    "--contains", "--format", "--merged", "--no-contains", "--no-merged",
+    "--points-at", "--sort", "--with", "--without",
 })
 
-MUTATING_SHORT_FLAGS = "cCdDfmMtu"
-QUERY_SHORT_FLAGS = "alr"
+END_OF_OPTIONS: frozenset[str] = frozenset({"--", "--end-of-options"})
+
+# Git answers these and exits before it acts on anything else.
+ANSWERED_AT_ONCE: frozenset[str] = frozenset({
+    "-h", "--help", "--help-all", "--git-completion-helper",
+    "--git-completion-helper-all",
+})
 
 
 def resolve_long_option(arg: str) -> str | None:
@@ -52,48 +75,35 @@ def resolve_long_option(arg: str) -> str | None:
     return None
 
 
-def _mutates_option(arg: str) -> bool:
-    """Return whether one option token asks git to change a branch."""
+def _options_named_by(arg: str) -> list[str | None]:
+    """Return each option one token names; None stands for one git rejects."""
     if arg.startswith("--"):
-        name = resolve_long_option(arg)
-        return name is None or name in MUTATING_LONG_OPTIONS
-    if arg.startswith("-"):
-        return any(flag in arg[1:] for flag in MUTATING_SHORT_FLAGS)
-    return False
-
-
-def _queries_option(arg: str) -> bool:
-    """Return whether one option token asks git only to list or inspect."""
-    if arg.startswith("--"):
-        name = resolve_long_option(arg)
-        return name is not None and name in QUERY_LONG_OPTIONS
-    if arg.startswith("-"):
-        return any(flag in arg[1:] for flag in QUERY_SHORT_FLAGS)
-    return False
-
-
-def _options_end(args: list[str]) -> int:
-    """Return where the option tokens stop: at ``--``, or at the end."""
-    if "--" in args:
-        return args.index("--")
-    return len(args)
-
-
-def _has_positional(args: list[str], end: int) -> bool:
-    """Return whether git sees a branch name among the positional tokens."""
-    if any(not arg.startswith("-") for arg in args[:end]):
-        return True
-    return end + 1 < len(args)
+        return [resolve_long_option(arg)]
+    return [SHORT_OPTIONS.get(flag) for flag in arg[1:]]
 
 
 def branch_mutates(args: list[str]) -> bool:
-    """Return whether ``git branch`` creates or otherwise mutates a branch."""
-    if not args:
-        return False
-    end = _options_end(args)
-    options = args[:end]
-    if any(_mutates_option(arg) for arg in options):
-        return True
-    if any(_queries_option(arg) for arg in options):
-        return False
-    return _has_positional(args, end)
+    """Return whether ``git branch`` creates or otherwise mutates a branch.
+
+    An option git rejects counts as a change: nothing is known about it.
+    """
+    listing: set[str] = set()
+    names_branch = False
+    words = iter(args)
+    for arg in words:
+        if arg in ANSWERED_AT_ONCE:
+            return False
+        if arg in END_OF_OPTIONS:
+            names_branch = names_branch or next(words, None) is not None
+            break
+        if arg == "-" or not arg.startswith("-"):
+            names_branch = True
+            continue
+        options = _options_named_by(arg)
+        if any(option is None or option in MUTATING_OPTIONS for option in options):
+            return True
+        listing.update(LISTING_OPTIONS.intersection(options))
+        listing.difference_update(UNDOES_LISTING.get(option) for option in options)
+        if "=" not in arg and options[0] in TAKES_NEXT_WORD:
+            next(words, None)
+    return names_branch and not listing
