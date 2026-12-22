@@ -173,7 +173,48 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
+      # duckdb, fastuuid, pycrdt and zstandard have no free-threaded binary wheel, so this job
+      # compiles them from source: about 13 minutes of every dev build, for the same four every
+      # time. A dev build may reuse the copies an earlier dev build compiled.
+      #
+      - name: Name this build's saved source packages
+        id: source-packages
+        env:
+          PINS: ${{ hashFiles('backend/requirements.lock', 'backend/requirements_314t.py', 'desktop/scripts/build-macos-bundle.sh') }}
+        run: |
+          set -euo pipefail
+          # Who takes part, in one line: the dev channel, dispatched from refs/heads/dev.
+          # A scheduled run also has CHANNEL=dev but runs on refs/heads/main, so the channel
+          # alone is not enough; a stable build never matches. When the line does not hold,
+          # nothing is named, and the steps below - which chain off this step's output - skip,
+          # so the build compiles from scratch exactly as it does today.
+          [ "$CHANNEL" = dev ] && [ "$GITHUB_REF" = refs/heads/dev ] || exit 0
+          # The runner's compiler is part of the name, so a new Xcode compiles the four again.
+          # An unreadable compiler leaves this part of the name unknown rather than failing the
+          # build; the build script still refuses any copy pip does not accept for its own
+          # interpreter, so an unknown compiler cannot let a mismatched copy through.
+          compiler="$(xcrun clang --version 2>/dev/null | head -n 1 \
+            | sed 's/.*version //; s/ (/-/; s/)//' | tr -cs 'A-Za-z0-9._-' '-' || true)"
+          {
+            printf 'key=dev-source-packages-%s-%s-%s\n' \
+              "$RUNNER_OS" "${compiler:-unknown-compiler}" "$PINS"
+            printf 'dir=%s/dev-source-packages\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_OUTPUT"
+      # Exact key only, and a name no other job in this repository writes: this copy belongs to
+      # the dev builds, never to the test job's source-wheels entry.
+      - name: Restore the saved source packages
+        id: restore-source-packages
+        if: steps.source-packages.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.source-packages.outputs.dir }}
+          key: ${{ steps.source-packages.outputs.key }}
+      - name: Point the build at its saved source packages
+        if: steps.source-packages.outputs.key != ''
+        run: printf 'CORSIA_DEV_WHEELHOUSE=%s\n' '${{ steps.source-packages.outputs.dir }}' >> "$GITHUB_ENV"
       - name: Stamp and build unsigned app
+        id: build-unsigned-app
         run: |
           set -euo pipefail
           release_version="${RELEASE_TAG#v}"
@@ -198,6 +239,17 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist" | grep -Fx "$macos_bundle_version"
           /usr/libexec/PlistBuddy -c 'Print :CORSIAVersion' "$app/Contents/Info.plist" | grep -Fx "$release_version"
           ditto -c -k --keepParent "$app" CORSIA.app.zip
+      # Saved only after the build step succeeded, so the build script's own checks - including
+      # the import proof over every native module in the finished bundle - have passed before
+      # these files are kept. Skipped when the restore already hit: there is nothing new to keep.
+      # Saving is an optimisation for the next build, so a failed save cannot fail this one.
+      - name: Save the source packages this build compiled
+        if: steps.source-packages.outputs.key != '' && steps.restore-source-packages.outputs.cache-hit != 'true' && steps.build-unsigned-app.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.source-packages.outputs.dir }}
+          key: ${{ steps.source-packages.outputs.key }}
       - name: Upload unsigned app
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
