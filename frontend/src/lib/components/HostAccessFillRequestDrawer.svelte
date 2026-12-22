@@ -70,7 +70,7 @@
 	<p class="value">{#each titleBreaks(shown ?? '') as part, at (at)}{#if at}<wbr />{/if}{part}{/each}</p>
 {/snippet}
 
-<div class="pending-drawer">
+<div class="pending-drawer" class:in-drawer={!inPane}>
 	<!-- In a drawer, AdaptiveDrawer's own head carries the kind and Done, and the sheet opens on the agent's
 	     name, as the host-access sheet's body does; in the Activity pane the sheet's own head carries the
 	     kind, the name and the status. -->
@@ -122,8 +122,12 @@
 		font-size: var(--text-footnote);
 		font-weight: var(--fw-semibold);
 	}
-	/* The last control clears the sticky footer by the same step at every width. */
+	/* The last control clears the footer by the same step at every width. */
 	.fill-body { padding-bottom: var(--space-4); }
+	/* In a drawer the decision follows the fields instead of pinning over them: on a screen too short for the
+	   whole sheet, Approve comes after the username and the duration it grants. Where everything fits, nothing
+	   moves. Activity's pane keeps its pinned footer. */
+	.in-drawer .decision-actions { position: static; }
 	.explainer { margin: 0; }
 	/* A long site, username or item breaks only before a dot or after the at-sign (titleBreaks); the sheet's anywhere
 	   stays on its other text, and break-word here is only the fallback for a run with no such place. */
