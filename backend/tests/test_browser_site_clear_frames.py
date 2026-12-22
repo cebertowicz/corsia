@@ -278,6 +278,33 @@ async def test_the_sites_scripts_and_workers_stop_before_its_page_closes(chrome)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["dedicated", "shared"])
+@pytest.mark.parametrize("answer", [
+    {"result": {"description": "function close() {}"}},
+    {"result": {"description": "function () { [native code] }"}},
+    {"result": {"type": "undefined"}},
+    {"result": {"description": browser_site_clear.CHROMES_CLOSE}, "exceptionDetails": {"text": "Uncaught"}},
+    {},
+])
+async def test_a_worker_not_closed_by_chromes_own_close_fails_the_clear(chrome, kind, answer):
+    chrome.add("f", f"{SITE}/account", KEY)
+    if kind == "shared":
+        chrome.pages.append({"type": "shared_worker", "targetId": "worker", "url": f"{SITE}/shared.js"})
+    plain = chrome._answer
+
+    async def with_worker(session, method, **params):
+        if method == "Target.setAutoAttach" and kind == "dedicated" and session == "f":
+            chrome.attached.append({"sessionId": "worker", "parentSessionId": "f"})
+        if method == "Runtime.evaluate" and session == "worker":
+            return answer
+        return await plain(session, method, **params)
+    chrome._answer = with_worker
+    with pytest.raises(RuntimeError, match="could not be ended"):
+        await browser_site_clear.clear("ws://test", SITE)
+    assert not [method for method, _ in chrome.calls if method == "Storage.clearDataForOrigin"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("error", [refused(browser_site_clear.GONE[1]), asyncio.TimeoutError()])
 async def test_a_page_that_closes_while_its_scripts_stop_does_not_fail_the_clear(chrome, error):
     chrome.add("f", f"{SITE}/account", KEY)
@@ -345,9 +372,10 @@ async def test_the_sites_service_worker_ends_before_the_deletes_and_another_site
 
 
 @pytest.mark.asyncio
-async def test_a_service_worker_started_again_during_the_deletes_fails_the_clear(chrome):
+@pytest.mark.parametrize("kind", ["service_worker", "shared_worker"])
+async def test_a_worker_running_after_the_deletes_fails_the_clear(chrome, kind):
     def start(_params):
-        chrome.pages.append({"type": "service_worker", "targetId": "again", "url": f"{SITE}/service.js"})
+        chrome.pages.append({"type": kind, "targetId": "again", "url": f"{SITE}/worker.js"})
         chrome.before.clear()
     chrome.before["Storage.clearDataForOrigin"] = start
     with pytest.raises(RuntimeError, match="still open"):

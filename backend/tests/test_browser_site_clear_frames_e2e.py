@@ -32,7 +32,10 @@ SITE_FRAMES["/busy-worker"] = "new Worker('/worker.js')"
 SITE_FRAMES["/busy-service-worker"] = (
     "navigator.serviceWorker.register('/service.js').then(() => navigator.serviceWorker.ready)"
     ".then(found => found.active.postMessage('start'))")
+SITE_FRAMES["/own-close-worker"] = "new Worker('/own-close.js')"
+SITE_FRAMES["/own-close-shared-worker"] = "new SharedWorker('/own-close.js')"
 SCRIPTS = {
+    "/own-close.js": "function close() {} setInterval(() => {}, 50)",  # its close() takes the place of Chrome's
     "/worker.js": "setInterval(() => { const start = Date.now(); while (Date.now() - start < 2000) {} "
                   "fetch('/cookie') }, 5)",
     "/service.js": "oninstall = () => skipWaiting(); onactivate = event => event.waitUntil(clients.claim()); "
@@ -191,17 +194,23 @@ async def test_a_clear_closes_every_page_with_a_frame_of_the_site_and_keeps_the_
         for kind in ("account", "to-blob", "to-blank", "nested"):
             assert "yes" in [await evaluate(browser, frame, READ_MARK) for frame in await frames_in(browser, closing[kind])], kind
         unrelated = await open_page(browser, f"{around}?elsewhere", 1)
-        # Last: Chrome runs all of a site's frames in one process, so this one hangs those above with it.
-        closing["hangs"] = await open_page(browser, f"{around}?hangs", 1)
 
         await browser_site_clear.clear(endpoint, f"http://127.0.0.1:{port}")
 
         still_open = await open_pages(browser)
         assert [kind for kind, page in closing.items() if page in still_open] == []
         assert await typed(browser, unrelated) == "half typed"
-        await asyncio.sleep(2)  # Chrome ends the hung process just after; a frame of the site opened before then hangs in it
         later = await open_page(browser, f"http://localhost:{port}/later", 1)
         assert [await evaluate(browser, frame, READ_MARK) for frame in await frames_in(browser, later)] == ["null"]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_frame_of_the_site_that_never_answers_fails_the_clear():
+    async with site_and_browser() as (port, endpoint, browser):
+        await open_page(browser, f"http://localhost:{port}/around?hangs", 1)
+        with pytest.raises(TimeoutError):
+            await browser_site_clear.clear(endpoint, f"http://127.0.0.1:{port}")
 
 
 @pytest.mark.integration
@@ -247,6 +256,23 @@ async def test_a_clear_stops_the_sites_scripts_and_no_other(where, busy, monkeyp
         else:
             [later] = await frames_in(browser, await open_page(browser, f"http://localhost:{port}/later", 1))
         assert await evaluate(browser, later, "[localStorage.getItem('mark'), localStorage.getItem('leaving')]") == [None, None]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["page", "frame"])
+@pytest.mark.parametrize("kind", ["own-close-worker", "own-close-shared-worker"])
+async def test_a_worker_the_clear_cannot_end_fails_it(where, kind):
+    async with site_and_browser() as (port, endpoint, browser):
+        site = f"http://127.0.0.1:{port}"
+        if where == "page":
+            page = (await browser.call("Target.createTarget", url=f"{site}/{kind}?in"))["targetId"]
+            await until(lambda: evaluate(browser, page, "document.readyState"), "complete")
+        else:
+            await open_page(browser, f"http://localhost:{port}/around?{kind}", 1)
+        await asyncio.sleep(0.5)  # the worker's script has run
+        with pytest.raises(RuntimeError, match="a worker of the site could not be ended"):
+            await browser_site_clear.clear(endpoint, site)
 
 
 @pytest.mark.integration

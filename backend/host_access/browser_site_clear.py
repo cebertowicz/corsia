@@ -26,10 +26,15 @@ NO_STORAGE = "Frame corresponds to an opaque origin and its storage key cannot b
 # The page or frame went away before the call reached it.
 GONE = ("No target with given id found", "Session with given id not found.",
         "Frame tree node for given frame not found")
+# Run in a worker: closes it and returns the function that did. "this" can't be replaced by a script; "self" can.
+CLOSE = "(close => { close(); return close })(this.close)"
+CHROMES_CLOSE = "function close() { [native code] }"
 
 
 async def _call(cdp, method, *, session=None, **params):
-    return await asyncio.wait_for(cdp.call_in(session, method, **params), browser_cdp.BROWSER_CALL_TIMEOUT)
+    # Not wait_for: on Python 3.11 an answer that arrives as a caller's own limit runs out makes it drop that limit.
+    async with asyncio.timeout(browser_cdp.BROWSER_CALL_TIMEOUT):
+        return await cdp.call_in(session, method, **params)
 
 
 def _origin(url: object, domain: str) -> str | None:
@@ -186,14 +191,21 @@ async def _went_away(cdp, target_id: str, exc: Exception) -> bool:
 
 
 async def _end_worker(cdp, session: str) -> None:
-    """End a worker and the ones it started. Chrome can't turn a worker's scripts off, so the worker closes itself."""
+    """End a worker and the ones it started. Chrome can't turn a worker's scripts off, so the worker closes itself.
+
+    A worker's script can put a close() of its own in Chrome's place, and calling that ends nothing. So the call
+    returns the function it called, which Chrome describes, and any but Chrome's own fails the clear.
+    """
     try:
         await _end_workers_of(cdp, session)
         await _call(cdp, "Runtime.terminateExecution", session=session)
-        await _call(cdp, "Runtime.evaluate", session=session, expression="self.close()")
+        closed = await _call(cdp, "Runtime.evaluate", session=session, expression=CLOSE)
     except CdpCallError as exc:
         if exc.reason not in GONE:
             raise
+        return
+    if "exceptionDetails" in closed or closed.get("result", {}).get("description") != CHROMES_CLOSE:
+        raise RuntimeError("a worker of the site could not be ended")
 
 
 async def _end_workers_of(cdp, session: str) -> None:
@@ -217,13 +229,13 @@ async def _stop_scripts(cdp, sessions: dict[str, str]) -> None:
                 raise
 
 
-async def _workers(cdp, kind: str, domain: str) -> set[str]:
-    """The site's running workers of a kind that belongs to no single page."""
-    return {target_id for target_id, row in (await _targets(cdp, (kind,))).items() if _origin(row.get("url"), domain)}
+async def _workers(cdp, domain: str, *kinds: str) -> set[str]:
+    """The site's running workers of these kinds, which belong to no single page."""
+    return {target_id for target_id, row in (await _targets(cdp, kinds)).items() if _origin(row.get("url"), domain)}
 
 
 async def _end_shared_workers(cdp, domain: str) -> None:
-    for target_id in await _workers(cdp, "shared_worker", domain):
+    for target_id in await _workers(cdp, domain, "shared_worker"):
         try:
             await _end_worker(cdp, await _attach(cdp, target_id))
         except (CdpCallError, TimeoutError) as exc:
@@ -234,7 +246,7 @@ async def _end_shared_workers(cdp, domain: str) -> None:
 async def _end_service_workers(cdp, domain: str) -> None:
     """End them and wait: Chrome lists one until its last task is over, and stops one that never ends by itself."""
     ended: set[str] = set()
-    while running := await _workers(cdp, "service_worker", domain):
+    while running := await _workers(cdp, domain, "service_worker"):
         for target_id in running - ended:
             try:
                 await _call(cdp, "Target.closeTarget", targetId=target_id)
@@ -260,8 +272,9 @@ async def _close(cdp, page: str, frames: set[str]) -> None:
 async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] = ()) -> None:
     """Close the pages that show the site, delete its cookies and saved data, then look again.
 
-    Returning means every delete succeeded, and after the last one no page or frame of the site was open and no
-    cookie of it was there. Anything else raises. An unrelated response can still set a cookie after that last read.
+    Returning means every delete succeeded, and after the last one no page or frame of the site was open, no shared or
+    service worker of it was running and no cookie of it was there. Anything else raises. An unrelated response can
+    still set a cookie after that last read.
     """
     domain = url_domain(site)
     if not domain:
@@ -301,7 +314,7 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
         for key in sorted(found.storage_keys):
             await _call(cdp, "Storage.clearDataForStorageKey", session=session, storageKey=key, storageTypes="all")
         # Ending a service worker leaves it registered until the deletes, so something could have started it again.
-        if (await _look(cdp, domain)).origins or await _workers(cdp, "service_worker", domain):
+        if (await _look(cdp, domain)).origins or await _workers(cdp, domain, "shared_worker", "service_worker"):
             raise RuntimeError("the site is still open after clearing")
         if await _cookies(cdp, domain):  # last, so a cookie set during that look is caught too
             raise RuntimeError("site cookies remain after clearing")
