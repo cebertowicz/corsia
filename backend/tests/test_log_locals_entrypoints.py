@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+import cli
+
 BACKEND = Path(__file__).resolve().parents[1]
 MARKER = "synthetic-held-value-9c1d"
 CALL = "drop_traceback_locals()"
@@ -89,7 +91,11 @@ def _start_statements(tree: ast.Module) -> list[ast.stmt]:
 
 
 def _calls_as_it_starts(program: Path) -> bool:
-    return CALL in [ast.unparse(node) for node in _start_statements(ast.parse(program.read_text()))]
+    """The call itself, or an ``if`` around it: cli.py skips it for the commands that load no installed package."""
+    return any(
+        CALL in [ast.unparse(inner) for inner in (node.body if isinstance(node, ast.If) else [node])]
+        for node in _start_statements(ast.parse(program.read_text()))
+    )
 
 
 PROGRAMS = tuple(_programs())
@@ -116,8 +122,11 @@ start = []
 for node in tree.body:
     main_block = isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'"
     start += node.body if main_block else [node]
-calls = [ast.unparse(node) for node in start]
-tree.body = start[: calls.index("drop_traceback_locals()") + 1]
+calls = [
+    "drop_traceback_locals()" in [ast.unparse(inner) for inner in (node.body if isinstance(node, ast.If) else [node])]
+    for node in start
+]
+tree.body = start[: calls.index(True) + 1]
 sys.argv = [path]
 exec(compile(tree, path, "exec"), {"__name__": "__main__", "__file__": path})
 
@@ -152,3 +161,26 @@ def test_program_logs_a_traceback_without_frame_values(tmp_path: Path, name: str
     assert "request failed" in stderr and "in handle" in stderr
     assert "RuntimeError: failed with 1 value" in stderr
     assert MARKER not in stderr
+
+
+_WITHOUT_LOGURU = "import runpy, sys; sys.modules['loguru'] = None; runpy.run_module('cli', run_name='__main__', alter_sys=True)"
+
+
+def test_the_commands_before_a_workspace_run_where_loguru_is_not_installed(tmp_path: Path) -> None:
+    env = {**os.environ, "HOME": str(tmp_path / "home"), "PYTHONPATH": str(BACKEND), "CORSIA_TEST_MODE": "1",
+           "CORSIA_STATE_DIR": str(tmp_path / "state")}
+    env.pop("CORSIA_WORKSPACE", None)
+    (tmp_path / "home").mkdir()
+    commands = {
+        "init": (["--workspace", str(tmp_path / "workspace"), "--setup", "local"], 0),
+        "setup": (["local"], 0),
+        "bind-host": ([], 0),
+        "remote-address": ([], 2),  # no database yet, which it says itself
+    }
+    assert set(commands) == cli._BOOTSTRAP_FREE
+
+    for command, (words, expected) in commands.items():
+        result = subprocess.run([sys.executable, "-c", _WITHOUT_LOGURU, command, *words], cwd=BACKEND, env=env,
+                                capture_output=True, text=True, timeout=60)
+        assert result.returncode == expected, (command, result.stderr)
+        assert "Traceback" not in result.stderr, (command, result.stderr)

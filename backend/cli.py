@@ -247,7 +247,12 @@ def _runtime_paths_for_workspace(
 
 # Commands that run before a workspace exists. The other sub-CLIs import
 # infra.config at module level, which refuses until one is configured.
+# They load nothing that logs through loguru, so they also run where it isn't installed.
 _BOOTSTRAP_FREE = {"init", "bind-host", "remote-address", "setup"}
+
+
+def _needs_runtime(words: list[str]) -> bool:
+    return not words or words[0] not in _BOOTSTRAP_FREE
 
 
 def _add_bootstrap_commands(sub: argparse._SubParsersAction) -> None:
@@ -322,14 +327,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="corsia-cli")
     sub = parser.add_subparsers(dest="cmd", required=True)
     _add_bootstrap_commands(sub)
-    if not words or words[0] not in _BOOTSTRAP_FREE:
+    if _needs_runtime(words):
         _add_runtime_commands(sub)
     args = parser.parse_args(argv)
     return args.func(args)
 
 
 if __name__ == "__main__":
-    from infra.log_locals import drop_traceback_locals
+    if _needs_runtime(sys.argv[1:]):
+        from infra.log_locals import drop_traceback_locals
 
-    drop_traceback_locals()
+        drop_traceback_locals()
     sys.exit(main())
