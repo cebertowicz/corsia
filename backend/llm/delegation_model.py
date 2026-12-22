@@ -121,6 +121,24 @@ def _account_label(account_id: str) -> str:
     return account_label(get_account(account_id))["text"]
 
 
+def _row_to_start(original: dict, canonical: dict, rows: list[dict]) -> tuple[str, dict | None]:
+    """The catalog row a start uses: the listed name, or the exact name asked for when only that one can run.
+
+    Both names run the same model. The listed one can be hidden, or missing on the account the
+    dispatch runs on, while the name asked for is offered as ready: a Claude Code update moves which
+    of a model's names it lists, and a hidden row or an account not read since then stays behind.
+    """
+    from llm.account_catalog import effective_status
+
+    by_id = {row.get("id"): row for row in rows}
+    canonical_id, asked_id = str(canonical["id"]), str(original["id"])
+    listed, asked = by_id.get(canonical_id), by_id.get(asked_id)
+    if asked is not None and effective_status(asked)[0] == "ready" and (
+            listed is None or effective_status(listed)[0] != "ready"):
+        return asked_id, asked
+    return canonical_id, listed
+
+
 def eligible_delegation_row(
     selector: str | None, *, thread_id: str | None = None, project_id: str | None = None,
     account_id: str | None = None,
@@ -155,13 +173,12 @@ def eligible_delegation_row(
             f"model {requested!r} cannot resolve to a canonical selector "
             f"({resolution_error}); choose a ready selector: {alternatives}."
         )
-    canonical_id = str(canonical["id"])
+    canonical_id, status_row = _row_to_start(original, canonical, rows)
     if not bool(original.get("enabled")):
         return None, None, (
             f"model {requested!r} resolves to {canonical_id!r} but is hidden and "
             f"cannot be selected; do not retry it. Choose a ready selector: {alternatives}."
         )
-    status_row = next((row for row in rows if row.get("id") == canonical_id), None)
     if status_row is None:
         return None, None, (
             f"model {requested!r} resolves to {canonical_id!r} but is hidden and "
