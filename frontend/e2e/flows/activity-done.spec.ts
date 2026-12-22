@@ -84,7 +84,11 @@ for (const width of [1440, 393]) test(`The last Done in Today leaves what was se
 		await pane.getByRole('button', { name: 'Done', exact: true }).click();
 	}
 	await expect(page.getByRole('button', { name: 'Show 1 later items' })).toBeVisible();
-	await expect(page.getByText('Nothing needs you today.').first()).toBeVisible();
+	// The list and the pane each say it. A phone shows only the list once no item is open.
+	const empty = 'Nothing needs you today.';
+	await expect(page.locator('.list-col').getByText(empty)).toBeVisible();
+	if (width === 393) await expect(pane).toBeHidden();
+	else await expect(pane.getByText(empty)).toBeVisible();
 	await expect(heading).toHaveCount(0);
 	await expect(aside).toHaveCount(0);
 	await page.screenshot({ path: info.outputPath(`later-stays-closed-${width}.png`), animations: 'disabled' });
