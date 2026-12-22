@@ -215,7 +215,7 @@ def check_adoption_preflight(state_root: Path, variables: list[str]) -> None:
     required, available = backup_room(state_root / "corsia.db")
     free = shutil.disk_usage(state_root).free
     if free < needed:
-        # ``available`` counts old pre-migration backups the migration prunes later,
+        # ``required`` is less the old pre-migration backups the migration prunes later,
         # so the snapshot itself must also fit in what is free now.
         raise AdoptionRefused(
             f"The backup needs {needed / 1e9:.1f} GB and this disk has {free / 1e9:.1f} GB free now. "

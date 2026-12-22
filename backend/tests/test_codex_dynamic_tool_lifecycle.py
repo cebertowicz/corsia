@@ -27,6 +27,7 @@ from core.turn_core import (
 )
 from shared_send_fixtures import _insert_thread
 from subagents import codex_runtime, codex_runtime_events, codex_runtime_state
+from subagents import codex_live_fence
 from subagents import codex_turn_settlement
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
@@ -315,9 +316,9 @@ async def test_failed_fence_restores_admission_on_surviving_session(
     if failure == "failed":
         session.interrupt_result = False
     elif failure == "timeout":
-        monkeypatch.setattr(codex_runtime, "_DYNAMIC_TOOL_DRAIN_TIMEOUT_S", 0.01)
+        monkeypatch.setattr(codex_live_fence, "_DYNAMIC_TOOL_DRAIN_TIMEOUT_S", 0.01)
 
-    task = asyncio.create_task(codex_runtime._quiesce_app_server_tool_turn(
+    task = asyncio.create_task(codex_live_fence._quiesce_app_server_tool_turn(
         thread_id, live, lambda _sid, _payload: None,
     ))
     if failure == "cancelled":
@@ -367,7 +368,7 @@ async def test_quiesce_stops_exact_foreground_group_before_waiting_for_request(
 
     monkeypatch.setattr(processes, "PROCESS_OWNER", _ProcessOwner())
 
-    assert await codex_runtime._quiesce_app_server_tool_turn(
+    assert await codex_live_fence._quiesce_app_server_tool_turn(
         thread_id,
         live,
         lambda _sid, _payload: None,
@@ -723,7 +724,7 @@ async def test_stale_generation_fails_closed_before_provider_terminal(isolated_d
     thread_id = "codex-stale-fence"
     session = _FenceSession(thread_id)
     live = _active_live(thread_id, session, pending_tool=False)
-    task = asyncio.create_task(codex_runtime._quiesce_app_server_tool_turn(
+    task = asyncio.create_task(codex_live_fence._quiesce_app_server_tool_turn(
         thread_id, live, lambda _sid, _payload: None,
     ))
     while "wait_request" not in session.calls and not task.done():
@@ -911,7 +912,7 @@ async def test_dead_process_waits_for_buffered_real_tool_result_before_recovery(
     session._proc = _Proc()
     session._reader = asyncio.create_task(session._read_loop())
     quiesce = asyncio.create_task(
-        codex_runtime._quiesce_app_server_tool_turn(
+        codex_live_fence._quiesce_app_server_tool_turn(
             thread_id, live, bcast,
         ),
     )
@@ -1032,7 +1033,7 @@ async def test_done_failed_reader_allows_missing_result_recovery_retry(
     assert live.tool_step_ids == {"call-1": step_id}
     assert codex_runtime._LIVE.get(thread_id) is live
 
-    assert await codex_runtime._quiesce_app_server_tool_turn(
+    assert await codex_live_fence._quiesce_app_server_tool_turn(
         thread_id, live, bcast,
     ) is True
 
@@ -1619,6 +1620,7 @@ async def test_shutdown_force_kills_resistant_tool_and_synthesizes_result(
 
     commit = AsyncMock(return_value=TurnTerminalResult.CONFLICTING_TERMINAL)
     monkeypatch.setattr(codex_runtime, "_DYNAMIC_TOOL_DRAIN_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(codex_live_fence, "_DYNAMIC_TOOL_DRAIN_TIMEOUT_S", 0.01)
     monkeypatch.setattr(
         "subagents.codex_runtime_events.run_in_db", fake_run_in_db,
     )
