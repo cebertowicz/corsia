@@ -171,20 +171,47 @@ describe('ImageLightbox', () => {
 		expect(button('Zoom out').disabled).toBe(true);
 	});
 
-	it('keeps its place under an arriving notice only while it can pan', async () => {
-		define('scrollWidth', () => Math.max(sizes.width, width(host.querySelector<HTMLImageElement>('.pad img')!) || 0));
+	it.each([
+		['scrollHeight', true],
+		['scrollWidth', false],
+	] as const)('keeps its place under an arriving notice only while it can pan up and down (%s)', async (side, holds) => {
+		const drawn = () => host.querySelector<HTMLElement>('.pad .frame')?.style;
+		define(side, () => side === 'scrollWidth'
+			? Math.max(sizes.width, Number.parseFloat(drawn()?.width ?? '') || 0)
+			: Math.max(sizes.height, Number.parseFloat(drawn()?.height ?? '') || 0));
 		try {
 			await loaded();
 			const pan = host.querySelector('.viewport')!;
 			expect(pan.hasAttribute('data-notice-scroll')).toBe(false);
 			button('100%').click();
 			await settle();
-			expect(pan.hasAttribute('data-notice-scroll')).toBe(true);
+			expect(pan.classList.contains('pannable')).toBe(true);
+			expect(pan.hasAttribute('data-notice-scroll')).toBe(holds);
 			button('Fit').click();
 			await settle();
 			expect(pan.hasAttribute('data-notice-scroll')).toBe(false);
 		} finally {
-			delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+			delete (HTMLElement.prototype as unknown as Record<string, unknown>)[side];
+		}
+	});
+
+	it('does not hold a notice’s space when only that space makes the image taller than its pane', async () => {
+		define('scrollHeight', () => Math.max(sizes.height, Number.parseFloat(host.querySelector<HTMLElement>('.pad .frame')?.style.height ?? '') || 0));
+		// At 100% the image is 500 tall: 40 more than this pane has with a 70px notice, 30 less than it has without one.
+		const before = sizes.height;
+		sizes.height = 460;
+		try {
+			await loaded();
+			const pan = host.querySelector<HTMLElement>('.viewport')!;
+			// The shell sets it and the viewer inherits it; jsdom doesn't inherit custom properties.
+			pan.style.setProperty('--status-reading-height', '70px');
+			button('100%').click();
+			await settle();
+			expect(pan.classList.contains('pannable')).toBe(true);
+			expect(pan.hasAttribute('data-notice-scroll')).toBe(false);
+		} finally {
+			sizes.height = before;
+			delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
 		}
 	});
 

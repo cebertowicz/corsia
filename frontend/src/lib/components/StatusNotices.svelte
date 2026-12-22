@@ -69,20 +69,27 @@
 
 	const fileName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
+	// Svelte fires outroend for a zero-length exit too, and not for one that a returning notice cancels.
+	function finishLeaving({ currentTarget }: { currentTarget: HTMLElement }) {
+		leaving.delete(currentTarget);
+		closeRoom();
+	}
+
 	function restoreNotice(node: HTMLElement) {
 		node.classList.remove('leaving');
 		leaving.delete(node);
 		return { duration: 0 };
 	}
 
+	// Svelte keeps the result for the next exit when a returning notice cancels this one. It calls a returned function on
+	// every exit, before the next paint, so a notice that leaves again gives up its place again.
 	function leaveNotice(node: HTMLElement) {
-		node.classList.add('leaving');
-		// Svelte fires outroend for a zero-length exit too, and not for one that a returning notice cancels.
-		leaving.add(node);
-		node.addEventListener('outroend', () => { leaving.delete(node); closeRoom(); }, { once: true });
-		if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return { duration: 0 };
-		const duration = parseFloat(getComputedStyle(node).animationDuration) * 1000;
-		return { duration };
+		return () => {
+			node.classList.add('leaving');
+			leaving.add(node);
+			if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return { duration: 0 };
+			return { duration: parseFloat(getComputedStyle(node).animationDuration) * 1000 };
+		};
 	}
 
 	let dismissErrorToastId: string | undefined;
@@ -165,7 +172,7 @@
 <div class="notice-stack" use:toastTopSurface>
 {#each lines as line (line.kind)}
 	{#if line.kind === 'restart'}
-		<div class="notice restart" in:restoreNotice|global out:leaveNotice|global>
+		<div class="notice restart" in:restoreNotice|global out:leaveNotice|global onoutroend={finishLeaving}>
 			<svg class="notice-mark spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 11-6.219-8.56"/></svg>
 			{#if line.countdown != null}
 				<!-- Only the state word is a live region: the countdown changes every second and is read on demand. -->
@@ -178,13 +185,13 @@
 			{/if}
 		</div>
 	{:else if line.kind === 'connection'}
-		<div class="notice connection" role="status" aria-live="polite" in:restoreNotice|global out:leaveNotice|global>
+		<div class="notice connection" role="status" aria-live="polite" in:restoreNotice|global out:leaveNotice|global onoutroend={finishLeaving}>
 			<svg class="notice-mark spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 11-6.219-8.56"/></svg>
 			<span class="notice-text">{line.text}</span>
 			<button class="notice-action press-tint" inert={actionsCovered} tabindex={actionsCovered ? -1 : 0} onclick={reconnectNow}>Retry</button>
 		</div>
 	{:else}
-		<div class="notice security" role="alert" in:restoreNotice|global out:leaveNotice|global>
+		<div class="notice security" role="alert" in:restoreNotice|global out:leaveNotice|global onoutroend={finishLeaving}>
 			<svg class="notice-mark" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
 			<span class="notice-body">
 				<span class="notice-text">{line.text}</span>

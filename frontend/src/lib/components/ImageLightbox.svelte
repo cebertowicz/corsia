@@ -12,7 +12,7 @@
 		stepScale, type Point, type Size,
 	} from '$lib/imageZoom';
 	import { isMobile, prefersReducedMotion } from '$lib/stores/viewport';
-	import { observeImageViewportPlace, resetImageViewportPlace, restoreImageViewportPlace } from '$lib/imageViewportPlace';
+	import { imageViewportOverflow, observeImageViewportPlace, resetImageViewportPlace, restoreImageViewportPlace } from '$lib/imageViewportPlace';
 	import type { ImageViewportPlace } from '$lib/artifactTabs';
 	import type { ImageRegion } from '$lib/imageRegions';
 	import { attachImageWheel, imageViewerPointer } from '$lib/imageViewerPointer';
@@ -64,7 +64,7 @@
 	const atFit = $derived(Math.abs(scale - fit) < 1e-6);
 	const shown = $derived(natural ? { width: natural.width * scale, height: natural.height * scale } : null);
 	const loaded = $derived(natural !== null && failure === null);
-	let overflowing = $state(false);
+	let overflow = $state({ pans: false, absorbsNotice: false });
 	/** Keep a revealed place centred through resize until the reader moves the view. */
 	let held: (Point & { width?: number; height?: number; scale?: number; subject?: ImageRegion; visible?: ImageRegion }) | null = null;
 	let heldViewport = $state<Size | null>(null);
@@ -89,7 +89,7 @@
 		if (!el) return;
 		const measure = () => {
 			viewportSize = { width: el.clientWidth, height: el.clientHeight };
-			overflowing = el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+			overflow = imageViewportOverflow(el);
 			if (held && !regionVisible()) settleReveal('auto');
 		};
 		measure();
@@ -102,7 +102,7 @@
 	$effect(() => {
 		shown;
 		const el = viewportEl;
-		if (el) overflowing = el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+		if (el) overflow = imageViewportOverflow(el);
 	});
 
 	$effect(() => {
@@ -256,7 +256,7 @@
 	let panning = $state(false);
 	const pointer = imageViewerPointer({
 		viewport: () => viewportEl, image: () => imgEl, loaded: () => loaded,
-		overflowing: () => overflowing, reducedMotion: () => $prefersReducedMotion,
+		overflowing: () => overflow.pans, reducedMotion: () => $prefersReducedMotion,
 		scale: () => scale, releaseReveal, placeScale, setPanning: (value) => { panning = value; },
 	});
 
@@ -317,8 +317,8 @@
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 		<div
 			class="viewport"
-			data-notice-scroll={overflowing ? '' : undefined}
-			class:pannable={overflowing}
+			data-notice-scroll={overflow.absorbsNotice ? '' : undefined}
+			class:pannable={overflow.pans}
 			class:panning
 			class:pending={natural === null || !natural.restored || pendingReveal}
 			bind:this={viewportEl}

@@ -487,6 +487,19 @@ describe('StatusNotices', () => {
 			expect(layout()).toEqual({ height: 0, readingHeight: 0 });
 		});
 
+		it('gives up its place each time it leaves, also after coming back during an exit', async () => {
+			mountNotice(false);
+			const notice = host.querySelector<HTMLElement>('.notice.security')!;
+			for (let leave = 0; leave < 2; leave++) {
+				flushSync(() => { securityAlert.set(null); connectionInterrupted.set(true); });
+				await vi.waitFor(() => expect(notice.classList.contains('leaving')).toBe(true));
+				flushSync(() => { securityAlert.set(alert); connectionInterrupted.set(false); });
+				expect(host.querySelector('.notice.security')).toBe(notice);
+				expect(notice.classList.contains('leaving')).toBe(false);
+			}
+			expect(host.querySelectorAll('.notice:not(.leaving)')).toHaveLength(1);
+		});
+
 		it('closes at once under reduced motion', async () => {
 			mountNotice(true);
 			flushSync(() => securityAlert.set(null));
