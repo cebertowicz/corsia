@@ -268,6 +268,34 @@ def test_baseline_gates_also_run_on_each_dev_commit() -> None:
         assert "github.event_name == 'push' && github.sha" in concurrency, filename
 
 
+def test_dev_commits_that_change_source_wheels_save_them_for_every_pull_request() -> None:
+    workflow = WORKFLOW.read_text()
+    triggers = workflow.split("\non:\n", 1)[1].split("\nconcurrency:\n", 1)[0]
+    push = triggers.split("\n  push:\n", 1)[1]
+    assert push.startswith("    branches: [dev]\n    paths:\n")
+    # Every input to the wheel and pip cache keys, so dev saves a new copy when one changes.
+    assert re.findall(r"^      - (\S+)$", push, re.MULTILINE) == [
+        "backend/requirements.lock",
+        "backend/requirements.txt",
+        "backend/requirements-test.txt",
+        "backend/requirements_314t.py",
+        ".github/workflows/unit-tests.yml",
+    ]
+    concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+    # A shared group would let a later merge cancel the run that saves the wheels.
+    assert "github.event_name == 'push' && github.sha" in concurrency
+    for name in ("backend", "backend-macos"):
+        job = _workflow_job(workflow, name)
+        # Saved before the tests, so a failing test does not lose the wheels.
+        assert job.index("uses: actions/cache/save@v4") < job.index("-m pytest"), name
+        # The build commands and interpreter live in the workflow file. Without it in the key, a
+        # change to them would restore the old wheels and pass without its own build ever running.
+        assert (
+            "key: source-wheels-${{ runner.os }}-py3.14t-"
+            "${{ hashFiles('.ci-314t-source-builds.txt', '.github/workflows/unit-tests.yml') }}"
+        ) in job, name
+
+
 def test_live_reviewer_proof_is_a_separate_static_workflow_dispatch_job() -> None:
     workflow = (REPO_ROOT / ".github/workflows/integration.yml").read_text()
     integration = _workflow_job(workflow, "integration")

@@ -580,8 +580,8 @@ service_uninstall() {
 
 require_no_unmanaged_backend() {
     local port="${1:-$BACKEND_PORT}"
-    if is_backend_running || [ -n "$(backend_pids)" ]; then
-        fail "Installed service is not loaded, but a backend still owns port $port; refusing to race it"
+    if [ "$(backend_listener_state)" != down ]; then
+        fail "Installed service is not loaded, but port $port is in use or its health check timed out; refusing to race it"
         return 1
     fi
 }
@@ -605,7 +605,7 @@ service_start() {
 
 stop_local_model_before_bootout() {
     local port="$1"
-    curl -sf --max-time 60 -X POST "http://127.0.0.1:$port/api/system/stop-local-model" \
+    loopback_curl -sf --max-time 60 -X POST "http://127.0.0.1:$port/api/system/stop-local-model" \
         -H "Content-Type: application/json" -d '{}' > /dev/null 2>&1
 }
 
@@ -685,7 +685,7 @@ service_restart() {
         service_start
         return $?
     fi
-    if is_backend_running || [ -n "$(backend_pids)" ]; then
+    if [ "$(backend_listener_state)" != down ]; then
         require_loaded_service_owns_port || return 1
     fi
     domain="$(service_domain)"
@@ -833,7 +833,7 @@ service_status() {
     else
         warn "not loaded"
     fi
-    if curl -sf --max-time 3 "http://127.0.0.1:$port/api/health" > /dev/null 2>&1; then
+    if loopback_curl -sf --max-time 3 "http://127.0.0.1:$port/api/health" > /dev/null 2>&1; then
         ok "healthy on :$port"
     else
         warn "no health response on :$port"

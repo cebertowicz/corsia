@@ -20,6 +20,7 @@ from host_access.refusal_messages import (
 )
 from infra.project_repo_policy import RepoPolicy
 import tools.shell_sandbox as shell_sandbox
+from tools.git_branch_options import branch_mutates as _branch_mutates
 from tools.host_access_external import external_agent_sandbox_rules
 from tools.base_git_paths import base_branch_selector_paths, base_git_control_paths, base_git_identity_paths
 from tools.host_path_policy import current_protected_host_path_policy
@@ -406,57 +407,6 @@ def _resolve_literal_path(raw_path: str, cwd: Path | None) -> Path | None:
         return path.resolve(strict=False)
     except (OSError, RuntimeError):
         return None
-
-
-def _branch_mutates(args: list[str]) -> bool:
-    """Return whether ``git branch`` creates or otherwise mutates a branch."""
-    if not args:
-        return False
-
-    mutating_long_options = {
-        "--copy",
-        "--create-reflog",
-        "--delete",
-        "--edit-description",
-        "--force",
-        "--no-track",
-        "--recurse-submodules",
-        "--set-upstream-to",
-        "--track",
-        "--unset-upstream",
-    }
-    query_long_options = {
-        "--all",
-        "--contains",
-        "--format",
-        "--list",
-        "--merged",
-        "--no-contains",
-        "--no-merged",
-        "--points-at",
-        "--remotes",
-        "--show-current",
-        "--sort",
-    }
-    for arg in args:
-        option = arg.partition("=")[0]
-        if option in mutating_long_options or (
-            arg.startswith("-")
-            and not arg.startswith("--")
-            and any(flag in arg[1:] for flag in "cCdDftu")
-        ):
-            return True
-    if any(
-        arg.partition("=")[0] in query_long_options
-        or (
-            arg.startswith("-")
-            and not arg.startswith("--")
-            and any(flag in arg[1:] for flag in "alr")
-        )
-        for arg in args
-    ):
-        return False
-    return any(not arg.startswith("-") for arg in args)
 
 
 def _symbolic_ref_mutates_head(args: list[str]) -> bool:

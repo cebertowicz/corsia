@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -278,7 +279,8 @@ async def post_model_switch_effects(
         user_id=user_id,
         committed_at=committed_at,
     )
-    emit_product_event(
+    await asyncio.to_thread(
+        emit_product_event,
         "model",
         "switched",
         thread_id=thread_id,
