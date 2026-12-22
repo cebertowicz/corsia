@@ -15,7 +15,10 @@ BRANDS = [{"brand": "Not?A_Brand", "version": "24"}, {"brand": "Google Chrome", 
 
 
 class _Chrome:
-    """A browser-level CDP socket that answers the keeper's calls and records every message sent."""
+    """A browser-level CDP socket that answers the keeper's calls and records every message sent.
+
+    Its throwaway page is slow, as real Chrome's can be: it reads as blank (no brands) until Page.navigate answers.
+    """
 
     def __init__(self, *, fail_on: str | None = None) -> None:
         self.sent: list[dict] = []
@@ -31,7 +34,7 @@ class _Chrome:
         if message["method"] == self.fail_on:
             raise RuntimeError("send failed")
         self.sent.append(message)
-        if "sessionId" in message and message["method"] != "Runtime.evaluate":
+        if "sessionId" in message and message["method"] not in ("Page.navigate", "Runtime.evaluate"):
             return  # page-session sends: the keeper never waits for these answers
         method, ident = message["method"], message["id"]
         if method == "Target.attachToTarget":
@@ -42,7 +45,7 @@ class _Chrome:
             "Target.createBrowserContext": {"browserContextId": "ctx"},
             "Target.createTarget": {"targetId": "t"},
             "Target.attachToTarget": {"sessionId": "throwaway"},
-            "Runtime.evaluate": {"result": {"value": json.dumps(BRANDS)}},
+            "Runtime.evaluate": {"result": {"value": json.dumps(BRANDS if "Page.navigate" in self.to("throwaway") else None)}},
             "Browser.getVersion": {"product": "Chrome/159.0.8154.59"},
         }.get(method, {})})
 
@@ -109,7 +112,7 @@ async def test_every_new_page_is_filled_then_released(chrome):
     assert keeper is not None
     # The page open before start is filled but was never held; the throwaway page is left alone.
     assert socket.to("open-tab") == ["Emulation.setUserAgentOverride", "Target.setAutoAttach"]
-    assert socket.to("throwaway") == ["Runtime.evaluate"]
+    assert socket.to("throwaway") == ["Page.navigate", "Runtime.evaluate"]
     socket.push({"method": "Target.attachedToTarget", "params": {"sessionId": "popup", "waitingForDebugger": True}})
     socket.push({"method": "Target.attachedToTarget", "sessionId": "popup",
                  "params": {"sessionId": "frame", "waitingForDebugger": True}})
