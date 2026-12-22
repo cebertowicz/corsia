@@ -7,7 +7,7 @@ from typing import Any
 
 from core.message_row import assistant_calls, call_id, parse_meta
 from core.tool_lineage import ToolLineageError, resolve_tool_lineage
-from infra.focus_rows import is_result_notice
+from infra.focus_rows import is_model_switch_receipt, is_result_notice
 from loguru import logger
 from tools.tool_display import settled_display_call
 
@@ -66,6 +66,43 @@ def durable_row_text(content: str | None, metadata: Any) -> str:
         f"{call['name']}({call['args']})"
         for call in map(_display_tool_call, calls)
     )
+
+
+def _one_line(value: object) -> str:
+    """Free text collapsed to single spaces, so it can never fake another line."""
+    return " ".join(str(value).split())
+
+
+def with_model_switch_actor(text: str, metadata: Any) -> str:
+    """A model-switch receipt's text saying who switched, or the text unchanged.
+
+    A history read of a switch stored only its text, so a switch by an agent
+    and one by the person read the same. The receipt's metadata records the
+    agent's thread and title; only the absence of an actor thread with the
+    app's own switch reason means the person made it. Otherwise the actor is
+    stated as not recorded — the person is never guessed. Malformed or absent
+    metadata reads as the text alone.
+    """
+    meta = parse_meta(metadata)
+    if not is_model_switch_receipt(meta):
+        return text
+    actor_thread = meta.get("actor_thread")
+    if isinstance(actor_thread, str) and _one_line(actor_thread):
+        thread = _one_line(actor_thread)
+        actor_title = meta.get("actor_title")
+        title = _one_line(actor_title) if isinstance(actor_title, str) else ""
+        who = f'by agent "{title}", thread {thread}' if title else f"by agent, thread {thread}"
+        reason = meta.get("reason")
+        if isinstance(reason, str) and _one_line(reason):
+            who += f"; reason: {_one_line(reason)}"
+        return f"{text} ({who})"
+    if meta.get("reason") == "harness_model_switch":
+        # The person's own route writes this reason; the internal string is not shown.
+        return f"{text} (by the person)"
+    reason = meta.get("reason")
+    if isinstance(reason, str) and _one_line(reason):
+        return f"{text} (actor not recorded; reason: {_one_line(reason)})"
+    return f"{text} (actor not recorded)"
 
 
 def llm_to_display(rows: list[dict]) -> list[dict]:
