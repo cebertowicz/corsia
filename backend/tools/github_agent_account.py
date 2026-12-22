@@ -19,8 +19,6 @@ _PROMPT_SECONDS = 15.0
 _ACCOUNT_NAME = "Agents"
 _PROMPT_NEXT = "retry connect; if it repeats, update GitHub CLI or report its prompt format"
 _LOGIN_FAILURE_NEXT = "retry connect; if it exits again, check the GitHub CLI installation"
-# A connect did its job only with a sign-in running or finished; any other status left neither.
-_SIGNIN_DONE = frozenset({"waiting", "completed"})
 
 
 def _signin_with_next(signin: dict[str, Any]) -> dict[str, Any]:
@@ -36,16 +34,19 @@ def _signin_with_next(signin: dict[str, Any]) -> dict[str, Any]:
 def _failed(action: str, result: dict[str, Any]) -> bool:
     """Whether the action did not do its job; status, check and sign_out report state and never fail here.
 
-    A connect did its job when the account is ready or a sign-in is running or finished. Without a sign-in
-    (several rows, or a login to sign out first) it answers with the account's state, which then isn't ready.
+    A connect did its job, as its description promises, only when the account is ready, the sign-in finished
+    (``completed``), or the sign-in waits with a ``user_code`` for the person to enter. Every other answer is
+    failed: a sign-in waiting with no code, any other status, or no sign-in at all (several rows, or a login
+    to sign out first), when the account's state is not ready.
     """
     if action == "install":
         return result.get("state") == "failed"
     if action != "connect":
         return False
-    if "signin" in result:
-        return result["signin"].get("status") not in _SIGNIN_DONE
-    return result.get("state") != "ready"
+    if "signin" not in result:
+        return result.get("state") != "ready"
+    signin = result["signin"]
+    return not (signin.get("status") == "completed" or (signin.get("status") == "waiting" and signin.get("user_code")))
 
 
 def _account_row(account_id: str | None) -> dict | None:

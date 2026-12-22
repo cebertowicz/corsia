@@ -290,6 +290,65 @@ async def test_a_connect_waiting_for_its_code_reads_done(agent, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_connect_waiting_with_no_code_reads_failed_and_its_check_done(agent, monkeypatch):
+    from connections import account_controls
+    from tools import github_agent_account
+
+    monkeypatch.setenv("LOGIN_MODE", "unrecognized")  # gh prints no device code
+    monkeypatch.setattr(github_agent_account, "_PROMPT_SECONDS", 0.01)
+    tool = github_agent_account.GitHubAgentAccountTool()
+
+    connected = await _call(monkeypatch, tool, {"action": "connect"})
+    signin = json.loads(connected)["signin"]
+    try:
+        assert connected == json.dumps({"signin": {
+            "account_id": signin["account_id"], "cause": "prompt_unrecognized",
+            "next": github_agent_account._PROMPT_NEXT, "route": "browser", "status": "waiting",
+        }}, sort_keys=True)  # the person has nothing to enter; the JSON is as before
+        _failed(connected)
+
+        checked = await _call(monkeypatch, tool, {"action": "check"})  # only reports the same sign-in
+        assert json.loads(checked)["signin"] == signin
+        _done(checked)
+    finally:
+        await account_controls.cancel_signin(signin["account_id"])
+
+
+@pytest.mark.asyncio
+async def test_a_connect_again_once_a_late_code_arrived_reads_done(agent, monkeypatch):
+    from connections import account_controls
+    from tests.test_github_agent_account import _GH
+    from tools import github_agent_account
+
+    late = "unrecognized) sleep 0.5; echo \"! First copy your one-time code: ABCD-1234\";;"
+    agent.gh.write_text(_GH.replace(
+        "unrecognized) printf 'GitHub CLI is waiting for a browser response\\n' >&2;;", late))
+    assert late in agent.gh.read_text()
+    monkeypatch.setenv("LOGIN_MODE", "unrecognized")
+    monkeypatch.setattr(github_agent_account, "_PROMPT_SECONDS", 0.01)
+    tool = github_agent_account.GitHubAgentAccountTool()
+
+    first = await _call(monkeypatch, tool, {"action": "connect"})
+    account_id = json.loads(first)["signin"]["account_id"]
+    try:
+        _failed(first)  # no code yet
+        for _ in range(100):  # the sign-in's reader clears the cause once the code is printed
+            if account_controls._SIGNINS[account_id].prompt is not None:
+                break
+            await asyncio.sleep(0.05)
+
+        again = await _call(monkeypatch, tool, {"action": "connect"})
+
+        assert again == json.dumps({"signin": {
+            "account_id": account_id, "cause": None, "route": "browser", "status": "waiting",
+            "user_code": "ABCD-1234", "verification_uri": "https://github.com/login/device",
+        }}, sort_keys=True)
+        _done(again)
+    finally:
+        await account_controls.cancel_signin(account_id)
+
+
+@pytest.mark.asyncio
 async def test_a_connect_whose_signin_finished_before_the_account_is_checked_reads_done(agent, monkeypatch):
     from connections import account_controls
     from tools.github_agent_account import GitHubAgentAccountTool
@@ -353,8 +412,10 @@ async def test_a_connect_that_must_sign_out_first_reads_failed(agent, monkeypatc
     _failed(connected)
 
 
-@pytest.mark.parametrize("status", ["failed", "unavailable", "refused", "cancelled", "superseded", "a_new_status"])
-def test_a_connect_with_no_signin_running_or_finished_reads_failed(status):
+@pytest.mark.parametrize("status", [
+    "waiting", "failed", "unavailable", "refused", "cancelled", "superseded", "a_new_status",
+])
+def test_a_connect_with_no_code_to_enter_and_no_finished_signin_reads_failed(status):
     from tools.github_agent_account import _failed as connect_failed
 
     assert connect_failed("connect", {"signin": {"status": status}})
