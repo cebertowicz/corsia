@@ -260,7 +260,7 @@ WAKE_CHILD_DECISION_DRAFTED = (
     " it to the user, or update/invalidate it and steer the child yourself."
     " The full draft follows."
 )
-#: A question this thread raised left the user's queue because the task it was
+#: A question this thread asked left the user's queue because the task it was
 #: about closed (#3504). Nothing else says so: the close that withdrew it reports
 #: the task, and the person can no longer see the question.
 WAKE_DECISION_WITHDRAWN = (

@@ -100,15 +100,15 @@ def _close_review_node(db, node_id: str, *, actor_id: str | None, provenance: st
 
 def _withdraw(
     db, row, *, reason: str, actor_id: str | None, provenance: str, readmit: bool = True,
-) -> bool:
-    """Settle one outstanding decision terminally. Returns whether it changed.
+) -> str | None:
+    """Settle one outstanding decision terminally. Returns its withdrawal's event, if it changed.
 
     ``readmit=False`` skips re-admitting the plan when the only task the
     question held, its source, is itself the one closing.
     """
     body = decision_projection._body(row)
     if body is None or body["state"] not in _OPEN:
-        return False
+        return None
 
     if body["state"] == decision_projection.RAISED:
         attention.clear_attention(
@@ -126,12 +126,12 @@ def _withdraw(
         }},
         db=db,
     )
-    service._event(
+    event_id = service._event(
         db, body["node_id"], "decision_invalidated", actor_id=actor_id,
         provenance=provenance, payload={"reason": reason},
     )
     if not readmit:
-        return True
+        return event_id
     # Withdrawing the question ends the wait it placed on its source task, so
     # the plan is re-admitted inside the archive's own write.
     from plans import admission
@@ -139,7 +139,7 @@ def _withdraw(
     admission.reconcile_plan(
         body["plan_id"], actor_id=actor_id, provenance=provenance, db=db,
     )
-    return True
+    return event_id
 
 
 def withdraw_for_owner_thread_in_transaction(
@@ -184,6 +184,7 @@ def withdraw_for_review_node(db, node_id: str, *, actor_id: str, provenance: str
     ).fetchall()
     return sum(
         _withdraw(db, row, reason=USER_DROPPED, actor_id=actor_id, provenance=provenance)
+        is not None
         for row in rows
     )
 
@@ -197,54 +198,29 @@ def withdraw_for_closed_source(
     The question's review node closes through the same transition, whose own
     hook finds nothing, because no decision is ever drafted from a review node.
 
-    The agent that asked, and the one that raised it for delegated work, are
-    told here and only here: the close that withdrew the question reports the
-    task, never that its question went away, so an open task could otherwise
+    The agent that asked is told here and only here, and for delegated work its
+    parent reads it as worker news: the close that withdrew the question reports
+    the task, never that its question went away, so an open task could otherwise
     wait days on an answer the person can no longer see (#3504).
     """
     if new_state != node_states.CLOSED:
         return 0
     return withdraw_for_source(
         db, node_id, reason=SOURCE_CLOSED, actor_id=actor_id, provenance=provenance,
-        tell_raiser=True,
+        tell=True,
     )
 
 
-def _owed_the_news(db, plan_id: str) -> list[tuple[str, str, str | None]]:
-    """Who is told a raised question left a plan: (thread, that thread's own plan, wake suffix).
+def _tell_owner(db, row, body: dict, owner: str, *, source_title: str) -> None:
+    """Tell the plan's owner its withdrawn question, in the withdrawal's own write.
 
-    The plan's owner asked the question and its answer would have landed on it.
-    For delegated work the thread that spawned the owner reviewed and raised it
-    (``decision_authz.tiers``), so it is told too: the worker may be gone, and
-    the raiser is then the one left waiting. Each is told as news on its own
-    plan, so its own pause or end decides what becomes of the input
-    (``wake_currency``). A plan with no thread owner has no one to tell, and an
-    archived or purged thread takes no input, which the wake writer skips
-    itself (``plans.plan_wake``) rather than this rule deciding a second way.
-    """
-    from plans import decision_authz
-
-    plan = db.execute(
-        "SELECT owner_kind, owner_id FROM plans WHERE id=?", (plan_id,),
-    ).fetchone()
-    if plan is None or plan["owner_kind"] != "thread":
-        return []
-    owner, raiser = decision_authz.tiers(db, plan)
-    told: list[tuple[str, str, str | None]] = [(str(owner), plan_id, None)]
-    if raiser:
-        own = db.execute(
-            "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=?", (raiser,),
-        ).fetchone()
-        if own is not None:
-            told.append((str(raiser), str(own["id"]), "raiser"))
-    return told
-
-
-def _tell(db, row, body: dict, told, *, source_title: str) -> None:
-    """Tell each thread its withdrawn question, in the withdrawal's own write.
+    The owner asked the question and its answer would have landed on its plan
+    (``decision_delivery``), so the news is an input on that plan and the plan's
+    own pause or end decides what becomes of it (``wake_currency``). An archived
+    or purged thread takes no input, which the wake writer skips itself.
 
     The identity is the decision's artifact and its own revision, so repeating
-    this withdrawal is the same input rather than a second one. A thread is
+    this withdrawal is the same input rather than a second one. The owner is
     told even when its own call closed the task: that close's result names the
     task, never the question (``plan_wake``: it wakes no actor for a result the
     actor has seen). The text carries no next-work block: this runs before the
@@ -254,25 +230,23 @@ def _tell(db, row, body: dict, told, *, source_title: str) -> None:
     from plans import plan_wake
     from prompts import plan_wakes as wakes
 
-    for thread_id, own_plan_id, about in told:
-        plan_wake.append(
-            db,
-            recipient=thread_id,
-            kind=plan_wake.DECISION_WITHDRAWN,
-            subject_id=str(row["artifact_id"]),
-            revision=int(body["revision"]),
-            plan_id=own_plan_id,
-            about=about,
-            chip=wakes.DECISION_WITHDRAWN_CHIP.format(title=" ".join(str(body["title"]).split())),
-            content=wakes.WAKE_DECISION_WITHDRAWN.format(
-                decision_title=str(body["title"]), source_title=source_title,
-            ),
-        )
+    plan_wake.append(
+        db,
+        recipient=owner,
+        kind=plan_wake.DECISION_WITHDRAWN,
+        subject_id=str(row["artifact_id"]),
+        revision=int(body["revision"]),
+        plan_id=str(body["plan_id"]),
+        chip=wakes.DECISION_WITHDRAWN_CHIP.format(title=" ".join(str(body["title"]).split())),
+        content=wakes.WAKE_DECISION_WITHDRAWN.format(
+            decision_title=str(body["title"]), source_title=source_title,
+        ),
+    )
 
 
 def withdraw_for_source(
     db, node_id: str, *, reason: str, actor_id: str | None, provenance: str,
-    tell_raiser: bool = False,
+    tell: bool = False,
 ) -> int:
     """Withdraw the open decisions drafted from this task: it no longer needs them.
 
@@ -280,38 +254,46 @@ def withdraw_for_source(
     by the plan's agent on a user step (``plans.user_step_settle``). The
     caller owns the commit.
 
-    ``tell_raiser`` tells the plan's owner, and the thread that raised it for
-    delegated work, of each raised question it withdraws. Only the close path
-    asks for it: it is the one withdrawal whose own result says nothing about
-    the question that went away with it.
+    ``tell`` reports each raised question it withdraws: to the plan's owner as
+    an input here, and to a parent holding the owner as its worker through
+    ``plans.delegation_decisions``, which owns what a parent hears. Only the
+    close path asks for it: it is the one withdrawal whose own result says
+    nothing about the question that went away with it.
     """
-    plan = db.execute(
-        "SELECT plan_id FROM plan_nodes WHERE id=?", (node_id,),
+    source = db.execute(
+        "SELECT n.plan_id, n.title, p.owner_kind, p.owner_id FROM plan_nodes n"
+        " JOIN plans p ON p.id=n.plan_id WHERE n.id=?", (node_id,),
     ).fetchone()
-    if plan is None:
+    if source is None:
         return 0
     rows = db.execute(
         _FROM_SOURCE_SQL,
-        (decision_projection.DECISION_TYPE, plan["plan_id"], node_id),
+        (decision_projection.DECISION_TYPE, source["plan_id"], node_id),
     ).fetchall()
-    told: list[tuple[str, str, str | None]] | None = None
-    source_title = ""
+    actor = actor_id or f"lifecycle:{node_id}"
+    gone: list[tuple[str, str, dict]] = []
     withdrawn = 0
     for row in rows:
         body = decision_projection._body(row)
-        if not _withdraw(
-            db, row, reason=reason,
-            actor_id=actor_id or f"lifecycle:{node_id}",
-            provenance=provenance, readmit=False,
-        ):
+        event_id = _withdraw(
+            db, row, reason=reason, actor_id=actor, provenance=provenance, readmit=False,
+        )
+        if event_id is None or body is None:
             continue
         withdrawn += 1
         # Only a question the person could see has left their queue: a draft or
         # a reviewed one never reached it, so there is nothing to report gone.
-        if not tell_raiser or body is None or body["state"] != decision_projection.RAISED:
+        if not tell or body["state"] != decision_projection.RAISED:
             continue
-        if told is None:
-            told = _owed_the_news(db, plan["plan_id"])
-            source_title = str(service._node_row(db, node_id)["title"])
-        _tell(db, row, body, told, source_title=source_title)
+        if source["owner_kind"] == "thread":
+            _tell_owner(
+                db, row, body, str(source["owner_id"]), source_title=str(source["title"]),
+            )
+        gone.append((event_id, str(row["external_id"]), body))
+    if gone:
+        from plans import delegation_decisions
+
+        delegation_decisions.withdrawn(
+            db, plan_id=str(source["plan_id"]), gone=gone, reason=reason, actor_id=actor_id,
+        )
     return withdrawn

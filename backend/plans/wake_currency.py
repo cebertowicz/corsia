@@ -38,7 +38,7 @@ KINDS = frozenset({PLAN_WAKE, PAUSE_STEER})
 #: Wakes that report an outcome the recipient asked to hear about another
 #: plan's task (#488), ask it to review its own pile of set-aside work, report
 #: that a review it handed out passed (its run may have just ended), or report
-#: that a question it raised went away with its source task (#3504). They are the
+#: that a question it asked went away with its source task (#3504). They are the
 #: recipient's reason to act, so they stay current while its plan is active even
 #: when it holds no open work a leaf projection would list.
 _NEWS_WAKES = frozenset({

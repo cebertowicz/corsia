@@ -390,19 +390,51 @@ def test_changing_a_question_on_a_closed_task_names_the_real_cause(db, monkeypat
         )
 
 
-# --- 2d. the agent that raised it is told (#3504) -----------------------------
+# --- 2d. the agent that asked is told, and its parent reads it (#3504) -------
 
 
 # The wake's own event type, spelled out here so a missing one reads as none.
 _WITHDRAWN_EVENT = "plan.decision_withdrawn"
 
 
-def _raiser_wakes(db, thread_id: str) -> list[dict]:
+def _owner_wakes(db, thread_id: str) -> list[dict]:
     """Every withdrawn-decision wake in one thread's own FIFO, in arrival order."""
     rows = db.execute(
         "SELECT id, thread_id, content, metadata FROM messages"
         " WHERE thread_id=? AND json_extract(metadata,'$.event_type')=? ORDER BY rowid",
         (thread_id, _WITHDRAWN_EVENT),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+# The parent's digest row for a worker's withdrawn question.
+_PARENT_NOTICE = "plan.child_decision_withdrawn"
+
+
+def _delegate(db, parent: str = "root", worker: str = "child"):
+    """The parent holds an open delegated step naming the worker: a live delegation."""
+    from plans import mutations
+
+    plan = service.ensure_plan("thread", parent, db=db)
+    step = service.add_node(
+        plan.id, kind="task", title=f"Delegate to {worker}",
+        acceptance_criteria="Reviewed", spawn_kind="claude-code", db=db,
+    )
+    service.transition_node(step.id, "active", db=db)
+    service.ensure_plan("thread", worker, db=db)
+    mutations.attach_spawned_thread(step.id, worker, db=db)
+    db.commit()
+    return step
+
+
+def _parent_notices(db, thread_id: str = "root") -> list[dict]:
+    """The withdrawn-question digest rows on one thread's plan, oldest first."""
+    rows = db.execute(
+        """SELECT journal.summary, journal.details_json, journal.actor_thread_id
+             FROM context_change_journal AS journal JOIN plans ON plans.id=journal.object_id
+            WHERE journal.object_kind='plan' AND journal.change_kind=?
+              AND plans.owner_kind='thread' AND plans.owner_id=? ORDER BY journal.seq""",
+        (_PARENT_NOTICE, thread_id),
     ).fetchall()
     return [dict(row) for row in rows]
 
@@ -426,13 +458,13 @@ def _mark_done(client, db, decision):
     )
 
 
-def test_closing_the_source_task_tells_the_agent_that_raised_the_question(db):
+def test_closing_the_source_task_tells_the_agent_that_asked_the_question(db):
     """The close reports the task; only this wake says the question went away."""
     decision = raise_decision(db, "child", "child")
 
     _close_source(db, decision)
 
-    wakes = _raiser_wakes(db, "child")
+    wakes = _owner_wakes(db, "child")
     assert len(wakes) == 1
     metadata = json.loads(wakes[0]["metadata"])
     assert metadata["event_type"] == _WITHDRAWN_EVENT
@@ -446,29 +478,191 @@ def test_closing_the_source_task_tells_the_agent_that_raised_the_question(db):
     )
 
 
-def test_the_agent_that_raised_a_workers_question_is_told_too(db):
-    """A worker asks and its parent reviews and raises (``decision_authz.tiers``).
-    The worker may be gone by the time its task closes; the parent is then the
-    one left waiting, so each is told once, on its own plan."""
-    root_plan = service.ensure_plan("thread", "root", db=db)
-    db.commit()
+def test_the_parent_that_raised_a_workers_question_reads_it_in_its_digest(db):
+    """A worker asks and its parent reviews and raises (``decision_authz.require_reviewer``).
+    The parent hears the question is gone where it hears that question's answer: one
+    digest row on its own plan, never an input of its own. The worker, whose plan the
+    answer would have landed on, is the one woken."""
+    _delegate(db)
     decision = raise_decision(db, "child", "child")
 
     _close_source(db, decision)
 
-    asked, raised = _raiser_wakes(db, "child"), _raiser_wakes(db, "root")
-    assert len(asked) == 1 and len(raised) == 1
-    assert asked[0]["id"] != raised[0]["id"]
-    assert raised[0]["content"] == asked[0]["content"]
-    assert json.loads(raised[0]["metadata"])["plan_id"] == root_plan.id
-    assert json.loads(asked[0]["metadata"])["plan_id"] == decision["plan_id"]
+    assert len(_owner_wakes(db, "child")) == 1
+    assert _owner_wakes(db, "root") == []
+    (told,) = _parent_notices(db)
+    assert told["summary"] == (
+        f"Decision withdrawn for delegated work: {decision['title']}"
+        " — The task this decision was about was closed"
+    )
+    assert told["actor_thread_id"] == "child"
+    assert json.loads(told["details_json"]) == {
+        "reason": decision_lifecycle.SOURCE_CLOSED, "decision_id": decision["id"],
+        "node_id": decision["node_id"], "child_plan_id": decision["plan_id"],
+        "worker_thread_id": "child", "source_event_id": json.loads(told["details_json"])["source_event_id"],
+    }
 
+    # The same withdrawal again: nothing is left open to withdraw, so nothing is told again.
     assert decision_lifecycle.withdraw_for_closed_source(
         db, decision["source_node_id"], service.CLOSED,
         actor_id="child", provenance="test",
     ) == 0
     db.commit()
-    assert _raiser_wakes(db, "child") == asked and _raiser_wakes(db, "root") == raised
+    assert len(_parent_notices(db)) == 1 and len(_owner_wakes(db, "child")) == 1
+
+
+def test_a_parent_that_closed_the_workers_task_itself_still_reads_the_question_went(db):
+    """A close reports the task, never the question. The parent's own act lands as a
+    receipt in its transcript, as every plan notice it caused does."""
+    from plans import closure
+
+    _delegate(db)
+    decision = raise_decision(db, "child", "child")
+
+    closure.close_node(
+        decision["source_node_id"], reason="Not needed", actor_id="root",
+        provenance="test", db=db,
+    )
+    db.commit()
+
+    receipts = db.execute(
+        "SELECT content FROM messages WHERE thread_id='root' AND id LIKE 'plan-event:%'"
+        " AND json_extract(metadata,'$.event_type')=?", (_PARENT_NOTICE,),
+    ).fetchall()
+    assert len(receipts) == 1
+    assert receipts[0]["content"].startswith("Decision withdrawn for delegated work: ")
+    assert _owner_wakes(db, "root") == []
+
+
+def test_the_parent_reads_that_the_person_closed_the_task(db):
+    """Every parent notice marks the person's own act; this one does too."""
+    from plans import closure
+
+    _delegate(db)
+    decision = raise_decision(db, "child", "child")
+
+    closure.close_node(
+        decision["source_node_id"], reason="Not needed", actor_id="user:user-1",
+        provenance="test", db=db,
+    )
+    db.commit()
+
+    (told,) = _parent_notices(db)
+    assert told["summary"].startswith(
+        f"Decision withdrawn for delegated work by user: {decision['title']} \u2014 "
+    )
+    assert len(_owner_wakes(db, "child")) == 1
+
+
+def _fence_the_worker(db) -> None:
+    """Move the worker to a Local only project its parent is fenced from."""
+    db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('secret','Secret','t','t')")
+    db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('secret',1)")
+    db.execute("UPDATE threads SET project_id='secret' WHERE id='child'")
+    db.execute("UPDATE threads SET project_id=NULL WHERE id='root'")
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id',?,'t')",
+        (json.dumps({"session_id": "root"}),),
+    )
+    db.commit()
+
+
+def test_a_fenced_parent_reads_none_of_the_workers_text(db):
+    """The worker's project is Local only and fenced from its parent: nothing written
+    to the parent carries the worker's titles, and the ids it can act on are kept."""
+    from infra.project_fence import WITHHELD_LOCAL_ONLY
+
+    _delegate(db)
+    decision = raise_decision(db, "child", "child", title="SECRET QUESTION")
+    _fence_the_worker(db)
+    before = db.execute("SELECT COALESCE(MAX(rowid),0) FROM messages WHERE thread_id='root'").fetchone()[0]
+    journal = db.execute("SELECT COALESCE(MAX(seq),0) FROM context_change_journal").fetchone()[0]
+
+    _close_source(db, decision)
+
+    (told,) = _parent_notices(db)
+    assert told["summary"] == WITHHELD_LOCAL_ONLY
+    details = json.loads(told["details_json"])
+    assert details["reason"] == WITHHELD_LOCAL_ONLY
+    assert details["decision_id"] == decision["id"] and details["worker_thread_id"] == "child"
+    # Everything this close wrote where the parent reads: its plan's digest rows and its inputs.
+    parent_plan = service.ensure_plan("thread", "root", db=db).id
+    written = [
+        *(str(tuple(row)) for row in db.execute(
+            "SELECT summary, details_json FROM context_change_journal WHERE seq>? AND object_id=?",
+            (journal, parent_plan))),
+        *(str(tuple(row)) for row in db.execute(
+            "SELECT content, metadata FROM messages WHERE thread_id='root' AND rowid>?", (before,))),
+    ]
+    assert written
+    for stored in written:
+        assert "SECRET QUESTION" not in stored and "Work in child" not in stored
+    # The worker's own input is its own plan's text: nothing is withheld from it.
+    assert "SECRET QUESTION" in _owner_wakes(db, "child")[0]["content"]
+
+
+def test_a_spawner_that_holds_no_step_for_the_worker_is_not_told(db):
+    """Spawned by root but never attached to one of its steps: root reads none of this
+    worker's news, not its drafts and not its answers, and so not this either."""
+    service.ensure_plan("thread", "root", db=db)
+    db.commit()
+    decision = raise_decision(db, "child", "child")
+
+    _close_source(db, decision)
+
+    assert len(_owner_wakes(db, "child")) == 1
+    assert _parent_notices(db) == [] and _owner_wakes(db, "root") == []
+
+
+def test_a_paused_parent_still_gets_its_digest_row(db):
+    """A digest row starts no Turn, so the parent's own pause has nothing to hold back."""
+    from plans import boundary
+    from plans.boundary import PlanActor
+
+    step = _delegate(db)
+    decision = raise_decision(db, "child", "child")
+    boundary.mutate(
+        step.plan_id, "pause", {"expected_revision": service._plan_row(db, step.plan_id)["revision"]},
+        actor=PlanActor(None, "user-1", None, kind="user"), provenance="api.plans.pause",
+        mutation_id=_mid(), db=db,
+    )
+    db.commit()
+
+    _close_source(db, decision)
+
+    assert len(_parent_notices(db)) == 1 and _owner_wakes(db, "root") == []
+
+
+@pytest.mark.parametrize("how", ["wont_do", "mark_done", "owner_archived", "step_settled"])
+def test_only_a_closed_source_tells_the_parent(db, monkeypatch, how):
+    """Every other withdrawal writes the event it wrote before, and no digest row.
+
+    A parent settling its delegated step is one of them: that settles the worker's
+    assignment, which withdraws the worker's questions on its own path.
+    """
+    from plans import mutations
+
+    step = _delegate(db)
+    decision = raise_decision(db, "child", "child")
+    client = _client(db, monkeypatch)
+
+    if how == "wont_do":
+        assert _wont_do(client, db, decision).status_code == 200
+    elif how == "mark_done":
+        assert _mark_done(client, db, decision).status_code == 200
+    elif how == "step_settled":
+        mutations.fail_node(step.id, actor_id="root", db=db)
+    else:
+        _archive(db, "child")
+    db.commit()
+
+    assert _state(db, decision["id"]) == "invalidated"
+    assert _parent_notices(db) == []
+    payload = db.execute(
+        "SELECT payload_json FROM plan_node_events WHERE node_id=? AND event='decision_invalidated'",
+        (decision["node_id"],),
+    ).fetchone()[0]
+    assert list(json.loads(payload)) == ["reason"]
 
 
 def test_root_work_is_told_once(db):
@@ -483,8 +677,8 @@ def test_root_work_is_told_once(db):
     )
     db.commit()
 
-    assert len(_raiser_wakes(db, "root")) == 1
-    assert _raiser_wakes(db, "child") == []
+    assert len(_owner_wakes(db, "root")) == 1
+    assert _owner_wakes(db, "child") == []
 
 
 @pytest.mark.parametrize("reviewed", [False, True])
@@ -507,15 +701,15 @@ def test_a_question_the_person_never_saw_sends_no_wake(db, reviewed):
     _close_source(db, drafted)
 
     assert _state(db, drafted["id"]) == "invalidated"
-    assert _raiser_wakes(db, "child") == [] and _raiser_wakes(db, "root") == []
+    assert _owner_wakes(db, "child") == [] and _owner_wakes(db, "root") == []
 
 
 def test_two_questions_from_one_task_read_the_task_and_the_plan_once(db):
-    """What a close reads to tell its agents does not grow with the questions it withdraws."""
+    """What a close reads to tell the owner does not grow with the questions it withdraws."""
     from plans import decisions
     from tests.test_attention_queue import _actor, _body
 
-    service.ensure_plan("thread", "root", db=db)
+    _delegate(db)
     first = raise_decision(db, "child", "child", title="FIRST")
     second = decisions.draft(
         first["plan_id"], source_node_id=first["source_node_id"], mutation_id=_mid(),
@@ -533,12 +727,14 @@ def test_two_questions_from_one_task_read_the_task_and_the_plan_once(db):
     _close_source(db, first)
 
     db.set_trace_callback(None)
-    assert len(_raiser_wakes(db, "child")) == 2 and len(_raiser_wakes(db, "root")) == 2
-    owner_reads = [s for s in statements if s.startswith("SELECT owner_kind, owner_id FROM plans")]
-    assert len(owner_reads) == 1, owner_reads
-    assert statements.count(
-        "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id='root'"
-    ) == 1
+    assert len(_owner_wakes(db, "child")) == 2 and len(_parent_notices(db)) == 2
+    # Each question's review node closes through the same hook and asks once for
+    # itself; the task and its plan's owner are read once however many it withdrew.
+    source_reads = [
+        s for s in statements
+        if s.startswith("SELECT n.plan_id, n.title, p.owner_kind") and first["source_node_id"] in s
+    ]
+    assert len(source_reads) == 1, source_reads
 
 
 def test_the_withdrawn_line_keeps_a_multi_line_title_on_one_line(db):
@@ -546,14 +742,14 @@ def test_the_withdrawn_line_keeps_a_multi_line_title_on_one_line(db):
 
     _close_source(db, decision)
 
-    metadata = json.loads(_raiser_wakes(db, "child")[0]["metadata"])
+    metadata = json.loads(_owner_wakes(db, "child")[0]["metadata"])
     assert metadata["summary"] == "Decision withdrawn: “Ship on Monday? Or wait”"
 
 
-def test_a_retried_close_never_sends_the_raiser_a_second_wake(db):
+def test_a_retried_close_never_sends_the_owner_a_second_wake(db):
     decision = raise_decision(db, "child", "child")
     _close_source(db, decision)
-    first = _raiser_wakes(db, "child")
+    first = _owner_wakes(db, "child")
     assert len(first) == 1
 
     # The same withdrawal again: nothing is left open to withdraw, and the wake's
@@ -564,7 +760,7 @@ def test_a_retried_close_never_sends_the_raiser_a_second_wake(db):
     ) == 0
     db.commit()
 
-    assert _raiser_wakes(db, "child") == first
+    assert _owner_wakes(db, "child") == first
 
 
 def test_the_users_mark_done_on_the_source_sends_no_wake(db, monkeypatch):
@@ -576,7 +772,7 @@ def test_the_users_mark_done_on_the_source_sends_no_wake(db, monkeypatch):
 
     assert response.status_code == 200, response.text
     assert _state(db, decision["id"]) == "invalidated"
-    assert _raiser_wakes(db, "child") == []
+    assert _owner_wakes(db, "child") == []
 
 
 def test_a_question_that_already_left_the_queue_sends_no_wake(db, monkeypatch):
@@ -594,7 +790,7 @@ def test_a_question_that_already_left_the_queue_sends_no_wake(db, monkeypatch):
 
     assert _state(db, answered["id"]) == "answered"
     assert _state(db, dropped["id"]) == "invalidated"
-    assert _raiser_wakes(db, "child") == []
+    assert _owner_wakes(db, "child") == []
 
 
 # --- 3. read-side safety net (a row that escaped the hook) -------------------

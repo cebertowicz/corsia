@@ -54,7 +54,7 @@ PREREQUISITE_SETTLED = "prerequisite_settled"
 CONDUCTOR_TASK_SETTLED = "conductor_task_settled"
 #: The weekly review of this thread's plan's Later pile (``plans.later_review``).
 LATER_REVIEW = "later_review"
-#: A question this thread raised was withdrawn when the task it came from closed
+#: A question this thread asked was withdrawn when the task it came from closed
 #: (``plans.decision_lifecycle.withdraw_for_closed_source``).
 DECISION_WITHDRAWN = "decision_withdrawn"
 

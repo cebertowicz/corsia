@@ -176,3 +176,45 @@ def _decision_drafted(
         },
         created_at=created_at,
     )
+
+
+def withdrawn(
+    connection, *, plan_id: str, gone: list[tuple[str, str, dict]], reason: str,
+    actor_id: str | None,
+) -> None:
+    """Tell the parent, passively, that its worker's raised questions were withdrawn.
+
+    ``gone`` names each withdrawn question by its withdrawal's event, its id and
+    its stored body, from the close that withdrew them
+    (``decision_lifecycle.withdraw_for_source``). The parent hears it as it
+    hears that question's answer, a digest row: the task the question came from
+    is closed, so nothing of the parent's waits on it, and a question drafted
+    again wakes it (``_decision_drafted``). A parent that closed the task itself
+    reads it as its receipt, since a close's result names the task, never the
+    question. A parent that no longer holds the worker hears none of its news,
+    this included (``notice._delegation``).
+    """
+    from plans import delegation_notice as notice, service
+
+    delegation = notice._delegation(connection, plan_id)
+    if delegation is None:
+        return
+    parent_plan_id, worker = delegation
+    for event_id, decision_id, body in gone:
+        notice._append(
+            connection,
+            plan_id=parent_plan_id,
+            event_id=event_id,
+            actor_id=actor_id or worker,
+            change_kind="plan.child_decision_withdrawn",
+            summary=notice._summary(
+                "Decision withdrawn for delegated work",
+                " ".join(str(body["title"]).split()), {"reason": reason},
+                by_user=notice._by_user(actor_id),
+            ),
+            details={
+                "reason": reason, "decision_id": decision_id, "node_id": body["node_id"],
+                "child_plan_id": plan_id, "worker_thread_id": worker,
+            },
+            created_at=service._now(),
+        )
