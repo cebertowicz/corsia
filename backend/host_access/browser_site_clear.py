@@ -96,13 +96,15 @@ class _Clear:
             raise RuntimeError("page has no target id")
         return rows
 
-    async def _read(self, reader: Callable[[dict], Awaitable[T]], target: dict) -> T | None:
-        """Read one target; None when it went away meanwhile. One that is still there and can't be read raises."""
+    async def _read(self, reader: Callable[[dict], Awaitable[T]], target: dict, left: list[str]) -> T | None:
+        """Read one target; None when it went away meanwhile, which `left` then names. One that is still there and
+        can't be read raises."""
         try:
             return await reader(target)
         except (CdpCallError, asyncio.TimeoutError):
             if any(row["targetId"] == target["targetId"] for row in await self.targets()):
                 raise
+            left.append(target["targetId"])
             return None
 
     async def _page(self, target: dict) -> tuple[str, set[str]]:
@@ -111,7 +113,11 @@ class _Clear:
         if not isinstance(session, str):
             raise RuntimeError("page attachment failed")
         seen = _frames((await self.call("Page.getFrameTree", session=session)).get("frameTree"), self.domain)
-        if origin := _origin(target.get("url"), self.domain):
+        url = target.get("url")
+        if not browser_site_frames.names_a_site(url):  # a page the site opened at about:blank is still the site's
+            key = await browser_site_frames.storage_key(self.call, session, target["targetId"])
+            url = url if key is None else browser_site_frames.key_origin(key)
+        if origin := _origin(url, self.domain):
             seen.add(origin)
         return session, seen
 
@@ -119,8 +125,13 @@ class _Clear:
         return await browser_site_frames.read(self.call, target, lambda url: _origin(url, self.domain))
 
     async def sweep(self, action: str) -> bool:
-        """Take the site off every page: close its own pages and blank its frames. False when none was there."""
+        """Take the site off every page: close its own pages and blank its frames. False when none was there.
+
+        A page or frame that went away while it was read may have been the site's, and may have saved data since the
+        last delete, so it counts as there.
+        """
         targets = await self.targets()
+        left: list[str] = []
         contexts = (await self.call("Target.getBrowserContexts")).get("browserContextIds")
         if not isinstance(contexts, list):
             raise RuntimeError("browser contexts could not be read")
@@ -128,7 +139,7 @@ class _Clear:
         staying: dict[str, str] = {}
         default: list[str] = []  # getBrowserContexts lists only created contexts; other pages use the default one
         for target in targets:
-            if target["type"] != "page" or (page := await self._read(self._page, target)) is None:
+            if target["type"] != "page" or (page := await self._read(self._page, target, left)) is None:
                 continue
             session, seen = page
             self.origins.update(seen)
@@ -139,9 +150,10 @@ class _Clear:
             if target.get("browserContextId") not in contexts:
                 default.append(target["targetId"])
         frames = [frame for target in targets if target["type"] == "iframe"
-                  and (frame := await self._read(self._frame, target)) is not None]
+                  and (frame := await self._read(self._frame, target, left)) is not None]
         # Read before any frame goes blank: a blank frame no longer says where its data was kept.
         self.storage_keys.update(frame.storage_key for frame in frames if frame.storage_key)
+        self.origins.update(frame.origin for frame in frames if frame.origin)
         # A frame whose page is closing goes with it. One whose page went away meanwhile is looked for next round.
         around = {frame.target: page_id for frame in frames
                   if (page_id := browser_site_frames.page_of(frame.target, targets)) in staying}
@@ -152,7 +164,7 @@ class _Clear:
                 self.cdp, kept, {target: staying[page_id] for target, page_id in around.items()})
         closing.extend(sorted({around[target] for target in stuck}))
         await self._close(closing, [staying[page_id] for page_id in default if page_id not in closing])
-        return bool(closing or frames)
+        return bool(closing or frames or left)
 
     async def _close(self, closing: list[str], open_sessions: list[str]) -> None:
         # Network.deleteCookies and Storage.clearDataForOrigin need a page session, and closing Chrome's last tab

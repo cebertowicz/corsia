@@ -2,7 +2,8 @@
 
 A frame from another site runs in its own process, so Chrome lists it as its own "iframe" target and leaves it out
 of the page's frame tree. Its address doesn't always name its site: a frame that moved itself to about:blank keeps
-its site's saved data, and only its storage key still says whose it is.
+its site's saved data, and only its storage key still says whose it is. The same holds for a page the site opened
+at about:blank.
 """
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ class SiteFrame:
     target: str
     session: str
     storage_key: str | None  # None: the frame has no saved data
+    origin: str | None  # the site's host the frame is on, whose own saved data the clear deletes too
 
 
 def page_of(target_id: str, targets: list[dict]) -> str | None:
@@ -44,26 +46,44 @@ def page_of(target_id: str, targets: list[dict]) -> str | None:
     return row["targetId"] if row is not None and row["type"] == "page" else None
 
 
+def names_a_site(url: object) -> bool:
+    """Whether the address alone says whose document it is; for any other address its storage key does."""
+    return isinstance(url, str) and urlsplit(url).scheme in ("http", "https")
+
+
+async def storage_key(call: Call, session: str, frame: str) -> str | None:
+    """Whose saved data the frame (or a page's main frame) uses; None when it has none. Raises when it can't be read."""
+    try:
+        key = (await call("Storage.getStorageKeyForFrame", session=session, frameId=frame)).get("storageKey")
+    except CdpCallError as exc:
+        if exc.reason != NO_STORAGE:
+            raise
+        return None
+    if not isinstance(key, str):
+        raise RuntimeError("frame storage key could not be read")
+    return key
+
+
+def key_origin(key: str) -> str:
+    """"https://frame.example/^0https://page.example": the frame's own origin comes first."""
+    return key.split("^")[0]
+
+
 async def read(call: Call, target: dict, site_origin: Callable[[object], str | None]) -> SiteFrame | None:
     """The frame if it belongs to the site, else None. Raises when its site can't be read."""
     url = target.get("url")
-    named = site_origin(url) is not None
-    if not named and isinstance(url, str) and urlsplit(url).scheme in ("http", "https"):
+    named = site_origin(url)
+    if not named and names_a_site(url):
         return None  # a frame at an http address belongs to that address, here another site's
     target_id = target["targetId"]
     session = (await call("Target.attachToTarget", targetId=target_id, flatten=True)).get("sessionId")
     if not isinstance(session, str):
         raise RuntimeError("frame attachment failed")
-    try:
-        key = (await call("Storage.getStorageKeyForFrame", session=session, frameId=target_id)).get("storageKey")
-    except CdpCallError as exc:
-        if exc.reason != NO_STORAGE:
-            raise
-        return SiteFrame(target_id, session, None) if named else None
-    if not isinstance(key, str):
-        raise RuntimeError("frame storage key could not be read")
-    # "https://frame.example/^0https://page.example": the frame's own origin comes first.
-    return SiteFrame(target_id, session, key) if site_origin(key.split("^")[0]) else None
+    key = await storage_key(call, session, target_id)
+    if key is None:
+        return SiteFrame(target_id, session, None, named) if named else None
+    origin = site_origin(key_origin(key))
+    return SiteFrame(target_id, session, key, origin) if origin else None
 
 
 def _loader(frame: object, target: str) -> str | None:

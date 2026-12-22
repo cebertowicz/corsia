@@ -42,7 +42,7 @@ class FramedCdp(FakeCdp):
 
     async def call_in(self, session, method, **params):
         if method == "Storage.getStorageKeyForFrame":
-            key = self.keys[params["frameId"]]
+            key = self.keys.get(params["frameId"]) or opaque()  # a page at about:blank no site opened has no key
             if isinstance(key, Exception):
                 raise key
             return {"storageKey": key}
@@ -287,3 +287,48 @@ async def test_the_deletes_wait_until_a_closed_page_is_gone(chrome):
     chrome.call_in = slow_close
     await browser_site_clear.clear("ws://test", SITE)
     assert listed and not any(listed)
+
+
+@pytest.mark.asyncio
+async def test_the_frames_own_host_is_cleared_too(chrome):
+    """That host has no cookie and wasn't recorded; only its frame names it."""
+    chrome.workers = {"https://second.example.com", "https://other.org"}
+    chrome.add("f", "about:blank", "https://second.example.com/^0https://shop.org")
+    await browser_site_clear.clear("ws://test", SITE)
+    assert chrome.workers == {"https://other.org"}
+
+
+@pytest.mark.asyncio
+async def test_a_blank_page_the_site_opened_closes_and_another_sites_stays(chrome):
+    chrome.pages += [{"type": "page", "targetId": name, "url": "about:blank"} for name in ("own", "theirs", "nobodys")]
+    chrome.keys = {"own": "https://second.example.com/", "theirs": "https://shop.org/"}
+    chrome.workers = {"https://second.example.com"}
+    await browser_site_clear.clear("ws://test", SITE)
+    assert chrome.closed() == ["own"] and not chrome.workers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", [
+    {"type": "iframe", "targetId": "late", "url": f"{SITE}/account", "parentId": "shop"},
+    {"type": "page", "targetId": "late", "url": SITE},
+    {"type": "page", "targetId": "late", "url": "about:blank"},
+])
+async def test_one_that_goes_away_while_it_is_read_means_another_delete(chrome, row):
+    """It was open after the round's delete, so what it saved since then is still there."""
+    call_in, reads = chrome.call_in, []
+
+    async def brief(session, method, **params):
+        if method == "Target.attachToTarget" and params["targetId"] == "late":
+            chrome.pages.remove(row)
+            chrome.workers.add(SITE)
+            raise CdpCallError("This page couldn't be checked", "No target with given id found")
+        result = await call_in(session, method, **params)
+        if method == "Storage.getCookies":
+            reads.append(method)
+            if len(reads) == 3:  # the first round's re-read, right after its deletes
+                chrome.pages.append(row)
+        return result
+    chrome.call_in = brief
+    await browser_site_clear.clear("ws://test", SITE)
+    assert row not in chrome.pages and len(reads) > 3
+    assert SITE not in chrome.workers

@@ -46,6 +46,8 @@ class Handler(BaseHTTPRequestHandler):
             }.get(name, f"<iframe style='border:0' src='{site}/{name}?in'></iframe>") for name in query.split("&"))
         elif path == "/strict":
             body = f"<input id=typed><iframe src='{site}/account?in'></iframe>"
+        elif path == "/second":
+            body = f"<input id=typed><iframe src='http://second.site.localhost:{port}/account'></iframe>"
         elif path == "/later":
             body = f"<input id=typed><iframe src='{site}/account'></iframe>"  # does not sign itself in
         else:
@@ -99,6 +101,14 @@ async def evaluate(browser, target, expression):
     result = await asyncio.wait_for(
         browser.call_in(session, "Runtime.evaluate", expression=expression, returnByValue=True), 5)
     return result["result"].get("value")
+
+
+async def until(read, expected):
+    for _ in range(50):
+        if (value := await read()) == expected:
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError(value)
 
 
 async def frames_in(browser, page):
@@ -215,3 +225,38 @@ async def test_chromes_words_for_a_frame_with_no_saved_data():
             with pytest.raises(CdpCallError) as refused:
                 await browser.call_in(session, "Storage.getStorageKeyForFrame", frameId=row["targetId"])
             assert refused.value.reason == browser_site_frames.NO_STORAGE, row["url"]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_blank_page_the_site_opened_closes():
+    """It has the site's saved data, and no address that says so."""
+    async with site_and_browser() as (port, endpoint, browser):
+        site = f"http://127.0.0.1:{port}"
+        opener = (await browser.call("Target.createTarget", url=f"{site}/account?in"))["targetId"]
+        await until(lambda: evaluate(browser, opener, READ_MARK), "yes")
+        before = {row["targetId"] for row in await targets(browser, "page")}
+        session = (await browser.call("Target.attachToTarget", targetId=opener, flatten=True))["sessionId"]
+        await browser.call_in(session, "Runtime.evaluate", expression="void open('about:blank')", userGesture=True)
+        [popup] = [row for row in await targets(browser, "page") if row["targetId"] not in before]
+        assert popup["url"] in ("", "about:blank")
+        assert await evaluate(browser, popup["targetId"], READ_MARK) == "yes"
+        await browser_site_clear.clear(endpoint, site)
+        assert not {opener, popup["targetId"]} & {row["targetId"] for row in await targets(browser, "page")}
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_what_a_frames_host_saved_in_its_own_page_is_deleted():
+    """The host has no cookie and isn't the one the clear was asked for; only its frame names it."""
+    async with site_and_browser() as (port, endpoint, browser):
+        second = f"http://second.site.localhost:{port}"
+        own = (await browser.call("Target.createTarget", url=f"{second}/account?in"))["targetId"]
+        await until(lambda: evaluate(browser, own, READ_MARK), "yes")
+        await browser.call("Target.closeTarget", targetId=own)
+        page = await open_page(browser, f"http://localhost:{port}/second", 1)
+        await browser_site_clear.clear(endpoint, f"http://site.localhost:{port}")
+        assert await typed(browser, page) == "half typed"
+        again = (await browser.call("Target.createTarget", url=f"{second}/account"))["targetId"]
+        await until(lambda: evaluate(browser, again, "location.pathname + document.readyState"), "/accountcomplete")
+        assert await evaluate(browser, again, READ_MARK) == "null"
