@@ -1,0 +1,339 @@
+"""The install's relay connection against a small relay that speaks the real protocol and checks signatures."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import secrets
+import sqlite3
+import time
+from http import HTTPStatus
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import pytest_asyncio
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from websockets.asyncio.server import serve
+
+from infra import config, otlp_batch, otlp_state, relay_client, relay_key
+from infra.database import get_db
+from infra.measure_registry import REGISTRY, sync
+from infra.measure_status import status
+from tests.event_routing_helpers import mk_thread
+
+OWNER, PERSON = "relay-owner", "user-1"
+DECLARATION = """schema: corsia.measures/1
+namespace: qa
+events:
+  qa.rec:
+    attributes: {code: id, n: count}
+    dedupe: [code]
+  qa.route:
+    attributes: {code: id}
+    dedupe: [code]
+    use: route
+  qa.both:
+    attributes: {code: id}
+    dedupe: [code]
+    use: both
+"""
+
+
+def declare(text: str) -> None:
+    path = Path(config.DB_PATH).parent / ".threads" / OWNER / "measures.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    db = get_db()
+    sync(db, owner_thread_id=OWNER, path=str(path), text=text)
+    db.commit()
+    db.close()
+
+
+def batch(*records: dict) -> str:
+    def value(v):
+        return {"intValue": str(v)} if isinstance(v, int) else {"stringValue": v}
+    wire = [{"attributes": [{"key": k, "value": value(v)} for k, v in r.items()]} for r in records]
+    return json.dumps({"resourceLogs": [{"scopeLogs": [{"logRecords": wire}]}]})
+
+
+def rec(code: str, name: str = "qa.rec", **extra) -> dict:
+    return {"event.name": name, "code": code, **({"n": 1} if name == "qa.rec" else {}), **extra}
+
+
+def rows(name: str = "qa.rec") -> int:
+    db = get_db()
+    try:
+        return db.execute("SELECT COUNT(*) FROM outcome_events WHERE event_name=?", (name,)).fetchone()[0]
+    finally:
+        db.close()
+
+
+def notes() -> str:
+    db = get_db()
+    try:
+        return json.dumps(status(db, OWNER))
+    finally:
+        db.close()
+
+
+async def until(check, seconds: float = 10) -> None:
+    deadline = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < deadline, "it never happened"
+        await asyncio.sleep(0.01)
+
+
+class StandInRelay:
+    """Holds batches until they are acknowledged, as the real relay does."""
+
+    def __init__(self) -> None:
+        self.waiting: dict[int, tuple[str, str]] = {}
+        self.acks: list[tuple[int, int]] = []
+        self.signed_in = self.reached = 0
+        self.lose_acks = 0  # drop the socket instead of taking this many acknowledgements
+        self.first_frame: str | None = None
+        self.role = "receive"
+        self.port = 0
+
+    def put(self, body: str) -> int:
+        seq = len(self.waiting) + len(self.acks) + 1
+        self.waiting[seq] = (secrets.token_hex(8), body)
+        return seq
+
+    @property
+    def address(self) -> str:
+        return f"ws://127.0.0.1:{self.port}/v1/connect"
+
+    async def handle(self, ws) -> None:
+        self.reached += 1
+        nonce = secrets.token_bytes(32)
+        await ws.send(self.first_frame or json.dumps({"t": "hello", "v": 1, "nonce": base64.b64encode(nonce).decode()}))
+        auth = json.loads(await ws.recv())
+        signed = b"corsia-relay-v1\0" + b"127.0.0.1" + b"\0" + nonce
+        try:
+            Ed25519PublicKey.from_public_bytes(base64.b64decode(auth["key"])).verify(base64.b64decode(auth["sig"]), signed)
+        except InvalidSignature:
+            await ws.close(4401, "refused")
+            return
+        self.signed_in += 1
+        await ws.send(json.dumps({"t": "ready", "role": self.role}))
+        for seq, (ident, body) in sorted(self.waiting.items()):
+            await ws.send(json.dumps({"t": "ev", "seq": seq, "id": ident, "body": body}))
+        async for raw in ws:
+            ack = json.loads(raw)
+            if self.lose_acks:
+                self.lose_acks -= 1
+                await ws.close(1011, "lost")
+                return
+            del self.waiting[ack["seq"]]
+            self.acks.append((ack["seq"], ack["refused"]))
+
+
+@pytest.fixture
+def install(isolated_db, tmp_path, monkeypatch):
+    REGISTRY.reset()
+    otlp_state.CAPS.__init__()
+    monkeypatch.setattr(config, "STATE_ROOT", tmp_path / "state")
+    monkeypatch.setattr(relay_client, "random", SimpleNamespace(uniform=lambda *_: 0.02))
+    mk_thread(OWNER)
+    declare(DECLARATION)
+
+
+@pytest_asyncio.fixture
+async def world(install):
+    """A relay, and an install set up to use it but not yet connected."""
+    relay_key.create()
+    relay, client = StandInRelay(), relay_client.RelayClient()
+    async with serve(relay.handle, "127.0.0.1", 0) as server:
+        relay.port = server.sockets[0].getsockname()[1]
+        yield relay, client, relay_client.Connection(relay.address, OWNER, PERSON)
+        await client.stop()
+
+
+async def test_a_default_install_opens_nothing_and_makes_no_key(install, monkeypatch) -> None:
+    monkeypatch.setattr(relay_client, "_connect_here", lambda *_a, **_k: pytest.fail("it dialled out"))
+    client = relay_client.RelayClient()
+    await client.restore()
+    assert client.state == "off" and client._task is None
+    assert not (Path(config.STATE_ROOT) / "relay").exists()
+
+
+async def test_what_waited_while_the_install_was_off_arrives_once_each(world) -> None:
+    relay, client, connection = world
+    for n in range(3):
+        relay.put(batch(rec(f"a{n}"), rec(f"b{n}")))
+    await client.start(connection)
+    await until(lambda: len(relay.acks) == 3)
+    assert relay.acks == [(1, 0), (2, 0), (3, 0)] and rows() == 6
+    assert client.status()["records"] == 6 and client.state == "connected"
+
+
+async def test_a_batch_sent_again_after_a_lost_ack_is_stored_once(world) -> None:
+    relay, client, connection = world
+    relay.put(batch(rec("a")))
+    relay.lose_acks = 1
+    await client.start(connection)
+    await until(lambda: relay.acks)
+    assert relay.signed_in == 2 and rows() == 1
+
+
+async def test_a_refused_batch_does_not_block_the_next(world) -> None:
+    relay, client, connection = world
+    relay.put("not telemetry")
+    relay.put(batch(*[rec(str(n)) for n in range(501)]))
+    relay.put(batch(rec("x", "qa.nope"), rec("good")))
+    await client.start(connection)
+    await until(lambda: len(relay.acks) == 3)
+    assert relay.acks == [(1, 1), (2, 501), (3, 1)] and rows() == 1
+    assert client.status()["dropped_batches"] == 2 and "a batch from the relay was dropped" in notes()
+
+
+@pytest.mark.parametrize("name", ["qa.route", "qa.both"])
+async def test_an_event_that_could_start_work_is_refused(world, monkeypatch, name) -> None:
+    relay, client, connection = world
+    monkeypatch.setattr(otlp_batch, "admit_event", lambda **_: pytest.fail("it reached event intake"))
+    relay.put(batch(rec("a", name), rec("b")))
+    await client.start(connection)
+    await until(lambda: relay.acks)
+    assert relay.acks == [(1, 1)] and rows(name) == 0 and rows() == 1 and "only takes measurements" in notes()
+
+
+async def test_the_declaration_at_the_moment_of_writing_decides(world, monkeypatch) -> None:
+    relay, client, connection = world
+    real = otlp_batch.run_in_db
+    routed = DECLARATION.replace("n: count}\n    dedupe: [code]", "n: count}\n    dedupe: [code]\n    use: route")
+
+    async def changed_just_before_the_write(fn, *args, **kwargs):
+        await real(declare, routed)
+        return await real(fn, *args, **kwargs)
+
+    monkeypatch.setattr(otlp_batch, "run_in_db", changed_just_before_the_write)
+    relay.put(batch(rec("a")))
+    await client.start(connection)
+    await until(lambda: relay.acks)
+    assert relay.acks == [(1, 1)] and rows() == 0
+
+
+def _failing(monkeypatch, *errors) -> list:
+    real, left = otlp_batch.take, list(errors)
+
+    async def take(*args, **kwargs):
+        if left:
+            raise left.pop(0)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(otlp_batch, "take", take)
+    return left
+
+
+def _busy() -> sqlite3.OperationalError:
+    error = sqlite3.OperationalError("database is locked")
+    error.sqlite_errorcode = 5
+    return error
+
+
+async def test_a_batch_is_held_while_it_cannot_be_stored_yet(world, monkeypatch) -> None:
+    relay, client, connection = world
+    monkeypatch.setattr(relay_client, "LONGEST_WAIT", 0.02)
+    monkeypatch.setattr(relay_client, "RESTART_WAIT", 0.02)
+    restarting = [True, True]
+    monkeypatch.setattr(relay_client, "is_draining", lambda: bool(restarting and restarting.pop()))
+    left = _failing(monkeypatch, otlp_batch.OverCap(0), *[_busy() for _ in range(relay_client.TRIES + 3)])
+    relay.put(batch(rec("a")))
+    await client.start(connection)
+    await until(lambda: relay.acks)
+    assert not restarting and not left and relay.acks == [(1, 0)] and rows() == 1 and relay.signed_in == 1
+
+
+async def test_a_batch_that_always_fails_is_given_up_visibly_and_the_next_arrives(world, monkeypatch) -> None:
+    relay, client, connection = world
+    monkeypatch.setattr(relay_client, "LONGEST_WAIT", 0.02)
+    _failing(monkeypatch, *[KeyError("secret-value") for _ in range(relay_client.TRIES)])
+    relay.put(batch(rec("a"), rec("b")))
+    relay.put(batch(rec("good")))
+    await client.start(connection)
+    await until(lambda: len(relay.acks) == 2)
+    assert relay.acks == [(1, 2), (2, 0)] and rows() == 1 and client.status()["dropped_batches"] == 1
+    assert "it failed 5 times (KeyError)" in notes() and "secret-value" not in notes()
+
+
+async def test_a_redirect_is_refused_with_nothing_signed(world, monkeypatch) -> None:
+    relay, client, _ = world
+
+    def redirect(ws, _request):
+        answer = ws.respond(HTTPStatus.FOUND, "")
+        answer.headers["Location"] = relay.address
+        return answer
+
+    async with serve(lambda _ws: None, "127.0.0.1", 0, process_request=redirect) as other:
+        port = other.sockets[0].getsockname()[1]
+        await client.start(relay_client.Connection(f"ws://127.0.0.1:{port}/v1/connect", OWNER, PERSON))
+        await until(lambda: client.state == "waiting")
+        await client.stop()
+    assert relay.reached == 0
+
+
+async def test_a_signature_names_the_configured_host(world) -> None:
+    relay, client, _ = world
+    await client.start(relay_client.Connection(relay.address.replace("127.0.0.1", "localhost"), OWNER, PERSON))
+    await until(lambda: client.state == "waiting")
+    assert relay.signed_in == 0 and "doesn't know this key" in client.detail
+
+
+async def test_a_missing_key_stops_the_connection_and_makes_no_new_one(world) -> None:
+    relay, client, connection = world
+    relay_key.remove()
+    await client.start(connection)
+    await until(lambda: client.state == "stopped")
+    assert "missing" in client.detail and not relay_key._path().exists() and relay.reached == 0
+
+
+async def test_a_key_others_can_read_is_not_used(world) -> None:
+    relay, client, connection = world
+    os.chmod(relay_key._path(), 0o644)
+    await client.start(connection)
+    await until(lambda: client.state == "stopped")
+    assert relay.reached == 0
+
+
+async def test_the_connection_stops_when_its_agent_is_gone(world) -> None:
+    relay, client, connection = world
+    await client.start(connection)
+    await until(lambda: client.state == "connected")
+    db = get_db()
+    db.execute("DELETE FROM threads WHERE id=?", (OWNER,))
+    db.commit()
+    db.close()
+    await client.stop()
+    relay.put(batch(rec("a")))
+    await client.start(connection)
+    await until(lambda: client.state == "stopped")
+    assert relay.waiting and not relay.acks and rows() == 0
+
+
+async def test_a_key_enrolled_to_send_stops_and_a_strange_frame_is_never_logged(world, caplog) -> None:
+    relay, client, connection = world
+    relay.role = "send"
+    await client.start(connection)
+    await until(lambda: client.state == "stopped")
+    relay.first_frame = json.dumps({"t": "hello", "nonce": "leak-me"})
+    await client.start(connection)
+    await until(lambda: client.state == "waiting")
+    assert "leak-me" not in caplog.text and "leak-me" not in client.detail
+
+
+@pytest.mark.parametrize("address", [
+    None, 5, "", "https://relay.example.com", "ws://relay.example.com/v1/connect", "ws://127.0.0.1.example.com/",
+    "wss://", "wss://user:pw@relay.example.com/", "wss://relay.example.com/?token=x", "wss://relay.example.com/#x",
+    "wss://relay.example.com:99999/", "wss://relay.exa\nmple.com/", "wss://relay.example.com/ x", "wss://rel\u0430y.example.com/",
+])
+def test_addresses_that_are_refused(address) -> None:
+    assert relay_client.address_problem(address)
+
+
+def test_addresses_that_are_taken() -> None:
+    assert relay_client.address_problem("wss://relay.example.com/v1/connect") is None
+    assert relay_client.address_problem("ws://127.0.0.1:8080/v1/connect") is None
