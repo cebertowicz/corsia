@@ -197,22 +197,6 @@ def _schedule_comment_search_fill() -> None:
     app_loop.submit(run_fill())
 
 
-def _schedule_pane_census() -> None:
-    """TEMPORARY with ``registry/pane_census.py``: log the file-list row counts on the bulk read lane.
-
-    Scheduled after restart recovery and the workspace passes, so the counts see what those passes
-    left, and nothing on the startup path waits on the scan.
-    """
-    import infra.app_loop as app_loop
-    from infra.db_async import run_bulk
-    from registry.pane_census import log_census
-
-    async def census() -> None:
-        await run_bulk(log_census)
-
-    app_loop.submit(census())
-
-
 def _schedule_current_corrections_classifier() -> None:
     """Reconcile off the startup path: verifying the installed asset hashes its files, and nothing waits on the result."""
     import infra.app_loop as app_loop
@@ -289,11 +273,12 @@ async def _start_runtime_services() -> None:
     from jobs.corrections_realtime import startup_scan
 
     set_corrections_waker(startup_scan)
-    recover_interrupted_install()
+    # Disk work, off the loop; the await keeps it finished before the step
+    # below verifies the folder this restore may replace.
+    await asyncio.to_thread(recover_interrupted_install)
     _schedule_current_corrections_classifier()
     _schedule_pinned_harness_install()
     _schedule_comment_search_fill()
-    _schedule_pane_census()
     startup_scan()
     from automation.plan_liveness import plan_liveness_sweep_loop
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from tools.git_branch_options import branch_mutates as _branch_mutates
 from tools.shell_argv import direct_argv
 from tools.sandbox_config import list_registered_repo_policies, registered_repo_for_path
 
@@ -89,17 +88,6 @@ def _worktree_add_creates_tracked_branch(
         return True
 
 
-def _direct_branch_mutation(subcommand: str, args: list[str]) -> bool:
-    """Return whether a literal direct command changes base branch identity."""
-    if subcommand in {"checkout", "switch"}:
-        return True
-    if subcommand == "branch":
-        return _branch_mutates(args)
-    if subcommand == "symbolic-ref":
-        return _symbolic_ref_mutates_head(args)
-    return False
-
-
 def _resolve_literal_path(raw_path: str, cwd: Path | None) -> Path | None:
     if raw_path == "-" or any(
         marker in raw_path for marker in ("$", "`", "*", "?", "[", "]", "{")
@@ -117,38 +105,6 @@ def _resolve_literal_path(raw_path: str, cwd: Path | None) -> Path | None:
         return path.resolve(strict=False)
     except (OSError, RuntimeError):
         return None
-
-
-def _symbolic_ref_mutates_head(args: list[str]) -> bool:
-    """Return whether ``git symbolic-ref`` writes or deletes ``HEAD``."""
-    positionals: list[str] = []
-    delete = False
-    i = 0
-    while i < len(args):
-        token = args[i]
-        if token == "--":
-            positionals.extend(args[i + 1:])
-            break
-        if token in {"-m", "--message"}:
-            i += 2
-            continue
-        if token.startswith("--message="):
-            i += 1
-            continue
-        if token == "-d" or (
-            token.startswith("--") and "--delete".startswith(token)
-        ):
-            delete = True
-            i += 1
-            continue
-        if token.startswith("-"):
-            i += 1
-            continue
-        positionals.append(token)
-        i += 1
-    return bool(positionals) and positionals[0] == "HEAD" and (
-        delete or len(positionals) >= 2
-    )
 
 
 def _registered_repo_for_path(path: Path, *, pinned_only: bool = False):

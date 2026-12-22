@@ -44,8 +44,12 @@ def end(connection, run_id: str, *, verdict: dict[str, str] | None = None,
 
 
 def claim(now: str, capacity: int, live_keys: set[str], db) -> list[tuple[Schedule, StepRun]]:
-    """End lost runs and claim available queued runs under their schedule's claim."""
-    from plans.public import thread_paused_since
+    """End lost runs and claim available queued runs under their schedule's claim.
+
+    A run is held by a pause of the plan that owns its step, not by a pause of
+    the agent that registered the script.
+    """
+    from plans.public import node_owner_thread, thread_paused_since
 
     claimed: list[tuple[Schedule, StepRun]] = []
     with write_transaction(db, scope="step_script_claim") as connection:
@@ -68,7 +72,10 @@ def claim(now: str, capacity: int, live_keys: set[str], db) -> list[tuple[Schedu
             if schedule is None or schedule.state != "active" or thread_gone_for_good(owner):
                 end(connection, row["run_id"], cause=f"script_refused:{row['script_id']}", package_wide=True)
                 continue
-            if thread_unavailable_reason(owner) is not None or thread_paused_since(connection, row["thread_id"]) is not None:
+            if thread_unavailable_reason(owner) is not None:
+                continue
+            owner_thread = node_owner_thread(row["node_id"], db=connection)
+            if owner_thread is not None and thread_paused_since(connection, owner_thread) is not None:
                 continue
             if not store.claim_for_rule(schedule.id, now, db=connection):
                 continue

@@ -535,6 +535,20 @@ describe('update screen store', () => {
 		expect(get(updateScreenView)?.mode).toBe('failed');
 	});
 
+	it('shows the next update running when the last one ended in a version mismatch nobody dismissed', async () => {
+		let response = status(inFlight('update-1'));
+		const versions = { frontend: { full_hash: 'a'.repeat(40) }, backend: { full_hash: 'b'.repeat(40), current_head: { full_hash: 'b'.repeat(40) } } };
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => ({ ok: true, json: async () => (url.includes('/api/version') ? versions : response) })));
+		await loadUpdateStatus();
+		response = status({ ...inFlight('update-1'), status: 'complete', phase: undefined });
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(get(updateScreenView)).toMatchObject({ operationId: 'update-1', mode: 'failed' });
+
+		response = status(inFlight('update-2'));
+		await loadUpdateStatus();
+		expect(get(updateScreenView)).toMatchObject({ operationId: 'update-2', mode: 'progress' });
+	});
+
 	it('dismisses its matching terminal screen and toast together', async () => {
 		const response = status({ ...inFlight('update-1'), status: 'failed', failure_code: 'rolled_back', settled_at: '2026-10-13T00:00:00Z' });
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => response })));

@@ -162,10 +162,10 @@ THREAD, STEP, CALL = "shell-typed-thread", "shell-typed-step", "shell-typed-call
 @pytest.mark.parametrize(("text", "failed", "hinted"), [
     (_ERROR_LINE, False, False),
     ("Error: refused by policy", True, True),
-    ("Refused by policy", True, True),
+    ("Refused by policy", True, False),
 ])
 async def test_the_verdict_survives_the_registry_s_own_return(isolated_db, text, failed, hinted):
-    """The registry appends its failure hint to a failed result; the tool's verdict rides along."""
+    """The tool's verdict rides along, and the registry's hint follows only a failure that starts with "Error"."""
     from infra import state
     from infra.database import get_db
     from infra.tool_result_errors import ToolResultText, reported_failure
