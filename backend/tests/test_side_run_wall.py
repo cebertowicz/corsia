@@ -322,7 +322,7 @@ def test_a_shell_command_that_never_exits_ends_at_the_wall_and_its_process_is_de
     async def adapter(_given, cancel_event, hanging):
         owner = ProcessOwner(runtime_dir=tmp_path, term_grace_seconds=0.1, kill_grace_seconds=1.0)
         shell = _Shell(owner, hanging)
-        holder["shell"], holder["owner"] = shell, owner
+        holder["shell"] = shell
         calls = []
 
         async def completion(**_kwargs):
@@ -346,14 +346,16 @@ def test_a_shell_command_that_never_exits_ends_at_the_wall_and_its_process_is_de
         try:
             return await native.invoke_fork(request, cancel_event, kind=COMMENT_SIDE_RUN_KIND)
         finally:
+            # Read before the test's own cleanup, which would end a process the wall had left running.
+            holder["alive"] = [pid for pid in shell.pids if not _pid_absent(pid)]
+            holder["live_count"] = owner.live_count()
             await owner.shutdown()
 
     with caplog.at_level(logging.INFO, logger=runtime.__name__):
         _run_to_the_wall(monkeypatch, fork_id, adapter)
 
-    shell = holder["shell"]
-    assert len(shell.pids) == 1 and _pid_absent(shell.pids[0])
-    assert holder["owner"].live_count() == 0
+    assert len(holder["shell"].pids) == 1
+    assert holder["alive"] == [] and holder["live_count"] == 0
     assert f"comment side run end fork_id={fork_id} outcome=wall " in caplog.text
     db = get_db()
     try:
