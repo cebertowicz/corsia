@@ -19,6 +19,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from core import placement_room
 from core.placement_decide import (
     Decision,
@@ -238,6 +240,63 @@ def _check_loadable(
             f"Call review again for entry {entry_id} with another destination "
             "or a line that keeps it valid"
         )
+
+
+def _check_keepable(
+    db: sqlite3.Connection, thread_id: str, params: dict[str, Any], *, operation: str,
+) -> None:
+    """Refuse now a destination the workspace's Git ignores.
+
+    The save's own gate settles an ignored write ``unplaced`` with reason
+    ``ignored`` and clears its mark, so the next checkpoint would pick the
+    same entry for the same place again. Refused when the answer is given,
+    with the reason, the review picks another destination in the same pass.
+    The check asks Git which rule decides the path, so it runs before the
+    write transaction opens, never inside it; a fault or a path outside the
+    repository is only a warning, and the save's gate still guards the write.
+    """
+    from infra.config import WORKSPACE
+    from infra.continuity_store import ContinuityError
+    from infra.guidance_git import GitFault, workspace_repository
+    from infra.history_ignore import ignored
+
+    try:
+        decision = validate_decision(params.get("placement"))
+        destination = map_destination(thread_place(db, thread_id), decision)
+    except InvalidDecision:
+        return  # a malformed answer goes back through ``stage``'s own report
+    if destination.path is None:
+        return  # proposal and stays carry no file to keep
+    entry_id = int(params["entry_id"])
+    try:
+        repo, _why = workspace_repository(Path(WORKSPACE))
+        if repo is None:
+            return  # no workspace repository is a different condition, not this bug
+        rel = destination.path.resolve(strict=False).relative_to(repo).as_posix()
+        if not ignored(repo, [rel]):
+            return
+    except GitFault as exc:
+        logger.warning(
+            "placement.refusal skipped thread={} entry={} destination={} "
+            "reason=git-failed: {}",
+            thread_id, entry_id, destination.path, exc,
+        )
+        return
+    except ValueError as exc:
+        logger.warning(
+            "placement.refusal skipped thread={} entry={} destination={} "
+            "reason=outside-repository: {}",
+            thread_id, entry_id, destination.path, exc,
+        )
+        return
+    logger.info(
+        "placement.refusal thread={} entry={} destination={} reason=ignored",
+        thread_id, entry_id, rel,
+    )
+    raise ContinuityError(
+        f"{rel} is ignored by Git, so a lesson saved there would not be kept. "
+        f"Call {operation} again for entry {entry_id} with another destination."
+    )
 
 
 def _stage_trial(

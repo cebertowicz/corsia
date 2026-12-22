@@ -168,6 +168,14 @@ def _run(
             if gate.refusal is not None:
                 lesson_gate.record_refusal(db, thread_id, str(params["verdict"]), gate)
                 return gate.refusal
+        # A placement answer whose file the workspace's Git ignores is refused
+        # before the write transaction opens: the check starts a Git process.
+        if (operation == "review" and params.get("verdict") == "select") or (
+            operation == "place" and _queued(params)
+        ):
+            from core.placement_answer import _check_keepable
+
+            _check_keepable(db, thread_id, params, operation=operation)
         with write_transaction(db, scope="continuity_edit") as connection:
             if checkpoint_id:
                 result = stage_edit(

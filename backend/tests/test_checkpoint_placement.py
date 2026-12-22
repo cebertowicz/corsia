@@ -417,6 +417,109 @@ def test_a_skill_write_the_loader_refuses_goes_back_to_the_fork(
     assert f"for entry {lesson} with another destination" in refused
 
 
+def _ignored_repo_setup(tmp_path, monkeypatch):
+    """A review setup whose workspace is a real Git repo ignoring one skill folder."""
+    path, db, lesson, fact = _review_setup(tmp_path, monkeypatch)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text(".threads/thread-1/skills/quarantine/\n")
+    return path, db, lesson, fact
+
+
+def test_an_ignored_destination_is_refused_when_the_answer_is_given(
+    tmp_path, monkeypatch
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch)
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    refused = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select",
+         "placement": _raw(q2="task_start", skill_name="quarantine")},
+        "cp-1",
+    )
+    staged = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select", "placement": _raw()},
+        "cp-1",
+    )
+
+    assert refused.startswith(
+        "Error: .threads/thread-1/skills/quarantine/SKILL.md is ignored by Git, "
+        "so a lesson saved there would not be kept."
+    )
+    assert f"Call review again for entry {lesson} with another destination." in refused
+    assert staged == f"Staged entry {lesson} verdict select."
+    db = _connect(str(path))
+    rows = db.execute(
+        "SELECT operation FROM checkpoint_staged_edits WHERE checkpoint_id='cp-1'"
+    ).fetchall()
+    assert [row["operation"] for row in rows] == ["review"]
+
+
+def test_an_ignored_in_turn_place_is_refused_and_stays_unmarked(
+    tmp_path, monkeypatch
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch)
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    refused = continuity._run(
+        "thread-1", "place",
+        {"entry_id": lesson, "verdict": "written",
+         "placement": _raw(q2="task_start", skill_name="quarantine"),
+         "decision": "placing a lesson without checking where it lands",
+         "rule": "Check the destination is kept before placing a lesson there.",
+         "second_case": "Filing a note into a folder another rule excludes.",
+         "not_when": "The destination is the thread's own bootloader file."},
+    )
+
+    assert refused.startswith(
+        "Error: .threads/thread-1/skills/quarantine/SKILL.md is ignored by Git"
+    )
+    assert f"Call place again for entry {lesson} with another destination." in refused
+    db = _connect(str(path))
+    kept = _mark(db, lesson)
+    assert kept["placement_state"] is None
+
+
+def test_the_git_check_never_runs_inside_the_write_transaction(
+    tmp_path, monkeypatch
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch)
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+    from infra import history_ignore
+
+    real = history_ignore.ignored
+    outcomes: list[str] = []
+
+    def watched(repo, rels, **kwargs):
+        other = sqlite3.connect(str(path), timeout=2)
+        try:
+            other.execute("UPDATE threads SET updated_at=updated_at WHERE id='thread-1'")
+            other.commit()
+            outcomes.append("free")
+        except sqlite3.OperationalError:
+            outcomes.append("locked")
+        finally:
+            other.close()
+        return real(repo, rels, **kwargs)
+
+    monkeypatch.setattr(history_ignore, "ignored", watched)
+    refused = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select",
+         "placement": _raw(q2="task_start", skill_name="quarantine")},
+        "cp-1",
+    )
+
+    assert outcomes == ["free"]
+    assert refused.startswith(
+        "Error: .threads/thread-1/skills/quarantine/SKILL.md is ignored by Git"
+    )
+
+
 def _answered() -> str:
     """A selected mark's detail, as an install stores it."""
     return json.dumps({"checkpoint": "checkpoint:cp-1",
