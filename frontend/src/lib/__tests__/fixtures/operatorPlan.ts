@@ -128,7 +128,9 @@ export function operatorNode(over: Partial<OperatorNode> = {}): OperatorNode {
 
 export function withPlanContract(
 	entry: Omit<OperatorPlanEntry, 'display' | 'progress' | 'oversize' | 'folds' | 'root_count'> & {
-		progress: Omit<OperatorPlanEntry['progress'], 'distribution'>;
+		// open_above defaults to 0 for callers that have no notion of a Later fold; a caller that
+		// knows the count (a mock that expects "N left") passes it and keeps it.
+		progress: Omit<OperatorPlanEntry['progress'], 'distribution' | 'open_above'> & { open_above?: number };
 		display?: OperatorPlanEntry['display'];
 		oversize?: OperatorPlanEntry['oversize'];
 		folds?: OperatorPlanEntry['folds'];
@@ -137,7 +139,7 @@ export function withPlanContract(
 ): OperatorPlanEntry {
 	return {
 		...entry,
-		progress: { ...entry.progress, distribution: { ...EMPTY_DISTRIBUTION } },
+		progress: { ...entry.progress, open_above: entry.progress.open_above ?? 0, distribution: { ...EMPTY_DISTRIBUTION } },
 		display: entry.display ?? planDisplay(),
 		oversize: entry.oversize ?? null,
 		folds: entry.folds ?? foldsOf(entry.nodes),
