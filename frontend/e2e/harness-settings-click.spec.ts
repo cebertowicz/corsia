@@ -116,6 +116,35 @@ for (const viewport of [
 	}
 }
 
+// The row is one wide button. If it shrinks while pressed, its ends leave the pointer and the release misses it.
+for (const viewport of [
+	{ name: '1440x900', width: 1440, height: 900 },
+	{ name: '390x844', width: 390, height: 844 },
+]) {
+	test(`a press on either end of a provider row opens it at ${viewport.name}`, async ({ page }) => {
+		await page.setViewportSize({ width: viewport.width, height: viewport.height });
+		await mockProviders(page);
+		await openProviders(page);
+		for (const providerName of ['claude-code', 'external'] as const) {
+			const card = page.locator(`[data-provider-card="${providerName}"]`);
+			const expand = expandControl(card);
+			const press = async (x: number, y: number) => {
+				await page.mouse.move(x, y);
+				await page.mouse.down();
+				await page.waitForTimeout(100);
+				await page.mouse.up();
+			};
+			await expand.scrollIntoViewIfNeeded();
+			const arrow = (await card.locator('.chev').boundingBox())!;
+			await press(arrow.x + arrow.width / 2, arrow.y + arrow.height / 2);
+			await expect(expand, `${providerName} arrow`).toHaveAttribute('aria-expanded', 'true');
+			const row = (await card.locator(':scope > .pr-head').boundingBox())!;
+			await press(row.x + 2, row.y + row.height / 2);
+			await expect(expand, `${providerName} left end`).toHaveAttribute('aria-expanded', 'false');
+		}
+	});
+}
+
 for (const viewport of [
 	{ name: '1280x800', width: 1280, height: 800 },
 	{ name: '1440x900', width: 1440, height: 900 },
