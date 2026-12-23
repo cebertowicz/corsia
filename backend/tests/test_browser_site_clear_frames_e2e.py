@@ -50,7 +50,7 @@ SCRIPTS = {
 READ_MARK = "(() => { let saved = null; try { saved = localStorage.getItem('mark') } catch {} return String(window.mark || saved) })()"
 
 
-COOKIES_ASKED = []  # when a script of the site asked for "/cookie", by its own clock, in ms
+COOKIES_ASKED: list[int] = []  # when a script of the site asked for "/cookie", by its own clock, in ms
 
 
 class Handler(BaseHTTPRequestHandler):
