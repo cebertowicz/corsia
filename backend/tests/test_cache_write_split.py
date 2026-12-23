@@ -6,7 +6,14 @@ The split exists only when the vendor's usage block reports both counts;
 
 from __future__ import annotations
 
+import sqlite3
+
+from infra.database import initialize_schema
+from infra.database_migrations import MIGRATIONS
+from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
 from infra.provider_usage import TokenUsage, cache_write_split_from, from_anthropic
+from infra.schema import SCHEMA_VERSION
+from infra.usage_row import CACHE_WRITE_SPLIT_FIELDS, PLAN_FIELDS, write_usage_row
 
 
 class TestCacheWriteSplitFrom:
@@ -157,3 +164,83 @@ class TestSplitArithmetic:
         a = TokenUsage(cache_write=10, cache_write_split=(6, 4))
         b = TokenUsage(cache_write=10, cache_write_split=(8, 1))
         assert (a - b).cache_write_split == (0, 3)
+
+class TestMigration230To231:
+    def _version_230(self) -> sqlite3.Connection:
+        db = sqlite3.connect(":memory:")
+        initialize_schema(db)
+        db.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_5m_tokens")
+        db.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_1h_tokens")
+        db.execute(
+            "INSERT INTO llm_usage (id, thread_id, model, created_at, prompt_tokens,"
+            " cache_creation_tokens) VALUES ('old', 't', 'claude-x', '2026-12-23T00:00:00Z', 5, 500)"
+        )
+        db.commit()
+        return db
+
+    def test_the_step_is_registered_and_the_version_is_current(self):
+        assert MIGRATIONS[230] is migrate_230_to_231
+        assert SCHEMA_VERSION == 231
+
+    def test_upgrade_keeps_old_rows_null_and_new_writes_land(self):
+        db = self._version_230()
+        migrate_230_to_231(db)
+        db.commit()
+        old = db.execute(
+            "SELECT cache_creation_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens"
+            " FROM llm_usage WHERE id='old'"
+        ).fetchone()
+        assert old == (500, None, None)
+        write_usage_row(
+            db, usage_id="new", thread_id="t", turn_id=None, model="claude-x",
+            measured={
+                "prompt_tokens": 4, "completion_tokens": 9,
+                "cache_creation_tokens": 1540, "cache_read_tokens": 0, "total_tokens": 1553,
+                "cost_usd": None,
+                "cache_creation_5m_tokens": 1200, "cache_creation_1h_tokens": 340,
+            },
+            ttft_ms=None, binding={field: None for field in PLAN_FIELDS},
+            source="test", now_iso="2026-12-23T00:00:01Z",
+        )
+        new = db.execute(
+            "SELECT cache_creation_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens"
+            " FROM llm_usage WHERE id='new'"
+        ).fetchone()
+        assert new == (1540, 1200, 340)
+
+    def test_a_row_written_without_a_split_stays_null(self):
+        db = self._version_230()
+        migrate_230_to_231(db)
+        write_usage_row(
+            db, usage_id="plain", thread_id="t", turn_id=None, model="claude-x",
+            measured={
+                "prompt_tokens": 4, "completion_tokens": 9,
+                "cache_creation_tokens": 0, "cache_read_tokens": 0, "total_tokens": 13,
+                "cost_usd": None,
+            },
+            ttft_ms=None, binding={field: None for field in PLAN_FIELDS},
+            source="test", now_iso="2026-12-23T00:00:01Z",
+        )
+        row = db.execute(
+            "SELECT cache_creation_5m_tokens, cache_creation_1h_tokens FROM llm_usage WHERE id='plain'"
+        ).fetchone()
+        assert row == (None, None)
+
+    def test_rerunning_the_step_changes_nothing(self):
+        db = self._version_230()
+        migrate_230_to_231(db)
+        db.execute("UPDATE llm_usage SET cache_creation_5m_tokens=7 WHERE id='old'")
+        migrate_230_to_231(db)
+        assert db.execute("SELECT cache_creation_5m_tokens FROM llm_usage WHERE id='old'").fetchone()[0] == 7
+
+    def test_a_database_with_no_usage_table_is_left_alone(self):
+        db = sqlite3.connect(":memory:")
+        migrate_230_to_231(db)
+        assert db.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0] == 0
+
+    def test_the_fresh_schema_has_the_same_columns(self):
+        db = sqlite3.connect(":memory:")
+        initialize_schema(db)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(llm_usage)")}
+        assert set(CACHE_WRITE_SPLIT_FIELDS) <= columns
+

@@ -314,6 +314,7 @@ from infra.migration_225_to_226_plan_revision_trigger import migrate_225_to_226
 from infra.migration_226_to_227_usage_node_covering import migrate_226_to_227
 from infra.migration_227_to_228_registration_origin_index import migrate_227_to_228
 from infra.migration_229_to_230_thread_names import migrate_229_to_230
+from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
 from infra.migration_mcp_secrets import FROM_VERSION as MCP_SECRETS_FROM_VERSION
 from infra.migration_mcp_secrets import migrate_mcp_secrets
 from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
@@ -415,7 +416,7 @@ class MigrationResult:
 #: build never inherits the ladder.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230})
 """From-versions proven to only create tables or indexes, add nullable columns
 without references, or create or replace triggers, and never branch on data.
 
@@ -1060,6 +1061,7 @@ if ASK_PLACES_FROM_VERSION in MIGRATIONS:
     raise RuntimeError(f"two migration steps from version {ASK_PLACES_FROM_VERSION}: renumber one")
 MIGRATIONS[ASK_PLACES_FROM_VERSION] = migrate_ask_places
 MIGRATIONS[229] = migrate_229_to_230
+MIGRATIONS[230] = migrate_230_to_231
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:
