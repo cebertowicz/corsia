@@ -220,7 +220,7 @@ async def _start_attempt(
 ) -> tuple[_T, asyncio.CancelledError | None]:
     """Commit an attempt's row and register the task that ends it.
 
-    A requester cancelled during the commit still launches the attempt and gets
+    A requester cancelled during the commit still launches the task and gets
     its cancellation back, so the row is never left without its task. Once
     shutdown begins no task is started: it might miss the join of live
     attempts, and reconcile_startup_checkpoints ends the row.
@@ -277,6 +277,10 @@ async def request_checkpoint(
             return active
         raise
     if cancelled is not None:
+        # Its Turn was stopped or its caller left: end the attempt before its
+        # provider call. Nothing awaits between the launch and this signal.
+        if (handle := _tasks.get(request.id)) is not None:
+            handle.cancel_event.set()
         raise cancelled
     return record
 

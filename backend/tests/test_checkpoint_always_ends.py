@@ -6,6 +6,7 @@ import asyncio
 import logging
 import sqlite3
 import threading
+import time
 from dataclasses import replace
 
 import pytest
@@ -51,6 +52,18 @@ def _fails_with(monkeypatch, error: BaseException) -> None:
         raise error
 
     monkeypatch.setattr(runtime, "_invoke", invoke)
+
+
+def _records_calls(monkeypatch) -> list[str]:
+    """Replace the provider call with one that notes it ran, then fails."""
+    calls = []
+
+    async def invoke(request, _cancel):
+        calls.append(request.fork_id)
+        raise RuntimeError("provider failed")
+
+    monkeypatch.setattr(runtime, "_invoke", invoke)
+    return calls
 
 
 def _refuse(monkeypatch, name: str, error: Exception, times: float = 3) -> list[None]:
@@ -160,11 +173,11 @@ async def test_provider_error_text_sqlite_cannot_encode_still_ends_the_row(monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("after_commit", [False, True])
-async def test_a_requester_cancelled_during_the_create_leaves_an_attempt_that_ends(
+async def test_a_requester_cancelled_during_the_create_ends_the_attempt_uncalled(
     monkeypatch, after_commit,
 ):
     _seed("t")
-    _fails_with(monkeypatch, RuntimeError("provider failed"))
+    calls = _records_calls(monkeypatch)
     create = _HeldCreate(monkeypatch, after_commit=after_commit)
     asker = asyncio.create_task(_start())
     await create.wait()
@@ -174,7 +187,44 @@ async def test_a_requester_cancelled_during_the_create_leaves_an_attempt_that_en
 
     with pytest.raises(asyncio.CancelledError):
         await asker
-    assert (await _join()).status == "failed"
+    assert ((await _join()).status, calls) == ("cancelled", [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_commit", [False, True])
+@pytest.mark.parametrize("cancels_task", [True, False])
+async def test_stop_during_the_create_ends_the_checkpoint_its_turn_needs(
+    monkeypatch, after_commit, cancels_task,
+):
+    """Claude Code's Stop also cancels the task at the boundary; the others only signal it."""
+    _seed("t")
+    told = []
+
+    async def invoke(_request, cancel):
+        await asyncio.wait_for(cancel.wait(), 10)
+        told.append(None)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(runtime, "_invoke", invoke)
+    create, scope = _HeldCreate(monkeypatch, after_commit=after_commit), CheckpointWaitScope()
+    turn = asyncio.create_task(_send_at_the_context_limit(_next_input(), scope))
+    await create.wait()
+    scope.request_stop()
+    if cancels_task:
+        turn.cancel()
+    await asyncio.sleep(0.02)
+    create.release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    tasks = [handle.task for handle in fork_runtime.handles.values()]
+    if tasks:
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
+    await asyncio.sleep(0)
+    with get_db() as db:
+        rows = [row[0] for row in db.execute("SELECT status FROM checkpoints")]
+    assert (rows, fork_runtime.handles) == (["cancelled"], {})
+    assert not (cancels_task and told)
 
 
 @pytest.mark.asyncio
@@ -257,6 +307,26 @@ async def test_shutdown_leaves_a_refused_end_for_startup_and_logs_it(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_shutdown_does_not_wait_out_a_retry_delay(monkeypatch):
+    """The service manager may kill the app before the later owners stop."""
+    _seed("t")
+    _fails_with(monkeypatch, RuntimeError("provider failed"))
+    monkeypatch.setattr(lock_retry, "FIRST_DELAY_S", 30.0)
+    calls = _refuse(monkeypatch, "fail", ERRORS["lock"](), times=1)
+    await _start()
+    while not calls:
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+
+    began = time.monotonic()
+    monkeypatch.setattr(app_loop, "_ENDING", asyncio.get_running_loop())
+    await shutdown_fork_owners()
+
+    assert time.monotonic() - began < 5
+    assert (_status("cp"), fork_runtime.handles) == ("cancelled", {})
+
+
+@pytest.mark.asyncio
 async def test_no_attempt_starts_once_shutdown_has_begun(monkeypatch):
     _seed("t")
     launched = []
@@ -277,7 +347,7 @@ def _next_input(metadata=None):
     return batch
 
 
-async def _send_at_the_context_limit(batch):
+async def _send_at_the_context_limit(batch, scope=None):
     """Drive ``batch`` to a provider call that must have a checkpoint first."""
     async def prepare(checkpoint_id, _required):
         request = replace(_checkpoint("t", checkpoint_id), originating_turn_id="next-turn")
@@ -293,7 +363,7 @@ async def _send_at_the_context_limit(batch):
             minimum_input_tokens=1_000, adopted_checkpoint_id=None,
             active_checkpoint=checkpoint_queries.active_for_thread("t"),
             installed_checkpoint=None, prepare_checkpoint=prepare,
-            render_installed=render, wait_scope=CheckpointWaitScope(),
+            render_installed=render, wait_scope=scope or CheckpointWaitScope(),
         ))
         evidence.mark_accepted()
         return continuation

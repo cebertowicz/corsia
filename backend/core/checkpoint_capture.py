@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import replace
@@ -54,6 +55,18 @@ def failure_text(error: BaseException) -> str:
     return detail.encode("utf-8", "replace").decode("utf-8")
 
 
+async def _pause_until_shutdown(delay: float) -> None:
+    """Wait out a retry delay, but return within a second once shutdown begins.
+
+    Shutdown joins every live attempt before it stops the later owners, so a
+    long delay here would use up the time the service manager gives them.
+    """
+    loop = asyncio.get_running_loop()
+    ends = loop.time() + delay
+    while not shutting_down() and (left := ends - loop.time()) > 0:
+        await asyncio.sleep(min(left, 1.0))
+
+
 async def commit_end(checkpoint_id: str, write: Callable[[], _T]) -> _T:
     """Repeat an attempt's end write until it commits.
 
@@ -74,6 +87,7 @@ async def commit_end(checkpoint_id: str, write: Callable[[], _T]) -> _T:
 
     return await retry_until_committed(
         lambda: run_in_db(attempt), subject=f"checkpoint {checkpoint_id}",
+        pause=_pause_until_shutdown,
     )
 
 

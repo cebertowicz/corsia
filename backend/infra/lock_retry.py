@@ -43,11 +43,13 @@ class LockRefused(WriteRefused):
 
 async def retry_until_committed(
     attempt: Callable[[], Awaitable[_T | WriteRefused]], *, subject: str,
+    pause: Callable[[float], Awaitable[None]] | None = None,
 ) -> _T:
     """Repeat ``attempt`` with capped backoff until it commits.
 
     Concurrent settlers of one row need no handshake: the first to commit
     wins, and every later attempt reads the committed terminal and returns.
+    ``pause`` replaces the plain sleep for an owner that must wake early.
     """
     delay = FIRST_DELAY_S
     for tries in itertools.count(1):
@@ -66,6 +68,6 @@ async def retry_until_committed(
                 "terminal write for %s still refused after %d attempts: %s",
                 subject, tries, result.error,
             )
-        await asyncio.sleep(delay)
+        await (pause or asyncio.sleep)(delay)
         delay = min(delay * 2, MAX_DELAY_S)
     raise AssertionError("unreachable")
