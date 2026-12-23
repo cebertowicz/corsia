@@ -56,8 +56,17 @@ async def shutdown_otlp_listener(logger, pending_cancel, run_cleanup_owner):
     return failure, pending_cancel or cancelled
 
 
+async def shutdown_relay_connection(logger, pending_cancel, run_cleanup_owner):
+    """Close the relay connection; the relay keeps whatever this side had not acknowledged."""
+    from infra.relay_client import client as relay_client
+
+    failure, cancelled = await run_cleanup_owner("relay connection", relay_client.stop(), logger)
+    return failure, pending_cancel or cancelled
+
+
 async def shutdown_listeners(logger, pending_cancel, run_cleanup_owner):
-    """Stop Devices, then the measure receiver; each owner keeps its own failure."""
+    """Stop Devices, the relay connection, then the measure receiver; each owner keeps its own failure."""
     devices_failure, pending_cancel = await shutdown_devices(logger, pending_cancel, run_cleanup_owner)
+    relay_failure, pending_cancel = await shutdown_relay_connection(logger, pending_cancel, run_cleanup_owner)
     otlp_failure, pending_cancel = await shutdown_otlp_listener(logger, pending_cancel, run_cleanup_owner)
-    return (devices_failure, otlp_failure), pending_cancel
+    return (devices_failure, relay_failure, otlp_failure), pending_cancel

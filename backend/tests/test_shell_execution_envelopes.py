@@ -1116,12 +1116,13 @@ def test_generated_execution_envelope_compiles_with_safehouse(
     monkeypatch,
 ) -> None:
     from tools import shell_guard
+    from tools import repo_sandbox_profile
 
     safehouse = shell_guard.shutil.which("safehouse")
     if safehouse is None:
         pytest.skip("Agent Safehouse is unavailable")
     profile_path = tmp_path / "envelope.sb"
-    monkeypatch.setattr(shell_guard, "list_registered_repo_policies", lambda: [])
+    monkeypatch.setattr(repo_sandbox_profile, "list_registered_repo_policies", lambda: [])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_rw", lambda: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_sandbox_add_dirs_rw", lambda _thread_id, policies=None: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_ro", lambda policies=None: [])

@@ -14,6 +14,7 @@ if str(_BACKEND_DIR) not in sys.path:
 
 from infra.project_repo_policy import RepoPolicy  # noqa: E402
 from tools import shell_guard  # noqa: E402
+from tools import repo_sandbox_profile  # noqa: E402
 from tools import git_command_shape  # noqa: E402
 from tools.base_git_paths import base_git_control_paths  # noqa: E402
 from tools.sandbox_git import worktree_folder_rules  # noqa: E402
@@ -29,12 +30,12 @@ def _make_repo(tmp_path: Path, name: str = "app") -> Path:
 
 def _register(monkeypatch, policies: list[RepoPolicy]) -> None:
     monkeypatch.setattr(
-        shell_guard, "list_registered_repo_policies", lambda: policies
+        repo_sandbox_profile, "list_registered_repo_policies", lambda: policies
     )
     monkeypatch.setattr(
         git_command_shape, "list_registered_repo_policies", lambda: policies
     )
-    monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _p: [])
+    monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _p: [])
 
 
 def _git_allow(repo: Path) -> str:
