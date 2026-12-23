@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import sqlite3
@@ -82,7 +83,7 @@ class TestReader:
         assert resolve_bind_host(path) == "0.0.0.0"
 
 
-def _cli(*args: str, home: Path, env: dict[str, str] | None = None):
+def _cli(*args: str, home: Path, env: dict[str, str] | None = None, answers: str | None = None):
     """Run ``python -m cli`` as a fresh machine would: no workspace env at all."""
     clean = {
         key: value
@@ -94,6 +95,7 @@ def _cli(*args: str, home: Path, env: dict[str, str] | None = None):
         [sys.executable, "-m", "cli", *args],
         cwd=BACKEND,
         env=clean,
+        input=answers,
         text=True,
         capture_output=True,
         check=False,
@@ -140,6 +142,27 @@ class TestCommands:
         payload = json.loads((tmp_path / ".corsia" / "config.json").read_text())
         assert payload["workspace"]["root"] == str((tmp_path / "corsia").resolve())
         assert (payload["setup"], payload["bind_host"]) == ("local", "127.0.0.1")
+
+    @pytest.mark.parametrize("answers", ["", "\n"])
+    def test_init_without_an_answer_says_so_and_changes_nothing(self, tmp_path, answers):
+        result = _cli("init", home=tmp_path, answers=answers)
+        assert result.returncode == 2
+        assert "Traceback" not in result.stderr
+        assert "Run it again in a terminal" in result.stderr
+        assert list(tmp_path.iterdir()) == []
+
+    def test_init_without_an_answer_in_the_app_points_to_the_app(self, tmp_path, monkeypatch, capsys):
+        import cli
+
+        bootstrap = tmp_path / ".corsia" / "config.json"
+        monkeypatch.setattr(cli, "BOOTSTRAP_PATH", bootstrap)
+        monkeypatch.setattr(cli, "app_bundle_root", lambda: tmp_path / "CORSIA.app")
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+        assert cli.cmd_init(argparse.Namespace(path=None, setup=None, force=False)) == 2
+        message = capsys.readouterr().err
+        assert "open the app instead" in message
+        assert "terminal" not in message
+        assert not bootstrap.parent.exists()
 
     def test_setup_command_switches_and_requires_a_bootstrap(self, tmp_path):
         result = _cli("setup", "local", home=tmp_path)

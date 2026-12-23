@@ -39,8 +39,8 @@
 		/** Off while a phone shows the list instead: an item not on screen opens nothing in its chat. */
 		shown?: boolean;
 		draft?: DecisionDraft;
-		onDraft: (draft: DecisionDraft) => void;
-		onClearDraft: () => void;
+		onDraft: (draft: DecisionDraft, key: string) => void;
+		onClearDraft: (key: string) => void;
 		noLonger?: boolean;
 		stale?: boolean;
 		/** The open document's replies were all read while it stayed open (elsewhere, or by Mark all read). */
@@ -71,6 +71,8 @@
 	const browserThread = untrack(() => task?.browser_thread_id ?? null);
 	/** The chat whose tabs this pane shows, fixed until the person moves on. */
 	const thread = untrack(() => paneThread(item));
+	// What this pane was opened on, read once: an answer can land after the person moved on, when the prop is another's.
+	const ownKey = untrack(() => item.key);
 	const who = $derived({ name: item.source.thread_label, id: item.source.thread_id ?? item.key });
 
 	let sending = $state(false);
@@ -87,7 +89,7 @@
 	const rationaleOptionId = $derived(decision?.options.find((option) =>
 		Array.isArray(decision.recommendation) ? decision.recommendation.includes(option.id) : decision.recommendation === option.id,
 	)?.id ?? null);
-	function saveDraft() { onDraft({ selected, picked: [...picked], other }); }
+	function saveDraft() { onDraft({ selected, picked: [...picked], other }, ownKey); }
 
 	const docArtifactId = $derived(doc?.artifactId ?? null);
 	// A document row lands on its newest unread reply. Fixed when the pane opens: an approved review that stays open as
@@ -148,7 +150,7 @@
 				picked: isPickAny(d) ? [...picked] : null,
 				other,
 			}, answerMutation);
-			if (outcome.status === 'ok') onClearDraft();
+			if (outcome.status === 'ok') onClearDraft(ownKey);
 			if (outcome.status === 'ok' || outcome.status === 'gone') answerMutation = null;
 			return answerPressed(outcome);
 		});

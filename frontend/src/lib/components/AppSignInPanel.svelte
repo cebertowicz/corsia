@@ -150,7 +150,7 @@
 	.sign-in { display: grid; gap: var(--space-2); margin-bottom: var(--space-3); }
 	.sign-in p { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); line-height: 1.5; }
 	.said span { color: var(--text-tertiary); }
-	.error { color: var(--red); }
+	.error { color: var(--red-text); }
 	.actions { display: flex; gap: var(--space-1); flex-wrap: wrap; margin-left: calc(-1 * var(--button-pad-x-sm)); }
 	/* A filled step keeps its box, not its text, on the title edge. */
 	.actions:has(> :global(.btn.primary:first-child)) { margin-left: 0; }

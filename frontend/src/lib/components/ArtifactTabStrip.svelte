@@ -242,7 +242,7 @@
 	.tab-err {
 		flex-shrink: 0; width: 14px; height: 14px; border-radius: var(--radius-circle);
 		display: flex; align-items: center; justify-content: center;
-		font-size: 10px; font-weight: var(--fw-bold); color: var(--red); background: var(--red-bg);
+		font-size: 10px; font-weight: var(--fw-bold); color: var(--red-text); background: var(--red-bg);
 	}
 	.tab-dot {
 		flex-shrink: 0; width: 7px; height: 7px; border-radius: var(--radius-circle);

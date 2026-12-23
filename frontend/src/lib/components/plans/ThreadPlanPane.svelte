@@ -383,7 +383,7 @@
 		align-items: center; justify-content: center; gap: var(--space-2);
 		color: var(--text-tertiary); text-align: center;
 	}
-	.plan-state.error { color: var(--red); }
+	.plan-state.error { color: var(--red-text); }
 	.plan-state strong { color: var(--text-primary); font-size: var(--text-footnote); }
 	.plan-state p { margin: 0; font-size: var(--text-caption); }
 	.status-banner {

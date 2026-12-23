@@ -303,8 +303,9 @@ async def ensure_live_then_feed(
         raise ValueError("CC feed received a non-Claude Code target")
     transition = CCFeedTransition(
         thread_id=thread_id, text=text, target=target, effort=effort,
-        claude_dir=claude_dir, binary=binary, broadcast=broadcast,
-        is_subagent=is_subagent, bcast=broadcast or _default_broadcast,
+        turn_id=turn_id, claude_dir=claude_dir, binary=binary,
+        broadcast=broadcast, is_subagent=is_subagent,
+        bcast=broadcast or _default_broadcast,
         db=db, prepared_context=prepared_context,
         refresh_callback=refresh_prepared_context,
         held_lock=_LIVE.lock(thread_id),

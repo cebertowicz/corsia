@@ -49,6 +49,7 @@ class CorrectionFact:
     source_at: str
     counter: str | None  # None: a plan-sourced fact no classifier judged, counted under any counter
     is_correction: bool
+    sent_back_by_person: bool = False  # the Workflows section counts only these send-backs; the verdict counts all
 
 
 @dataclass(frozen=True)
