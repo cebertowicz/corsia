@@ -81,7 +81,7 @@ async def _sent(monkeypatch, request, short_by: int) -> tuple[list[int], list[st
 
 
 @pytest.mark.asyncio
-async def test_a_fork_past_the_launch_point_keeps_the_longest_front_part_that_fits(
+async def test_a_fork_past_the_launch_point_keeps_the_entries_that_waited_longest(
     due, monkeypatch
 ) -> None:
     ids = due([f"fact {n} " + "word " * 300 for n in range(6)])
@@ -104,14 +104,21 @@ async def test_a_fork_past_the_launch_point_keeps_the_longest_front_part_that_fi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("place", [0, 1])
 async def test_an_entry_too_long_for_the_fork_does_not_hold_back_the_ones_behind_it(
-    due, monkeypatch
+    due, monkeypatch, place
 ) -> None:
-    large, small = due(["large " + "word " * 780, "small"])
+    texts = [f"small {n} " + "word " * 100 for n in range(5)]
+    texts.insert(place, "large " + "word " * 780)
+    ids = due(texts)
     request = await _attached()
+    offered = _offered(request.instruction)
+    large, small = _offer_tokens(offered[place]), _offer_tokens(offered[-1])
+    # Room for this many of the small entries together, and never for the large one.
+    for room in (4, 3, 1):
+        short_by = large + (5 - room) * small - small // 2
+        sent, _ = await _sent(monkeypatch, request, short_by)
+        assert sent == [entry for entry in ids if entry != ids[place]][:room]
 
     whole, _ = await _sent(monkeypatch, request, 0)
-    sent, _ = await _sent(monkeypatch, request, 500)
-
-    assert whole == [large, small]
-    assert sent == [small]
+    assert whole == ids

@@ -24,7 +24,7 @@ from typing import Any
 from loguru import logger
 
 from core.placement_decide import GUIDE, context_file, destination_texts
-from core.review_alternatives import ENTRIES_HEADING, review_alternatives
+from core.review_shorten import ENTRIES_HEADING
 
 _HEAD = """[CORSIA saved-entry review]
 Nothing lives in continuity permanently: each entry below is due, so write it
@@ -348,7 +348,7 @@ async def attach_review(request):
     The room is what the fork's window leaves for its instruction once its
     output and one tool round trip are held back (``fork_instruction_room``),
     less the instruction already there: a smaller window gets a smaller batch.
-    A fork launched late has less, so shorter versions of the block go with it.
+    A fork launched late has less, and sends the entries that still fit.
     The review is an addition to the checkpoint, never a reason to fail it: an
     error or a block with no room leaves the request as it was.
     """
@@ -372,7 +372,6 @@ async def attach_review(request):
         )
         if block is None:
             return request
-        reviewed = [f"{request.instruction}\n\n{part}" for part in review_alternatives(block)]
     except Exception:
         logger.exception(
             "placement.review_skipped thread={} checkpoint={} reason=review-error",
@@ -383,8 +382,9 @@ async def attach_review(request):
         "placement.review_offered thread={} checkpoint={}",
         request.thread_id, request.fork_id,
     )
+    reviewed_instruction = request.instruction + "\n\n" + block
     return replace(
         request,
-        instruction=reviewed[0],
-        instruction_candidates=(*reviewed, request.instruction),
+        instruction=reviewed_instruction,
+        instruction_candidates=(reviewed_instruction, request.instruction),
     )

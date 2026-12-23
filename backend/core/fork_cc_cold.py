@@ -252,7 +252,7 @@ async def prepare_warm_payload(process, request, cancel_event, spawned_at: float
 
     The fork must retain its output allowance after reading the input.
     """
-    from core.review_alternatives import log_shortened
+    from core.review_shorten import shortened_review
     from core.token_estimation import measure_request
     from subagents.cc_stream_frames import build_user_frame
 
@@ -270,14 +270,16 @@ async def prepare_warm_payload(process, request, cancel_event, spawned_at: float
     candidates = request.instruction_candidates or (request.instruction,)
     for index, instruction in enumerate(candidates):
         if fits(instruction):
-            if index and index == len(candidates) - 1:
+            if index:
                 logger.info(
                     "placement.review_skipped thread={} checkpoint={} reason=no-room-at-fork",
                     request.thread_id, request.fork_id,
                 )
-            elif index:
-                log_shortened(request, instruction)
             return build_user_frame(instruction)
+        if index < len(candidates) - 1:
+            shortened = shortened_review(request, fits)
+            if shortened is not None:
+                return build_user_frame(shortened)
     return None
 
 
