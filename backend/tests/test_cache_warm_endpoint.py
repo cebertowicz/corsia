@@ -48,7 +48,7 @@ def test_thread_warm_private_naming_surface_preserves_route_identity() -> None:
     assert hasattr(thread_warm, "await_thread_warm")
     assert hasattr(thread_warm, "start_thread_warm")
     assert hasattr(thread_cache_warm, "warm_thread_cache")
-    assert not hasattr(thread_cache_warm, "warm_thread_cache")
+    assert not hasattr(thread_cache_warm, "warm_session_cache")
     assert importlib.util.find_spec("core.session_warm") is None
     route = next(
         route
