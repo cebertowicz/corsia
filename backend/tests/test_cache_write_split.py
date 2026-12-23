@@ -445,7 +445,7 @@ class TestDetachedCallRecordsBothNumbers:
         from types import SimpleNamespace
 
         from llm.isolated_contract import _TelemetryAccumulator, recorded_usage
-        from llm.isolated_structured import _capture_claude_telemetry
+        from llm.isolated_contract import _capture_claude_telemetry
 
         request = SimpleNamespace(_telemetry=_TelemetryAccumulator())
         target = SimpleNamespace(expected_reported_model="claude-x", transport_model="claude-x")
@@ -524,3 +524,135 @@ class TestApiKeyAdaptersRecordBothNumbers:
         assert final["cache_creation_1h_tokens"] == 340
         assert final["completion_tokens"] == 9
         assert final["cache_creation_tokens"] == 1540
+
+
+class TestUnchangedReaders:
+    """The two new columns change no reader's answer, with or without a split."""
+
+    @staticmethod
+    def _seeded_conn(path, *, with_split):
+        from auth_fixtures import seed_test_accounts
+        from core import node_usage_groups as groups
+        from model_identity_fixtures import seed_identity_catalog
+        from tests.plan_writer_authorizer import raw_plan_seed
+
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        initialize_schema(conn)
+        seed_test_accounts(conn)
+        conn.execute(
+            "INSERT OR REPLACE INTO connections "
+            "(id,type,provider,status,created_at,updated_at) VALUES ('test-cc','cli','claude-code','available','2026-09-28T00:00:00+00:00','2026-09-30T00:00:00+00:00')"
+        )
+        conn.execute(
+            "INSERT INTO threads (id,user_id,title,agent_enabled,agent_status,created_at,updated_at) "
+            "VALUES ('root','test-user','root',1,'active','2026-09-28T00:00:00+00:00','2026-09-30T00:00:00+00:00')"
+        )
+        conn.execute(
+            "INSERT INTO plans (id,owner_kind,owner_id,state,revision,created_at,updated_at) "
+            "VALUES ('plan','thread','root','active',1,'2026-09-28T00:00:00+00:00','2026-09-30T00:00:00+00:00')"
+        )
+        seed_identity_catalog(conn)
+        groups.ensure(conn)
+        for node in ("a", "b"):
+            with raw_plan_seed(conn):
+                conn.execute(
+                    "INSERT INTO plan_nodes (id,plan_id,parent_id,order_key,kind,title,acceptance_criteria,"
+                    "state,commitment_id,requirements_revision,revision,created_at,updated_at) "
+                    "VALUES (?, 'plan',NULL,1,'task','task','done','accepted',?,1,1,'2026-09-28T00:00:00+00:00','2026-09-30T00:00:00+00:00')",
+                    (node, node),
+                )
+                conn.execute(
+                    "INSERT INTO plan_node_events (id,node_id,provenance,event,prior_state,new_state,created_at) "
+                    "VALUES (?,?,'test','accepted','active','accepted','2026-09-30T00:00:00Z')",
+                    (f"accept-{node}", node),
+                )
+        split_cols = ",cache_creation_5m_tokens,cache_creation_1h_tokens" if with_split else ""
+        split_vals = ",1200,340" if with_split else ""
+        for node in ("a", "b"):
+            conn.execute(
+                "INSERT INTO llm_usage (id,thread_id,turn_id,model,prompt_tokens,completion_tokens,"
+                "cache_creation_tokens,cache_read_tokens,total_tokens,cost_usd,source,created_at,"
+                "plan_id,plan_node_id,plan_attempt_id,plan_commitment_id,plan_usage_role"
+                + split_cols +
+                ") VALUES (?,?,?, 'claude-code/opus',1000,10,1540,0,2550,0.05,"
+                "'external_harness:claude-code','2026-09-29T12:00:00Z','plan',?,?,?,'execution'"
+                + split_vals + ")",
+                (f"u-{node}", "root", f"t-{node}", node, node, node),
+            )
+        conn.commit()
+        return conn
+
+    @staticmethod
+    def _figures(conn, now):
+        from api.measurement_model_cost import query_model_costs
+        from api.measurement_scope import resolve_grain
+        from api.usage_rollup import refresh_step
+        from core.cost_identity import IdentityResolver
+        from plans import commitment_cost, usage_cost
+
+        while refresh_step(conn, now):
+            pass
+        nodes = ["a", "b"]
+        dollars = usage_cost.usage_dollars(conn, {"plan_node_id": nodes, "plan_commitment_id": nodes})
+        own = usage_cost.own_usage(
+            conn, nodes, None,
+            lambda c, sql, ids: [dict(r) for r in c.execute(
+                sql.format(marks=",".join("?" * len(ids))), ids).fetchall()])
+        commitments = commitment_cost.project_many(nodes, db=conn, now=now)
+        costs = query_model_costs(
+            conn,
+            {"scope_project": "all", "scope_agent": None, "user_id": "test-user",
+             "grain": resolve_grain("weeks", "UTC", now=now)},
+            IdentityResolver(conn),
+        )
+        hourly = [
+            tuple(r) for r in conn.execute(
+                "SELECT hour,model,source,records,prompt_tokens,completion_tokens,"
+                "cache_creation_tokens,cache_read_tokens,total_tokens,cost_usd "
+                "FROM llm_usage_hourly ORDER BY hour,model,source"
+            )
+        ]
+        # Node a carries the split and node b does not: every node-keyed figure
+        # must be identical between them.
+        assert dollars["plan_node_id"]["a"] == dollars["plan_node_id"]["b"]
+        assert repr(own["a"]) == repr(own["b"])
+        return repr((dollars, own, commitments, costs, hourly))
+
+    def test_every_reader_gives_the_same_figures_with_and_without_a_split(self, tmp_path) -> None:
+        from datetime import datetime, timezone
+
+        now = datetime(2026, 10, 5, 12, tzinfo=timezone.utc)
+        with_split = self._seeded_conn(tmp_path / "split.db", with_split=True)
+        without = self._seeded_conn(tmp_path / "plain.db", with_split=False)
+        try:
+            assert self._figures(with_split, now) == self._figures(without, now)
+        finally:
+            with_split.close()
+            without.close()
+
+    def test_calculate_cost_ignores_the_split_keys(self, isolated_db) -> None:
+        from infra.database import get_db
+        from llm.pricing import calculate_cost
+
+        db = get_db()
+        try:
+            db.execute(
+                "INSERT INTO model_pricing (id,model,effective_date,input_cost_per_token,"
+                "output_cost_per_token,cache_creation_cost_per_token,cache_read_cost_per_token,created_at) "
+                "VALUES ('p','claude-code/opus','2020-01-01',0.001,0.002,0.003,0.004,'t')"
+            )
+            db.commit()
+            base = {
+                "prompt_tokens": 1000, "completion_tokens": 10,
+                "cache_creation_tokens": 1540, "cache_read_tokens": 0,
+            }
+            plain = calculate_cost("claude-code/opus", dict(base), call_time="2026-12-01T00:00:00Z")
+            split = calculate_cost(
+                "claude-code/opus",
+                dict(base, cache_creation_5m_tokens=1200, cache_creation_1h_tokens=340),
+                call_time="2026-12-01T00:00:00Z",
+            )
+            assert plain is not None and plain == split
+        finally:
+            db.close()
