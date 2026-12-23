@@ -38,7 +38,7 @@ def owner_index(
         _plan_row(item)["owner_id"] for item in projected
         if _plan_row(item)["owner_kind"] == "project_scope"
     }
-    sessions = {}
+    thread_rows = {}
     live = "" if include_archived else f" AND {LIVE_THREAD}"
     if exclude_archived_projects:
         live += (
@@ -55,7 +55,7 @@ def owner_index(
                 AND user_id=? AND purged_at IS NULL{live}""",
             (*chunk, actor.user_id),
         )
-        sessions.update({row["id"]: row for row in rows})
+        thread_rows.update({row["id"]: row for row in rows})
     memberships = {
         row["project_id"] for row in fetch_all(
             db, "SELECT DISTINCT project_id FROM threads WHERE user_id=?", (actor.user_id,),
@@ -88,11 +88,11 @@ def owner_index(
                 "project_id": plan["owner_id"],
                 "thread_id": None,
             }
-        elif plan["owner_kind"] == "thread" and plan["owner_id"] in sessions:
-            session = sessions[plan["owner_id"]]
+        elif plan["owner_kind"] == "thread" and plan["owner_id"] in thread_rows:
+            thread_row = thread_rows[plan["owner_id"]]
             owner = {
-                "label": session["title"] or "Untitled thread",
-                "project_id": session["project_id"],
+                "label": thread_row["title"] or "Untitled thread",
+                "project_id": thread_row["project_id"],
                 "thread_id": plan["owner_id"],
             }
         else:

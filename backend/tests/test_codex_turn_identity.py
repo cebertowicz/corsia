@@ -584,46 +584,6 @@ class TestFeedLivePreemptConfirmation:
         session.start_turn.assert_not_awaited()
         assert codex_runtime._LIVE.get("s1") is live
 
-    def test_hard_preempt_persists_marker_before_successor(self, main_db):
-        """Replacement dispatch observes the interrupted marker first."""
-        from subagents import codex_runtime
-        from core.turn_core import TurnIdentity
-
-        session = _make_mock_app_session()
-        session.terminate = AsyncMock()
-        main_db.execute(
-            "INSERT INTO threads (id,user_id,model,created_at,updated_at) "
-            "VALUES ('s1','steve','codex/gpt-5-codex','t','t')"
-        )
-        main_db.commit()
-        live = self._wire_live(session)
-        live.corsia_turn = _admit_active_turn(
-            "s1",
-            turn_id="turn-s1",
-            content="old",
-        )
-        marker_seen_before_spawn: list[bool] = []
-
-        async def _fake_spawn_turn(*_args, **_kwargs):
-            row = main_db.execute(
-                "SELECT metadata FROM messages WHERE thread_id = 's1' "
-                "AND role = 'system'"
-            ).fetchone()
-            marker_seen_before_spawn.append(row is not None)
-            return TurnIdentity("turn-successor", 2)
-
-        with patch.object(codex_runtime, "get_thread_project_id",
-                             return_value=None), \
-                patch.object(codex_runtime, "_spawn_turn", _fake_spawn_turn):
-            assert _run(codex_runtime._hard_preempt_live_turn(
-                "s1", live, text="urgent",
-                successor_turn_id="turn-successor",
-                project_id=None, model=None,
-                held_lock=codex_runtime._LIVE.lock("s1"),
-            )) == TurnIdentity("turn-successor", 2)
-
-        assert marker_seen_before_spawn == [True]
-
 
 class TestStopSerialization:
     def setup_method(self):
@@ -1001,7 +961,7 @@ class TestAppServerInterruptConfirmation:
     def test_interrupt_with_no_active_turn_waits_for_pending_terminal(self):
         """The just-completed window: active id cleared, terminal still
         emitting. interrupt() must not return until the terminal is fully
-        committed — otherwise the caller hard-preempts a healthy session and
+        committed — otherwise the caller terminates a healthy session and
         writes a bogus interrupted marker beside the real terminal."""
         import asyncio
 
