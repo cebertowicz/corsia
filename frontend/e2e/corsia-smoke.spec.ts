@@ -38,9 +38,9 @@ test.describe('@surface:auth @surface:chat @surface:navigation CORSIA shell', ()
 	});
 });
 
-test.describe('@surface:api @surface:chat session API', () => {
-	test('creates and lists a chat session against the isolated test backend', async ({ request }) => {
-		const title = `E2E session ${Date.now()}`;
+test.describe('@surface:api @surface:chat thread API', () => {
+	test('creates and lists a chat thread against the isolated test backend', async ({ request }) => {
+		const title = `E2E thread ${Date.now()}`;
 		const threadId = await createThread(request, title);
 
 		const response = await request.get(`/api/threads?token=${encodeURIComponent(TEST_TOKEN)}`);
