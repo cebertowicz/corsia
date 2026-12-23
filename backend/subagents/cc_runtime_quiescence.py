@@ -102,12 +102,19 @@ def fence_tool_failure(
 async def finish_tool_failure(
     child_thread_id: str, live: _Live, identity: TurnIdentity,
 ) -> None:
-    """Use the retained terminal driver once the failing callback unregisters."""
+    """Finish one retained exit from a retained driver, once its tool calls end.
+
+    A database job cannot be interrupted, so a cancelled call may outlast any
+    close budget (#2559). The wait is unbounded only here: no lock is held and
+    neither the reader nor Stop joins this driver.
+    """
     from core.turn_core import drive_turn_settlement
     from subagents.cc_handle_close import _close_and_finalize
     from subagents.cc_process_exit import _CommittedTerminalFailure
     from subagents.cc_runtime_helpers import _default_broadcast
 
+    while pending := {task for task in live.admitted_tool_tasks if not task.done()}:
+        await asyncio.wait(pending)
     settlement = None
     try:
         async with _LIVE.lock(child_thread_id):
@@ -126,6 +133,14 @@ async def finish_tool_failure(
         raise failure.publication_error
     if settlement is not None:
         await drive_turn_settlement(settlement)
+
+
+def finish_exit_after_tools(child_thread_id: str, live: _Live) -> None:
+    """Hand a kept exit to a retained driver: Stop joins the exit callback, so it cannot wait."""
+    from subagents.cc_stream_control import retain_terminal_driver
+
+    if pending := live.pending_process_exit:
+        retain_terminal_driver(live.session, finish_tool_failure(child_thread_id, live, pending.identity))
 
 
 async def halt_exact_live_before_transition(

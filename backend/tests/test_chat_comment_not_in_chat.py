@@ -232,13 +232,9 @@ def test_cancel_route_broadcast(thread, frames):
 def publish_only(monkeypatch):
     """Admit for real, publish the accepted input, and start no Turn."""
     import infra.send_service as send_service
-    from infra.send_post_admission import publish_accepted_admission
 
-    async def deliver(admission, _row, *, text, metadata, role, broadcast_input, broadcast_exclude_ws, **_k):
-        return await publish_accepted_admission(
-            admission, text, metadata, role=role, broadcast_input=broadcast_input,
-            broadcast_exclude_ws=broadcast_exclude_ws, delivery_after_failed_prefix=None, on_admitted=None,
-        )
+    async def deliver(_admission, _failed_prefix, queued, _row, **_k):
+        return queued
 
     async def no_images(*_a):
         return []

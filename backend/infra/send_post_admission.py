@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from collections.abc import Awaitable
-from typing import Callable
+from collections.abc import Awaitable, Coroutine
+from typing import Any, Callable
 
 from infra.db_async import run_in_db
 from infra.send_types import InboxQueuedInput, InputReceipt, SendRejected
@@ -75,6 +75,26 @@ async def publish_accepted_admission(
     if on_admitted is not None:
         await publish_projection("on_admitted", admission, partial(on_admitted, queued))
     return queued
+
+
+async def accept_through_cancellation(
+    accept: Coroutine[Any, Any, tuple[InputAdmission, str | None, InboxQueuedInput]],
+) -> tuple[tuple[InputAdmission, str | None, InboxQueuedInput], asyncio.CancelledError | None]:
+    """Finish one acceptance even if its sender is cancelled; return that cancellation."""
+    from infra.reply_context import RejectedComments
+    from subagents.runtime_guard import join_task_through_cancellation
+
+    accepting = asyncio.create_task(accept)
+    cancellation = await join_task_through_cancellation(accepting)
+    try:
+        return accepting.result(), cancellation
+    except Exception as exc:
+        if cancellation is not None:  # nothing was accepted for delivery to go on with
+            raise cancellation from exc
+        if not isinstance(exc, RejectedComments):
+            raise
+        cause = {"cause": exc.cause, **({"reference": exc.reference} if exc.reference else {})}
+        raise SendRejected(400, str(exc), metadata=cause) from exc
 
 
 async def request_boundary_for_admission(
