@@ -158,6 +158,27 @@ for (const width of [1440, 393]) {
 	});
 }
 
+// A failed Done is the tightest case for the space between the two closes: both are then at their widest.
+for (const width of [1440, 393]) {
+	test(`@surface:attention a failed Done keeps the two closes apart (${width})`, async ({ page }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+		const state = await serve(page);
+		state.fail = true;
+		await open(page, width === 393);
+		await close(page, 'Done').click();
+		await expect(page.locator('.act-failure')).toHaveText('Couldn’t mark this task done. Try again.');
+		await expect(page.locator('.act-failure-row .act-failure + .reference')).toHaveText(`Reference: ${reference}`);
+		await expect(close(page, 'Won’t do')).toBeEnabled();
+		const measured = await tapAreas(page);
+		console.info('CLOSE_GAP', JSON.stringify({ width, pointer: 'fine', state: 'after a failed Done', ...measured }));
+		info.annotations.push({ type: 'close-gap', description: `${width} fine pointer, after a failed Done: ${JSON.stringify(measured)}` });
+		expectApart(measured, 'after a failed Done');
+		await capture(page, info, `task-band-failed-done-${width}`);
+	});
+}
+
 test('@surface:attention Done shows pending on its own button (393)', async ({ page }, info) => {
 	test.skip(info.project.name !== 'chromium-desktop');
 	await page.setViewportSize({ width: 393, height: 852 });
@@ -305,6 +326,8 @@ for (const motion of ['no-preference', 'reduce'] as const) {
 		}));
 		await expect(close(page, 'Try again')).toHaveAttribute('aria-busy', 'true');
 		await expect(page.locator('.act-failure')).toHaveText('Couldn’t close this task. Try again.');
+		const colour = () => page.locator('.act-failure').evaluate((line) => getComputedStyle(line).color);
+		const pendingColour = await colour();
 		expect(await closeBoxes(page), 'neither close moves or changes size while the retry is pending').toEqual(boxes);
 		await capture(page, info, `task-band-retry-pending-1440-${motion === 'reduce' ? 'reduced' : 'motion'}`);
 		land();
@@ -312,6 +335,9 @@ for (const motion of ['no-preference', 'reduce'] as const) {
 		await expect(page.locator('.act-failure')).toHaveText('Couldn’t close this task. Try again.');
 		await page.waitForTimeout(700);
 		const failedAgain = await top();
+		const failedColour = await colour();
+		console.info('RETRY_LINE_COLOUR', JSON.stringify({ motion, pending: pendingColour, failedAgain: failedColour }));
+		expect(pendingColour, 'the last press’s line is greyed while the retry runs, and red again when it fails').not.toBe(failedColour);
 		const drawn = [...new Set(pending)];
 		console.info('RETRY_TOPS', JSON.stringify({ motion, atRest, failed, pendingFrames: pending.length, pendingTops: drawn, failedAgain }));
 		info.annotations.push({ type: 'retry-tops', description: `${motion}: at rest ${atRest}, failed ${failed}, ${pending.length} frames while pending at ${JSON.stringify(drawn)}, failed again ${failedAgain}` });
@@ -344,6 +370,7 @@ test.describe('on a touch screen', () => {
 				expect(area.width, `${area.name} is at least 44 px wide`).toBeGreaterThanOrEqual(44);
 				expect(area.height, `${area.name} is at least 44 px tall`).toBeGreaterThanOrEqual(44);
 			}
+			expect(measured.sameRow, 'the two closes share a row except in the narrow pane').toBe(width !== 769);
 			expectApart(measured, `touch ${width}`);
 			await capture(page, info, `task-band-touch-${width}`);
 		});

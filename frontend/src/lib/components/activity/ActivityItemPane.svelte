@@ -211,14 +211,14 @@
 	{#if document}
 		<ActivityDocumentBar who={agentsLabel(document.agents)} label={bar.bar} busy={sending}>
 			{#snippet action()}{#if !repliesRead}<Button size="sm" variant="primary" loading={sending} onclick={() => void markDocumentRead()}>{labelFor('done', 'Done')}</Button>{/if}{/snippet}
-			{#snippet problem()}{#if failure}<p class="act-failure" role="alert">{failure.text}</p>{/if}{/snippet}
+			{#snippet problem()}{#if failure}{#key failure}<p class="act-failure" class:past={sending} role="alert">{failure.text}</p>{/key}{/if}{/snippet}
 		</ActivityDocumentBar>
 	{/if}
 {/snippet}
 
 {#snippet failureLine()}
-	<!-- One flex item, so the reference sits under its line on the band's wrapping row, not beside the buttons. It grows in, so the band never jumps up over what the person is reading. The row stays across a retry; each new outcome's line is a new alert, so a second failure is announced too. -->
-	{#if failure}<div class="act-failure-row"><div class="act-failure-in">{#key failure}<p class="act-failure" role="alert">{failure.text}</p>{/key}{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</div></div>
+	<!-- One flex item, so the reference sits under its line on the band's wrapping row, not beside the buttons. It grows in, so the band never jumps up over what the person is reading. The row stays across a retry, its line greyed while the retry runs; each new outcome's line is a new alert, so a second failure is announced and seen too. -->
+	{#if failure}<div class="act-failure-row"><div class="act-failure-in">{#key failure}<p class="act-failure" class:past={sending} role="alert">{failure.text}</p>{/key}{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</div></div>
 	{:else if held?.error}<!-- Why the last Send didn't go, shown here until the next press. --><div class="act-failure-row"><div class="act-failure-in"><p class="act-failure">{held.error}</p>{#if held.error_ref}<ErrorReference reference={held.error_ref} />{/if}</div></div>{/if}
 {/snippet}
 
@@ -322,7 +322,7 @@
 		{/snippet}
 	</ActivityKindPanel>
 {:else if item.kind === 'approval'}
-	<ActivityApprovalPanel {item} {press} {sending} {settled} {offline} failure={failure?.text} {noLonger} notice={noLonger || stale ? itemNotice : undefined} />
+	<ActivityApprovalPanel {item} {press} {sending} {settled} {offline} failure={sending ? undefined : failure?.text} {noLonger} notice={noLonger || stale ? itemNotice : undefined} />
 {:else if held}
 	<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label="Message">
 		{#snippet body()}
@@ -395,6 +395,6 @@
 	:global(.rb-dock) .rb-actions.closes { column-gap: calc(2 * var(--touch-target)); }
 	@media (any-pointer: coarse), (max-width: 48rem) { :global(.rb-dock) .rb-actions.closes :global(.btn::after) { left: 0; right: 0; } }
 	/* A pressed close keeps its size while it is pending, so nothing beside it moves: the spinner stands in for the label, at the button's centre, at once (the button's own fade would show the label through it). */ .rb-actions.closes :global(.btn.loading) { -webkit-text-fill-color: transparent; transition: none; } .rb-actions.closes :global(.btn.loading .spinner) { position: absolute; }
-	.offline-notice, .act-failure { margin: 0; font-size: var(--text-footnote); } .offline-notice { color: var(--text-secondary); } .act-failure { color: var(--red-text); }
+	.offline-notice, .act-failure { margin: 0; font-size: var(--text-footnote); } .offline-notice, .act-failure.past { color: var(--text-secondary); } .act-failure { color: var(--red-text); }
 	.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>

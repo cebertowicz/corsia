@@ -825,6 +825,8 @@ describe('Activity list', () => {
 		expect(lands).toHaveLength(2);
 		expect(pane().querySelector('.act-failure-row')).toBe(row);
 		expect(alert()).toBe('Couldn’t close this task. Try again.');
+		// Greyed while the retry runs: it is the last press's line, not this one's.
+		expect(pane().querySelector('[role="alert"]')?.classList.contains('past')).toBe(true);
 
 		lands[1]({ status: 'error', message: 'x' });
 		await settle();
@@ -832,6 +834,7 @@ describe('Activity list', () => {
 		expect(alert()).toBe('Couldn’t close this task. Try again.');
 		// A new alert element: a screen reader announces the second failure, which an unchanged one would not.
 		expect(pane().querySelector('[role="alert"]')).not.toBe(said);
+		expect(pane().querySelector('[role="alert"]')?.classList.contains('past')).toBe(false);
 		expect(buttonNamed('Try again')).toBeTruthy();
 	});
 
