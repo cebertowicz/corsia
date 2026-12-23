@@ -30,8 +30,10 @@ db = get_db()
 now = '2026-10-28T00:00:00+00:00'
 model = 'codex/e2e-draft-account'
 db.execute("""INSERT OR REPLACE INTO models (id,harness,provider,provider_model_id,litellm_model,display_name,backend,source,enabled,available,context_window,supports_vision,supports_tools,supports_reasoning,default_max_tokens,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'e2e',1,1,128000,0,1,0,8192,?,?)""", (model,'codex','codex','e2e-draft-account',model,'E2E Draft Account','codex',now,now))
+from connections.model_cache_stage import ModelCacheStage
 if resolve_account_id('codex', db=db) is None:
     made = add_account('codex', 'Codex Default', db=db)
+    (Path(made['source_home']) / 'auth.json').write_text(json.dumps({'auth_mode': 'chatgpt', 'tokens': {'fixture': 'synthetic'}}))
     made = set_account_state(made['id'], 'signed_in', expected_revision=made['revision'], db=db)
     default_on_first_signin(made, db=db)
 a = default_account('codex', db=db)
@@ -40,9 +42,17 @@ b = set_account_state(b['id'], 'signed_in', expected_revision=b['revision'], db=
 home = Path(b['source_home']).resolve()
 assert home.is_relative_to(Path(os.environ['CORSIA_STATE_DIR']).resolve())
 (home / 'auth.json').write_text(json.dumps({'auth_mode': 'chatgpt', 'tokens': {'fixture': 'synthetic'}}))
+def codex_cache(account):
+    # The way the fixture harness publishes a Codex discovery: a model cache listing the fixture slugs.
+    runtime = Path(account['runtime_home']); runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fresh = runtime / '.models_cache.fixture.json'
+    fresh.write_text(json.dumps({'models': [{'slug': 'e2e-draft-account', 'multi_agent_version': None}]}))
+    return ModelCacheStage.prepare(fresh, runtime / 'models_cache.json').promote()
 for account in (a, b):
     receipt = capture_receipt('codex', account_id=account['id'], db=db)
-    assert mark_discovery(account['id'], receipt=receipt, status='ready', models={model: {'available': True, 'context_window': 128000}}, db=db)
+    # The harness publishes display_name and resolved_identity with discovery; without them the
+    # picker renders the slug ("e2e-draft-account") instead of the model's display name.
+    assert mark_discovery(account['id'], receipt=receipt, status='ready', models={model: {'available': True, 'context_window': 128000, 'display_name': 'E2E Draft Account', 'resolved_identity': 'e2e-draft-account'}}, cache_receipt=codex_cache(account), db=db)
 db.commit()
 harness_usage.record_allowed(provider='codex', receipt=capture_receipt('codex', account_id=b['id'], db=db), source='discovery', db=db)
 other_model = 'claude-code/e2e-draft-account'
@@ -56,7 +66,7 @@ other = add_account('claude-code', 'Other Vendor Account', db=db)
 other = set_account_state(other['id'], 'signed_in', expected_revision=other['revision'], db=db)
 for account in (first, other):
     receipt = capture_receipt('claude-code', account_id=account['id'], db=db)
-    assert mark_discovery(account['id'], receipt=receipt, status='ready', models={other_model: {'available': True}}, db=db)
+    assert mark_discovery(account['id'], receipt=receipt, status='ready', models={other_model: {'available': True, 'display_name': 'E2E Other Vendor', 'resolved_identity': 'e2e-draft-account'}}, db=db)
 db.commit()
 print(json.dumps({'chosen': b['id'], 'other': other['id'], 'default': a['id']}))
 db.close()

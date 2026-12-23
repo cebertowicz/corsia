@@ -55,18 +55,28 @@ try:
        VALUES (?,?,?,?,?,?,?, 'e2e',1,1,128000,0,1,0,8192,?,?)""",
        ('codex/e2e-account-switch','codex','codex','e2e-account-switch','codex/e2e-account-switch',
         'E2E account switch','codex',now,now))
+    from pathlib import Path
+    from connections.model_cache_stage import ModelCacheStage
     if resolve_account_id('codex', db=db) is None:
         made = add_account('codex', 'Account A', db=db)
+        (Path(made['source_home']) / 'auth.json').write_text(json.dumps({'auth_mode': 'chatgpt', 'tokens': {'fixture': 'synthetic'}}))
         made = set_account_state(made['id'], 'signed_in', expected_revision=made['revision'], db=db)
         default_on_first_signin(made, db=db)
     first = default_account('codex', db=db)
     second = add_account('codex', 'Account B', db=db)
+    # The pending choice binds this account at the next claim; a Codex account without
+    # its auth source is held (codex_auth_source_missing), so it carries one too.
+    (Path(second['source_home']) / 'auth.json').write_text(json.dumps({'auth_mode': 'chatgpt', 'tokens': {'fixture': 'synthetic'}}))
     second = set_account_state(second['id'], 'signed_in', expected_revision=second['revision'], db=db)
     for account in (first, second):
         receipt = capture_receipt('codex', account_id=account['id'], db=db)
         assert receipt is not None
+        runtime = Path(account['runtime_home']); runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fresh = runtime / '.models_cache.fixture.json'
+        fresh.write_text(json.dumps({'models': [{'slug': 'e2e-account-switch', 'multi_agent_version': None}]}))
+        cache = ModelCacheStage.prepare(fresh, runtime / 'models_cache.json').promote()
         assert mark_discovery(account['id'], receipt=receipt, status='ready',
-                              models={'codex/e2e-account-switch': {'available': True}}, db=db)
+                              models={'codex/e2e-account-switch': {'available': True}}, cache_receipt=cache, db=db)
     project = db.execute('SELECT project_id FROM threads WHERE id=?', (thread_id,)).fetchone()['project_id']
     policy = effective_policy(project, 'codex', db=db)
     set_policy(project, 'codex', rollover=False, disabled=[],
