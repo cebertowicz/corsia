@@ -75,6 +75,13 @@ class TokenUsage:
     cache_read: int = 0
     cache_write: int = 0
     output: int = 0
+    #: The vendor's own breakdown of ``cache_write`` into its 5-minute and
+    #: 1-hour prompt-cache write counts, or None when the vendor reported no
+    #: usable breakdown. One field, so half a split cannot exist. It is a
+    #: breakdown of ``cache_write``, never added to ``total`` or
+    #: ``input_total``; both numbers come from the vendor's usage block or
+    #: neither does.
+    cache_write_split: tuple[int, int] | None = None
     #: Bucket names the provider never reported. ``0`` means measured zero;
     #: membership here means unknown, and the ledger stores NULL. A payload
     #: may omit a count (Codex ``outputTokens``, for one), and storing it as
@@ -105,6 +112,7 @@ class TokenUsage:
             # A bucket is only known for the whole if it was known for every
             # part; one unreported call makes the accumulated bucket unknown.
             unreported=self.unreported | other.unreported,
+            cache_write_split=_add_split(self, other),
         )
 
     def __sub__(self, other: TokenUsage) -> TokenUsage:
@@ -121,6 +129,12 @@ class TokenUsage:
             cache_write=max(0, self.cache_write - other.cache_write),
             output=max(0, self.output - other.output),
             unreported=self.unreported | other.unreported,
+            cache_write_split=(
+                (max(0, self.cache_write_split[0] - other.cache_write_split[0]),
+                 max(0, self.cache_write_split[1] - other.cache_write_split[1]))
+                if self.cache_write_split is not None and other.cache_write_split is not None
+                else None
+            ),
         )
 
     def ledger_row(self) -> dict[str, int | None]:
@@ -146,7 +160,56 @@ class TokenUsage:
         }
         row["effective_input_tokens"] = self.input_total
         row["total_tokens"] = None if self.unreported else self.total
+        if self.cache_write_split is not None:
+            row["cache_creation_5m_tokens"] = self.cache_write_split[0]
+            row["cache_creation_1h_tokens"] = self.cache_write_split[1]
         return row
+
+
+def cache_write_split_from(usage: Any) -> tuple[int, int] | None:
+    """Read the vendor's 5-minute / 1-hour cache-write counts from a usage block.
+
+    The Anthropic usage block may carry ``cache_creation`` as a plain mapping
+    (raw stream frames) or as an SDK object (the API key adapters); both are
+    accepted. The split exists only when both counts are present and usable:
+    a reported 0 is a measurement, an absent or unusable count is not, and one
+    number is never derived from the other or from the write total.
+    """
+    block = usage.get("cache_creation") if isinstance(usage, Mapping) else getattr(usage, "cache_creation", None)
+    if block is None:
+        return None
+    if isinstance(block, Mapping):
+        five, one_hour = block.get("ephemeral_5m_input_tokens"), block.get("ephemeral_1h_input_tokens")
+    else:
+        five = getattr(block, "ephemeral_5m_input_tokens", None)
+        one_hour = getattr(block, "ephemeral_1h_input_tokens", None)
+    split_5m, split_1h = _count(five), _count(one_hour)
+    if split_5m is None or split_1h is None:
+        return None
+    return (split_5m, split_1h)
+
+
+def _add_split(a: TokenUsage, b: TokenUsage) -> tuple[int, int] | None:
+    """The split of ``a + b``: the per-number sum when every writing part knows it.
+
+    A part whose write count is a measured 0 contributes nothing, so a
+    zeroed starting value does not erase a split. A part with a measured
+    write and no split, or with an unreported write count, makes the sum's
+    split unknown.
+    """
+    total: tuple[int, int] | None = None
+    for usage in (a, b):
+        if "cache_write" in usage.unreported:
+            return None
+        if usage.cache_write == 0:
+            continue
+        if usage.cache_write_split is None:
+            return None
+        total = (
+            total[0] + usage.cache_write_split[0],
+            total[1] + usage.cache_write_split[1],
+        ) if total is not None else usage.cache_write_split
+    return total
 
 
 def from_anthropic(usage: Mapping[str, Any] | None) -> TokenUsage | None:
@@ -169,6 +232,7 @@ def from_anthropic(usage: Mapping[str, Any] | None) -> TokenUsage | None:
         input_uncached=input_uncached,
         **{field: count or 0 for field, count in counts.items()},
         unreported=_absent(counts),
+        cache_write_split=cache_write_split_from(usage),
     )
 
 
