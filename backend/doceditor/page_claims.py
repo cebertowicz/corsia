@@ -335,8 +335,8 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
 
     def end(listed: str) -> str:
         return side_run_progress.news_text(None if told else side_run_stopped(
-            doc=doc, task=side_run_progress.task_title(db, node_id), at_limit=at_limit, open_lines=listed), doc,
-            follow_ups)
+            doc=doc, task=side_run_progress.task_title(db, node_id), at_limit=at_limit, open_lines=listed,
+            out_of_time=how == "out_of_time"), doc, follow_ups)
 
     if at_limit:
         side_run_progress.add_news(db, thread_id, node_id, end(still_open))
