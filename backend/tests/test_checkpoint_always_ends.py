@@ -339,7 +339,11 @@ async def test_a_cancel_request_answers_while_its_write_is_refused(monkeypatch):
     _seed("t")
     with get_db() as db:
         user = db.execute("SELECT user_id FROM threads WHERE id='t'").fetchone()[0]
-    monkeypatch.setattr(api, "authenticate", lambda _token: {"id": user})
+
+    async def signed_in(_token):
+        return {"id": user}
+
+    monkeypatch.setattr(api, "authenticate_async", signed_in)
     allowed_cancel = store.cancel
     _refuse(monkeypatch, "cancel", ERRORS["disk_full"](), times=float("inf"))
     called = asyncio.Event()

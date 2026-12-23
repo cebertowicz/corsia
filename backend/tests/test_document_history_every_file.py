@@ -193,7 +193,9 @@ async def test_a_fault_offers_history_so_its_panel_shows_it(history_scope, monke
 
     workspace, thread_id = history_scope
     user_id = owner(thread_id)
-    monkeypatch.setattr(files, 'authenticate', lambda _token: {'id': user_id})
+    async def _auth_stub(_token):
+        return {'id': user_id}
+    monkeypatch.setattr(files, "authenticate_async", _auth_stub)
     path = placed(workspace / 'notes' / 'plan.md')
     real = document_history._git_bytes
 
@@ -619,7 +621,9 @@ async def test_an_outside_edit_behind_a_refused_restore_is_kept_by_the_next_save
 
     workspace, thread_id = history_scope
     user_id = owner(thread_id)
-    monkeypatch.setattr(files, 'authenticate', lambda _token: {'id': user_id})
+    async def _auth_stub2(_token):
+        return {'id': user_id}
+    monkeypatch.setattr(files, "authenticate_async", _auth_stub2)
     path = placed(workspace / 'notes' / 'plan.md', 'First.\n')
     await save_document_text(DocumentSave(path=str(path), text='First version.\n', thread_id=thread_id), user_id)
     first = head(workspace)
@@ -663,7 +667,9 @@ async def test_restoring_the_newest_version_over_an_outside_edit_keeps_the_edit(
 
     workspace, thread_id = history_scope
     user_id = owner(thread_id)
-    monkeypatch.setattr(files, 'authenticate', lambda _token: {'id': user_id})
+    async def _auth_stub3(_token):
+        return {'id': user_id}
+    monkeypatch.setattr(files, "authenticate_async", _auth_stub3)
     path = placed(workspace / 'notes' / 'plan.md')
     await save_document_text(DocumentSave(path=str(path), text='Newest version.\n', thread_id=thread_id), user_id)
     newest = head(workspace)
@@ -685,7 +691,9 @@ async def test_restore_of_an_open_document_goes_through_its_lane(history_scope, 
 
     workspace, thread_id = history_scope
     user_id = owner(thread_id)
-    monkeypatch.setattr(files, 'authenticate', lambda _token: {'id': user_id})
+    async def _auth_stub4(_token):
+        return {'id': user_id}
+    monkeypatch.setattr(files, "authenticate_async", _auth_stub4)
     path = placed(workspace / 'notes' / 'plan.md', 'First.\n')
     await save_document_text(DocumentSave(path=str(path), text='First version.\n', thread_id=thread_id), user_id)
     first = head(workspace)
@@ -731,7 +739,9 @@ async def test_an_outside_edit_caught_at_a_live_restores_rename_is_never_replace
 
     workspace, thread_id = history_scope
     user_id = owner(thread_id)
-    monkeypatch.setattr(files, 'authenticate', lambda _token: {'id': user_id})
+    async def _auth_stub5(_token):
+        return {'id': user_id}
+    monkeypatch.setattr(files, "authenticate_async", _auth_stub5)
     path = placed(workspace / 'notes' / 'plan.md', 'First.\n')
     await save_document_text(DocumentSave(path=str(path), text='First version.\n', thread_id=thread_id), user_id)
     first = head(workspace)
