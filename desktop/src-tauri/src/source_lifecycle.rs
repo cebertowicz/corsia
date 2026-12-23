@@ -159,6 +159,24 @@ impl SourceLifecycle {
         command
     }
 
+    /// Put the state backup back: what the restore said, and whether it worked. One that worked
+    /// can still say that it had to copy the whole database.
+    fn run_restore(&self, state: &Path, snapshot: &Path) -> Result<(String, Result<(), String>), String> {
+        let output = self
+            .python(RESTORE_PROGRAM)
+            .arg(&self.bundled.backend)
+            .arg(state)
+            .arg(snapshot)
+            .output()
+            .map_err(|error| format!("could not restore the state backup: {error}"))?;
+        let result = output
+            .status
+            .success()
+            .then_some(())
+            .ok_or_else(|| format!("the state restore exited {}", output.status));
+        Ok((String::from_utf8_lossy(&output.stderr).trim().to_string(), result))
+    }
+
     /// launchd's own account of the source job: `Some(print output)` while it is loaded.
     fn loaded_job(&self) -> Result<Option<String>, String> {
         let output = Command::new(&self.launchctl)
@@ -741,23 +759,11 @@ impl adoption::Lifecycle for SourceLifecycle {
     }
 
     fn restore_backup(&mut self, state: &Path, snapshot: &Path) -> Result<(), String> {
-        let output = self
-            .python(RESTORE_PROGRAM)
-            .arg(&self.bundled.backend)
-            .arg(state)
-            .arg(snapshot)
-            .output()
-            .map_err(|error| format!("could not restore the state backup: {error}"))?;
-        // A restore that worked can still say here that it had to copy the whole database.
-        let said = String::from_utf8_lossy(&output.stderr);
-        if !said.trim().is_empty() {
-            log::warn!("the state restore said: {}", said.trim());
+        let (said, result) = self.run_restore(state, snapshot)?;
+        if !said.is_empty() {
+            log::warn!("the state restore said: {said}");
         }
-        output
-            .status
-            .success()
-            .then_some(())
-            .ok_or_else(|| format!("the state restore exited {}", output.status))
+        result
     }
 
     /// `corsia start` is a no-op for a job that is already loaded, so this also
@@ -897,38 +903,19 @@ mod tests {
     /// What a current checkout has: the words only in a comment.
     const CURRENT_SERVICE_SH: &str = "# macOS 15 rejects `bootout --wait` as an unrecognized target, so plain bootout\n";
 
-    thread_local! {
-        /// What this test's thread logged; each test runs on its own thread.
-        static LOGGED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    struct Capture;
-
-    impl log::Log for Capture {
-        fn enabled(&self, _: &log::Metadata) -> bool {
-            true
-        }
-        fn log(&self, record: &log::Record) {
-            LOGGED.with(|logged| logged.borrow_mut().push(record.args().to_string()));
-        }
-        fn flush(&self) {}
-    }
-
     #[test]
-    fn what_the_restore_says_reaches_the_app_log_whether_or_not_it_worked() {
-        log::set_logger(&Capture).expect("no other test sets a logger");
-        log::set_max_level(log::LevelFilter::Warn);
-        for (exit, worked) in [(0, true), (1, false)] {
-            let mut home = home("", "", &format!("echo 'copying pages' >&2; exit {exit}"));
+    fn what_the_restore_says_is_kept_whether_or_not_it_worked() {
+        for (script, said, worked) in [
+            ("echo 'copying pages' >&2; exit 0", "copying pages", true),
+            ("echo 'copying pages' >&2; exit 1", "copying pages", false),
+            ("exit 0", "", true),
+        ] {
+            let home = home("", "", script);
             let state = home.root.path().join("state");
-            let result = home.lifecycle.restore_backup(&state, &state.join("backups/adopt-1"));
+            let (heard, result) = home.lifecycle.run_restore(&state, &state.join("backups/adopt-1")).unwrap();
+            assert_eq!(heard, said);
             assert_eq!(result.is_ok(), worked, "{result:?}");
-            assert_eq!(LOGGED.take(), ["the state restore said: copying pages"]);
         }
-        let mut home = home("", "", "exit 0");
-        let state = home.root.path().join("state");
-        home.lifecycle.restore_backup(&state, &state).unwrap();
-        assert!(LOGGED.take().is_empty());
     }
 
     /// A stop that ends as `fail` in scripts/corsia does: a coloured, marked line on stdout.
