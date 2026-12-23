@@ -188,18 +188,24 @@ export function watchInputBarHeight(
 	window.addEventListener('resize', update);
 	window.visualViewport?.addEventListener('resize', update);
 	let ro: ResizeObserver | null = null;
+	const updateUnlessSliding = () => {
+		if (document.documentElement.dataset.drawerAnimating !== '1') update();
+	};
 	const attachObserver = () => {
 		const el = getInputAreaEl();
 		if (typeof ResizeObserver === 'undefined' || !el) return;
 		ro?.disconnect();
-		ro = new ResizeObserver(() => {
-			if (document.documentElement.dataset.drawerAnimating !== '1') update();
-		});
+		ro = new ResizeObserver(updateUnlessSliding);
 		ro.observe(el);
 	};
 	attachObserver();
 	schedule(attachObserver);
+	// A height that changed during a drawer slide is published when the slide ends: nothing else would, since the
+	// observer reports each size only once.
+	const slideEnd = new MutationObserver(updateUnlessSliding);
+	slideEnd.observe(document.documentElement, { attributes: true, attributeFilter: ['data-drawer-animating'] });
 	return () => {
+		slideEnd.disconnect();
 		window.removeEventListener('resize', update);
 		window.visualViewport?.removeEventListener('resize', update);
 		ro?.disconnect();
