@@ -14,7 +14,7 @@ from tools.base import Tool
 
 
 def _refused(text: str) -> ToolResultText:
-    """A project_create refusal: nothing was created."""
+    """A project_create refusal or failure; after a failure the project may exist."""
     return ToolResultText(text, failed=True)
 
 
