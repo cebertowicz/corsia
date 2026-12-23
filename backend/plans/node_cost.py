@@ -121,7 +121,7 @@ def _add(left: dict, right: dict) -> dict:
 
 def _own_failures(connection, node_ids: list[str]) -> dict[str, tuple[int, int]]:
     """Each node's ``(all, priceable)`` usage-recording failure counts."""
-    return recording_price.node_failures(connection, _rows_in, node_ids)
+    return recording_price.GapPrices(connection, _rows_in).node_failures(node_ids)
 
 
 def _own_execution(
