@@ -29,6 +29,7 @@ def initialize_startup(logger) -> None:
     phase_started = time.monotonic()
     logger.info("startup phase: database initialization started")
     init_db()
+    logger.info("startup phase: database opened in {:.1f}s", time.monotonic() - phase_started)
     heal_moved_state_paths()
     repair_moved_projections()
     repair_worker_start_dirs()

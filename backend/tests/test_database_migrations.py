@@ -1307,9 +1307,66 @@ def test_pruning_logs_one_info_line_with_bytes_reclaimed(
     with caplog.at_level("INFO", logger="infra.database_migrations"):
         _attempt(path)
 
-    pruned = [r.getMessage() for r in caplog.records if "Pruned" in r.getMessage()]
-    assert pruned == [
-        "Pruned 2 pre-migration backup(s), reclaimed 20 bytes (retention after migration)"
+    pruned = [(r.levelname, r.getMessage()) for r in caplog.records if "Pruned" in r.getMessage()]
+    assert pruned == [(
+        "INFO",
+        "Pruned 2 pre-migration backup(s), reclaimed 20 bytes in 0.0s (retention after migration)",
+    )]
+
+
+def _slow_backup_deletion(monkeypatch, seconds: float) -> None:
+    """Make each backup deletion take ``seconds`` on the migration module's own clock."""
+    import infra.database_migrations as migrations
+
+    clock = SimpleNamespace(now=0.0)
+    unlink = Path.unlink
+
+    def slow_unlink(self, *args, **kwargs):
+        if self.suffix == ".bak":
+            clock.now += seconds
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(migrations, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(Path, "unlink", slow_unlink)
+
+
+def test_a_slow_deletion_after_the_migration_is_a_warning_with_its_time(
+    tmp_path, ladder, restart_clock, monkeypatch, caplog,
+):
+    ladder[1] = lambda conn: conn.execute("CREATE TABLE migrated (x)")
+    path = _database(tmp_path, 1)
+    _seed_backups(
+        tmp_path,
+        "test.db.pre-migration-v10-20260101T000000Z.bak",
+        "test.db.pre-migration-v11-20260201T000000Z.bak",
+        "test.db.pre-migration-v12-20260301T000000Z.bak",
+    )
+    _slow_backup_deletion(monkeypatch, 36.0)
+
+    _attempt(path)
+
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        "Pruned 2 pre-migration backup(s), reclaimed 20 bytes in 72.0s (retention after migration)"
+    ]
+
+
+def test_a_slow_deletion_that_makes_room_is_a_warning_with_its_time(tmp_path, monkeypatch, caplog):
+    import infra.database_migrations as migrations
+
+    name = "test.db.pre-migration-v10-20260101T000000Z.bak"
+    _seed_backups(tmp_path, name)
+    old = tmp_path / name
+    monkeypatch.setattr(
+        migrations, "_backup_room_state",
+        lambda _source: (10, 0, [old]) if old.exists() else (10, 10, []),
+    )
+    monkeypatch.setattr(migrations, "bytes_freed_by_deleting", lambda _path: 10)
+    _slow_backup_deletion(monkeypatch, 72.0)
+
+    migrations._ensure_backup_room(tmp_path / "test.db", 1)
+
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        f"Pruned pre-migration backup {name}, reclaimed 10 bytes in 72.0s (making room for the backup)"
     ]
 
 
