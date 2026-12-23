@@ -711,16 +711,22 @@ pub(crate) fn wait_for_startup(
     let mut initial_pid = None;
     let mut last_seq = None;
     let mut idle_since = began;
+    // The service exits moments after it writes a refusal, so one can land between two polls.
+    let refused_by = |pids: &[u32]| {
+        let watch = progress.as_ref()?;
+        let refusal = pids.iter().find_map(|pid| current_startup_progress(watch.file, Some(*pid))?.refusal);
+        refusal.map(StartupFailure::DataTooOld)
+    };
     loop {
         if probe_health(port) {
             return Ok(());
         }
         match (initial_pid, service_pid().map_err(StartupFailure::PidUnreadable)?) {
             (Some(expected), Some(actual)) if actual != expected => {
-                return Err(StartupFailure::Restarted);
+                return Err(refused_by(&[expected, actual]).unwrap_or(StartupFailure::Restarted));
             }
             (Some(expected), None) if release_proof::pid_is_gone(expected) => {
-                return Err(StartupFailure::exited(log));
+                return Err(refused_by(&[expected]).unwrap_or_else(|| StartupFailure::exited(log)));
             }
             (None, None) if began.elapsed() >= not_running => {
                 return Err(StartupFailure::exited(log));
@@ -2924,6 +2930,70 @@ mod tests {
                 "release": { "version": "1.0", "url": "https://example.test/1.0" },
             })
         );
+    }
+
+    /// Follows `first`, then finds `then` in its place, with a refusal from `author` written between the two polls.
+    fn wait_past_a_late_refusal(first: u32, then: Option<u32>, author: u32) -> StartupFailure {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("startup-progress.json");
+        let mut polls = 0;
+        wait_for_startup(
+            closed_port(),
+            None,
+            || {
+                polls += 1;
+                if polls == 1 {
+                    return Ok(Some(first));
+                }
+                fs::write(
+                    &file,
+                    serde_json::json!({
+                        "schema": 1, "pid": author, "seq": 3, "phase": "failed",
+                        "refusal": { "message": "This data is too old.", "release": { "version": "1.0", "url": "https://example.test/1.0" } },
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+                Ok(then)
+            },
+            Duration::from_secs(30),
+            Duration::from_secs(10),
+            Some(ProgressWatch { file: &file, stall: Duration::from_secs(10) }),
+        )
+        .unwrap_err()
+    }
+
+    /// The PID of a process that has already ended.
+    fn ended_pid() -> u32 {
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        child.wait().unwrap();
+        child.id()
+    }
+
+    fn late_refusal() -> StartupFailure {
+        StartupFailure::DataTooOld(DataTooOld {
+            message: "This data is too old.".into(),
+            release: startup_failure::Release { version: "1.0".into(), url: "https://example.test/1.0".into() },
+        })
+    }
+
+    #[test]
+    fn a_refusal_written_just_before_the_service_exits_is_still_read() {
+        let ended = ended_pid();
+        assert_eq!(wait_past_a_late_refusal(ended, None, ended), late_refusal());
+    }
+
+    #[test]
+    fn a_refusal_from_either_side_of_a_restart_is_still_read() {
+        let (before, after) = (ended_pid(), std::process::id());
+        assert_eq!(wait_past_a_late_refusal(before, Some(after), before), late_refusal());
+        assert_eq!(wait_past_a_late_refusal(before, Some(after), after), late_refusal());
+    }
+
+    #[test]
+    fn a_refusal_from_an_unrelated_process_leaves_an_exit_an_exit() {
+        let ended = ended_pid();
+        assert_eq!(wait_past_a_late_refusal(ended, None, std::process::id()), StartupFailure::Exited { refusal: None });
     }
 
     #[test]
