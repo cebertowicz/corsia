@@ -1,7 +1,7 @@
 # Third-party notices
 
 Generated from the installed application bundle, the frontend lock and installed dependencies, and the desktop Cargo lock and local registry sources.
-Rust lists every locked registry crate and may include build-only or platform-specific crates; Cargo was unavailable to resolve the normal dependency graph.
+Rust lists every registry crate in the desktop Cargo lock, so it may include build-only or platform-specific crates.
 npm lists installed production lock entries, excluding optional packages for other platforms. A lock entry does not prove its code appears in the final web bundle.
 Declarations are transcribed from package metadata where available; unspecified or non-SPDX declarations require review.
 

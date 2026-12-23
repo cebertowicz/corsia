@@ -15,10 +15,12 @@ Inputs the command needs:
   These trees must exist and each hold at least one Python distribution:
   Resources/python314t/backend-packages, Resources/python/omlx-packages
   and Resources/python/classifier-packages. Every `*.dist-info`
-  distribution anywhere under Contents/Resources is collected, and
-  Resources/licenses must exist for the bundled tools.
+  distribution anywhere under Contents/Resources is collected.
+  Resources/licenses must hold a folder for each tool in BUNDLED_TOOLS,
+  with its licence text and its SOURCE file.
 - `frontend/node_modules` installed with `npm ci` inside `frontend/`,
-  matching the committed `frontend/package-lock.json`.
+  matching the committed `frontend/package-lock.json`; an installed
+  version that differs from the lock stops the run.
 - `desktop/src-tauri/Cargo.lock` and that lock's crate sources unpacked
   under `~/.cargo/registry/src` (the usual Cargo registry cache). For any
   crate missing there, download the exact locked version from
@@ -54,6 +56,9 @@ CLASSIFIERS = {'MIT License': 'MIT', 'Apache Software License': 'Apache-2.0',
 # whole tree were missing.
 REQUIRED_PYTHON_TREES = ('python314t/backend-packages', 'python/omlx-packages',
                          'python/classifier-packages')
+# Each tool the app bundles, with its licence and the file that holds its text.
+BUNDLED_TOOLS = {'agent-browser': ('Apache-2.0', 'LICENSE'), 'git': ('GPL-2.0-only', 'COPYING'),
+                 'gws': ('Apache-2.0', 'LICENSE'), 'safehouse': ('Apache-2.0', 'LICENSE')}
 
 
 def valid_expression(value):
@@ -233,6 +238,10 @@ def npm_packages(repo):
             raise FileNotFoundError('Missing production npm package: frontend/' + path
                                     + '; run npm ci in frontend/')
         package = json.loads(text(manifest))
+        if package.get('version') != data.get('version'):
+            # The entry's version comes from the lock and its text from the installed package.
+            raise FileNotFoundError(f"frontend/{path} is installed at {package.get('version')} but locked at "
+                                    f"{data.get('version')}; run npm ci in frontend/")
         licence = data.get('license') or package.get('license') or ''
         if isinstance(licence, dict):
             licence = licence.get('type', '')
@@ -250,8 +259,7 @@ def npm_packages(repo):
         elif licence in {'BSD-variant-unspecified', 'UNKNOWN', 'unspecified (see metadata)'}:
             source += '; checked installed package licence files and README; no identifiable text found'
         results.append(entry('npm', package.get('name', path.rsplit('node_modules/', 1)[-1]),
-                             data.get('version', package.get('version', 'unknown')),
-                             licence, source, files))
+                             data.get('version', 'unknown'), licence, source, files))
     return results
 
 
@@ -297,18 +305,19 @@ def tools(contents):
     if not root.is_dir():
         raise FileNotFoundError('Missing bundle input: Resources/licenses')
     result = []
-    for directory in sorted(p for p in root.iterdir() if p.is_dir()):
-        source = directory / 'SOURCE'
-        source_text = text(source) if source.exists() else ''
+    # A tool added to the bundle but not to BUNDLED_TOOLS is still listed.
+    for name in sorted({p.name for p in root.iterdir() if p.is_dir()} | set(BUNDLED_TOOLS)):
+        directory = root / name
+        licence, licence_file = BUNDLED_TOOLS.get(name, ('unspecified (see licence text)', 'LICENSE'))
+        for required in (licence_file, 'SOURCE'):
+            if not (directory / required).is_file():
+                raise FileNotFoundError(f'Missing bundle input: Resources/licenses/{name}/{required}')
+        source_text = text(directory / 'SOURCE')
         version_match = re.search(r'\b(?:version\s+)?(\d+\.\d+\.\d+(?:[-.][\w.]+)?)\b', source_text, re.I)
         version = version_match.group(1) if version_match else 'unknown'
         files = [(str(p.relative_to(contents)), text(p)) for p in license_files(directory)]
-        # The shipped Git COPYING specifies GPL version 2; other shipped tools carry Apache 2.0.
-        declaration_by_tool = {'git': 'GPL-2.0-only', 'agent-browser': 'Apache-2.0',
-                               'gws': 'Apache-2.0', 'safehouse': 'Apache-2.0'}
-        result.append(entry('bundled tool', directory.name, version,
-                            declaration_by_tool.get(directory.name, 'unspecified (see licence text)'),
-                            str((directory / ('COPYING' if directory.name == 'git' else 'LICENSE')).relative_to(contents)), files))
+        result.append(entry('bundled tool', name, version, licence,
+                            str((directory / licence_file).relative_to(contents)), files))
     return result
 
 
@@ -329,7 +338,7 @@ def render(entries):
             counts[licence] += 1
     lines = ['# Third-party notices', '',
              'Generated from the installed application bundle, the frontend lock and installed dependencies, and the desktop Cargo lock and local registry sources.',
-             'Rust lists every locked registry crate and may include build-only or platform-specific crates; Cargo was unavailable to resolve the normal dependency graph.',
+             'Rust lists every registry crate in the desktop Cargo lock, so it may include build-only or platform-specific crates.',
              'npm lists installed production lock entries, excluding optional packages for other platforms. A lock entry does not prove its code appears in the final web bundle.',
              'Declarations are transcribed from package metadata where available; unspecified or non-SPDX declarations require review.', '',
              '## Package counts', '']
