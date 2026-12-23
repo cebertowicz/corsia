@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import shutil
@@ -9,6 +10,7 @@ import sqlite3
 import stat
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -313,7 +315,7 @@ def test_fold_failure_cleans_clone_before_page_copy(tmp_path, ladder, monkeypatc
 
 
 def test_a_clone_backup_skips_the_copy_room_check_and_its_pruning(tmp_path, ladder, monkeypatch):
-    """The copy's room check credits each backup's full size, which a clone does not hold."""
+    """A clone backup must take the clone path: it needs little room and prunes nothing."""
     if not _supports_clone(tmp_path):
         pytest.skip("this file system cannot clone")
     import infra.database_migrations as migrations
@@ -371,3 +373,110 @@ def test_a_wal_database_migrates_with_its_unfolded_commits_in_the_backup(tmp_pat
         assert backup.execute("SELECT count(*) FROM sqlite_master WHERE name='migrated'").fetchone()[0] == 0
     finally:
         backup.close()
+
+
+def _free_space(monkeypatch, *, room: int, reserve: int = 10**9) -> None:
+    """Leave exactly ``room`` bytes free above the backup's reserve."""
+    import infra.database_migrations as migrations
+
+    monkeypatch.setattr(migrations, "_BACKUP_FREE_FLOOR_BYTES", reserve)
+    monkeypatch.setattr(migrations.shutil, "disk_usage", lambda _path: SimpleNamespace(free=reserve + room))
+
+
+def test_the_update_check_accepts_room_for_a_clone_where_a_copy_would_not_fit(tmp_path, ladder, monkeypatch):
+    """The check once asked for a full copy's room, refusing updates whose backup would have been a clone."""
+    if not _supports_clone(tmp_path):
+        pytest.skip("this file system cannot clone")
+    import infra.database_migrations as migrations
+
+    ladder[3] = lambda conn: conn.execute("CREATE TABLE migrated (x)")
+    source = tmp_path / "live.db"
+    writer = _wal_database(source, 3)
+    wal_bytes = Path(f"{source}-wal").stat().st_size
+    _free_space(monkeypatch, room=wal_bytes)
+    required, free = migrations.backup_room(source)
+    assert free < required, "a page copy must not fit, or this proves nothing"
+    before = sorted(p.name for p in tmp_path.iterdir())
+
+    migrations.require_backup_room(source, 3)
+    assert sorted(p.name for p in tmp_path.iterdir()) == before, "the check must leave nothing behind"
+
+    conn = sqlite3.connect(source)
+    try:
+        backup_path = migrate_to_current(conn, 4).backup_path
+    finally:
+        conn.close()
+        writer.close()
+    with sqlite3.connect(backup_path) as backup:
+        assert backup.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert backup.execute("SELECT count(*) FROM t").fetchone()[0] == 500
+        assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+@pytest.mark.parametrize("clones", [True, False])
+def test_with_room_for_neither_backup_the_refusal_names_the_real_figures(tmp_path, monkeypatch, clones):
+    """Free is what the disk reports; needed is the smaller backup's need, less what pruning gives a copy."""
+    import infra.database_migrations as migrations
+
+    monkeypatch.setattr(migrations, "can_clone_beside", lambda _source: clones)
+    source = tmp_path / "live.db"
+    writer = _wal_database(source, 3)
+    superseded = tmp_path / "live.db.pre-migration-v1-20260101T000000Z.bak"
+    superseded.write_bytes(b"x" * 100)
+    (tmp_path / "live.db.pre-migration-v2-20260201T000000Z.bak").write_bytes(b"x" * 100)
+    wal_bytes = Path(f"{source}-wal").stat().st_size
+    copy_bytes = int((source.stat().st_size + wal_bytes) * migrations._BACKUP_MIN_FREE_RATIO) - 100
+    _free_space(monkeypatch, room=wal_bytes - 1)
+    try:
+        with pytest.raises(migrations.BackupRoomError) as refused:
+            migrations.require_backup_room(source, 3)
+    finally:
+        writer.close()
+
+    assert refused.value.free_bytes == 10**9 + wal_bytes - 1
+    assert refused.value.needed_bytes == 10**9 + (wal_bytes if clones else copy_bytes)
+    assert ("share the database's disk blocks" in str(refused.value)) is clones
+    assert ("already taken off that figure" in str(refused.value)) is not clones
+    assert superseded.exists()
+
+
+def test_a_clone_that_fails_after_the_check_never_copies_without_room(tmp_path, ladder, monkeypatch):
+    """Room for a clone is not room for the page copy that replaces a failed one."""
+    import infra.database_migrations as migrations
+
+    def fail_clone(*_args, **_kwargs):
+        raise OSError("clone failed")
+
+    monkeypatch.setattr(migrations, "can_clone_beside", lambda _source: True)
+    monkeypatch.setattr(migrations, "clone_database", fail_clone)
+    ladder[3] = lambda conn: conn.execute("CREATE TABLE migrated (x)")
+    source = tmp_path / "live.db"
+    writer = _wal_database(source, 3)
+    _free_space(monkeypatch, room=Path(f"{source}-wal").stat().st_size)
+    migrations.require_backup_room(source, 3)
+
+    conn = sqlite3.connect(source)
+    try:
+        with pytest.raises(migrations.MigrationError, match="not enough free space"):
+            migrate_to_current(conn, 4)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    finally:
+        conn.close()
+        writer.close()
+    assert not [p for p in tmp_path.iterdir() if ".pre-migration-" in p.name]
+
+
+@pytest.mark.parametrize("failure, logged", [
+    (CloneUnsupported("test file system"), False),
+    (OSError(errno.ENOSPC, "No space left on device"), True),
+])
+def test_the_clone_check_says_no_and_logs_only_a_real_failure(tmp_path, monkeypatch, caplog, failure, logged):
+    """A check that failed is not a file system that cannot clone, so its cause must reach the log."""
+    def refuse(_source, _target):
+        raise failure
+
+    monkeypatch.setattr(sqlite_clone, "_clone_file", refuse)
+    with caplog.at_level(logging.WARNING, logger=sqlite_clone.__name__):
+        assert sqlite_clone.can_clone_beside(tmp_path / "live.db") is False
+    assert [record.exc_info[1] for record in caplog.records] == ([failure] if logged else [])
+    assert list(tmp_path.iterdir()) == []

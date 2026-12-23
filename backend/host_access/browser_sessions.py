@@ -10,7 +10,7 @@ import time
 from typing import Literal, Sequence, TypeAlias
 
 from host_access import (
-    browser_cli, browser_grant_effects, browser_identity as identity, browser_orphan,
+    browser_cli, browser_identity as identity, browser_orphan,
     browser_session_commands, browser_session_launch as launch, browser_session_reap,
 )
 from host_access.browser_session_commands import close_thread
@@ -51,6 +51,7 @@ class BrowserSessionOwner(BrowserSessionIO):
         self._native: browser_cli.NativeExecutable | None = None
         self._native_source: tuple[str, str] | None = None
         self._chrome: str | None = None
+        self._chrome_check: asyncio.Task[bool] | None = None  # browser_chrome_choice.for_new_session's last one.
         self._user_agent: str | None = None
         self._native_lock = asyncio.Lock()
         self._owner_lock = asyncio.Lock()
@@ -162,35 +163,35 @@ class BrowserSessionOwner(BrowserSessionIO):
 
     async def _admit(self, thread_id: str, *, lease_id: str | None, show_window: bool | None = None,
                      session: SessionAdmission = "any") -> BrowserRuntime:
-        # Usually resolved before the lock; re-resolve if the previous runtime closes while waiting.
-        resolved = thread_id not in self._sessions
-        profile, notice = await launch.resolve_profile(thread_id) if resolved else (None, None)
-        site_profile = await browser_grant_effects.session_profile(thread_id, profile) if resolved else None
-        async with self._owner_lock:
-            if self._shutting_down or lease_id in self._closed_leases:
-                raise BrowserSessionError("browser session admission is closed")
-            runtime = self._sessions.get(thread_id)
-            if runtime is None and session == "existing":
-                raise BrowserSessionError("the browser is no longer open")
-            if runtime is None:
-                if not resolved:
-                    profile, notice = await launch.resolve_profile(thread_id)
-                    site_profile = await browser_grant_effects.session_profile(thread_id, profile)
-                shared, copy_of = launch.assign(self._sessions, profile, thread_id)
-                notice = browser_session_commands.restart_notice(self._restart_notices, thread_id, notice)
-                runtime = BrowserRuntime(BrowserSessionRecord(
-                    thread_id, secrets.token_urlsafe(12), lease_id, bool(show_window),
-                    profile=shared, copy_of=copy_of, site_profile=site_profile, profile_notice=notice,
-                    shared=bool(show_window)))
-                self._sessions[thread_id] = runtime
-            elif session == "new":
-                raise BrowserSessionError("the browser is already open; take over in the pane to navigate it")
-            if runtime.record.terminal_state != "running":
-                return runtime  # The serialized command path reports this responsibility.
-            self._assert_admitted(runtime, lease_id)
-            if runtime.record.lease_id is None and lease_id is not None:
-                runtime.record = replace(runtime.record, lease_id=lease_id)
-            return runtime
+        opening = None
+        while True:
+            if session != "existing" and thread_id not in self._sessions:
+                opening = await launch.session_profiles(self, thread_id)
+            async with self._owner_lock:
+                if self._shutting_down or lease_id in self._closed_leases:
+                    raise BrowserSessionError("browser session admission is closed")
+                runtime = self._sessions.get(thread_id)
+                if runtime is None and session == "existing":
+                    raise BrowserSessionError("the browser is no longer open")
+                if runtime is None:
+                    if opening is None:
+                        continue  # The previous runtime closed while this waited; resolve with the lock released.
+                    profile, notice, site_profile, stand_in = opening
+                    shared, copy_of = launch.assign(self._sessions, profile, thread_id)
+                    notice = browser_session_commands.restart_notice(self._restart_notices, thread_id, notice)
+                    runtime = BrowserRuntime(BrowserSessionRecord(
+                        thread_id, secrets.token_urlsafe(12), lease_id, bool(show_window),
+                        profile=shared, copy_of=copy_of, site_profile=site_profile, profile_notice=notice,
+                        stand_in=stand_in, shared=bool(show_window)))
+                    self._sessions[thread_id] = runtime
+                elif session == "new":
+                    raise BrowserSessionError("the browser is already open; take over in the pane to navigate it")
+                if runtime.record.terminal_state != "running":
+                    return runtime  # The serialized command path reports this responsibility.
+                self._assert_admitted(runtime, lease_id)
+                if runtime.record.lease_id is None and lease_id is not None:
+                    runtime.record = replace(runtime.record, lease_id=lease_id)
+                return runtime
 
     def _assert_admitted(self, runtime: BrowserRuntime, lease_id: str | None) -> None:
         record = runtime.record

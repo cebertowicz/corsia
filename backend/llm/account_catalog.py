@@ -75,6 +75,7 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
         bindings: dict[str, Any] = {}
         usage_of: dict[str, dict | None] = {}
         counts_by_provider: dict[str, dict[str, int]] = {}
+        aliases: dict[str, str] = {}
         for original in rows:
             row = dict(original)
             provider = row.get("connection")
@@ -116,10 +117,11 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
                     _clear_evidence(row)
                     row.update(status="unavailable", status_reason="account_project_denied")
             else:
-                _read_discovered_evidence(row, chosen, connection)
+                _read_discovered_evidence(row, chosen, connection, aliases)
             row["runnable"] = _runnable_status(row)
             _apply_locality(row, cloud_refusal)
             result.append(row)
+        _name_aliases(result, aliases)
         return result
     finally:
         if db is None:
@@ -178,8 +180,26 @@ def _runnable_status(row: dict) -> dict:
     return {"status": "unavailable", "status_reason": selected["status_reason"]}
 
 
-def _read_discovered_evidence(row, account, db) -> None:
-    """Use selected discovery for readiness, retaining base capabilities only for display."""
+def _name_aliases(rows: list[dict], aliases: dict[str, str]) -> None:
+    """Mark a second name for a model (``alias_of``) where the name it stands for can be used instead.
+
+    A list leaves a marked row out, so a name stays unmarked while it is the only one this scope can
+    start: the listed name is switched off, or missing or stopped on the account the turn runs on.
+    """
+    if not aliases:
+        return
+    by_model = {row.get("litellm_model"): row for row in rows}
+    for row in rows:
+        listed = by_model.get(aliases.get(str(row.get("litellm_model"))))
+        if listed is not None and (effective_status(listed)[0] == "ready" or effective_status(row)[0] != "ready"):
+            row["alias_of"] = listed["litellm_model"]
+
+
+def _read_discovered_evidence(row, account, db, aliases: dict[str, str]) -> None:
+    """Use selected discovery for readiness, retaining base capabilities only for display.
+
+    ``aliases`` collects the names this account lists as another name for a model.
+    """
     from connections.account_evidence import discovery_record, readiness_reason
 
     display_capabilities = row["capabilities"]
@@ -191,6 +211,8 @@ def _read_discovered_evidence(row, account, db) -> None:
         own = discovery_record(account)["discovery"]["models"][row["litellm_model"]]
         row.update({key: own.get(key) for key in ("context_window", "resolved_identity")})
         row["capabilities"] = _canonical_capabilities(row, own, db=db)
+        if own.get("alias_of"):
+            aliases[row["litellm_model"]] = f"{row['connection']}/{own['alias_of']}"
 
 
 def turn_entry(row: dict) -> dict | None:

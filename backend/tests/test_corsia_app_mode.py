@@ -41,6 +41,8 @@ loaded = state / "loaded"
 
 
 def start(plist):
+    (state / "stalled").unlink(missing_ok=True)
+    (state / "health_stalled").unlink(missing_ok=True)
     bundle = Path(plist).parents[3]
     info = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
     (state / "generation").write_text(
@@ -108,6 +110,9 @@ if "POST" in sys.argv:
     with open(state / "curl_post", "a") as log:
         log.write(url.split("?")[0] + "\\n")
 serving = (state / "loaded").exists()
+if serving and ((state / "stalled").exists() or
+                ((state / "health_stalled").exists() and url.endswith("/api/health"))):
+    sys.exit(28)
 # A drain the shell already owns: quiet at once, ready on request, and its
 # release recorded with the operation id the cancel names.
 base = url.split("?")[0]
@@ -160,6 +165,8 @@ if url.endswith("/api/version") and serving:
         "frontend": {"full_hash": "abc"},
     }))
     sys.exit(0)
+if not serving:
+    sys.exit(7)
 sys.exit(22)
 """
 
@@ -406,6 +413,26 @@ class App:
         lines.insert(1, f'echo "lifecycle from {short}+{build}"')
         script.write_text("\n".join(lines))
         return staged
+
+
+@pytest.mark.parametrize("verb,effect", [("restart", "kickstart -k"), ("stop", "bootout")])
+def test_stalled_owned_service_can_be_recovered(app, verb, effect):
+    app.load()
+    (app.launchd / "stalled").touch()
+    result = app.run(verb, CORSIA_DRAIN_MAX_WAIT="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(call.startswith(effect) for call in app.launchd_calls())
+
+
+@pytest.mark.parametrize("verb", ["restart", "stop"])
+def test_stalled_service_with_other_generation_is_refused(app, verb):
+    app.load()
+    (app.launchd / "health_stalled").touch()
+    (app.launchd / "generation").write_text("other")
+    result = app.run(verb, CORSIA_DRAIN_MAX_WAIT="1")
+    assert result.returncode != 0
+    assert "version other" in result.stdout + result.stderr
+    assert not app.launchd_calls()
 
 
 @pytest.mark.parametrize("args", [(), ("help",), ("--help",), ("-h",)])
@@ -998,7 +1025,7 @@ def test_after_the_swap_a_health_failure_rolls_back_and_starts_the_old_app(app):
     assert result.returncode != 0
     output = result.stdout + result.stderr
     assert "did not become healthy" in output
-    assert "went back to version 1.0.0+1" in output
+    assert "✅ CORSIA went back to version 1.0.0+1." in output
     assert (app.launchd / "rollback_reported").read_text() == "True"
     domain = f"gui/{os.getuid()}"
     assert app.launchd_calls() == [
@@ -1018,6 +1045,25 @@ def test_after_the_swap_a_health_failure_rolls_back_and_starts_the_old_app(app):
     assert not app.bundle.with_name("CORSIA.app.previous").exists()
 
 
+def test_a_rollback_with_no_answering_service_does_not_claim_the_failure_is_unrecorded(app):
+    app.load()
+    app.stage("2.0.0", "2")
+    # The new service never answers, so it can't acknowledge the failure. The
+    # restored one records it after it starts.
+    (app.launchd / "health_fail_generation").write_text("2.0.0+2")
+    (app.launchd / "failure_report_exit").touch()
+
+    result = app.run("restart-prepared", CORSIA_RESTART_OPERATION_ID=OPERATION_ID)
+
+    assert result.returncode != 0
+    output = result.stdout + result.stderr
+    assert (app.launchd / "rollback_reported").read_text() == "False"
+    assert "could not be recorded" not in output
+    assert "did not become healthy. Trying to restore version 1.0.0+1." in output
+    assert "✅ CORSIA went back to version 1.0.0+1." in output
+    assert app.generation() == "1.0.0+1"
+
+
 def test_after_the_swap_a_wrong_version_rolls_back_and_starts_the_old_app(app):
     previous = app.bundle.with_name("CORSIA.app.previous")
     shutil.copytree(app.bundle, previous, symlinks=True)
@@ -1030,7 +1076,7 @@ def test_after_the_swap_a_wrong_version_rolls_back_and_starts_the_old_app(app):
     assert result.returncode != 0
     output = result.stdout + result.stderr
     assert "is version 1.0.0+1, not 2.0.0+2" in output
-    assert "went back to version 1.0.0+1" in output
+    assert "✅ CORSIA went back to version 1.0.0+1." in output
     assert (app.launchd / "rollback_reported").read_text() == "True"
     domain = f"gui/{os.getuid()}"
     assert app.launchd_calls() == [

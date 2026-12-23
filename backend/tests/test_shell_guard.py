@@ -10,6 +10,8 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from tools import shell_guard  # noqa: E402
+from tools import repo_sandbox_profile  # noqa: E402
+from tools import git_command_shape  # noqa: E402
 from tools.workspace_git_paths import workspace_git_rules  # noqa: E402
 from tools.sandbox_git import worktree_folder_rules  # noqa: E402
 from infra.project_repo_policy import RepoPolicy  # noqa: E402
@@ -34,7 +36,12 @@ def _set_pinned_repo(monkeypatch, tmp_path):
     marker.write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
     (gitdir / "gitdir").write_text(f"{marker}\n", encoding="utf-8")
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
+        "list_registered_repo_policies",
+        lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
+    )
+    monkeypatch.setattr(
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
     )
@@ -155,7 +162,7 @@ def test_unpinned_repo_allows_direct_branch_mutation(monkeypatch, tmp_path):
     repo = tmp_path / "single-checkout"
     repo.mkdir()
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), None, False)],
     )
@@ -187,7 +194,7 @@ def test_repository_profile_keeps_pin_and_checkout_protection_independent(
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [
             RepoPolicy(
@@ -218,12 +225,17 @@ def test_protected_unpinned_base_gets_only_literal_configured_fetch_exception(
     (repo / ".git").mkdir(parents=True)
     policy = RepoPolicy("p1", "app", repo.resolve(), None, True)
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [policy],
     )
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
+        "list_registered_repo_policies",
+        lambda: [policy],
+    )
+    monkeypatch.setattr(
+        git_command_shape,
         "_configured_remote_names",
         lambda _repo: {"origin"},
     )
@@ -268,7 +280,7 @@ def test_controlled_fast_forward_classifier_accepts_only_exact_base_command(
     policy = RepoPolicy("p1", "app", repo.resolve(), "main", True)
     policies = [policy]
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: policies,
     )
@@ -320,7 +332,12 @@ def test_repository_enforcement_error_gets_no_shell_write_exception(
         "current branch mismatch",
     )
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
+        "list_registered_repo_policies",
+        lambda: [policy],
+    )
+    monkeypatch.setattr(
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [policy],
     )
@@ -422,7 +439,7 @@ def test_pinned_base_allows_literal_fetch_and_fast_forward_pull(
 ):
     repo, _ = _set_pinned_repo(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "_configured_remote_names",
         lambda _repo: {"origin"},
     )
@@ -447,7 +464,7 @@ def test_pinned_base_rejects_broad_fetch_and_pull(
 ):
     repo, _ = _set_pinned_repo(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "_configured_remote_names",
         lambda _repo: {"origin"},
     )
@@ -482,7 +499,7 @@ def test_unprotected_pinned_base_keeps_raw_worktree_creation(
 ):
     repo, _ = _set_pinned_repo(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", False)],
     )
@@ -693,7 +710,7 @@ def test_base_checkout_chained_git_uses_verified_grant_and_keeps_teaching(
     """Verified inventory grants Git while worktree-add remains base-denied."""
     repo, worktree = _set_pinned_repo(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "_configured_remote_names",
         lambda _repo: {"origin"},
     )

@@ -157,7 +157,7 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
         runtime = await _start_again(owner, runtime, lease_id=lease_id, show_window=show_window, session=session)
     trusted_navigation, open_url = browser_own_open.own_open(
         args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
-    if (saved_sign_in := bool(runtime.record.profile or runtime.record.copy_of)) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
+    if (saved_sign_in := runtime.record.saved_sign_in) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
         upload_dir = browser_upload.staging_dir(owner.socket_dir, thread_id) if args[0] == "upload" else None
         if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2", upload_dir=upload_dir)):
             raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted, launch_scripts=scripted and not pane) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
@@ -234,7 +234,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
             written = await browser_dom_write.counted_shared_action(command, endpoint, args, thread_id,
                                                                     partial(browser_pane_state.agent_acted, thread_id))
             return _noted(written, note)
-        saved_sign_in = bool(runtime.record.profile or runtime.record.copy_of)
+        saved_sign_in = runtime.record.saved_sign_in
         if guarded and args[0] == "fill" and len(args) == 3 and await browser_dom_write.is_dropdown(command, endpoint, args[1]):
             # The native fill clears a dropdown's choice and still reports it filled. With the pane open a fill
             # chooses the option by value or label (browser_dom_write), so this route does the same.

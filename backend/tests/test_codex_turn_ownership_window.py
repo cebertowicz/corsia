@@ -128,6 +128,7 @@ def owner_probe(monkeypatch):
     def _install(thread_id: str) -> _OwnerProbe:
         from core import turn_core
         from subagents import codex_runtime, codex_runtime_events
+        from subagents import codex_turn_settlement
 
         probe = _OwnerProbe(thread_id)
         original_sync = turn_core.persist_turn_terminal
@@ -145,7 +146,7 @@ def owner_probe(monkeypatch):
 
         for module in (turn_core, codex_runtime):
             monkeypatch.setattr(module, "persist_turn_terminal", recording_sync)
-        for module in (turn_core, codex_runtime, codex_runtime_events):
+        for module in (turn_core, codex_turn_settlement, codex_runtime_events):
             monkeypatch.setattr(module, "commit_turn_terminal", recording_commit)
         return probe
 
@@ -159,6 +160,7 @@ def _silent(_thread_id: str, _payload: dict) -> None:
 async def _drive(route: str, thread_id: str, live) -> None:
     """Run exactly one Codex terminal route to its durable terminal."""
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     if route in ("natural_result", "turn_failed"):
         from subagents.codex_runtime_events import make_on_event
@@ -184,7 +186,7 @@ async def _drive(route: str, thread_id: str, live) -> None:
             thread_id, live, "stop_requested", _silent,
         )
     elif route == "rejected_input":
-        await codex_runtime._finish_rejected_input(
+        await codex_turn_settlement._finish_rejected_input(
             thread_id, live, live.corsia_turn, "provider rejected", _silent,
         )
     elif route == "unverified_input_delivery":
@@ -281,6 +283,7 @@ async def test_tool_debt_settlement_happens_inside_the_ownership_window(
 ) -> None:
     """A route that settles debt does it while it still owns the Turn."""
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     _reset_runtime()
     thread_id = f"codex-debt-{route}"
@@ -288,13 +291,13 @@ async def test_tool_debt_settlement_happens_inside_the_ownership_window(
     monkeypatch.setattr("subagents.codex_shutdown_error.insert_message", lambda *_a, **_k: None)
     live, step_id = _active_live_with_persisted_tool(thread_id, session)
     settled_while_owned: list[bool] = []
-    original_settle = codex_runtime._settle_live_tool_debt
+    original_settle = codex_turn_settlement._settle_live_tool_debt
 
     async def watched_settle(sid, handle, bcast):
         settled_while_owned.append(codex_runtime.has_pending_or_live(sid))
         await original_settle(sid, handle, bcast)
 
-    monkeypatch.setattr(codex_runtime, "_settle_live_tool_debt", watched_settle)
+    monkeypatch.setattr(codex_turn_settlement, "_settle_live_tool_debt", watched_settle)
 
     probe = owner_probe(thread_id)
     try:
@@ -331,6 +334,7 @@ async def test_the_probe_detects_a_handle_retired_before_its_terminal(
 ) -> None:
     """Control: the instrument fails on exactly the ordering it forbids."""
     from subagents import codex_runtime, codex_runtime_state
+    from subagents import codex_turn_settlement
 
     _reset_runtime()
     thread_id = "codex-ownership-control"
@@ -343,7 +347,7 @@ async def test_the_probe_detects_a_handle_retired_before_its_terminal(
             codex_runtime_state.finalize_live(thread_id, live)
             codex_runtime._APP_SESSIONS.pop(thread_id, None)
             await asyncio.sleep(0)
-            await codex_runtime._claim_live_terminal(live, "cancelled")
+            await codex_turn_settlement._claim_live_terminal(live, "cancelled")
     finally:
         _reset_runtime()
 

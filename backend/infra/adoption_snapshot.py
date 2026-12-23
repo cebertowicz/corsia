@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -14,9 +15,13 @@ from pathlib import Path
 from uuid import uuid4
 
 from automation.restart_rule import parse, row_is_active
+from infra.database import write_transaction
 from infra.database_migrations import backup_room, pre_migration_backups
 from infra.fs_durability import fsync_directory, fsync_file
 from infra.ignored_environment import IGNORED_VARIABLES
+from infra.sqlite_clone import CloneInconsistent, CloneUnsupported, clone_database
+
+log = logging.getLogger(__name__)
 
 #: Exit status of :func:`preflight_main` when adoption is refused with a message
 #: that is safe to show; any other failure is not forwarded.
@@ -215,7 +220,7 @@ def check_adoption_preflight(state_root: Path, variables: list[str]) -> None:
     required, available = backup_room(state_root / "corsia.db")
     free = shutil.disk_usage(state_root).free
     if free < needed:
-        # ``available`` counts old pre-migration backups the migration prunes later,
+        # ``required`` is less the old pre-migration backups the migration prunes later,
         # so the snapshot itself must also fit in what is free now.
         raise AdoptionRefused(
             f"The backup needs {needed / 1e9:.1f} GB and this disk has {free / 1e9:.1f} GB free now. "
@@ -292,6 +297,28 @@ def create_adoption_snapshot(state_root: Path) -> Path:
     return snapshot
 
 
+def _put_back_database(saved: Path, target: Path) -> None:
+    """Write the snapshot's database to the new file ``target``, as a clone where the disk can.
+
+    A pre-migration backup the restore keeps can be a clone of the database just deleted. That
+    deletion then freed almost nothing, so a page copy would need room for one more whole
+    database, with the live one already gone. A clone needs almost none.
+
+    The app runs this in a child process with no logging set up, where only a warning reaches
+    stderr, which the app copies into its own log.
+    """
+    try:
+        with closing(sqlite3.connect(saved, isolation_level=None)) as held:
+            version = int(held.execute("PRAGMA user_version").fetchone()[0])
+            with write_transaction(held, scope="adoption_restore"):  # the clone needs its source's write lock
+                clone_database(saved, target, expected_user_version=version)
+        return
+    except (CloneUnsupported, CloneInconsistent, OSError, sqlite3.Error):
+        log.warning("Adoption restore could not clone %s; copying pages", saved, exc_info=True)
+    with closing(sqlite3.connect(saved)) as source, closing(sqlite3.connect(target)) as copy:
+        source.backup(copy)
+
+
 def restore_adoption_snapshot(state_root: Path, snapshot: Path) -> None:
     """Restore the full state-root snapshot after the app service is stopped.
 
@@ -317,8 +344,7 @@ def restore_adoption_snapshot(state_root: Path, snapshot: Path) -> None:
     restoring = state_root / ".corsia.db.adoption-restore"
     restoring.unlink(missing_ok=True)
     try:
-        with closing(sqlite3.connect(database_copy)) as saved, closing(sqlite3.connect(restoring)) as target:
-            saved.backup(target)
+        _put_back_database(database_copy, restoring)
         restoring.chmod(database_copy.stat().st_mode & 0o777)
         fsync_file(restoring)
     except BaseException:

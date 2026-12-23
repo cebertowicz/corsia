@@ -2,6 +2,7 @@ import type {
 	HostAccessLease,
 	HostAccessItem,
 	HostAccessTimed,
+	HostAccessFill,
 	HostAccessPolicyException,
 	HostAccessRepoPolicy,
 	HostAccessScriptRule,
@@ -163,6 +164,11 @@ export function pendingLabel(request: HostAccessItem): string {
 	return request.kind === 'script'
 		? 'Script approval'
 		: 'Review temporary host access';
+}
+
+/** A fill's kind, in the words its sheet's head and its drawer's head carry. */
+export function fillKindLabel(lease: HostAccessFill): string {
+	return lease.fill_kind === 'item' ? 'Use a saved item' : 'Sign in with a saved login';
 }
 
 export function duration(seconds: unknown): string {

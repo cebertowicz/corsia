@@ -12,7 +12,8 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from infra.project_repo_policy import RepoPolicy  # noqa: E402
-from tools import shell_guard  # noqa: E402
+from tools import git_branch_options, git_command_shape, shell_guard  # noqa: E402
+from tools import repo_sandbox_profile  # noqa: E402
 from tools.repo_worktree_guidance import branch_pinned_worktree_guidance  # noqa: E402
 
 
@@ -37,12 +38,12 @@ def _linked_worktree(repo: Path, name: str = "feature") -> Path:
 
 def _register(monkeypatch, *policies: RepoPolicy, remotes=("origin",)) -> None:
     monkeypatch.setattr(
-        shell_guard, "list_registered_repo_policies", lambda: list(policies)
+        git_command_shape, "list_registered_repo_policies", lambda: list(policies)
     )
     monkeypatch.setattr(
-        shell_guard, "_configured_remote_names", lambda _repo: set(remotes)
+        git_command_shape, "_configured_remote_names", lambda _repo: set(remotes)
     )
-    monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _p: [])
+    monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _p: [])
 
 
 def _pinned(monkeypatch, tmp_path, *, protect=True, **kwargs):
@@ -238,7 +239,67 @@ def test_unterminated_quote_gets_no_guidance(monkeypatch, tmp_path):
         "./git switch x && true",
         "/usr/bin/git pull && true",
         "git symbolic-ref HEAD refs/heads/x; true",
+        "git symbolic-ref HEAD refs/heads/x 2>/dev/null",
         "git branch new-branch && true",
+        "git branch new-branch\ntrue",
+        # A read first, and the change in a later command.
+        "git symbolic-ref HEAD && git switch x",
+        "git symbolic-ref HEAD\ngit switch x",
+        "git symbolic-ref HEAD && git symbolic-ref HEAD refs/heads/x",
+        "git symbolic-ref HEAD | xargs git switch",
+        "git symbolic-ref HEAD && (git switch x)",
+        "git symbolic-ref HEAD && bash -c 'git switch x'",
+        'git symbolic-ref HEAD && echo "$(git switch x)"',
+        # A number that is a branch name, not a file descriptor.
+        "git branch 5 >/dev/null",
+        "git branch '5'>/dev/null",
+        "git branch 5 >/dev/null && echo ' 2>x'",
+        # An operator that is a branch name, not the end of the command.
+        "git branch ';'",
+        "git branch \\;",
+        "git branch {",
+        # Digits a shell does not read as a file descriptor.
+        "git branch \u0665>/dev/null",
+        "git branch \u0665 2>/dev/null",
+        # A change whose Git command is not in the usual position or spelling.
+        "git symbolic-ref HEAD && git -C . switch x",
+        "git symbolic-ref HEAD && git -c a.b=c switch x",
+        "git symbolic-ref HEAD && git --no-pager checkout x",
+        "git symbolic-ref HEAD && git --git-dir=.git symbolic-ref HEAD refs/heads/x",
+        "git symbolic-ref -dq HEAD && true",
+        "git symbolic-ref -mnote HEAD refs/heads/x && true",
+        "git symbolic-ref HEAD && g=switch && git $g x",
+        "git symbolic-ref HEAD && git sw\\itch x",
+        "git symbolic-ref HEAD && git log --output=.git/HEAD",
+        "git symbolic-ref HEAD && if true; then git switch x; fi",
+        "git symbolic-ref HEAD && echo ref >.git/HEAD",
+        # Git can run a program the repository's configuration names.
+        "git symbolic-ref HEAD && git diff",
+        "git symbolic-ref HEAD && git log -1",
+        "git symbolic-ref HEAD && git show",
+        "git symbolic-ref HEAD && git status",
+        "git symbolic-ref HEAD && git rev-parse :a",
+        "git branch --format='%(signature)' && true",
+        "git branch --sort=signature && true",
+        "git branch --sor signature && true",
+        # A listing does so when branch.sort names a signature.
+        "git branch && true",
+        "git branch | cat",
+        "git branch -v 2>/dev/null",
+        "git branch --list; true",
+        "git symbolic-ref HEAD && git branch",
+        "git symbolic-ref HEAD && git branch --list",
+        "git symbolic-ref HEAD && git branch --show-current -a",
+        # bash's printf can set a variable that later commands depend on.
+        "git symbolic-ref HEAD && printf x",
+        "git symbolic-ref HEAD && printf -v name x && cat a",
+        "git symbolic-ref HEAD | cat && printf %n name",
+        # cd changes where later commands run.
+        "git symbolic-ref HEAD && cd sub && cat a",
+        "git symbolic-ref HEAD ; cd sub ; git branch --show-current",
+        # Not known to be a read, so the guidance stays.
+        "git symbolic-ref HEAD && git some-alias",
+        "git symbolic-ref HEAD && make",
     ],
 )
 def test_composed_branch_mutation_on_pinned_base_gets_branch_pinned_guidance(
@@ -256,7 +317,32 @@ def test_composed_branch_mutation_on_pinned_base_gets_branch_pinned_guidance(
     "command",
     [
         "git branch --list && true",
+        "git branch -a | grep x",
         "git status && true",
+        "git branch --show-current && git status",
+        "git symbolic-ref --short HEAD || git branch --show-current",
+        "git symbolic-ref -q --short HEAD || echo 'no branch'",
+        'git branch --list "gov/*" && git branch -av',
+        "git symbolic-ref HEAD 2>/dev/null | grep -v '2>x' | head -n 5 2>/dev/null",
+        *(
+            f"{read}{rest}"
+            for read in (
+                "git symbolic-ref HEAD",
+                "git symbolic-ref --short HEAD",
+                "git branch --show-current",
+            )
+            for rest in (
+                " && true",
+                " || true",
+                " | cat",
+                " ; true",
+                "; true",
+                " & true",
+                "\ntrue",
+                " 2>/dev/null",
+                " 2>&1 | cat",
+            )
+        ),
     ],
 )
 def test_composed_read_only_commands_on_pinned_base_get_no_guidance(
@@ -305,7 +391,7 @@ def test_composed_worktree_listing_gets_no_direct_error(monkeypatch, tmp_path):
     assert shell_guard.check_worktree_targets("git worktree list && true", str(repo)) is None
 
 
-# --- _branch_mutates -----------------------------------------------------------
+# --- branch_mutates -----------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -336,7 +422,7 @@ def test_composed_worktree_listing_gets_no_direct_error(monkeypatch, tmp_path):
     ],
 )
 def test_branch_creating_or_mutating_arguments_are_mutations(args):
-    assert shell_guard._branch_mutates(args) is True
+    assert git_branch_options.branch_mutates(args) is True
 
 
 @pytest.mark.parametrize(
@@ -364,7 +450,7 @@ def test_branch_creating_or_mutating_arguments_are_mutations(args):
     ],
 )
 def test_branch_query_arguments_are_not_mutations(args):
-    assert shell_guard._branch_mutates(args) is False
+    assert git_branch_options.branch_mutates(args) is False
 
 
 # --- chained_base_git_denial_guidance / _segment_is_base_grantable_git ---------
