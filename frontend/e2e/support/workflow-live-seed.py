@@ -180,21 +180,24 @@ class Seed:
             finish_turn(db, helper_id)
         finally:
             db.close()
-        # A new agent's own first turn, or the server's turn for these plan writes, may still be running.
-        await self.wait_idle()
+        turn_id = f'{phase}-turn'
+        # A turn of the server's own, woken by these plan writes, can take the input before this process starts
+        # its Turn on it. Then that turn settles, and the person's message comes again.
+        for attempt in range(10):
+            await self.wait_idle()
+            db = get_db()
+            try:
+                accept_thread_input(self.thread_id, role='user', content='Run the workflow step.',
+                                    intent='apply_now', message_id=f'{phase}-input-{attempt}', created_at=stamp, db=db)
+                batch = start_idle_turn(self.thread_id, turn_id=turn_id, boot_epoch='e2e', started_at=stamp, db=db)
+            finally:
+                db.close()
+            if batch is not None and hasattr(batch, 'turn_order'):
+                break
+        else:
+            raise RuntimeError(f'Could not start real turn for {phase}: {batch}')
         db = get_db()
         try:
-            accept_thread_input(self.thread_id, role='user', content='Run the workflow step.',
-                                intent='apply_now', message_id=f'{phase}-input', created_at=stamp, db=db)
-            turn_id = f'{phase}-turn'
-            batch = start_idle_turn(self.thread_id, turn_id=turn_id, boot_epoch='e2e', started_at=stamp, db=db)
-            if batch is None or not hasattr(batch, 'turn_order'):
-                active = db.execute("SELECT id,status,boot_epoch FROM active_turns WHERE thread_id=? AND status='running'",
-                                    (self.thread_id,)).fetchall()
-                pending = db.execute("SELECT id,delivery_state,active_turn_id FROM messages WHERE thread_id=? "
-                                     "AND delivery_state='queued' ORDER BY input_order", (self.thread_id,)).fetchall()
-                raise RuntimeError(f'Could not start real turn for {phase}: {batch}; '
-                                   f'active={[tuple(row) for row in active]}; queued={[tuple(row) for row in pending]}')
             self.identity = TurnIdentity(turn_id, batch.turn_order)
             attempt_id = f'{phase}-mock-provider-write'
             begin_batch_write(batch, attempt_id=attempt_id, started_at=stamp, db=db)
