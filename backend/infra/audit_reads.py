@@ -6,7 +6,8 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from core.measurement_token_contract import priceable_usage_predicate
 from host_access.failure_reasons import safe_rejection
@@ -328,6 +329,26 @@ def _read_audit_metric(
     return result
 
 
+@contextmanager
+def counted_audit_read(metric: str, properties: Mapping[str, int] | None = None) -> Iterator[None]:
+    """Count one read's success or denial without private contents, however many pieces it took.
+
+    ``properties`` is read at the end, so a caller may fill it while the read runs.
+    """
+    metric_name = metric if metric in AUDIT_METRICS else "invalid"
+    try:
+        yield
+    except AuditReadError as exc:
+        emit_product_event(
+            "audit_read", "denied",
+            properties={"metric": metric_name, "category": exc.category, **(properties or {})},
+        )
+        raise
+    emit_product_event(
+        "audit_read", "succeeded", properties={"metric": metric_name, **(properties or {})}
+    )
+
+
 def read_audit_metric(
     actor_thread_id: str,
     user_id: str | None,
@@ -339,19 +360,8 @@ def read_audit_metric(
     deadline: Deadline | None = None,
 ) -> dict:
     """Read a fixed metric and count success or denial without private contents."""
-    metric_name = metric if metric in AUDIT_METRICS else "invalid"
-    try:
-        result = _read_audit_metric(
+    with counted_audit_read(metric):
+        return _read_audit_metric(
             actor_thread_id, user_id, metric, since=since, until=until, readers=readers,
             deadline=deadline,
         )
-    except AuditReadError as exc:
-        emit_product_event(
-            "audit_read", "denied",
-            properties={"metric": metric_name, "category": exc.category},
-        )
-        raise
-    emit_product_event(
-        "audit_read", "succeeded", properties={"metric": metric_name}
-    )
-    return result

@@ -19,7 +19,8 @@ from api.audit_usage_by_kind import read_usage_by_kind
 #: The hours metrics take (db, metric, user, project, since, until, limit); the rest take
 #: (db, user, since, until, limit). ``infra.audit_reads`` calls each by that split.
 #: restart_holds alone takes (db, user, project, since, until, limit): its scope is the
-#: caller's user and project, like checkpoint_health.
+#: caller's user and project, like checkpoint_health. The route and the tool read it in
+#: pieces through ``api.audit_restart_report``; the reader here is the same report in one go.
 READERS: dict[str, Callable[..., list]] = {
     "agent_hours": read_agent_hours,
     "agent_day_levels": read_agent_hours,

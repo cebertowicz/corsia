@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.audit_metric_readers import READERS
+from api.audit_restart_report import read_restart_report
 from api import usage_rollup
 from infra import audit_reads as audit_metric_reads
 from infra.audit_reads import AuditReadError, read_audit_metric
@@ -27,6 +28,8 @@ async def audit_metric(
     if metric in ("agent_hours", "agent_day_levels", "usage_by_kind"):
         usage_rollup.schedule_refresh()
     try:
+        if metric == "restart_holds":  # many short reads, not one
+            return await read_restart_report(thread_id, user["id"], since=since, until=until)
         # The loop's own timer interrupts the read when the deadline passes, so a read whose
         # steps are slow stops near the deadline instead of running on (#4049). The timeout is
         # read from the module that owns it, so one value governs the read and its timer.
@@ -44,6 +47,7 @@ async def audit_metric(
             "invalid_window": 400,
             "result_limit": 413,
             "timeout": 503,
+            "restarting": 503,
             "unavailable": 503,
         }.get(exc.category, 503)
         raise HTTPException(status, {"category": exc.category, "next": exc.detail}) from exc

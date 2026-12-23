@@ -292,12 +292,13 @@ def test_entry_survival_does_not_read_history_of_threads_without_entries(isolate
     """Checkpoints of a thread with no indexed entry are never visited.
 
     Visiting one takes at least one SQLite step, so reading them would add 500.
+    The window holds no checkpoint, so only history could reach them.
     """
-    from api.audit_restart_holds import _INSTALLED_ORDERS_SQL
+    from api.audit_restart_holds import read_restart_holds
 
     unrelated = 500
 
-    def orders_and_steps(db) -> tuple[list[tuple], int]:
+    def lives_and_steps(db) -> tuple[dict, int]:
         steps = 0
 
         def count_step() -> int:
@@ -306,21 +307,23 @@ def test_entry_survival_does_not_read_history_of_threads_without_entries(isolate
             return 0
 
         db.set_progress_handler(count_step, 1)
-        rows = [tuple(row) for row in db.execute(_INSTALLED_ORDERS_SQL, ("steve", "p1"))]
+        rows = read_restart_holds(db, "steve", "p1", "2026-12-20T00:00:00", "2026-12-21T00:00:00", 101)
         db.set_progress_handler(None, 0)
-        return rows, steps
+        return {row["kind"]: row["entry_survival"] for row in rows}, steps
 
     with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
         _seed_threads(db)
         _add_installed_history(db, "agent-1", 3)
         db.execute(
             "INSERT INTO checkpoint_entry_search (thread_id,history_epoch,entry_id,revision,field,search_text,"
             "first_generation_order,last_generation_order) VALUES ('agent-1',0,1,1,'facts','x',1,3)"
         )
-        orders, steps_before = orders_and_steps(db)
+        lives, steps_before = lives_and_steps(db)
         _add_installed_history(db, "chat-1", unrelated)
-        orders_after, steps_after = orders_and_steps(db)
-    assert orders == orders_after == [("agent-1", 1), ("agent-1", 2), ("agent-1", 3)]
+        lives_after, steps_after = lives_and_steps(db)
+    assert lives == lives_after
+    assert lives["persistent_agent"] == {"count": 1, "median": 3, "p90": 3, "max": 3}
     assert steps_after < steps_before + unrelated
 
 

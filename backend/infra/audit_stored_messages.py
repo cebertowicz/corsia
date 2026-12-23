@@ -19,7 +19,7 @@ STORED_MESSAGES_SQL = (
 #: first row created after install. An unparseable timestamp before that row
 #: stays in the tail because it cannot be shown to be after install.
 STORED_MESSAGES_UNTIL_SQL = (
-    "SELECT length(content) AS chars, length(CAST(content AS BLOB)) AS bytes, "
+    "SELECT seq, length(content) AS chars, length(CAST(content AS BLOB)) AS bytes, "
     "julianday(created_at)>julianday(?) AS past "
     "FROM messages WHERE thread_id=? AND seq>? ORDER BY seq"
 )

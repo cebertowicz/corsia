@@ -200,6 +200,10 @@ _RESTART_HOLDS = (
     "own installed checkpoints each entry revision rode, and reviewed_at_age buckets each "
     "active entry's last-review age with never_reviewed its own bucket. No entry text or ids "
     "leave the read. "
+    "This report reads in short pieces and can take a minute or more on a large install. One runs "
+    "at a time, so a second call waits for the first; make one call and let it finish. Rows added "
+    "while it runs can be missed, and threads_gone_while_reading counts threads archived or "
+    "deleted meanwhile, whose figures may be partly missing. "
 )
 
 _SCOPE_AND_LIMITS = (
@@ -211,7 +215,8 @@ _SCOPE_AND_LIMITS = (
     "For stored_message_pressure, omit both for the full current scope or supply both to rank threads "
     "whose updated_at is in that window. On a timeout: for stored_message_pressure, supply or narrow "
     "its activity window; for agent_hours, agent_day_levels and usage_by_kind, narrow the window or "
-    "call again in a few minutes; for other metrics, narrow the window once. A scope denial is final "
+    "call again in a few minutes; for restart_holds, call again in a few minutes with the same "
+    "window; for other metrics, narrow the window once. A scope denial is final "
     "for this identity."
 )
 
@@ -274,11 +279,15 @@ class AuditReadTool(Tool):
         # Imported here, as other tools import the api layer, so loading the tool does not load it.
         from api import usage_rollup
         from api.audit_metric_readers import READERS
+        from api.audit_restart_report import read_restart_report
 
         if kwargs.get("metric") in ("agent_hours", "agent_day_levels", "usage_by_kind"):
             usage_rollup.schedule_refresh()
 
         try:
+            if kwargs.get("metric") == "restart_holds":  # many short reads, not one
+                return json.dumps(await read_restart_report(
+                    thread_id, None, since=kwargs.get("since"), until=kwargs.get("until")))
             # The loop's own timer interrupts the read when the deadline passes, so a read whose
             # steps are slow stops near the deadline instead of running on (#4049). The timeout
             # is read from the module that owns it, so one value governs the read and its timer.

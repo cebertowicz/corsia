@@ -107,7 +107,10 @@ def first_order_in_window(db: sqlite3.Connection, since: str) -> int:
     another ISO form, still lands inside; the query's julianday() bounds decide.
     """
     floor = (datetime.fromisoformat(since) - timedelta(days=1)).replace(tzinfo=None).isoformat()
-    low, high = db.execute("SELECT min(generation_order), max(generation_order) FROM checkpoints").fetchone()
+    # Apart, each end is one seek; both in one SELECT scan every checkpoint.
+    low, high = db.execute(
+        "SELECT (SELECT min(generation_order) FROM checkpoints), (SELECT max(generation_order) FROM checkpoints)"
+    ).fetchone()
     if low is None:
         return 0
     while low < high:
