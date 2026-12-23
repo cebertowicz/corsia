@@ -43,9 +43,11 @@ for (const width of [1440, 393]) {
     if (width === 393) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
     await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
     await page.getByRole('tab', { name: /Notifications/ }).click();
-    await expect(page.locator('[data-activity-row]').filter({ hasText: 'activity-reply.md' })).toBeVisible();
+    // The notification row reads the document's context heading ('Document context'), not the file name.
+    await expect(page.locator('[data-activity-row]').filter({ hasText: 'Document context' })).toBeVisible();
     await expect(page.getByText('Chat question', { exact: false })).toHaveCount(0);
-    await page.locator('[data-activity-row]').filter({ hasText: 'activity-reply.md' }).click();
-    await expect(page.getByText('Document context', { exact: false }).first()).toBeVisible();
+    await page.locator('[data-activity-row]').filter({ hasText: 'Document context' }).click();
+    // The row itself reads 'Document context'; the check that the document opened looks at the document's own region, not the row's text.
+    await expect(page.getByRole('region', { name: 'Document context', exact: true })).toBeVisible();
   });
 }
