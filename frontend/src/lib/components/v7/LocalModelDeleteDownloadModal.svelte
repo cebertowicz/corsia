@@ -57,5 +57,5 @@
 <style>
 	.copy { margin: 0; color: var(--text-secondary); line-height: 1.5; }
 	.copy strong { color: var(--text-primary); }
-	.error { margin: var(--space-3) 0 0; color: var(--red); }
+	.error { margin: var(--space-3) 0 0; color: var(--red-text); }
 </style>

@@ -48,6 +48,6 @@
 		transition: all var(--dur-tight) var(--ease-snap); border: 0; cursor: pointer;
 	}
 	.row-btn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
-	.row-btn.danger:hover { color: var(--red); }
+	.row-btn.danger:hover { color: var(--red-text); }
 	@media (max-width: 30rem) { .action { align-self: center; } }
 </style>

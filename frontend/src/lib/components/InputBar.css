@@ -43,12 +43,12 @@
 .attachment-remove:hover { background: var(--red); color: white; }
 .upload-error {
 	max-width: 760px; margin: 0 auto 6px;
-	font-size: var(--text-footnote); color: #ef4444;
+	font-size: var(--text-footnote); color: var(--red-text);
 	display: flex; align-items: center; justify-content: space-between;
 	background: rgba(239, 68, 68, 0.1); border-radius: var(--radius-xs); padding: 4px 10px;
 }
 .upload-error button {
-	background: none; border: none; color: #ef4444;
+	background: none; border: none; color: var(--red-text);
 	cursor: pointer; font-size: var(--text-footnote); padding: 0;
 }
 .vision-warning {
@@ -132,7 +132,7 @@
 .context-chip:hover, .context-chip.open { color: var(--text-primary); }
 .context-chip { font-variant-numeric: tabular-nums; }
 .context-chip.warn { color: var(--amber); }
-.context-chip.crit { color: var(--red); }
+.context-chip.crit { color: var(--red-text); }
 .ctx-ring { flex-shrink: 0; }
 .ctx-ring-fill { transition: stroke-dashoffset var(--dur-drawer) ease; }
 .model-chip-name {

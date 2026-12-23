@@ -268,7 +268,7 @@
 		column-gap: 5px; row-gap: 2px;
 	}
 	.ta-seg { white-space: nowrap; }
-	.ta-seg.bad { color: var(--red); }
+	.ta-seg.bad { color: var(--red-text); }
 	.ta-seg.unknown { color: var(--text-tertiary); }
 	.ta-sep { color: var(--text-tertiary); opacity: 0.5; }
 	.ta-chevron { flex-shrink: 0; color: var(--text-tertiary); opacity: 0.6; transition: transform var(--dur-tight) ease; }
@@ -316,13 +316,13 @@
 		font-size: var(--text-caption);
 		overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 	}
-	.ta-outcome.bad { color: var(--red); }
+	.ta-outcome.bad { color: var(--red-text); }
 	.ta-badge {
 		flex-shrink: 0; display: inline-flex; gap: 5px;
 		font-family: var(--font-mono); font-size: var(--text-caption); font-weight: 600;
 	}
 	.ta-badge .add { font-style: normal; color: var(--green); }
-	.ta-badge .del { font-style: normal; color: var(--red); }
+	.ta-badge .del { font-style: normal; color: var(--red-text); }
 
 	.ta-detail {
 		padding: 2px 8px 8px 28px;
@@ -333,7 +333,7 @@
 		font-size: var(--text-footnote); color: var(--text-tertiary);
 		display: flex; align-items: center; gap: 6px;
 	}
-	.ta-load-error { color: var(--red); }
+	.ta-load-error { color: var(--red-text); }
 	.ta-retry {
 		border: 0; padding: 0; background: none; color: inherit;
 		font: inherit; text-decoration: underline; cursor: pointer;

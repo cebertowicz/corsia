@@ -104,7 +104,7 @@
 
 <style>
 	.failed-reply > .delivery-status { color: var(--text-secondary); font-size: var(--text-footnote); font-style: italic; margin-left: var(--space-1); }
-	.failed-reply > .delivery-status.terminal { color: var(--red); }
+	.failed-reply > .delivery-status.terminal { color: var(--red-text); }
 	.delivery-failed-mark { display: inline-flex; align-items: center; justify-content: center; width: var(--space-4); height: var(--space-4); margin-left: var(--space-3); border-radius: var(--radius-circle, 50%); background: var(--red); color: var(--accent-on-fill); font-size: var(--text-caption); font-weight: var(--fw-bold); }
 	/* Retry is the one way back for a failed comment, so on touch it is a full target. */
 	@media (pointer: coarse) { .failed-reply > .ct-link { min-width: var(--touch-target); min-height: var(--touch-target); padding-inline: var(--space-2); } }

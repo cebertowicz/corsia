@@ -239,7 +239,7 @@
 	.field input:focus { outline: none; border-color: var(--accent); }
 	.checklist { display: grid; gap: var(--space-2); padding-left: var(--space-6); color: var(--text-secondary); }
 	.checklist label { display: flex; align-items: flex-start; gap: var(--space-2); }
-	.error { margin: 0; color: var(--red); font-size: var(--text-footnote); }
+	.error { margin: 0; color: var(--red-text); font-size: var(--text-footnote); }
 	.recovery { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); }
 	.actions { display: flex; gap: var(--space-2); margin-left: auto; }
 </style>

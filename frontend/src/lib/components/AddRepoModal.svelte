@@ -136,7 +136,7 @@
 	.setting-title { font-size: var(--text-footnote); color: var(--text-secondary); }
 	.setting-detail { font-size: var(--text-caption); color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.note { font-size: var(--text-footnote); color: var(--text-tertiary); margin: 0; }
-	.err { font-size: var(--text-subhead); color: var(--red); background: color-mix(in srgb, var(--red) 8%, transparent); border: 1px solid color-mix(in srgb, var(--red) 25%, transparent); border-radius: var(--radius-sm); padding: 8px 10px; }
+	.err { font-size: var(--text-subhead); color: var(--red-text); background: color-mix(in srgb, var(--red) 8%, transparent); border: 1px solid color-mix(in srgb, var(--red) 25%, transparent); border-radius: var(--radius-sm); padding: 8px 10px; }
 	.mono { font-family: var(--font-mono, monospace); }
 	@media (max-width: 640px) { .add-settings { grid-template-columns: 1fr; } .pathrow { flex-direction: column; align-items: stretch; } .pathrow :global(.btn) { align-self: flex-start; } }
 </style>
