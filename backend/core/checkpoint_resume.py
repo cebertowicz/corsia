@@ -123,7 +123,7 @@ async def _start_checkpoint(
         if admission is None:
             raise ForkNotAdmitted("checkpoint admission is unavailable")
         _validate_admission(boundary, checkpoint_id, admission)
-        return await request_checkpoint(admission.request, admission.provider_request)
+        return await request_checkpoint(admission.request, admission.provider_request, owned=required)
     except OptionalCheckpointSkipped as skipped:
         if required:
             raise ValueError("a required checkpoint cannot be skipped") from skipped

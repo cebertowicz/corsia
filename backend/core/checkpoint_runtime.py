@@ -257,8 +257,15 @@ async def _finish_commit(
 async def request_checkpoint(
     request: CheckpointRequest,
     provider_request: ProviderForkRequest | None,
+    *,
+    owned: bool = False,
 ) -> CheckpointRecord:
-    """Coalesce or start one already-admitted provider invocation."""
+    """Coalesce or start one already-admitted provider invocation.
+
+    An ``owned`` attempt is part of the requesting Turn's work: if the Turn is
+    cancelled during the row's commit, the attempt ends before the Turn does,
+    with no provider call. Any other attempt outlives its requester.
+    """
     active = await run_in_db(checkpoint_queries.active_for_thread, request.thread_id)
     if active is not None:
         return active
@@ -277,10 +284,11 @@ async def request_checkpoint(
             return active
         raise
     if cancelled is not None:
-        # Its Turn was stopped or its caller left: end the attempt before its
-        # provider call. Nothing awaits between the launch and this signal.
-        if (handle := _tasks.get(request.id)) is not None:
+        # Nothing awaits between the launch and this signal, so the attempt
+        # reads it at its first step.
+        if owned and (handle := _tasks.get(request.id)) is not None:
             handle.cancel_event.set()
+            await asyncio.wait((handle.task,))
         raise cancelled
     return record
 

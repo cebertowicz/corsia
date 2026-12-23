@@ -25,6 +25,7 @@ from infra.database import get_db
 from infra.input_writes import dispatch_fenced_batch
 from infra.thread_driver import admit_input
 from infra.thread_driver_types import TerminalResult
+from tests.test_checkpoint_model_switch import CheckpointModelSwitchHarness
 from tests.test_checkpoint_runtime import _checkpoint, _clean_runtime, _provider, _seed  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults", "isolated_db", "fast_retry")
@@ -52,18 +53,6 @@ def _fails_with(monkeypatch, error: BaseException) -> None:
         raise error
 
     monkeypatch.setattr(runtime, "_invoke", invoke)
-
-
-def _records_calls(monkeypatch) -> list[str]:
-    """Replace the provider call with one that notes it ran, then fails."""
-    calls = []
-
-    async def invoke(request, _cancel):
-        calls.append(request.fork_id)
-        raise RuntimeError("provider failed")
-
-    monkeypatch.setattr(runtime, "_invoke", invoke)
-    return calls
 
 
 def _refuse(monkeypatch, name: str, error: Exception, times: float = 3) -> list[None]:
@@ -173,11 +162,11 @@ async def test_provider_error_text_sqlite_cannot_encode_still_ends_the_row(monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("after_commit", [False, True])
-async def test_a_requester_cancelled_during_the_create_ends_the_attempt_uncalled(
+async def test_a_requester_cancelled_during_the_create_leaves_an_attempt_that_ends(
     monkeypatch, after_commit,
 ):
     _seed("t")
-    calls = _records_calls(monkeypatch)
+    _fails_with(monkeypatch, RuntimeError("provider failed"))
     create = _HeldCreate(monkeypatch, after_commit=after_commit)
     asker = asyncio.create_task(_start())
     await create.wait()
@@ -187,17 +176,74 @@ async def test_a_requester_cancelled_during_the_create_ends_the_attempt_uncalled
 
     with pytest.raises(asyncio.CancelledError):
         await asker
-    assert ((await _join()).status, calls) == ("cancelled", [])
+    assert (await _join()).status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_a_model_switch_survives_its_driver_being_cancelled_during_the_create(monkeypatch):
+    """The driver can be a tool call of another chat; the switch's checkpoint is not that chat's."""
+    from thread import model_checkpoint, model_pending
+    from thread.model_state import ModelSwitchCheckpointRequired
+
+    _seed("t")
+    request = replace(CheckpointModelSwitchHarness._request(), thread_id="t")
+    failures, called, finish = [], asyncio.Event(), asyncio.Event()
+
+    async def commit(_request):
+        raise ModelSwitchCheckpointRequired(request.source_model, request.destination_model)
+
+    async def prepare(_request, checkpoint_id):
+        row = replace(_checkpoint("t", checkpoint_id), trigger="model_switch")
+        return CheckpointAdmission(row, _provider("t", checkpoint_id))
+
+    async def fail(_request, error):
+        failures.append(str(error))
+
+    async def invoke(_request, _cancel):
+        called.set()
+        await finish.wait()
+        raise RuntimeError("provider failed")
+
+    monkeypatch.setattr("infra.model_switches.advance_pending_switch", lambda *_args: request)
+    monkeypatch.setattr(model_pending, "_commit_fitting_switch", commit)
+    monkeypatch.setattr(model_pending, "_fail_switch", fail)
+    monkeypatch.setattr(model_checkpoint, "new_checkpoint_id", lambda: "cp")
+    monkeypatch.setattr(model_checkpoint, "prepare_source_checkpoint", prepare)
+    monkeypatch.setattr(model_checkpoint, "relevant_checkpoint", lambda _r: checkpoint_queries.read("cp"))
+    monkeypatch.setattr(runtime, "_invoke", invoke)
+    create = _HeldCreate(monkeypatch, after_commit=False)
+    driver = asyncio.create_task(model_pending.drive_pending_model_switch("t"))
+    await create.wait()
+    driver.cancel()
+    await asyncio.sleep(0.02)
+    create.release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await driver
+    await asyncio.wait_for(called.wait(), 5)
+    assert await model_pending.drive_pending_model_switch("t") is request
+    assert (_status("cp"), failures) == ("running", [])
+    monkeypatch.setattr(runtime, "_notify_completion", _no_wake)
+    finish.set()
+    await _join()
+
+
+async def _no_wake(_record) -> None:
+    """End an attempt without re-driving its thread."""
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("after_commit", [False, True])
-@pytest.mark.parametrize("cancels_task", [True, False])
+@pytest.mark.parametrize("cancels_task, refusals", [(True, 0), (True, 2), (False, 0)])
 async def test_stop_during_the_create_ends_the_checkpoint_its_turn_needs(
-    monkeypatch, after_commit, cancels_task,
+    monkeypatch, after_commit, cancels_task, refusals,
 ):
-    """Claude Code's Stop also cancels the task at the boundary; the others only signal it."""
+    """The row ends before the Turn does, so the next Turn cannot find it running.
+
+    Claude Code's Stop also cancels the task at the boundary; the others only signal it.
+    """
     _seed("t")
+    _refuse(monkeypatch, "cancel", ERRORS["lock"](), times=refusals)
     told = []
 
     async def invoke(_request, cancel):
@@ -217,13 +263,12 @@ async def test_stop_during_the_create_ends_the_checkpoint_its_turn_needs(
 
     with pytest.raises(asyncio.CancelledError):
         await turn
-    tasks = [handle.task for handle in fork_runtime.handles.values()]
-    if tasks:
-        await asyncio.wait_for(asyncio.gather(*tasks), 5)
-    await asyncio.sleep(0)
     with get_db() as db:
         rows = [row[0] for row in db.execute("SELECT status FROM checkpoints")]
-    assert (rows, fork_runtime.handles) == (["cancelled"], {})
+    assert rows == ["cancelled"]
+    await asyncio.wait_for(asyncio.gather(*(handle.task for handle in fork_runtime.handles.values())), 5)
+    await asyncio.sleep(0)
+    assert fork_runtime.handles == {}
     assert not (cancels_task and told)
 
 
