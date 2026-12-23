@@ -13,6 +13,7 @@ from pathlib import Path
 import socket
 import sys
 from types import SimpleNamespace
+from typing import Any
 
 THREAD, WORKER, TOKEN, MODEL = "open-thread", "open-worker", "test-token", "claude-code/sonnet"
 
@@ -37,7 +38,7 @@ class Provider:
 
     def __init__(self, slow_exit: bool = False) -> None:
         self.slow_exit = slow_exit
-        self.on_event = None
+        self.on_event: Any = None
 
     def _request_terminate(self) -> None:
         return None
