@@ -187,11 +187,7 @@ def test_every_lines_value_is_hidden(line, expected):
     ("- spinbutton [ref=e2]: 19.989999771118164", "Total-19.99"),
     ("- spinbutton [ref=e2]: -19.989999771118164", "Total -19.99"),
     ("- spinbutton [ref=e2]: 19.989999771118164", "No.19.99"),
-    # As Chrome writes it in the browser's language: German, a label, Swedish with its own minus sign, Persian.
-    ("- spinbutton [ref=e2]: 1234.56005859375", "1234,56"),
     ("- spinbutton [ref=e2]: 7.25", "Send 7,25 now, or 3.5"),
-    ("- spinbutton [ref=e2]: -19.989999771118164", "\u221219,99"),
-    ("- spinbutton [ref=e2]: -1234.56005859375", "\u200e\u2212\u06f1\u06f2\u06f3\u06f4\u066b\u06f5\u06f6"),
     ("- spinbutton [ref=e2]: 123456792", "Size1e123456789"),
     ("- generic [ref=e2] editable [contenteditable]: Typed1", "Typed1"),
     ("- generic [ref=e2] editable [contenteditable]\n  - paragraph\n    - StaticText \"Typed1\"", "Typed1"),
@@ -200,6 +196,16 @@ def test_every_lines_value_is_hidden(line, expected):
 ])
 def test_what_each_kind_of_field_holds_is_hidden_in_other_names(field, name):
     assert _hide(f'- cell "{name}" [ref=e1]\n{field}').startswith("- cell [name hidden] [ref=e1]\n")
+
+
+@pytest.mark.parametrize("line, name", [
+    pytest.param("- spinbutton [ref=e2]: 1234.56005859375", "1234,56", id="german-and-french"),
+    pytest.param("- spinbutton [ref=e2]: -19.989999771118164", "\u221219,99", id="swedish"),
+    pytest.param("- spinbutton [ref=e2]: -1234.56005859375", "\u200e\u2212\u06f1\u06f2\u06f3\u06f4\u066b\u06f5\u06f6", id="persian"),
+    pytest.param("- spinbutton [ref=e2]: 7.25", "Send 7,25 now", id="german-label"),
+])
+def test_a_number_written_as_real_chrome_writes_it_in_that_language_is_found_in_a_name(line, name):
+    assert _hide(f'- cell "{name}" [ref=e1]\n  {line}').startswith("- cell [name hidden] [ref=e1]")
 
 
 def test_a_slider_whose_value_is_more_than_a_number_hides_no_other_number():
