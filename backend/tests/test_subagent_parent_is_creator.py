@@ -16,7 +16,7 @@ from tools.registry import ToolRegistry
 MODEL = "anthropic/claude-3-5-sonnet"
 REFUSAL = (
     "Error creating delegated thread: a subagent's parent is the thread that creates it; "
-    "leave parent_thread_id out. To have another agent run a worker, ask that agent."
+    "leave the parent out. To have another agent run a worker, ask that agent."
 )
 HINT = "\n\n[Analyze the error above and try a different approach.]"
 

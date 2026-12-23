@@ -91,7 +91,7 @@ def _check_spawner(db, spawned_by: str | None, user_id: str, actor_thread_id: st
         return
     if actor_thread_id and spawned_by != actor_thread_id:
         raise SpawnVisibilityRejected(
-            "a subagent's parent is the thread that creates it; leave parent_thread_id out. "
+            "a subagent's parent is the thread that creates it; leave the parent out. "
             "To have another agent run a worker, ask that agent."
         )
     if not db.execute(
