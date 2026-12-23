@@ -425,7 +425,27 @@ for (const motion of ['no-preference', 'reduce'] as const) for (const [order, fi
 
 // A failed press renames its close Try again, the widest label. Near the pane width where the two closes stop
 // fitting on one row, that must not move either of them: both share a row, or both are stacked, at rest and after.
-for (const width of [878, 880, 882, 884, 886, 888, 890, 900]) for (const pressed of ['Won’t do', 'Done']) {
+// The widths sit either side of that point (stacked up to 900, one row from 904), plus 884, where a failed Done
+// used to push Won’t do onto another row. The resting frame is a case of its own, so that a press case reaches
+// its own checks on a checkout that is not clean (the fail-first run against the product files before the fix).
+const wrapWidths = [884, 896, 898, 900, 902, 904, 906, 908];
+for (const width of wrapWidths) {
+	test(`@surface:attention the band at rest at the wrap width (${width})`, async ({ page }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.setViewportSize({ width, height: 900 });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
+		await serve(page);
+		await open(page, false);
+		await page.waitForTimeout(400);
+		const rest = await tapAreas(page);
+		const [frame] = await bandFrames(page, null);
+		console.info('REST_WIDTH', JSON.stringify({ width, sameRow: rest.sameRow, gap: rest.gap, closes: frame.closes }));
+		info.annotations.push({ type: 'rest-width', description: `${width}: ${rest.sameRow ? 'one row' : 'stacked'} at rest, ${frame.closes}` });
+		expectApart(rest, `at rest at ${width}`);
+		await capture(page, info, `task-band-rest-${width}`);
+	});
+}
+for (const width of wrapWidths) for (const pressed of ['Won’t do', 'Done']) {
 	test(`@surface:attention a failed ${pressed} leaves both closes in place at the wrap width (${width})`, async ({ page }, info) => {
 		test.skip(info.project.name !== 'chromium-desktop');
 		await page.setViewportSize({ width, height: 900 });
@@ -435,7 +455,6 @@ for (const width of [878, 880, 882, 884, 886, 888, 890, 900]) for (const pressed
 		await open(page, false);
 		await page.waitForTimeout(400);
 		const rest = await tapAreas(page);
-		if (pressed === 'Done') await capture(page, info, `task-band-rest-${width}`);
 		const frames = await bandFrames(page, pressed);
 		await expect(close(page, 'Try again')).toBeVisible();
 		await page.waitForTimeout(400);
@@ -455,8 +474,10 @@ for (const width of [878, 880, 882, 884, 886, 888, 890, 900]) for (const pressed
 test.describe('on a touch screen', () => {
 	test.use({ hasTouch: true });
 
-	// At 769 the pane is too narrow for both on one row: they stack, and stacked tap areas only must not overlap.
-	for (const width of [1440, 900, 769, 393]) {
+	// Each close keeps the width of Try again, so the two share a row once the pane is about 304 px wide (a 904 px
+	// window with the list beside it). 925 and 884 sit well clear of that point on either side; 900 is a few px
+	// short of it and is captured without a pin on its row. Stacked tap areas only must not overlap.
+	for (const width of [1440, 925, 900, 884, 769, 393]) {
 		test(`@surface:attention the two closes sit a target apart on touch (${width})`, async ({ page }, info) => {
 			test.skip(info.project.name !== 'chromium-desktop');
 			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
@@ -470,7 +491,7 @@ test.describe('on a touch screen', () => {
 				expect(area.width, `${area.name} is at least 44 px wide`).toBeGreaterThanOrEqual(44);
 				expect(area.height, `${area.name} is at least 44 px tall`).toBeGreaterThanOrEqual(44);
 			}
-			expect(measured.sameRow, 'the two closes share a row except in the narrow pane').toBe(width !== 769);
+			if (width !== 900) expect(measured.sameRow, 'the two closes share a row except in the narrow panes').toBe(width === 1440 || width === 925 || width === 393);
 			expectApart(measured, `touch ${width}`);
 			await capture(page, info, `task-band-touch-${width}`);
 		});

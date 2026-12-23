@@ -254,9 +254,12 @@ for (const width of [769, 900, 1100]) {
 			await openItem(page, width, longNameItem, taskItem.title);
 			await capture(page, info, `task-band-long-${width}-${scheme}`);
 			const closed = await bandNumbers(page);
-			// 900's band is wide enough to hold the two controls on one line, and that is pinned. 769's and 1100's
-			// bands are narrower: their frames and numbers say what they do rather than a green tick pretending.
-			if (width === 900) expect(await controlLines(page)).toEqual(['Won’t do + Done']);
+			// Each close is as wide as Try again at rest too, so a failed press cannot move the other one. With that
+			// width 769's and 1100's bands are far too narrow for both on one line: they stack, and that is pinned.
+			// 900's band (300 px) is a few px short of one line, too close to pin across font renderers: its frame and
+			// numbers say what it does, and activity-close-states.capture.spec.ts pins the row well clear of that point
+			// on both sides (stacked at 884, one row at 925) and that no width near it moves a close when a press fails.
+			if (width !== 900) expect(await controlLines(page)).toEqual(['Won’t do', 'Done']);
 			info.annotations.push({
 				type: 'band-numbers',
 				description: `${width} ${scheme} long name: closed ${JSON.stringify(closed)}`,
