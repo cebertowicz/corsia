@@ -57,10 +57,13 @@ test('a document opened from Activity uses its chat’s tabs', async ({ page, re
 	await frame('1-opened');
 
 	await page.locator('.pane-col .cm-md-link-open', { hasText: 'the notes' }).click();
-	await frame('2-link-pressed');
 	await expect(editor, 'the link opens in the pane it was pressed in').toContainText(notes.body);
 	if (phone) await expect(openFilesButton(page, 2)).toBeVisible();
-	else await expect(page.locator('.pane-col').getByRole('tab')).toHaveCount(2);
+	else {
+		await expect(page.locator('.pane-col').getByRole('tab')).toHaveCount(2);
+		await expect(page.locator('.pane-col').getByRole('tab', { selected: true }), 'the new tab is scrolled fully into the strip').toBeInViewport({ ratio: 0.99 });
+	}
+	await frame('2-link-pressed');
 
 	// Pressing the open row brings the item's own document back in front of the chat's other tabs.
 	if (phone) {
