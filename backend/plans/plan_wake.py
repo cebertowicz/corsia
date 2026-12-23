@@ -145,6 +145,7 @@ def append(
     open_node_id: str | None = None,
     account_hold_state: Literal['unready', 'pending_resume'] | None = None,
     chip: str | None = None,
+    keep_for_model: bool = False,
 ) -> str | None:
     """Append one news wake to a recipient thread.
 
@@ -159,6 +160,11 @@ def append(
     whatever text a repeat carries: an existing identity returns that input.
     Repeated observations cannot re-send even when their text changes. ``chip``
     replaces the kind's fixed transcript line, to name the object it is about.
+
+    A recipient with no model selected is skipped: its plan offers the work
+    again once it can run. ``keep_for_model`` is for news nothing offers again
+    (a question's withdrawal): the input is kept, held at the FIFO head until a
+    model is chosen, as the question's answer is (``decision_delivery``).
     """
     from automation.continuation.models import StaleContinuation
     from plans import wake_currency
@@ -185,7 +191,7 @@ def append(
                 delegated_worker=delegated_worker,
                 open_node_id=open_node_id,
             ),
-            skip_when_model_less=True,
+            skip_when_model_less=not keep_for_model,
         )
     except StaleContinuation:
         # The wake stopped being worth a Turn between deciding to send it and

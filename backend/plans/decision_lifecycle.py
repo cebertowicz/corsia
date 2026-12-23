@@ -216,7 +216,9 @@ def _tell_owner(db, row, body: dict, owner: str, *, source_title: str) -> None:
     The owner asked the question and its answer would have landed on its plan
     (``decision_delivery``), so the news is an input on that plan and the plan's
     own pause or end decides what becomes of it (``wake_currency``). An archived
-    or purged thread takes no input, which the wake writer skips itself.
+    or purged thread takes no input, which the wake writer skips itself. An
+    owner with no model selected keeps it until one is chosen, as it keeps the
+    answer: nothing in its plan would offer a withdrawal again.
 
     The identity is the decision's artifact and its own revision, so repeating
     this withdrawal is the same input rather than a second one. The owner is
@@ -240,6 +242,7 @@ def _tell_owner(db, row, body: dict, owner: str, *, source_title: str) -> None:
         content=wakes.WAKE_DECISION_WITHDRAWN.format(
             decision_title=str(body["title"]), source_title=source_title,
         ),
+        keep_for_model=True,
     )
 
 

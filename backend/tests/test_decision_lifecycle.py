@@ -580,6 +580,90 @@ def test_a_retried_close_never_sends_the_owner_a_second_wake(db):
     assert _owner_wakes(db, "child") == first
 
 
+def _withdrawn_input(db, thread_id: str):
+    """The one withdrawn-decision input in a thread's FIFO, as its delivery row."""
+    [wake] = _owner_wakes(db, thread_id)
+    return db.execute("SELECT * FROM messages WHERE id=?", (wake["id"],)).fetchone()
+
+
+def test_an_owner_with_no_model_keeps_the_notice_waiting_for_one(db):
+    """Nothing offers a withdrawal again, so it is held as the question's answer is.
+
+    ``test_model_less_author_keeps_the_answer_waiting_for_a_model`` pins the same
+    row for the answer (#2909): queued, aimed at no model, never written.
+    """
+    decision = raise_decision(db, "child", "child")
+    db.execute("UPDATE threads SET model=NULL WHERE id='child'")
+    db.commit()
+
+    _close_source(db, decision)
+
+    assert _state(db, decision["id"]) == "invalidated"
+    row = _withdrawn_input(db, "child")
+    assert row["delivery_state"] == "queued"
+    assert row["target_model"] is None
+    assert row["write_outcome"] == "proved_no_write"
+    assert row["delivery_error"] == "no_model_selected"
+
+
+def test_the_kept_notice_starts_the_owners_turn_once_it_has_a_model(db):
+    """Choosing the first model releases the same row; the active plan then claims it."""
+    from infra.model_switch_inputs import adopt_first_model
+    from infra.thread_inputs import start_idle_turn
+
+    decision = raise_decision(db, "child", "child")
+    plan = service.ensure_plan("thread", "child", db=db)
+    service.add_node(
+        plan.id, kind="task", title="Still to do", acceptance_criteria="DOD", db=db,
+    )
+    db.execute("UPDATE threads SET model=NULL WHERE id='child'")
+    db.commit()
+    _close_source(db, decision)
+    held = _withdrawn_input(db, "child")
+
+    db.execute("BEGIN IMMEDIATE")
+    adopted = adopt_first_model(db, "child", "claude-code/sonnet", now="t2")
+    db.commit()
+
+    assert held["id"] in adopted
+    released = _withdrawn_input(db, "child")
+    assert released["id"] == held["id"]
+    assert released["input_order"] == held["input_order"]
+    assert released["target_model"] == "claude-code/sonnet"
+    assert released["delivery_error"] is None
+    batch = start_idle_turn("child", turn_id="turn-1", boot_epoch="test", started_at="t3", db=db)
+    assert batch is not None
+    assert held["id"] in [item.message_id for item in batch.items]
+
+
+def test_each_raised_question_holds_a_node_of_its_own_on_the_tasks_plan(db):
+    """What bounds one close on one plan: it withdraws no more questions than that plan has nodes."""
+    from plans import decisions
+    from tests.test_attention_queue import _actor, _body
+
+    first = raise_decision(db, "child", "child", title="FIRST")
+    second = decisions.draft(
+        first["plan_id"], source_node_id=first["source_node_id"], mutation_id=_mid(),
+        actor=_actor("child"), provenance="p", db=db, **_body(title="SECOND"),
+    ).result["decision"]
+    for step in (decisions.parent_review, decisions.raise_to_user):
+        second = step(
+            second["id"], expected_revision=second["revision"], mutation_id=_mid(),
+            actor=_actor("root"), provenance="p", db=db,
+        ).result["decision"]
+    db.commit()
+
+    rows = db.execute(
+        decision_lifecycle._FROM_SOURCE_SQL,
+        ("plan-decision", first["plan_id"], first["source_node_id"]),
+    ).fetchall()
+
+    assert len(rows) == 2
+    nodes = {row["node_id"] for row in rows}
+    assert len(nodes) == 2 and first["source_node_id"] not in nodes
+    assert {row["plan_id"] for row in rows} == {first["plan_id"]}
+
+
 def test_the_users_mark_done_on_the_source_sends_no_wake(db, monkeypatch):
     """SOURCE_DONE settles a task the user settled themselves; the close path is
     the one whose result says nothing about the question."""
