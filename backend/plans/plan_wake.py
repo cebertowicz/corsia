@@ -11,10 +11,10 @@ What it will not do:
   own task, or whose own call settled and took its next task, has seen it; a
   question its close withdrew, it has not. The caller names the causing executor,
   as the write knows it and the audit actor does not (a dispatch settle has none).
-- **Wake a thread that cannot take input.** An archived, purged or still
-  model-less recipient is skipped, because the plan state that gave it work is
-  durable and liveness wakes it once it can take input. Every other rejection
-  is a defect, and is raised rather than hidden.
+- **Wake a thread that cannot take input.** An archived or purged recipient is
+  skipped. A still model-less one is skipped when the plan state that gave it work
+  is durable and liveness wakes it once it can; news nothing offers again is kept
+  for its first model. Every other rejection is a defect, raised rather than hidden.
 
 The identity of the input is ``plan-wake:{kind}:{subject}:{revision}``, with
 ``:{about}`` when the result concerns a second node the subject alone does not

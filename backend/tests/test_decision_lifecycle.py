@@ -390,7 +390,7 @@ def test_changing_a_question_on_a_closed_task_names_the_real_cause(db, monkeypat
         )
 
 
-# --- 2d. the agent that asked is told, and its parent reads it (#3504) -------
+# --- 2d. the agent that asked is told; its parent is not (#3504) -------------
 
 
 # The wake's own event type, spelled out here so a missing one reads as none.
