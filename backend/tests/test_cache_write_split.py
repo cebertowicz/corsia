@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import sqlite3
 
+import pytest
+
+from infra.cache_write_split import CACHE_WRITE_SPLIT_FIELDS, cache_write_split_from
 from infra.database import initialize_schema
-from infra.database_migrations import MIGRATIONS
+from infra.database_migrations import MIGRATIONS, migrate_to_current
 from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
-from infra.provider_usage import TokenUsage, cache_write_split_from, from_anthropic
+from infra.migration_plan import MigrationError
+from infra.provider_usage import TokenUsage, from_anthropic
 from infra.schema import SCHEMA_VERSION
-from infra.usage_row import CACHE_WRITE_SPLIT_FIELDS, PLAN_FIELDS, write_usage_row
+from infra.usage_row import PLAN_FIELDS, write_usage_row
 
 
 class TestCacheWriteSplitFrom:
@@ -154,6 +158,15 @@ class TestSplitArithmetic:
         zeroed_writes = from_anthropic({"input_tokens": 1, "cache_creation_input_tokens": 0})
         assert (zeroed_writes + zeroed_writes).cache_write_split is None  # type: ignore[operator]
 
+    def test_a_reported_zero_split_survives_a_sum(self):
+        zero = from_anthropic({
+            "input_tokens": 1,
+            "cache_creation_input_tokens": 0,
+            "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0},
+        })
+        assert (TokenUsage() + zero).cache_write_split == (0, 0)  # type: ignore[operator]
+        assert (zero + zero).cache_write_split == (0, 0)  # type: ignore[operator]
+
     def test_subtraction_needs_both_splits(self):
         with_split = TokenUsage(cache_write=10, cache_write_split=(6, 4))
         without = TokenUsage(cache_write=3)
@@ -237,6 +250,22 @@ class TestMigration230To231:
         db = sqlite3.connect(":memory:")
         migrate_230_to_231(db)
         assert db.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0] == 0
+
+    def test_a_failure_inside_the_step_leaves_the_database_as_it_was(self, monkeypatch):
+        """Through the real runner: the step must not commit the runner's transaction."""
+        db = self._version_230()
+        db.execute("PRAGMA user_version=230")
+        before = list(db.iterdump())
+
+        def failing(connection):
+            migrate_230_to_231(connection)
+            raise sqlite3.OperationalError("injected")
+
+        monkeypatch.setitem(MIGRATIONS, 230, failing)
+        with pytest.raises(MigrationError, match="database unchanged: injected"):
+            migrate_to_current(db, SCHEMA_VERSION)
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 230
+        assert list(db.iterdump()) == before
 
     def test_the_fresh_schema_has_the_same_columns(self):
         db = sqlite3.connect(":memory:")
@@ -374,7 +403,7 @@ _RAW_USAGE = {
 
 
 class TestClaudeCodeSessionRecordsBothNumbers:
-    def test_a_raw_stream_usage_block_reaches_the_ledger(isolated_db, monkeypatch) -> None:
+    def test_a_call_usage_block_reaches_the_ledger(self, isolated_db, monkeypatch) -> None:
         import subagents.cc_event_usage as cc_event_usage
         from infra.database import get_db
         from subagents.cc_runtime_state import _Live
@@ -524,6 +553,47 @@ class TestApiKeyAdaptersRecordBothNumbers:
         assert final["cache_creation_1h_tokens"] == 340
         assert final["completion_tokens"] == 9
         assert final["cache_creation_tokens"] == 1540
+
+
+    def test_a_chat_call_lands_both_numbers_in_the_ledger(self, isolated_db) -> None:
+        """Adapter to ledger: the Turn's logger rebuilds the usage it is given."""
+        from types import SimpleNamespace
+
+        from core.turns_util import _log_llm_usage
+        from infra.database import get_db
+        from llm.providers.anthropic_translation import _parse_usage
+
+        for thread_id, block in (
+            ("with-split", SimpleNamespace(**_SPLIT_BLOCK)), ("zero", SimpleNamespace(**dict.fromkeys(_SPLIT_BLOCK, 0))),
+            ("without", None),
+        ):
+            _log_llm_usage(thread_id, "claude-haiku-4-5", _parse_usage(SimpleNamespace(
+                input_tokens=4, output_tokens=9, cache_creation_input_tokens=1540,
+                cache_read_input_tokens=200, cache_creation=block,
+            )))
+        db = get_db()
+        try:
+            rows = {row[0]: tuple(row)[1:] for row in db.execute(
+                "SELECT thread_id, cache_creation_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens"
+                " FROM llm_usage"
+            )}
+        finally:
+            db.close()
+        assert rows == {
+            "with-split": (1540, 1200, 340), "zero": (1540, 0, 0), "without": (1540, None, None),
+        }
+
+    def test_a_detached_call_on_an_api_key_keeps_both_numbers(self) -> None:
+        from types import SimpleNamespace
+
+        from llm.isolated_contract import _TelemetryAccumulator
+        from llm.isolated_structured import _capture_native_telemetry
+
+        usage = from_anthropic(dict(_RAW_USAGE, output_tokens=9))
+        assert usage is not None
+        request = SimpleNamespace(_telemetry=_TelemetryAccumulator())
+        _capture_native_telemetry({"receipt": {}, "result": {"usage": usage.ledger_row()}}, request)
+        assert request._telemetry.cache_write_split == (1200, 340)
 
 
 class TestUnchangedReaders:

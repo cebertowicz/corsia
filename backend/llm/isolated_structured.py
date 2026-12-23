@@ -14,6 +14,7 @@ from uuid import UUID
 from loguru import logger
 
 from connections.harness_process import killed_on_exit
+from infra.cache_write_split import split_from_columns
 from llm.isolated_failure import (
     nonnegative_cost as _nonnegative_cost,
     nonnegative_count as _nonnegative_count,
@@ -164,6 +165,7 @@ def _capture_native_telemetry(
     for source, destination in token_fields.items():
         if source in usage:
             setattr(observed, destination, _nonnegative_count(usage[source]))
+    observed.cache_write_split = split_from_columns(usage)
     if any(getattr(observed, field) is not None for field in token_fields.values()):
         cost = _nonnegative_cost(usage.get("cost_usd"))
         # Native adapters use 0.0 both for free models and missing pricing.

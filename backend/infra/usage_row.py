@@ -4,14 +4,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from infra.cache_write_split import CACHE_WRITE_SPLIT_FIELDS
 from infra.usage_rollup_schema import mark_late_insert
 
 PLAN_FIELDS = ("plan_id", "plan_node_id", "plan_attempt_id", "plan_commitment_id", "plan_usage_role")
 MEASURED_FIELDS = ("prompt_tokens", "completion_tokens", "cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost_usd")
-#: The vendor's own 5m/1h cache-write split, recorded when reported. Not in
-#: ``MEASURED_FIELDS``: replays compare measured truth, and a receipt stored
-#: before the split existed must still match the same call's new measurement.
-CACHE_WRITE_SPLIT_FIELDS = ("cache_creation_5m_tokens", "cache_creation_1h_tokens")
+# ``CACHE_WRITE_SPLIT_FIELDS`` stay out of ``MEASURED_FIELDS``: replays compare
+# those, and a receipt stored before the split existed must still match the
+# same call's new measurement.
 
 
 def write_usage_row(

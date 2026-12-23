@@ -346,6 +346,7 @@ def _merge_stream_usage(running: dict[str, Any], u: Any) -> dict[str, Any]:
     if u is None:
         return running
     from infra import provider_usage
+    from infra.cache_write_split import cache_write_split_from, split_from_columns
 
     fields = {
         "input_tokens": "prompt_tokens", "output_tokens": "completion_tokens",
@@ -358,9 +359,7 @@ def _merge_stream_usage(running: dict[str, Any], u: Any) -> dict[str, Any]:
             raw[field] = value
     # The split arrives with the first event that reports it and later events
     # omit it; the running row carries it forward so the rebuilt row keeps it.
-    split = provider_usage.cache_write_split_from(u)
-    if split is None and running.get("cache_creation_5m_tokens") is not None:
-        split = (running["cache_creation_5m_tokens"], running["cache_creation_1h_tokens"])
+    split = cache_write_split_from(u) or split_from_columns(running)
     if split is not None:
         raw["cache_creation"] = {
             "ephemeral_5m_input_tokens": split[0], "ephemeral_1h_input_tokens": split[1],

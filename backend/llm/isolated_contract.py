@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Literal
 
-from infra.cache_write_split import cache_write_split_from
+from infra.cache_write_split import cache_write_split_from, split_columns
 from infra.provider_usage import from_codex, unmeasured_ledger_row
 from llm.isolated_failure import nonnegative_cost, nonnegative_count
 from llm.resolution import ExecutionTarget
@@ -63,10 +63,7 @@ def recorded_usage(telemetry: IsolatedStructuredTelemetry) -> dict[str, int | fl
         usage = {name: getattr(telemetry, name) for name in _USAGE_FIELDS}
         # The split keys appear only when the vendor reported both counts; a
         # call without one renders exactly the keys it renders today.
-        if telemetry.cache_write_split is not None:
-            usage["cache_creation_5m_tokens"] = telemetry.cache_write_split[0]
-            usage["cache_creation_1h_tokens"] = telemetry.cache_write_split[1]
-        return usage
+        return {**usage, **split_columns(telemetry.cache_write_split)}
     # Capture already applied Codex's default of 0 to an omitted write count,
     # so None here is a count that was reported but unusable: unknown.
     codex_usage = from_codex({

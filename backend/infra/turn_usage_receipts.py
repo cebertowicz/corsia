@@ -14,7 +14,8 @@ from infra.database import get_db, write_transaction
 from infra.llm_usage_events import emit_llm_usage_recorded
 
 
-from infra.usage_row import CACHE_WRITE_SPLIT_FIELDS, MEASURED_FIELDS, PLAN_FIELDS, write_usage_row
+from infra.cache_write_split import split_columns, split_from_columns
+from infra.usage_row import MEASURED_FIELDS, PLAN_FIELDS, write_usage_row
 
 # One pass can recover a full maximum-length Native Turn (200 provider calls)
 # plus headroom without making service startup proportional to retained history.
@@ -49,11 +50,10 @@ def _normalized_measurement(measured: Mapping[str, Any]) -> dict[str, Any]:
     absent otherwise: a receipt stored before the split existed must still
     match the same call re-measured with the split.
     """
-    normalized = {field: measured.get(field) for field in MEASURED_FIELDS}
-    normalized.update(
-        {field: measured[field] for field in CACHE_WRITE_SPLIT_FIELDS if field in measured}
-    )
-    return normalized
+    return {
+        **{field: measured.get(field) for field in MEASURED_FIELDS},
+        **split_columns(split_from_columns(measured)),
+    }
 
 
 def _receipt_id(turn_id: str, usage_key: str) -> str:

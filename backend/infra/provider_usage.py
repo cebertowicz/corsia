@@ -46,7 +46,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from infra.cache_write_split import add_split, cache_write_split_from, nonnegative_count as _count
+from infra.cache_write_split import add_split, cache_write_split_from, split_columns
+from infra.cache_write_split import nonnegative_count as _count
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,9 +148,7 @@ class TokenUsage:
         }
         row["effective_input_tokens"] = self.input_total
         row["total_tokens"] = None if self.unreported else self.total
-        if self.cache_write_split is not None:
-            row["cache_creation_5m_tokens"] = self.cache_write_split[0]
-            row["cache_creation_1h_tokens"] = self.cache_write_split[1]
+        row.update(split_columns(self.cache_write_split))
         return row
 
 
