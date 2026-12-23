@@ -378,6 +378,12 @@ def _latest(db, artifact_id: str, reviewer_thread_id: str):
         (artifact_id, reviewer_thread_id)).fetchone()
 
 
+def has_open_review(db, artifact_id: str, reviewer_thread_id: str) -> bool:
+    """Whether this reviewer's latest request on this document is still open."""
+    latest = _latest(db, artifact_id, reviewer_thread_id)
+    return latest is not None and is_open(db, latest)
+
+
 def move_identity(db, *, from_artifact_id: str, to_artifact_id: str) -> int:
     """Carry this document's review requests to the identity that replaces it; returns how many.
 

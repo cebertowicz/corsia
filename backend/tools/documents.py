@@ -100,8 +100,8 @@ class DocCommentsListTool(Tool):
 
         try:
             return _json(await run_in_db(_list))
-        except PermissionError:
-            return "Error: Artifact not found"
+        except PermissionError as e:
+            return f"Error: {e}"
         except Exception as e:
             return f"Error listing document comments: {e}"
 
