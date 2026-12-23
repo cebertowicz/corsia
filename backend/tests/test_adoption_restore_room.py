@@ -5,6 +5,8 @@ from __future__ import annotations
 import errno
 import logging
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -72,13 +74,13 @@ def test_a_restore_after_a_cloned_backup_needs_no_room_for_a_second_copy(tmp_pat
     assert not list(state.glob(".corsia.db.adoption-restore*"))
 
 
-@pytest.mark.parametrize("failure, level", [
-    (CloneUnsupported("no clone here"), logging.INFO),
-    (OSError(errno.EIO, "Input/output error"), logging.WARNING),
-    (sqlite3.OperationalError("disk I/O error"), logging.WARNING),
-    (CloneInconsistent("wrong version"), logging.WARNING),
+@pytest.mark.parametrize("failure", [
+    CloneUnsupported("no clone here"),
+    OSError(errno.EIO, "Input/output error"),
+    sqlite3.OperationalError("disk I/O error"),
+    CloneInconsistent("wrong version"),
 ])
-def test_a_restore_that_cannot_clone_copies_pages_and_says_why(tmp_path, monkeypatch, caplog, failure, level):
+def test_a_restore_that_cannot_clone_copies_pages_and_says_why(tmp_path, monkeypatch, caplog, failure):
     state, snapshot = _adopted_then_migrated(tmp_path)
     _change_as_the_new_app(state / "corsia.db")
 
@@ -90,4 +92,26 @@ def test_a_restore_that_cannot_clone_copies_pages_and_says_why(tmp_path, monkeyp
         snapshots.restore_adoption_snapshot(state, snapshot)
 
     _assert_put_back(state / "corsia.db")
-    assert [record.levelno for record in caplog.records] == [level]
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+    assert str(failure) in caplog.text
+
+
+def test_the_reason_leaves_the_process_the_app_runs(tmp_path):
+    """The app runs the restore through ``python -c`` with no logging set up and reads its stderr."""
+    state, snapshot = _adopted_then_migrated(tmp_path)
+    _change_as_the_new_app(state / "corsia.db")
+    program = (
+        "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1])\n"
+        "import infra.adoption_snapshot as snapshots\n"
+        "def fail(*_args, **_kwargs): raise snapshots.CloneUnsupported('no clone here')\n"
+        "snapshots.clone_database = fail\n"
+        "snapshots.restore_adoption_snapshot(Path(sys.argv[2]), Path(sys.argv[3]))\n"
+    )
+    backend = Path(snapshots.__file__).resolve().parents[1]
+    finished = subprocess.run(
+        [sys.executable, "-B", "-c", program, str(backend), str(state), str(snapshot)],
+        capture_output=True, text=True, check=True,
+    )
+
+    _assert_put_back(state / "corsia.db")
+    assert "no clone here" in finished.stderr

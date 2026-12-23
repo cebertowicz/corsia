@@ -303,6 +303,9 @@ def _put_back_database(saved: Path, target: Path) -> None:
     A pre-migration backup the restore keeps can be a clone of the database just deleted. That
     deletion then freed almost nothing, so a page copy would need room for one more whole
     database, with the live one already gone. A clone needs almost none.
+
+    The app runs this in a child process with no logging set up, where only a warning reaches
+    stderr, which the app copies into its own log.
     """
     try:
         with closing(sqlite3.connect(saved, isolation_level=None)) as held:
@@ -310,9 +313,7 @@ def _put_back_database(saved: Path, target: Path) -> None:
             with write_transaction(held, scope="adoption_restore"):  # the clone needs its source's write lock
                 clone_database(saved, target, expected_user_version=version)
         return
-    except CloneUnsupported as unsupported:
-        log.info("Adoption restore copies the database's pages: %s", unsupported)
-    except (CloneInconsistent, OSError, sqlite3.Error):
+    except (CloneUnsupported, CloneInconsistent, OSError, sqlite3.Error):
         log.warning("Adoption restore could not clone %s; copying pages", saved, exc_info=True)
     with closing(sqlite3.connect(saved)) as source, closing(sqlite3.connect(target)) as copy:
         source.backup(copy)
