@@ -1,4 +1,5 @@
 """The decided transition table and complete session/answer journeys with real plan writes."""
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -322,10 +323,12 @@ async def test_a_step_settled_by_its_field_hiding_leaves_the_visit_restricted(pl
     ("- heading \"Sign in\" [level=1]\n- StaticText \"Welcome\"", "- heading \"Sign in\" [level=1]\n- StaticText \"Welcome\""),
 ])
 def test_hide_field_values_hides_every_value_and_the_text_beneath_it(snapshot, expected):
-    assert hide_field_values(snapshot) == expected
+    listed = re.findall(r'- (\S+)(?: "([^"]*)")? \[(?:[^\]]*, )?ref=(e\d+)\]', snapshot)
+    refs = {ref: {"role": role, "name": name} for role, name, ref in listed}
+    assert hide_field_values(snapshot, refs, interactive=False) == expected
 
 
-_SNAPSHOT_JSON = '{"success": true, "data": {"snapshot": "- textbox [ref=e2]: Typed1\\n- button \\"Go\\" [ref=e3]"}}'
+_SNAPSHOT_JSON = '{"success": true, "data": {"snapshot": "- textbox [ref=e2]: Typed1\\n- button \\"Go\\" [ref=e3]", "refs": {"e2": {"role": "textbox", "name": ""}, "e3": {"role": "button", "name": "Go"}}}}'
 
 
 def test_a_snapshot_with_a_filled_field_showing_keeps_only_hidden_values():

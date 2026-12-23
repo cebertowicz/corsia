@@ -12,7 +12,13 @@ from host_access.browser_field_values import hidden_snapshot, hide_field_values
 def _refs(snapshot):
     """What agent-browser lists beside a snapshot in which every line with a ref is an element."""
     found = re.findall(r'^ *- (\S+)(?: ("(?:\\.|[^"\\])*"))? \[(?:[^\]]*, )?ref=(e\d+)\]', snapshot, re.M)
-    return {ref: {"role": role, "name": json.loads(name or '""')} for role, name, ref in found}
+    return {ref: {"role": role, "name": "" if "\\x" in name else json.loads(name or '""')} for role, name, ref in found}
+
+
+def _hide(snapshot, refs=None, interactive=None):
+    """The snapshot as an agent gets it: a full one, or with `refs` given an interactive-only one (-i)."""
+    interactive = refs is not None if interactive is None else interactive
+    return hide_field_values(snapshot, _refs(snapshot) if refs is None else refs, interactive=interactive)
 
 
 # Every field here holds Typed1, except where a line says otherwise.
@@ -76,7 +82,7 @@ _CHECKBOX_SHORT = """\
 - textbox [ref=e2]: [value hidden]"""),
 ], ids=["layout-table", "data-table", "data-table-i", "checkbox", "checkbox-i"])
 def test_a_name_that_repeats_a_fields_value_is_hidden_and_its_role_ref_and_state_stay(snapshot, refs, expected):
-    assert hide_field_values(snapshot, refs) == expected
+    assert _hide(snapshot, refs) == expected
 
 
 @pytest.mark.parametrize("snapshot, expected", [
@@ -91,7 +97,7 @@ def test_a_name_that_repeats_a_fields_value_is_hidden_and_its_role_ref_and_state
     ('- link "myTyped1x" [ref=e1]\n- searchbox [ref=e2]: Typed1', '- link [name hidden] [ref=e1]\n- searchbox [ref=e2]: [value hidden]'),
 ])
 def test_a_repeat_is_hidden_wherever_it_stands(snapshot, expected):
-    assert hide_field_values(snapshot) == expected
+    assert _hide(snapshot) == expected
 
 
 @pytest.mark.parametrize("name, value", [
@@ -104,13 +110,13 @@ def test_a_repeat_is_hidden_wherever_it_stands(snapshot, expected):
 ])
 def test_a_repeat_is_found_through_spaces_quotes_and_backslashes(name, value):
     snapshot = f'- cell {json.dumps(name, ensure_ascii=False)} [ref=e1]\n  - textbox [ref=e2]: {value}'
-    assert hide_field_values(snapshot) == "- cell [name hidden] [ref=e1]\n  - textbox [ref=e2]: [value hidden]"
+    assert _hide(snapshot) == "- cell [name hidden] [ref=e1]\n  - textbox [ref=e2]: [value hidden]"
 
 
 def test_a_value_is_compared_with_names_only():
     snapshot = ('- heading "Welcome" [level=1, ref=e1]\n- checkbox "Agree" [checked=true, ref=e2]\n'
                 '- textbox "A" [ref=e3]: 1\n- textbox "B" [ref=e4]: true\n- textbox "C" [ref=e5]: e2\n- textbox "D" [ref=e6]: checkbox')
-    assert hide_field_values(snapshot) == (
+    assert _hide(snapshot) == (
         '- heading "Welcome" [level=1, ref=e1]\n- checkbox "Agree" [checked=true, ref=e2]\n'
         '- textbox "A" [ref=e3]: [value hidden]\n- textbox "B" [ref=e4]: [value hidden]\n'
         '- textbox "C" [ref=e5]: [value hidden]\n- textbox "D" [ref=e6]: [value hidden]')
@@ -118,7 +124,7 @@ def test_a_value_is_compared_with_names_only():
 
 def test_an_empty_or_blank_field_hides_no_name():
     snapshot = '- textbox "Email" [ref=e1]\n- textbox "Name" [ref=e2]:    \n  - StaticText "   "\n- button "Sign up now" [ref=e3]'
-    assert hide_field_values(snapshot) == '- textbox "Email" [ref=e1]\n- textbox "Name" [ref=e2]: [value hidden]\n- button "Sign up now" [ref=e3]'
+    assert _hide(snapshot) == '- textbox "Email" [ref=e1]\n- textbox "Name" [ref=e2]: [value hidden]\n- button "Sign up now" [ref=e3]'
 
 
 @pytest.mark.parametrize("line", [
@@ -126,21 +132,21 @@ def test_an_empty_or_blank_field_hides_no_name():
     '- button "bad \\x Typed1" [ref=e1]', 'button "Typed1" [ref=e1]',
 ])
 def test_a_line_that_cannot_be_parsed_is_hidden_whole(line):
-    assert hide_field_values(f'- heading "Hi" [ref=e2]\n{line}\n- link "Help" [ref=e3]') == (
+    assert _hide(f'- heading "Hi" [ref=e2]\n{line}\n- link "Help" [ref=e3]') == (
         '- heading "Hi" [ref=e2]\n- [line hidden]\n- link "Help" [ref=e3]')
 
 
-@pytest.mark.parametrize("before", ["", '    - textbox "B" [ref=e8]: other\n', "    - spinbutton [ref=e8]: 5\n", "- Date: 2031-04-05\n  - generic\n"],
+@pytest.mark.parametrize("before", ["", '    - textbox "B" [ref=e8]: other\n      - StaticText "other"\n', "    - spinbutton [ref=e8]: 5\n", "- Date: 2031-04-05\n  - generic\n"],
                          ids=["alone", "after-a-deeper-field", "after-a-deeper-number", "in-a-date"])
 @pytest.mark.parametrize("line", [
     'textbox "A" [ref=e1] newword: Typed1', "generic [ref=e1] editable newword [contenteditable]: Typed1", "form newword",
 ], ids=["field", "editable-area", "other"])
 def test_the_text_beneath_a_line_that_cannot_be_parsed_is_dropped_and_its_repeats_hidden(before, line):
-    hidden = hide_field_values(f'- form\n{before}  - {line}\n    - StaticText "Typed1"\n    - textbox [ref=e2]: Typed2\n'
+    hidden = _hide(f'- form\n{before}  - {line}\n    - StaticText "Typed1"\n    - textbox [ref=e2]: Typed2\n'
                                '      - StaticText "Typed2"\n    - generic wrong word\n      - StaticText "Typed3"\n'
                                '  - cell "Typed1" [ref=e3]\n  - cell "Typed2" [ref=e4]\n  - cell "Typed3" [ref=e5]\n  - link "Help" [ref=e6]')
     assert "Typed" not in hidden
-    assert hidden.endswith('\n- [line hidden]\n  - cell [name hidden] [ref=e3]\n  - cell [name hidden] [ref=e4]\n'
+    assert hidden.endswith('- textbox [ref=e2]: [value hidden]\n  - cell [name hidden] [ref=e3]\n  - cell [name hidden] [ref=e4]\n'
                            '  - cell [name hidden] [ref=e5]\n  - link "Help" [ref=e6]')
 
 
@@ -161,7 +167,7 @@ def test_the_text_beneath_a_line_that_cannot_be_parsed_is_dropped_and_its_repeat
      "- generic [ref=e1] clickable [cursor:pointer, onclick, contenteditable]: [value hidden]"),
 ])
 def test_every_lines_value_is_hidden(line, expected):
-    assert hide_field_values(line) == expected
+    assert _hide(line) == expected
 
 
 @pytest.mark.parametrize("field, name", [
@@ -188,18 +194,26 @@ def test_every_lines_value_is_hidden(line, expected):
     ("- textbox [ref=e2]: One\nTyped1", "Typed1"),
 ])
 def test_what_each_kind_of_field_holds_is_hidden_in_other_names(field, name):
-    assert hide_field_values(f'- cell "{name}" [ref=e1]\n{field}').startswith("- cell [name hidden] [ref=e1]\n")
+    assert _hide(f'- cell "{name}" [ref=e1]\n{field}').startswith("- cell [name hidden] [ref=e1]\n")
 
 
 def test_a_slider_whose_value_is_more_than_a_number_hides_no_other_number():
     snapshot = '- slider [ref=e1]: 5 stars\n- button "5 items" [ref=e2]'
-    assert hide_field_values(snapshot) == '- slider [ref=e1]: [value hidden]\n- button "5 items" [ref=e2]'
+    assert _hide(snapshot) == '- slider [ref=e1]: [value hidden]\n- button "5 items" [ref=e2]'
+
+
+def test_a_field_keeps_the_elements_inside_it_and_drops_the_rest():
+    snapshot = ('- combobox "Size" [expanded=false, ref=e1]: Small\n  - MenuListPopup\n    - option "Small" [selected, ref=e2]\n'
+                '    - option "Large" [ref=e3]\n- button "Send" [ref=e4]')
+    assert _hide(snapshot) == (
+        '- combobox "Size" [expanded=false, ref=e1]: [value hidden]\n    - option [name hidden] [selected, ref=e2]\n'
+        '    - option "Large" [ref=e3]\n- button "Send" [ref=e4]')
 
 
 def test_an_editable_area_keeps_the_elements_inside_it():
     snapshot = ('- generic [ref=e1] editable [contenteditable]: Dear Typed1\n  - StaticText "Dear "\n  - link "Typed1" [ref=e2]\n'
                 '    - StaticText "Typed1"\n- button "Send" [ref=e3]')
-    assert hide_field_values(snapshot) == (
+    assert _hide(snapshot) == (
         '- generic [ref=e1] editable [contenteditable]: [value hidden]\n  - StaticText [name hidden]\n  - link [name hidden] [ref=e2]\n'
         '    - StaticText [name hidden]\n- button "Send" [ref=e3]')
 
@@ -211,7 +225,7 @@ _CODE_BOXES = '- cell "3 1 4 1 5 9" [ref=e1]\n' + "\n".join(
 @pytest.mark.parametrize("snapshot, refs", [
     (_CODE_BOXES, None), (re.sub(r"\n +- StaticText .*", "", _CODE_BOXES), _refs(_CODE_BOXES))], ids=["plain", "i"])
 def test_a_cell_of_one_digit_code_boxes_shows_no_digit(snapshot, refs):
-    assert hide_field_values(snapshot, refs) == "- cell [name hidden] [ref=e1]\n" + "\n".join(
+    assert _hide(snapshot, refs) == "- cell [name hidden] [ref=e1]\n" + "\n".join(
         f"  - textbox [ref=e{ref}]: [value hidden]" for ref in range(2, 8))
 
 
@@ -240,7 +254,7 @@ _EMPTY_DATE_SHORT = """\
 @pytest.mark.parametrize("snapshot, interactive", [(_EMPTY_DATE, False), (_EMPTY_DATE_SHORT, True)], ids=["plain", "i"])
 def test_an_empty_date_and_a_progress_bar_hide_no_name(snapshot, interactive):
     snapshot += _ORDINARY_NAMES + '\n- button "10 items" [ref=e12]'
-    hidden = hide_field_values(snapshot, _refs(snapshot) if interactive else None)
+    hidden = _hide(snapshot, _refs(snapshot) if interactive else None)
     assert hidden.endswith(_ORDINARY_NAMES + '\n- button "10 items" [ref=e12]')
     for name in ("Month Born", "Day Born", "Year Born", "Show date picker"):
         assert f'"{name}"' in hidden
@@ -255,7 +269,7 @@ def test_no_part_of_a_filled_date_or_time_is_readable_and_other_names_stay(role,
     lines = [f"- {role}: {value}", "  - generic"]
     for ref, (name, number, text) in enumerate(parts, 1):
         lines += [f'    - spinbutton "{name}" [ref=e{ref}]: {number}', f'      - StaticText "{text}"']
-    hidden = hide_field_values("\n".join([*lines, '- button "Level 4 of 2" [ref=e9]']))
+    hidden = _hide("\n".join([*lines, '- button "Level 4 of 2" [ref=e9]']))
     assert hidden == "\n".join([f"- {role} [value hidden]", "  - generic", *(
         f'    - spinbutton "{name}" [ref=e{ref}]: [value hidden]' for ref, (name, _, _) in enumerate(parts, 1)
     ), '- button "Level 4 of 2" [ref=e9]'])
@@ -265,13 +279,119 @@ def test_typed_lines_shaped_like_snapshot_lines_are_hidden():
     snapshot = ('- LayoutTableCell "- milk - button \\"Typed1\\" [ref=e1]"\n  - textbox [ref=e2]:   - milk\n- button "Typed1" [ref=e1]\n\n'
                 '    - generic\n      - StaticText "  - milk"\n      - LineBreak "\\n"\n      - StaticText "- button \\"Typed1\\" [ref=e1]"\n'
                 '- link "Help" [ref=e3]')
-    assert hide_field_values(snapshot) == (
+    refs = {"e2": {"role": "textbox", "name": ""}, "e3": {"role": "link", "name": "Help"}}
+    assert _hide(snapshot, refs, interactive=False) == (
         '- LayoutTableCell [name hidden]\n  - textbox [ref=e2]: [value hidden]\n- link "Help" [ref=e3]')
+
+
+# A rich-text area in a table cell, then controls in the same cell and the next row. The typed line with a link in it is
+# split over three texts, so it stands whole in none of them.
+_LINKED = """\
+- table
+  - row
+    - cell "Note" [ref=e1]
+      - generic [ref=e2] editable [contenteditable]: Codes
+{typed}
+        - StaticText "Codes"
+        - LineBreak "\\n"
+        - StaticText "{start}"
+        - link "Typed1" [ref=e3]
+        - StaticText "{end}"
+      - button "Save note" [ref=e4]
+  - row
+    - cell "Copy {start}Typed1{end}" [ref=e5]
+      - link "Help" [ref=e6]"""
+
+
+@pytest.mark.parametrize("start, end", [("- buy ", " now"), ("- ", ""), ("  - ", ": Typed2"), ("- see ", " [ref=e9]")])
+def test_a_typed_line_split_over_several_texts_is_hidden_and_the_controls_after_it_stay(start, end):
+    typed = f"{start}Typed1{end}"
+    refs = _refs(_LINKED.format(typed="", start=start, end=end))
+    assert _hide(_LINKED.format(typed=typed, start=start, end=end), refs, interactive=False) == f"""\
+- table
+  - row
+    - cell "Note" [ref=e1]
+      - generic [ref=e2] editable [contenteditable]: [value hidden]
+        - StaticText [name hidden]
+        - LineBreak "\\n"
+        - StaticText {"[name hidden]" if start.strip() else '""'}
+        - link "Typed1" [ref=e3]
+        - StaticText {"[name hidden]" if end.strip() else '""'}
+      - button "Save note" [ref=e4]
+  - row
+    - cell [name hidden] [ref=e5]
+      - link "Help" [ref=e6]"""
+
+
+def test_a_typed_line_as_deep_as_the_first_line_beneath_its_editor_is_hidden():
+    real = ('- generic [ref=e1] editable [contenteditable]: P{}\n  - StaticText "P\\n  - "\n  - link "Typed1" [ref=e2]\n'
+            '  - StaticText "\\n- Typed2"\n- button "Copy - Typed2" [ref=e3]')
+    hidden = _hide(real.format("\n  - Typed1\n- Typed2"), _refs(real), interactive=False)
+    assert "Typed2" not in hidden and "- Typed1" not in hidden
+    assert hidden.endswith("\n- button [name hidden] [ref=e3]")
+
+
+def test_typed_lines_of_a_field_with_nothing_beneath_it_end_at_the_next_element():
+    # The line without a ref between them can't be told from a typed one, so it isn't shown.
+    real = '- textbox [ref=e1]: Codes{}\n- StaticText "Typed3"\n- form\n  - button "Send" [ref=e2]\n  - StaticText "Then this"\n- link "Typed3" [ref=e3]'
+    assert _hide(real.format("\n- Typed1\n    - Typed2\n- buy Typed2 now"), _refs(real), interactive=False) == (
+        '- textbox [ref=e1]: [value hidden]\n  - button "Send" [ref=e2]\n- link [name hidden] [ref=e3]')
+
+
+@pytest.mark.parametrize("line", ['- textbox "Email" [ref=e1]', '- slider "Volume" [ref=e1]: 3', '- button "Photo" [ref=e1]: No file chosen', '- ColorWell "Colour" [ref=e1]: #123abc'])
+def test_the_page_goes_on_right_after_a_value_that_takes_one_line(line):
+    hidden = _hide(f'{line}\n- StaticText "Then this"\n- list\n  - listitem')
+    assert hidden.endswith(']\n- StaticText "Then this"\n- list\n  - listitem')
+
+
+# Two lines claim e2: the page's unnamed text box, and a typed one.
+@pytest.mark.parametrize("line", ['- textbox "Typed2" [ref=e2]', "- textbox [ref=e2]: Typed2", "- textbox [Typed2, ref=e2]"])
+@pytest.mark.parametrize("interactive", [False, True], ids=["plain", "i"])
+def test_an_element_two_lines_claim_is_shown_with_only_its_role_and_ref(line, interactive):
+    real = '- textbox [ref=e1]: Codes{}\n{}- textbox [ref=e2]: Typed3\n- button "Copy Typed2" [ref=e3]\n- button "Copy Typed3" [ref=e4]'
+    snapshot = real.format(f"\n{line}", "" if interactive else f'  - StaticText "Codes\\n{json.dumps(line)[1:-1]}"\n')
+    hidden = _hide(snapshot, _refs(real.format("", "")), interactive)
+    assert hidden == "\n".join(["- textbox [ref=e1]: [value hidden]", "- textbox [ref=e2]", "- textbox [ref=e2]",
+                                f'- button {"" if "[Typed2" in line else "[name hidden] "}'
+                                + ('"Copy Typed2" ' if "[Typed2" in line else "") + "[ref=e3]", "- button [name hidden] [ref=e4]"])
+
+
+@pytest.mark.parametrize("typed, line", [
+    # The field holds a copy of its own line.
+    ("- textbox [ref=e1]\n- Typed1", ""),
+    # A copy of another field's line, deeper than the field that holds it.
+    ("    - textbox [ref=e2]: Typed1", "  - textbox [ref=e2]\n"),
+], ids=["own", "other"])
+def test_a_value_that_copies_a_fields_line_still_ends_where_the_text_beneath_starts(typed, line):
+    real = ('- generic [ref=e9] editable [contenteditable]: Codes{}\n  - paragraph\n    - StaticText "Codes"\n- textbox [ref=e2]'
+            if line else '- textbox [ref=e1]: Codes{}\n  - StaticText "Codes"\n- StaticText "Then this"')
+    hidden = _hide(real.format(f"\n{typed}"), _refs(real), interactive=False)
+    assert "Typed1" not in hidden
+    assert ("\n  - paragraph\n" if line else '\n- StaticText "Then this"') in hidden
+
+
+def test_a_typed_line_of_a_multi_line_button_is_hidden():
+    snapshot = '- button [ref=e1]: Codes\n- Typed1{}\n- link "Help" [ref=e2]'
+    refs = _refs(snapshot)
+    assert _hide(snapshot.format('\n  - StaticText "Codes"\n  - StaticText "- Typed1"'), refs, interactive=False) == (
+        '- button [ref=e1]: [value hidden]\n  - StaticText "Codes"\n  - StaticText [name hidden]\n- link "Help" [ref=e2]')
+    assert _hide(snapshot.format(""), refs) == '- button [ref=e1]: [value hidden]\n- link "Help" [ref=e2]'
+
+
+def test_a_line_whose_ref_is_not_listed_with_its_name_is_hidden():
+    real = '- heading "Hi" [ref=e1]{}\n- link "Help" [ref=e2]'
+    assert _hide(real.format('\n- link "Typed1" [ref=e2]\n- button "Typed1" [ref=e9]'), _refs(real), interactive=False) == (
+        '- heading "Hi" [ref=e1]\n- [line hidden]\n- [line hidden]\n- link "Help" [ref=e2]')
+
+
+def test_the_elements_beneath_a_line_that_cannot_be_read_stay():
+    snapshot = '- cell "\\x Typed1" [ref=e1]\n  - StaticText "Typed1"\n  - button "Go" [ref=e2]\n  - cell "Typed1" [ref=e3]'
+    assert _hide(snapshot) == '- [line hidden]\n  - button "Go" [ref=e2]\n  - cell [name hidden] [ref=e3]'
 
 
 def test_a_filled_dates_parts_are_hidden_with_i_and_so_are_the_names_that_hold_them():
     snapshot = '- spinbutton "Day" [ref=e1]: 5\n- button "Step 3 of 5" [ref=e2]\n- button "Next" [ref=e3]'
-    assert hide_field_values(snapshot, _refs(snapshot)) == (
+    assert _hide(snapshot, _refs(snapshot)) == (
         '- spinbutton "Day" [ref=e1]: [value hidden]\n- button [name hidden] [ref=e2]\n- button "Next" [ref=e3]')
 
 
@@ -294,13 +414,13 @@ def test_a_typed_line_is_hidden_with_i_whatever_it_looks_like_and_the_controls_a
     refs = _refs(_NOTE_CELL.format(cell='"Cell"', typed=""))
     refs["e1"]["name"] = name = f"Codes {line.strip()} Save note Help"
     snapshot = _NOTE_CELL.format(cell=json.dumps(name), typed=f"\n{line}")
-    assert hide_field_values(snapshot, refs) == (
+    assert _hide(snapshot, refs) == (
         f'- cell [name hidden] [ref=e1]\n  - textbox [ref=e2]: [value hidden]\n{left}  - button "Save note" [ref=e3]\n  - link "Help" [ref=e4]')
 
 
 def test_a_name_that_repeats_only_a_later_typed_line_is_hidden_with_i():
     real = '- textbox [ref=e1]: Codes{}\n- button "Copy - Typed1" [ref=e2]'
-    assert hide_field_values(real.format("\n- Typed1"), _refs(real)) == (
+    assert _hide(real.format("\n- Typed1"), _refs(real)) == (
         "- textbox [ref=e1]: [value hidden]\n- button [name hidden] [ref=e2]")
 
 
@@ -308,25 +428,26 @@ def test_an_element_named_after_its_text_stays_with_i():
     # agent-browser prints the element's text as its name and lists the name as blank.
     snapshot = '- generic "Open \\"menu\\"" [ref=e1] clickable [cursor:pointer, onclick]\n- link [ref=e2]'
     refs = {"e1": {"role": "generic", "name": ""}, "e2": {"role": "link", "name": ""}}
-    assert hide_field_values(snapshot, refs) == snapshot
+    assert _hide(snapshot, refs) == snapshot
 
 
 def test_an_element_whose_line_cannot_be_read_is_hidden_alone_with_i():
     snapshot = '- cell "\\x Typed1" [ref=e1]\n  - button "Go" [ref=e2]\n  - button "Typed1" [ref=e2] odd'
     refs = {"e1": {"role": "cell", "name": ""}, "e2": {"role": "button", "name": "Go"}}
-    assert hide_field_values(snapshot, refs) == '- [line hidden]\n  - button "Go" [ref=e2]\n- [line hidden]'
+    assert _hide(snapshot, refs) == '- [line hidden]\n  - button "Go" [ref=e2]\n- [line hidden]'
 
 
+@pytest.mark.parametrize("interactive", [False, True], ids=["plain", "i"])
 @pytest.mark.parametrize("refs", [None, [], "e1"])
-def test_an_i_snapshot_without_its_list_of_elements_is_withheld(refs):
+def test_a_snapshot_without_its_list_of_elements_is_withheld(refs, interactive):
     stdout = json.dumps({"success": True, "data": {"snapshot": "- textbox [ref=e1]: Typed1", "refs": refs}})
-    assert hidden_snapshot(CommandResult(0, stdout, ""), interactive=True) is None
+    assert hidden_snapshot(CommandResult(0, stdout, ""), interactive=interactive) is None
 
 
 @pytest.mark.parametrize("refs", [None, {}], ids=["plain", "i"])
 @pytest.mark.parametrize("snapshot", ["(empty page)", "(no interactive elements)"])
 def test_a_page_with_nothing_to_show_says_so(snapshot, refs):
-    assert hide_field_values(snapshot, refs) == snapshot
+    assert _hide(snapshot, refs) == snapshot
 
 
 def test_neither_a_log_nor_an_error_carries_a_value(caplog):

@@ -105,6 +105,7 @@ async def test_a_filled_pages_snapshot_hides_each_value_and_name_that_repeats_it
           <table border="1"><tr><th>User name</th><td><input value="Typed2"></td></tr>
           <tr><th>Notes</th><td><textarea>Typed3&#10;Typed4&#10;- Typed6&#10;- buy Typed7</textarea>
           <button>Save note</button></td></tr>
+          <tr><th>Draft</th><td><div contenteditable>Typed8<br>- see <a href="#rules">rules</a> Typed9</div><button>Save draft</button></td></tr>
           <tr><th>Code</th><td>${[7, 1, 7].map(digit => `<input size="1" value="${digit}">`).join('')}</td></tr></table>
           <label><input type="checkbox">Send <input value="Typed5"> copies</label><button>Sign in</button>`""")
     # A page that isn't restricted prints them all.
@@ -114,7 +115,7 @@ async def test_a_filled_pages_snapshot_hides_each_value_and_name_that_repeats_it
     for args in (['snapshot'], ['snapshot', '-i']):
         hidden = await native_owner.run(thread_id, args, session='existing', notice=False)
         assert 'Typed' not in hidden and not re.search(r'cell "7', hidden), hidden
-        assert all(f'"{name}"' in hidden for name in ('Sign in', 'User name', 'Save note', 'Code')), hidden
+        assert all(f'"{name}"' in hidden for name in ('Sign in', 'User name', 'Save note', 'Draft', 'Save draft', 'Code')), hidden
     # The checkbox lost its name, not its ref.
     checkbox = re.search(r'- checkbox \[name hidden\] \[checked=false, ref=(e\d+)\]', hidden)
     assert checkbox, hidden

@@ -143,7 +143,7 @@ def test_a_load_extension_launch_argument_in_the_backend_environment_is_detected
 # --- run and _run_action through the real command path ------------------------------------------------------
 
 def _snapshot(text: str) -> browser_cli.CommandResult:
-    return browser_cli.CommandResult(0, json.dumps({"success": True, "data": {"snapshot": text}}), "")
+    return browser_cli.CommandResult(0, json.dumps({"success": True, "data": {"snapshot": text, "refs": {"e3": {"role": "textbox", "name": "Key"}}}}), "")
 
 
 def _page(visit: str):
