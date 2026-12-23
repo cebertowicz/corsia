@@ -794,6 +794,9 @@ describe('Activity list', () => {
 		await settle();
 		for (const name of ['Won’t do', 'Done']) expect(buttonNamed(name)!.disabled).toBe(true);
 		expect(pane().textContent).toContain('Closing this task is paused until this reconnects.');
+		// Above the closes, so neither moves as the line comes and goes.
+		const line = pane().querySelector('.offline-notice')!;
+		expect(line.compareDocumentPosition(buttonNamed('Won’t do')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		connectionState.set('connected');
 		await settle();
 		for (const name of ['Won’t do', 'Done']) expect(buttonNamed(name)!.disabled).toBe(false);

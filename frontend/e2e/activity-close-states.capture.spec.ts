@@ -71,6 +71,9 @@ async function closeBoxes(page: Page) {
 
 const close = (page: Page, name: string) => page.locator('.rb-actions').getByRole('button', { name, exact: true });
 
+/** A reading lasts until this many frames are drawn as well as its time: a busy machine draws few in a fixed time. */
+const DRAWN_AT_LEAST = 12;
+
 /**
  * The band on every frame drawn for `ms` after the close named `press` is pressed (no press: the band now). Each
  * frame reads the band's top edge and, for each close, its left edge, its width and how far it sits below that top,
@@ -78,7 +81,7 @@ const close = (page: Page, name: string) => page.locator('.rb-actions').getByRol
  * is every opacity animation started on a drawn reference after the press (`0>1 120ms` is one fading in).
  */
 async function bandFrames(page: Page, press: string | null, ms = 900) {
-	return page.evaluate(({ press, ms }) => new Promise<{ top: number; closes: string; fades: string[] }[]>((resolve) => {
+	return page.evaluate(({ press, ms, drawnAtLeast }) => new Promise<{ top: number; closes: string; fades: string[] }[]>((resolve) => {
 		const dock = document.querySelector('.rb-dock')!;
 		const fades: string[] = [];
 		const edge = (value: number) => Math.round(value * 100) / 100;
@@ -104,13 +107,13 @@ async function bandFrames(page: Page, press: string | null, ms = 900) {
 		const from = performance.now();
 		const frame = () => {
 			seen.push(read());
-			if (performance.now() - from < ms) { requestAnimationFrame(frame); return; }
+			if (performance.now() - from < ms || seen.length < drawnAtLeast) { requestAnimationFrame(frame); return; }
 			Element.prototype.animate = animate;
 			resolve(seen);
 		};
 		[...document.querySelectorAll<HTMLButtonElement>('.rb-actions button')].find((button) => button.textContent?.trim() === press)!.click();
 		requestAnimationFrame(frame);
-	}), { press, ms });
+	}), { press, ms, drawnAtLeast: DRAWN_AT_LEAST });
 }
 
 /** Where each close sits, with its label left out: the label changes when a press fails, and nothing else may. */
@@ -362,18 +365,18 @@ for (const motion of ['no-preference', 'reduce'] as const) {
 		const boxes = await closeBoxes(page);
 		let land = () => {};
 		state.gate = new Promise((resolve) => { land = resolve; });
-		// Every frame drawn from the press on, for 600 ms, with the retry held pending the whole time.
-		const pending = await page.evaluate(() => new Promise<number[]>((resolve) => {
+		// Every frame drawn from the press on, for at least 600 ms, with the retry held pending the whole time.
+		const pending = await page.evaluate((drawnAtLeast) => new Promise<number[]>((resolve) => {
 			const dock = document.querySelector('.rb-dock')!;
 			const seen: number[] = [];
 			const from = performance.now();
 			const frame = () => {
 				seen.push(Math.round(dock.getBoundingClientRect().top * 100) / 100);
-				if (performance.now() - from < 600) requestAnimationFrame(frame); else resolve(seen);
+				if (performance.now() - from < 600 || seen.length < drawnAtLeast) requestAnimationFrame(frame); else resolve(seen);
 			};
 			[...document.querySelectorAll<HTMLButtonElement>('.rb-actions button')].find((button) => button.textContent?.trim() === 'Try again')!.click();
 			requestAnimationFrame(frame);
-		}));
+		}), DRAWN_AT_LEAST);
 		await expect(close(page, 'Try again')).toHaveAttribute('aria-busy', 'true');
 		await expect(page.locator('.act-failure')).toHaveText('Couldn’t close this task. Try again.');
 		const colour = () => page.locator('.act-failure').evaluate((line) => getComputedStyle(line).color);
@@ -391,7 +394,6 @@ for (const motion of ['no-preference', 'reduce'] as const) {
 		const drawn = [...new Set(pending)];
 		console.info('RETRY_TOPS', JSON.stringify({ motion, atRest, failed, pendingFrames: pending.length, pendingTops: drawn, failedAgain }));
 		info.annotations.push({ type: 'retry-tops', description: `${motion}: at rest ${atRest}, failed ${failed}, ${pending.length} frames while pending at ${JSON.stringify(drawn)}, failed again ${failedAgain}` });
-		expect(pending.length, 'frames were drawn while the retry was pending').toBeGreaterThan(5);
 		expect(drawn, 'the band’s top never moves while the retry is pending').toEqual([failed]);
 		expect(failedAgain, 'nor when the retry fails again').toBe(failed);
 		state.gate = null;
@@ -447,7 +449,6 @@ for (const motion of ['no-preference', 'reduce'] as const) for (const { width, o
 		const fades = frames[0].fades;
 		console.info('RETRY_OTHER_WAY', JSON.stringify({ pressed, order, width, pane, motion, atRest, frames: frames.length, tops, where, roomBefore, roomAfter, fades }));
 		info.annotations.push({ type: 'retry-other-way', description: `${pressed}, ${order}, ${width} (pane ${pane}), ${motion}: at rest top ${atRest.top}; ${frames.length} frames from the retry’s press, tops ${JSON.stringify(tops)}, closes ${JSON.stringify(where)}, reference room ${roomBefore} then ${roomAfter}, fades ${JSON.stringify(fades)}` });
-		expect(frames.length, 'frames were drawn across the retry').toBeGreaterThan(5);
 		expect(tops, 'the band’s top is where the first failure left it on every frame, and after').toHaveLength(1);
 		expect(where, 'neither close moves or changes size').toHaveLength(1);
 		expect(roomAfter, 'the reference’s room is as tall after the retry as before it').toBe(roomBefore);

@@ -270,8 +270,11 @@ for (const width of [769, 900, 1100]) {
 	}
 }
 
-/** With the connection down both closes wait, and the band says why, as the decision's and the message's bands do. */
-for (const width of [1440, 1100, 393]) {
+/**
+ * With the connection down both closes wait, and the band says why. The line comes and goes above them, so neither
+ * close moves: stacked, a pair that dropped as the connection came back would put Won't do under a press meant for Done.
+ */
+for (const width of [1440, 1100, 900, 393]) {
 	test(`@surface:attention a task's band says why its closes are paused offline (${width})`, async ({ page, context }, info) => {
 		test.skip(info.project.name !== 'chromium-desktop');
 		const link = await routeLiveSocket(context);
@@ -281,14 +284,23 @@ for (const width of [1440, 1100, 393]) {
 		const band = page.locator('.rb-dock');
 		const line = band.getByText('Closing this task is paused until this reconnects.');
 		await expect(line).toHaveCount(0);
+		const places = () => band.locator('.rb-actions button').evaluateAll((buttons) => buttons.map((button) => {
+			const box = button.getBoundingClientRect();
+			return { name: button.textContent?.trim(), left: Math.round(box.left), top: Math.round(box.top), bottom: Math.round(box.bottom) };
+		}));
+		const before = await places();
 		await link.cut();
 		await expect(line).toBeVisible();
+		const lineHeight = await line.evaluate((text) => Math.round(text.getBoundingClientRect().height));
+		console.info('OFFLINE_CLOSES', JSON.stringify({ width, before, offline: await places(), lineHeight }));
+		expect(await places(), 'neither close moves as the line arrives').toEqual(before);
 		for (const name of ['Won’t do', 'Done']) await expect(band.getByRole('button', { name })).toBeDisabled();
 		await expectBandControlsInside(page);
 		await capture(page, info, `task-band-offline-${width}`);
 		link.restore();
 		await expect(line).toHaveCount(0, { timeout: 45_000 });
 		for (const name of ['Won’t do', 'Done']) await expect(band.getByRole('button', { name })).toBeEnabled();
+		expect(await places(), 'nor as it leaves').toEqual(before);
 	});
 }
 

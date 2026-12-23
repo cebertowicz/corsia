@@ -233,11 +233,11 @@
 {#snippet taskBand(browser: boolean)}
 	<ReviewBarShell view="ask" {who} full={browser ? item.title : 'A step only you can do'} askLabel="Task for you" detailsLabel="steps" docked placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
 		{#snippet actions()}
-			<div class="rb-actions closes">
+			{#if offline}<p class="act-failure-row above offline-notice" role="status">Closing this task is paused until this reconnects.</p>{/if}<div class="rb-actions closes">
 				<Button size="sm" variant="ghost" loading={sending && acting === 'wont_do'} disabled={sending || settled || offline} onclick={() => void wontDo()}><span class="close-label" data-widest={RETRY}><span>{labelFor('wont_do', 'Won’t do')}</span></span></Button>
 				<Button size="sm" variant="primary" loading={sending && acting === 'done'} disabled={sending || settled || offline} onclick={() => void markTaskDone()}><span class="close-label" data-widest={RETRY}><span>{labelFor('done', 'Done')}</span></span></Button>
 			</div>
-			{@render failureLine()}{#if offline}<p class="act-failure-row offline-notice" role="status">Closing this task is paused until this reconnects.</p>{/if}
+			{@render failureLine()}
 		{/snippet}
 	</ReviewBarShell>
 {/snippet}
@@ -386,7 +386,7 @@
 		width: 100%; box-sizing: border-box; margin-top: var(--space-1); padding: var(--space-2); border: 1px solid var(--border-subtle);
 		border-radius: var(--radius-sm); background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: var(--text-subhead); resize: vertical;
 	}
-	.act-failure-row { flex: 1 0 100%; order: 10; text-align: right; }
+	.act-failure-row { flex: 1 0 100%; order: 10; text-align: right; } /* Above the closes: the band hangs from its bottom edge, so a line below them would drop both as it leaves, and stacked, Won't do would land where Done was. */ .act-failure-row.above { order: 0; }
 	/* The line's height grows from nothing (through the grid row, clipped only while it moves); its margin cancels the band's row gap until it has height. */
 	div.act-failure-row { display: grid; grid-template-rows: 1fr; animation: act-grow var(--dur-standard) var(--ease-entrance) backwards; } .act-failure-in { min-height: 0; animation: act-clip var(--dur-standard) step-end; }
 	@keyframes act-grow { from { grid-template-rows: 0fr; margin-top: calc(var(--space-1) * -1); opacity: 0; } }
