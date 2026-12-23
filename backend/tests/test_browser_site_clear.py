@@ -7,6 +7,11 @@ from host_access import browser_site_clear
 from host_access.browser_session_state import CdpCallError
 
 
+@pytest.fixture(autouse=True)
+def no_wait(monkeypatch):
+    monkeypatch.setattr(browser_site_clear, "DELETE_WAIT", 0)
+
+
 class FakeCdp:
     def __init__(self, *_args, **_kwargs):
         self.cookies = [

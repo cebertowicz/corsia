@@ -6,6 +6,7 @@ Closed origins are cleared when they were recorded or have a matching cookie.
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -26,6 +27,9 @@ NO_STORAGE = "Frame corresponds to an opaque origin and its storage key cannot b
 # The page or frame went away before the call reached it.
 GONE = ("No target with given id found", "Session with given id not found.",
         "Frame tree node for given frame not found")
+# The deletes start no sooner than this many seconds after the site's scripts were stopped, to give work they had
+# already started time to finish.
+DELETE_WAIT = 1.0
 # Run in a worker: closes it and returns the function that did, or false if that function returned anything.
 # "this" can't be replaced by a script; "self" can.
 CLOSE = "(close => close() === undefined && close)(this.close)"
@@ -150,8 +154,11 @@ async def _read(cdp, target: dict, domain: str) -> _Shown:
             if key and (origin := _origin(key.split("^")[0], domain)):
                 shown.origins.add(origin)
                 shown.storage_keys.add(key)
-    except CdpCallError as exc:
-        if exc.reason not in GONE or target_id in await _targets(cdp):
+    except (CdpCallError, TimeoutError) as exc:
+        # A page that has gone gives no answer. Its address still says whose it was. A frame or a blank page that gives
+        # no answer fails the clear.
+        unknown = isinstance(exc, TimeoutError) and not (named and target["type"] == "page")
+        if unknown or not await _went_away(cdp, target_id, exc):
             raise
         shown.session = None
     return shown
@@ -164,7 +171,8 @@ async def _look(cdp, domain: str) -> _Shown:
         raise RuntimeError("browser contexts could not be read")
     targets = await _targets(cdp)
     found, others = _Shown(), {}
-    for target_id, target in targets.items():
+    # Frames first, so a page that gives no answer doesn't hold up reading its frames.
+    for target_id, target in sorted(targets.items(), key=lambda item: item[1]["type"] != "iframe"):
         shown = await _read(cdp, target, domain)
         if shown.origins:
             found.origins |= shown.origins
@@ -198,8 +206,8 @@ async def _end_worker(cdp, session: str) -> None:
     the function it called, which Chrome describes, and any but Chrome's own fails the clear. The function must also
     return nothing: Chrome describes other built-in functions named close, such as a stream's, in the same words.
 
-    A worker that gives no answer fails the clear, even one that only waits for a slow response: nothing else shows
-    that it has ended.
+    A worker that gives no answer fails the clear, even one that only waits for a slow response, unless it or the page
+    or frame it belongs to has gone by then. Either way the deletes start no sooner than DELETE_WAIT after that.
     """
     try:
         await _end_workers_of(cdp, session)
@@ -302,10 +310,12 @@ async def clear(endpoint: str, site: str, *, recorded_origins: tuple[str, ...] =
             session = await _attach(cdp, target_id)
         await _stop_scripts(cdp, found.sessions)
         await _end_shared_workers(cdp, domain)
+        stopped = time.monotonic()
         for page, frames in found.pages.items():
             await asyncio.wait_for(_close(cdp, page, frames), browser_cdp.BROWSER_CALL_TIMEOUT)
         # After the pages, whose requests could start one again.
         await asyncio.wait_for(_end_service_workers(cdp, domain), browser_cdp.BROWSER_CALL_TIMEOUT)
+        await asyncio.sleep(stopped + DELETE_WAIT - time.monotonic())
         cookies = await _cookies(cdp, domain)
         origins |= found.origins | _cookie_origins(cookies)
         await _call(cdp, "Network.enable", session=session)
