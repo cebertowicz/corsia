@@ -23,10 +23,19 @@ from subagents.codex_live_fence import (
 
 def _retire_registered_thread_artifacts(
     thread_id: str, db=None, *, keep_thread_id: str | None = None,
+    held_lock: asyncio.Lock | None = None, retiring_thread_id: str | None = None,
 ) -> bool:
+    """Archive the thread's active Codex registrations.
+
+    A caller whose job can outlive its transition lock passes that lock and the
+    provider thread it is retiring. Once Stop abandons the lock, a newer turn may
+    have registered its own provider thread, so only the retiring one is archived.
+    """
     from registry import models
 
     with write_transaction(db, scope="retire_codex_thread_artifacts") as _db:
+        # Read inside the write: a newer turn registers only after the lock is abandoned.
+        archive_all = held_lock is None or _LIVE.holds(thread_id, held_lock)
         rows = _db.execute(
             """SELECT i.id,i.external_id
                FROM artifact_identities i
@@ -34,17 +43,23 @@ def _retire_registered_thread_artifacts(
                WHERE r.parent_thread_id=? AND i.integration='codex'
                  AND i.type='thread' AND i.state='active'
                  AND r.relationship_state IN ('owner-pinned', 'owner-active')
-                 AND (? IS NULL OR i.external_id<>?)""",
-            (thread_id, keep_thread_id, keep_thread_id),
+                 AND (? IS NULL OR i.external_id<>?)
+                 AND (? OR i.external_id=?)""",
+            (thread_id, keep_thread_id, keep_thread_id, archive_all, retiring_thread_id),
         ).fetchall()
         for row in rows:
             models.retire(row["id"], db=_db)
         return bool(rows)
 
 
+def _retiring_provider_thread(thread_id: str, live: _LiveCodex | None) -> str | None:
+    return _CODEX_THREADS.get(thread_id) or getattr(live, "codex_thread_id", None)
+
+
 async def _retire_locked(
     thread_id: str,
     *,
+    held_lock: asyncio.Lock,
     db=None,
     broadcast=None,
     keep_resume_handle: bool = False,
@@ -52,6 +67,7 @@ async def _retire_locked(
     """Retire local state, optionally preserving the durable provider thread."""
     changed = False
     live = _LIVE.get(thread_id)
+    retiring = _retiring_provider_thread(thread_id, live)
     bcast = broadcast or _default_broadcast
     drain_result = (
         await _quiesce_tool_turn(thread_id, live, bcast, db=db)
@@ -101,15 +117,21 @@ async def _retire_locked(
     if not keep_resume_handle:
         if _CODEX_THREADS.pop(thread_id, None) is not None:
             changed = True
-        changed = await run_in_db_unless_owned(db, _retire_registered_thread_artifacts, thread_id, db=db) or changed
+        changed = await run_in_db_unless_owned(
+            db, _retire_registered_thread_artifacts, thread_id, db=db,
+            held_lock=held_lock, retiring_thread_id=retiring,
+        ) or changed
     return changed
 
 
-async def _retire_missing_rollout(thread_id: str, live: _LiveCodex, *, db) -> None:
+async def _retire_missing_rollout(thread_id: str, live: _LiveCodex, *, db, held_lock: asyncio.Lock) -> None:
     """Forget a provider thread that Codex can no longer resume, and its artifacts."""
     _CODEX_THREADS.pop(thread_id, None)
     try:
-        await run_in_db_unless_owned(db, _retire_registered_thread_artifacts, thread_id, db=db)
+        await run_in_db_unless_owned(
+            db, _retire_registered_thread_artifacts, thread_id, db=db,
+            held_lock=held_lock, retiring_thread_id=live.codex_thread_id,
+        )
     finally:
         # A handle lookup during the job can restore the old id; keep a newer turn's id.
         if _CODEX_THREADS.get(thread_id) == live.codex_thread_id:
