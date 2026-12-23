@@ -2565,6 +2565,8 @@ service_restart
     )
 
     assert result.returncode != 0
+    # The forward path exhausts its bound, then the restore waits out the
+    # same temporary exit 5 within the same bound before failing (#4655).
     assert trace.read_text().splitlines() == [
         "bootout gui/501/com.corsia.prod",
         f"bootstrap gui/501 {trace}.plist",
@@ -2572,6 +2574,10 @@ service_restart
         f"bootstrap gui/501 {trace}.plist",
         "sleep 1",
         f"bootstrap gui/501 {trace}.plist",
+        f"bootstrap gui/501 {trace}.plist",
+        "sleep 1",
+        f"bootstrap gui/501 {trace}.plist",
+        "sleep 1",
         f"bootstrap gui/501 {trace}.plist",
     ]
     assert (
@@ -2619,6 +2625,137 @@ service_restart
         f"bootstrap gui/501 {trace}.plist",
         f"bootstrap gui/501 {trace}.plist",
     ]
+
+
+def test_service_restart_restore_retries_transient_bootstrap_status_5(
+    tmp_path: Path,
+) -> None:
+    """The restore waits out a temporary exit 5 the way the forward path does.
+
+    #4655: when launchd is still releasing the old job, a 5 on the restore's
+    bootstrap no longer leaves the backend down after the prior definition
+    was put back; the wait ends with the prior definition loaded and healthy.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    attempts="$(grep -c '^bootstrap ' "$LAUNCHCTL_TRACE")"
+    case "$attempts" in
+        1) printf '%s\\n' 'Bootstrap failed: 64: invalid request' >&2; return 64 ;;
+        2) printf '%s\\n' 'Bootstrap failed: 5: Input/output error' >&2; return 5 ;;
+    esac
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+service_restart
+""",
+        env={"LAUNCHCTL_TRACE": str(trace)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert Path(f"{trace}.plist").read_text() == "old plist\n"
+    assert not list(tmp_path.glob("launchctl.log.plist.previous.*"))
+    assert trace.read_text().splitlines() == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        f"bootstrap gui/501 {trace}.plist",
+        "sleep 1",
+        f"bootstrap gui/501 {trace}.plist",
+        "health",
+    ]
+
+
+def test_service_restart_restore_reports_exhausted_bootstrap_status_5(
+    tmp_path: Path,
+) -> None:
+    """A launchd that never frees the job still ends in today's error.
+
+    #4655: the restore's wait is bounded by the same
+    CORSIA_LAUNCHD_BOOTSTRAP_ATTEMPTS as the forward path; when it runs out
+    on unconfirmed exit 5s, the failure carries launchd's last status and
+    text and the preserved recovery copy stays.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    attempts="$(grep -c '^bootstrap ' "$LAUNCHCTL_TRACE")"
+    if [ "$attempts" -eq 1 ]; then
+        printf '%s\\n' 'Bootstrap failed: 64: invalid request' >&2
+        return 64
+    fi
+    printf '%s\\n' 'Bootstrap failed: 5: Input/output error' >&2
+    return 5
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+CORSIA_LAUNCHD_BOOTSTRAP_ATTEMPTS=2
+service_restart
+""",
+        env={"LAUNCHCTL_TRACE": str(trace)},
+    )
+
+    assert result.returncode != 0
+    assert (
+        "Production unavailable: the replacement failed and the prior "
+        "com.corsia.prod service definition could not be restored "
+        "(exit 5): Bootstrap failed: 5: Input/output error"
+    ) in result.stderr
+    assert trace.read_text().splitlines() == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        f"bootstrap gui/501 {trace}.plist",
+        "sleep 1",
+        f"bootstrap gui/501 {trace}.plist",
+    ]
+    backups = list(tmp_path.glob("launchctl.log.plist.previous.*"))
+    assert len(backups) == 1
+    assert backups[0].read_text() == "old plist\n"
+
+
+def test_service_restart_restore_does_not_retry_non_5_bootstrap_failure(
+    tmp_path: Path,
+) -> None:
+    """Control for #4655: a status other than 5 fails the restore at once.
+
+    One bootstrap of the prior definition, no wait, and the failure carries
+    launchd's status and text -- exactly as before the restore learned to
+    wait out a temporary exit 5.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    printf '%s\\n' 'Bootstrap failed: 64: invalid request' >&2
+    return 64
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+service_restart
+""",
+        env={"LAUNCHCTL_TRACE": str(trace)},
+    )
+
+    assert result.returncode != 0
+    assert (
+        "Production unavailable: the replacement failed and the prior "
+        "com.corsia.prod service definition could not be restored "
+        "(exit 64): Bootstrap failed: 64: invalid request"
+    ) in result.stderr
+    traced = trace.read_text().splitlines()
+    assert traced == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        f"bootstrap gui/501 {trace}.plist",
+    ]
+    assert not [line for line in traced if line.startswith("sleep")]
 
 @pytest.mark.parametrize("operation", ["service_stop", "service_restart"])
 def test_service_mutation_failure_cancels_a_completed_drain(
