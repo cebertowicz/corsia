@@ -13,7 +13,7 @@ from typing import Any
 from doceditor.comment_action_errors import CommentActionError, not_active_message
 from doceditor.comment_actions import validate_create
 from doceditor.comments import get_comment, validate_client_id
-from doceditor.review_requests import has_open_review
+from doceditor.review_lifecycle import pending_request
 from infra.auth import may_access_artifact
 from registry import models as registry_models
 from registry import service as registry_service
@@ -37,7 +37,7 @@ def _check_project(art: dict[str, Any] | None, path: str | None, actor_thread_id
         return
     if art is not None and path and (
         is_shared_document_path(path, workspace=WORKSPACE, db=db)
-        or has_open_review(db, art["id"], actor_thread_id)
+        or pending_request(db, art["id"], actor_thread_id) is not None
     ):
         return
     if refusal := other_project_refusal(actor_thread_id, path, db=db):

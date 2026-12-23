@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from doceditor import review_requests as reviews
+from doceditor import live_runtime, review_requests as reviews
 from infra.database import get_db
 from registry.file_identity import external_identity_for_path
 from tests.event_routing_helpers import mk_thread
@@ -25,8 +25,10 @@ REFUSED = "is in project `beta`, outside your scope. Host access doesn't open it
 
 
 @pytest.fixture
-def two_projects(workspace):  # noqa: F811 - the imported fixture
+def two_projects(workspace, monkeypatch):  # noqa: F811 - the imported fixture
     """``alpha-agent`` and ``beta-agent``, each in its own project, and files of three kinds in each."""
+    # An earlier test's app leaves its live documents behind, on a loop these tests don't run.
+    monkeypatch.setattr(live_runtime, "_manager", None)
     for slug in ("alpha", "beta"):
         _project(workspace, slug, conductor=f"{slug}-lead")
         mk_thread(f"{slug}-agent", project_id=slug)
