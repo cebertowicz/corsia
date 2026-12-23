@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, call
 import pytest
 
 from infra.thread_inputs import ClaimedBatch
+import infra.runtime_truth  # noqa: F401 - copies the model resolver at import; loaded before a test patches it
 
 
 def _steer_target():

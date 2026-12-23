@@ -19,6 +19,8 @@ from core.fork_types import (
 )
 from core.checkpoint_types import CheckpointRequest
 from core.turn_core import TurnIdentity
+import doceditor.feedback_delivery  # noqa: F401 - copies the model resolver at import; loaded before a test patches it
+import infra.runtime_truth  # noqa: F401 - copies the model resolver at import; loaded before a test patches it
 from codex_process_fixtures import bind_process_group
 from tests.cc_runtime_fixtures import cc_target
 from tests.vendor_account_fixtures import point_default_home

@@ -8,6 +8,10 @@ from PIL import Image
 
 from core.media_projection import ValidatedImage, ValidatedMediaProjection
 from core.turn_core import TurnIdentity
+import api.thread_runtime  # noqa: F401 - copies the model resolver at import; loaded before a test patches it
+import core.context_preview  # noqa: F401 - copies the model resolver at import; loaded before a test patches it
+import doceditor.feedback_delivery  # noqa: F401 - copies the model resolver at import; loaded before a test patches it
+import infra.runtime_truth  # noqa: F401 - copies the model resolver at import; loaded before a test patches it
 
 
 def _image_bytes(format_name: str, color: str) -> bytes:
