@@ -141,7 +141,30 @@ try {
 	await returned.click('#retry');
 	await returned.waitForTimeout(50);
 	expectCalls('returned failure card, Retry', { calls: (await returned.evaluate(() => window.__calls)).filter(notLogLookup) }, ['start_local_service']);
-	console.log(`remote launch actions: ${clicks + 5} clicks reached their action`);
+	// Data too old to upgrade is told in the backend's words, in place of the advice to retry or restart. Retry starts
+	// the service again, which refuses again. Any other failed start keeps the usual line.
+	const words = 'This data is too old. Install another version.';
+	const tooOld = await press({ kind: 'unreachable', name: 'Studio', cause: 'network' }, '#set-up-local', {
+		disconnect_remote: { state: 'data_too_old', message: words },
+		start_local_service: { state: 'data_too_old', message: words },
+	});
+	const shownLine = () => tooOld.page.evaluate(() => ({
+		line: document.getElementById('line').hidden ? '' : document.getElementById('line').textContent,
+		details: !document.getElementById('details').hidden,
+	}));
+	for (const again of [false, true]) {
+		if (again) {
+			await tooOld.page.click('#retry');
+			await tooOld.page.waitForTimeout(50);
+		}
+		const seen = await shownLine();
+		if (seen.line !== words || seen.details) throw new Error(`data too old (retried ${again}): ${JSON.stringify(seen)}`);
+	}
+	expectCalls('data too old, Retry', { calls: (await tooOld.page.evaluate(() => window.__calls)).filter(notLogLookup) }, ['disconnect_remote', 'start_local_service']);
+	const ordinary = await press({ kind: 'unreachable', name: 'Studio', cause: 'network' }, '#set-up-local', { disconnect_remote: { reject: 'the CORSIA service stopped while it was starting' } });
+	const ordinaryLine = await ordinary.page.locator('#line').textContent();
+	if (ordinaryLine !== 'CORSIA couldn’t start on this computer. Choose Retry. If it keeps failing, restart this computer.') throw new Error(`ordinary failed start: ${ordinaryLine}`);
+	console.log(`remote launch actions: ${clicks + 8} clicks reached their action`);
 } finally {
 	await browser.close();
 }

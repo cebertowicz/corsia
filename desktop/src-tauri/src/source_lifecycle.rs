@@ -327,7 +327,7 @@ impl SourceLifecycle {
             }
             StartupFailure::Restarted => "the existing install restarted while it was starting".into(),
             StartupFailure::Exited { .. } => "the existing install stopped while it was starting".into(),
-            StartupFailure::PidUnreadable(error) => error,
+            StartupFailure::DataTooOld(error) | StartupFailure::PidUnreadable(error) => error,
         })
     }
 

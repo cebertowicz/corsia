@@ -13,7 +13,9 @@ pub enum StartupFailure {
     Exited { refusal: Option<String> },
     /// The cap passed without health.
     TimedOut { refusal: Option<String> },
-    /// Asking launchd for the service's PID failed.
+    /// The backend refused data too old to upgrade, in words written for the person.
+    DataTooOld(String),
+    /// Asking launchd for the service's PID, or finding where the service keeps its log and state, failed.
     PidUnreadable(String),
 }
 
@@ -33,12 +35,18 @@ impl fmt::Display for StartupFailure {
             Self::Restarted => ("the CORSIA service restarted while it was starting", &None),
             Self::Exited { refusal } => ("the CORSIA service stopped while it was starting", refusal),
             Self::TimedOut { refusal } => ("the CORSIA service did not become ready in time", refusal),
-            Self::PidUnreadable(error) => return f.write_str(error),
+            Self::DataTooOld(words) | Self::PidUnreadable(words) => return f.write_str(words),
         };
         match refusal {
             Some(line) => write!(f, "{summary}: {line}"),
             None => f.write_str(summary),
         }
+    }
+}
+
+impl From<StartupFailure> for String {
+    fn from(failure: StartupFailure) -> Self {
+        failure.to_string()
     }
 }
 

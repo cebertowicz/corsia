@@ -217,6 +217,8 @@ enum ServiceStartup {
     Ready { url: String },
     RequiresApproval,
     DiskImage,
+    /// The service refused data too old for it to upgrade; the window shows the backend's words.
+    DataTooOld { message: String },
     /// An existing install this app can adopt: the window asks the person first.
     AdoptionOffered { workspace: String },
     /// An earlier adoption's undo could not finish; the window offers the recovery the backend chose.
@@ -634,9 +636,9 @@ fn bundled_resource_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<
     }
 }
 
-fn wait_for_service(port: u16, app_dir: &Path) -> Result<(), String> {
-    let log = service_log_path(app_dir)?;
-    let state = app_paths::state_dir_for(app_dir)?;
+fn wait_for_service(port: u16, app_dir: &Path) -> Result<(), StartupFailure> {
+    let log = service_log_path(app_dir).map_err(StartupFailure::PidUnreadable)?;
+    let state = app_paths::state_dir_for(app_dir).map_err(StartupFailure::PidUnreadable)?;
     let progress = state.join("runtime").join("startup-progress.json");
     let database_bytes = std::fs::metadata(state.join("corsia.db")).map_or(0, |metadata| metadata.len());
     let target = format!("gui/{}/{}", unsafe { libc::geteuid() }, service_label());
@@ -648,7 +650,6 @@ fn wait_for_service(port: u16, app_dir: &Path) -> Result<(), String> {
         startup_ceiling(database_bytes),
         Some(ProgressWatch { file: &progress, stall: STARTUP_STALL }),
     )
-    .map_err(|failure| failure.to_string())
 }
 
 fn startup_ceiling(database_bytes: u64) -> Duration {
@@ -673,6 +674,9 @@ struct StartupProgress {
     phase: String,
     done: Option<u64>,
     total: Option<u64>,
+    /// Why the backend refused this data, in words for the person. It reaches the page as a startup outcome only.
+    #[serde(default, skip_serializing)]
+    refusal: Option<String>,
 }
 
 fn read_startup_progress_file(file: &Path) -> Option<StartupProgress> {
@@ -727,7 +731,7 @@ pub(crate) fn wait_for_startup(
             if let Some(reading) = current_startup_progress(watch.file, Some(pid)) {
                 // A failed startup exits next; the log may name a refusal.
                 if reading.phase == "failed" {
-                    return Err(StartupFailure::exited(log));
+                    return Err(reading.refusal.map_or_else(|| StartupFailure::exited(log), StartupFailure::DataTooOld));
                 }
                 if last_seq != Some(reading.seq) {
                     last_seq = Some(reading.seq);
@@ -1005,7 +1009,10 @@ fn start_service_in<R: tauri::Runtime>(
 
     match register_or_report_status(port)? {
         service_management::ServiceStatus::Enabled => {
-            wait_for_service(port, &app_dir)?;
+            match wait_for_service(port, &app_dir) {
+                Err(StartupFailure::DataTooOld(message)) => return Ok(ServiceStartup::DataTooOld { message }),
+                outcome => outcome?,
+            }
             local_service_ready(app, service, port)
         }
         service_management::ServiceStatus::RequiresApproval => Ok(ServiceStartup::RequiresApproval),
@@ -1095,7 +1102,7 @@ async fn configure_work_folder(app: tauri::AppHandle, path: PathBuf) -> Result<(
                 )
             },
             restart_service,
-            || wait_for_service(port, &app_dir),
+            || Ok(wait_for_service(port, &app_dir)?),
         )?;
         Ok::<_, String>((app_dir, port))
     })
@@ -1893,7 +1900,7 @@ fn adopt_existing_install_blocking(app: &tauri::AppHandle) -> Result<ServiceStar
     // Adoption is done: from here a failure is the app's own service still coming up, never the old install.
     let switched = |message: &str| adoption::AdoptionError::switched(message);
     *service.app_dir.lock().map_err(|_| switched("service state is unavailable"))? = Some(app_dir.clone());
-    wait_for_service(port, &app_dir).map_err(|error| switched(&error))?;
+    wait_for_service(port, &app_dir).map_err(adoption::AdoptionError::switched)?;
     local_service_ready(app, &service, port).map_err(|error| switched(&error))
 }
 
@@ -2713,7 +2720,7 @@ mod tests {
 
         assert_eq!(current_startup_progress(&file, Some(41)), None, "stale PID is ignored");
         let current = current_startup_progress(&file, Some(42)).unwrap();
-        assert_eq!(current, StartupProgress { schema: 1, pid: 42, seq: 7, phase: "migrating".into(), done: Some(3), total: Some(9) });
+        assert_eq!(current, StartupProgress { schema: 1, pid: 42, seq: 7, phase: "migrating".into(), done: Some(3), total: Some(9), refusal: None });
         let response = serde_json::to_value(current).unwrap();
         assert!(response.get("error").is_none());
         assert!(response.get("from_version").is_none());
@@ -2722,7 +2729,7 @@ mod tests {
 
     #[test]
     fn a_progress_reading_without_an_address_is_the_bare_record() {
-        let progress = StartupProgress { schema: 1, pid: 42, seq: 7, phase: "migrating".into(), done: Some(3), total: None };
+        let progress = StartupProgress { schema: 1, pid: 42, seq: 7, phase: "migrating".into(), done: Some(3), total: None, refusal: None };
         let bare = serde_json::to_value(&progress).unwrap();
         let reading = ProgressReading { progress: Some(progress), ready_url: None };
         assert_eq!(serde_json::to_value(&reading).unwrap(), bare);
@@ -2872,6 +2879,30 @@ mod tests {
         let (outcome, elapsed) = wait_on_progress(&file, Duration::from_secs(10));
         assert_eq!(outcome.unwrap_err(), StartupFailure::Exited { refusal: None });
         assert!(elapsed < Duration::from_millis(300));
+    }
+
+    #[test]
+    fn a_startup_that_refused_old_data_ends_the_wait_with_the_backends_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("startup-progress.json");
+        fs::write(
+            &file,
+            serde_json::json!({
+                "schema": 1, "pid": std::process::id(), "seq": 3, "phase": "failed",
+                "error": "private diagnostic", "refusal": "This data is too old.",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (outcome, elapsed) = wait_on_progress(&file, Duration::from_secs(10));
+        assert_eq!(outcome.unwrap_err(), StartupFailure::DataTooOld("This data is too old.".into()));
+        assert!(elapsed < Duration::from_millis(300));
+        let reading = current_startup_progress(&file, Some(std::process::id())).unwrap();
+        assert!(serde_json::to_value(reading).unwrap().get("refusal").is_none());
+        assert_eq!(
+            serde_json::to_value(ServiceStartup::DataTooOld { message: "This data is too old.".into() }).unwrap(),
+            serde_json::json!({ "state": "data_too_old", "message": "This data is too old." })
+        );
     }
 
     #[test]

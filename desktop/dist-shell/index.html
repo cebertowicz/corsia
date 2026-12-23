@@ -684,6 +684,10 @@
 					await showFreshOffer(startup.reason, startup.details);
 				} else if (startup.state === 'start_fresh_failed') {
 					showFreshFailure(startup.failure);
+				} else if (startup.state === 'data_too_old') {
+					const shown = showFailure();
+					line.textContent = startup.message;
+					await shown;
 				} else if (startup.state === 'disk_image') {
 					status.textContent = 'Move CORSIA to Applications';
 					line.textContent = 'Drag CORSIA into your Applications folder, then open it from there.';
