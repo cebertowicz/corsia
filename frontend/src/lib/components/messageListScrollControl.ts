@@ -31,9 +31,15 @@ export class MessageListScrollControl {
 		if (!this.element()) return;
 		this.setIgnoringScroll(true);
 		write();
+		this.#releaseNextFrame();
+	}
+
+	/** Reads the reader's place again a frame after a write, unless `settle` moved the view and needs one more. */
+	#releaseNextFrame(settle?: () => boolean): void {
 		if (this.#pendingReleaseFrame !== null) cancelAnimationFrame(this.#pendingReleaseFrame);
 		this.#pendingReleaseFrame = requestAnimationFrame(() => {
 			this.#pendingReleaseFrame = null;
+			if (settle?.()) return this.#releaseNextFrame(settle);
 			this.setIgnoringScroll(false);
 			this.syncNearBottom();
 		});
@@ -48,11 +54,37 @@ export class MessageListScrollControl {
 		});
 	}
 
-	writeBottom(): void {
-		this.beginProgrammaticScroll(() => {
-			const el = this.element();
-			if (el) el.scrollTop = el.scrollHeight;
+	/**
+	 * Rows can arrive before the write's frame ends. They are not the reader scrolling away, so the pin follows them.
+	 * `nextFrame` holds the pin now and writes only once the current frame has laid out.
+	 */
+	writeBottom(nextFrame = false): void {
+		if (!this.element()) return;
+		this.setIgnoringScroll(true);
+		if (!nextFrame) this.#moveToBottom();
+		let owed = nextFrame;
+		let held = this.#extent();
+		this.#releaseNextFrame(() => {
+			// If neither the rows nor the room for them changed, a move is the reader's: a scrollbar drag sends no wheel, touch or key.
+			const now = this.#extent();
+			if (!owed && now === held) return false;
+			owed = false;
+			held = now;
+			return this.#moveToBottom();
 		});
+	}
+
+	#extent(): string {
+		const el = this.element();
+		return `${el?.scrollHeight}/${el?.clientHeight}`;
+	}
+
+	#moveToBottom(): boolean {
+		const el = this.element();
+		if (!el) return false;
+		const before = el.scrollTop;
+		el.scrollTop = el.scrollHeight;
+		return el.scrollTop !== before;
 	}
 
 	captureBottomOffset(): void {
@@ -62,12 +94,10 @@ export class MessageListScrollControl {
 	}
 
 	restoreBottomOffset(): void {
+		if (this.#savedBottomOffset === 0) return this.writeBottom();
 		this.beginProgrammaticScroll(() => {
 			const el = this.element();
-			if (!el) return;
-			el.scrollTop = this.#savedBottomOffset === 0
-				? el.scrollHeight
-				: Math.max(0, el.scrollHeight - el.clientHeight - this.#savedBottomOffset);
+			if (el) el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - this.#savedBottomOffset);
 		});
 	}
 

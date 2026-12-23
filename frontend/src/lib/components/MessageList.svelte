@@ -22,7 +22,7 @@
 	import { InitialLandingIntent, RenderedUpdateCards, scheduleInitialLanding } from './messageListUpdateCards';
 	import { countVisibleEntries, visibleEntryContinuation } from './transcriptFocusModel';
 	import { planLimitPauseDescriptors } from './planLimitPause';
-	import { hasLandingTarget as hasLandingTargetIn, landOnFirstRunOpening, landOnNewContent, observeLayoutGrowth } from './messageListLayout';
+	import { hasLandingTarget as hasLandingTargetIn, landOnFirstRunOpening, landOnNewContent, observeLayoutHeight } from './messageListLayout';
 	import { runHasMore, type RunLoad, type RunStub } from '$lib/focusRuns';
 	import { needsWakeRetry } from './pendingWakeRetry';
 	import { isHumanMessage } from './transcriptRowKinds';
@@ -258,7 +258,7 @@
 		scrollToBottom();
 	}
 	/** Pin to the live edge right now — for high-frequency reveal ticks. */
-	export function followBottom() {
+	export function followBottom(nextFrame = false) {
 		// Waiting/optimistic input is a normal live row, never an opening-anchor exception.
 		const landingTarget = initialLanding.targetFor(renderedThreadId);
 		if (landingTarget === 'divider') return;
@@ -266,12 +266,12 @@
 			if (pendingEntries.length === 0) return;
 			cancelInitialLanding();
 		}
-		scrollControl.writeBottom();
+		scrollControl.writeBottom(nextFrame);
 	}
-	// Re-pin a live-edge transcript when the composer or attention rail grows; preserve a reader's history position.
+	// Re-pin a live-edge transcript when the composer or attention rail changes height; preserve a reader's history position.
 	let wasPinnedBeforeLayoutChange = $state(true);
 	$effect(() => { wasPinnedBeforeLayoutChange = userIsNearBottom; });
-	$effect(() => observeLayoutGrowth(layoutRoot ?? messagesEl?.parentElement, () => wasPinnedBeforeLayoutChange, followBottom));
+	$effect(() => observeLayoutHeight(layoutRoot ?? messagesEl?.parentElement, () => wasPinnedBeforeLayoutChange, () => followBottom(true)));
 	export const captureBottomOffset = () => scrollControl.captureBottomOffset();
 	export const restoreBottomOffset = () => scrollControl.restoreBottomOffset();
 </script>
