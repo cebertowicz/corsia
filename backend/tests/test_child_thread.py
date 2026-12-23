@@ -9,33 +9,13 @@ import sys
 import uuid
 
 import pytest
+from tests.conftest import _reset_db_pool
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(__file__))
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 _TURN_ID = "11111111-2222-4333-8444-555555555555"
-
-
-class _TestNoOpClose:
-    def __init__(self, conn):
-        object.__setattr__(self, "_conn", conn)
-
-    def close(self):
-        try:
-            object.__getattribute__(self, "_conn").rollback()
-        except sqlite3.Error:
-            pass
-
-    def __getattr__(self, name):
-        return getattr(object.__getattribute__(self, "_conn"), name)
-
-    def __setattr__(self, name, value):
-        if name == "_conn":
-            object.__setattr__(self, name, value)
-        else:
-            setattr(object.__getattribute__(self, "_conn"), name, value)
-
 
 # Account holds read these queue columns; account admission reads the account tables.
 _ACCOUNT_HOLD_MESSAGE_COLUMNS = (
@@ -64,7 +44,24 @@ def _add_canonical_message_columns(conn, names):
 
 @pytest.fixture
 def child_db(tmp_path, monkeypatch):
-    conn = sqlite3.connect(str(tmp_path / "test.db"))
+    # Isolate below ``get_db()`` rather than in front of it. Redirecting
+    # ``DB_PATH`` and resetting the pool is what every other fixture in this
+    # tree does, and it holds for every module that reads the path -- including
+    # ones first imported while this fixture is live. Replacing ``get_db`` per
+    # module instead isolates only the modules named here: a module imported
+    # later copies the replacement into its own namespace, ``monkeypatch``
+    # restores ``infra.database`` but not that copy, and the module keeps
+    # returning this fixture's connection after it is closed (#4482).
+    from infra import config as config_mod, database
+
+    db_path = tmp_path / "test.db"
+    monkeypatch.setattr(config_mod, "DB_PATH", db_path)
+    monkeypatch.setattr(database, "DB_PATH", db_path)
+    _reset_db_pool(database)
+    # The pooled thread-local connection *is* this fixture's connection, so
+    # production code opening its own handle sees the same rows, and a ``close()``
+    # from anywhere rolls back instead of ending the fixture's database.
+    conn = database.get_db()
     conn.row_factory = sqlite3.Row
     conn.executescript(
         """
@@ -201,21 +198,20 @@ def child_db(tmp_path, monkeypatch):
         "'claude-code/sonnet', 'Sonnet', 'cc', 'test', 1, 1, 1000000, '{}', 't', 't')"
     )
     conn.commit()
-    wrapper = _TestNoOpClose(conn)
 
-    from infra import database
-    from subagents import child_thread
-
-    factory = lambda: wrapper  # noqa: E731
-    monkeypatch.setattr(database, "get_db", factory)
-    monkeypatch.setattr(child_thread, "get_db", factory)
     # A child's launch is admitted on a signed-in account that lists its model.
     from vendor_account_fixtures import signed_in_default
 
-    signed_in_default("claude-code", db=wrapper, models=("claude-code/sonnet",))
+    signed_in_default("claude-code", db=conn, models=("claude-code/sonnet",))
 
-    yield wrapper
-    conn.close()
+    yield conn
+    # Symmetric with the reset at setup: this fixture is what moved the pool, so
+    # it is what puts it back. ``monkeypatch`` restores ``DB_PATH`` but knows
+    # nothing about the connection opened while the redirect was live -- left
+    # behind, it stays bound to a ``tmp_path`` database pytest then deletes. This
+    # runs before ``monkeypatch`` restores ``DB_PATH``, so the next test's
+    # ``get_db()`` opens against the restored path instead of reviving it.
+    _reset_db_pool(database)
 
 
 def _rows(db, sid):

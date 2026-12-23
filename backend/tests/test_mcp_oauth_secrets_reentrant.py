@@ -52,6 +52,16 @@ def test_redact_does_not_deadlock_when_a_log_runs_inside_the_lock(monkeypatch) -
             return super().__iter__()
 
     monkeypatch.setattr(mcp_oauth_secrets, "_values", _LoggingValues([_SECRET]))
+    # Run the repro against a lock this test owns, of the module's own lock type.
+    # On a regression the worker stays blocked holding whatever lock it took; if
+    # that were the module's real lock, every later register(), hold(), release(),
+    # forget(), registered() or redact() in this shard -- and any log record
+    # reaching the filter -- would wait on it forever, and the shard would stall
+    # until its outer timeout (#4257). A fresh lock of the module's own type
+    # keeps the reproduction honest: a plain ``threading.Lock`` still cannot
+    # re-enter and still fails here, while the stuck worker can only ever hold
+    # this test's lock.
+    monkeypatch.setattr(mcp_oauth_secrets, "_lock", type(mcp_oauth_secrets._lock)())
 
     done = threading.Event()
     result: dict[str, str] = {}

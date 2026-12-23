@@ -723,8 +723,22 @@ async def test_a_claude_login_that_exits_inside_the_linger_window_is_not_killed(
     process = account_controls._SIGNINS[account["id"]].process
     await _baseline_read(scripted_vendor_clis["log"])
     hold.touch()
-    while [args for _, args in _calls(scripted_vendor_clis["log"])].count("auth status") < 3:
-        await asyncio.sleep(0.01)
+    # Bounded like every other wait on this scripted log. The CLI writes it
+    # within milliseconds, so polls that stop moving mean the wait is stuck; an
+    # unbounded loop here sat until the runner's own bound with nothing in the
+    # report naming what it never saw (#4195). This bound only catches a hang,
+    # and the failure counts the polls it did see.
+    try:
+        async with asyncio.timeout(30):
+            while [args for _, args in _calls(scripted_vendor_clis["log"])].count("auth status") < 3:
+                await asyncio.sleep(0.01)
+    except TimeoutError:
+        asked = [args for _, args in _calls(scripted_vendor_clis["log"])]
+        pytest.fail(
+            "waited 30s for the linger window's status polls and saw "
+            f"{asked.count('auth status')} of 3 'auth status' calls; "
+            f"the vendor CLI logged {asked}"
+        )
     release.touch()
     finished = await asyncio.wait_for(_finished(account["id"]), 10)
     assert finished["status"] == "completed"
