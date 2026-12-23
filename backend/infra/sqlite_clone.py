@@ -177,7 +177,8 @@ def delete_backup(path: Path) -> None:
     Freeing a large clone's blocks can take over a minute, and one ``unlink`` reports nothing while
     it does. The name goes first, so a stop part way never leaves a shortened file that looks like a
     backup: the system frees the rest once nothing holds the file open. A file with another name (a
-    hard link) is left whole, and one this process may not open is deleted in one step.
+    hard link) is left whole, and one this process may not open is deleted in one step. A refused
+    step is logged, not raised: the backup is already deleted, and closing the file frees the rest.
     """
     try:
         file = path.open("r+b")
@@ -190,7 +191,11 @@ def delete_backup(path: Path) -> None:
         if held.st_nlink:
             return
         for end in range(held.st_size - _DELETE_STEP_BYTES, 0, -_DELETE_STEP_BYTES):
-            os.ftruncate(file.fileno(), end)
+            try:
+                os.ftruncate(file.fileno(), end)
+            except OSError as error:
+                log.warning("Freeing deleted backup %s in one step: %s", path.name, error)
+                return
             startup_progress.beat()
 
 

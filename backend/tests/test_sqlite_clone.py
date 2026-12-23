@@ -493,6 +493,21 @@ def test_deleting_a_backup_reports_as_it_goes_and_hides_the_name_first(tmp_path,
     assert not backup.exists()
 
 
+def test_a_refused_step_after_the_name_is_gone_does_not_fail_the_deletion(tmp_path, monkeypatch, caplog):
+    backup = tmp_path / "old.bak"
+    backup.write_bytes(b"x" * 4096)
+
+    def refuse(_fd, _length):
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(sqlite_clone, "_DELETE_STEP_BYTES", 1024)
+    monkeypatch.setattr(sqlite_clone.os, "ftruncate", refuse)
+    with caplog.at_level(logging.WARNING, logger=sqlite_clone.__name__):
+        sqlite_clone.delete_backup(backup)
+    assert not backup.exists()
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+
+
 def test_deleting_a_backup_leaves_another_name_for_it_whole(tmp_path, monkeypatch):
     backup, kept = tmp_path / "old.bak", tmp_path / "kept.bak"
     backup.write_bytes(b"x" * 4096)
