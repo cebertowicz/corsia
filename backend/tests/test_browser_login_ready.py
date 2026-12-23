@@ -180,7 +180,7 @@ async def test_a_lookup_that_raises_answers_none_and_logs_only_the_exception_typ
 
 @pytest.mark.asyncio
 async def test_a_fill_whose_result_never_arrived_is_never_ready_again_even_on_a_new_document(ready):
-    """Governance's gap: an unconfirmed submit leaves the login usable, and a new document is a new visit."""
+    """An unconfirmed submit leaves the login usable, and a new document is a new visit."""
     ready.outcome = "unknown"
     text = await fill.fill_saved_login(THREAD, ready.login_id)
     assert text == fill.UNKNOWN.format(site=SITE, username=USER)
