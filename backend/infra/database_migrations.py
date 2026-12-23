@@ -432,8 +432,9 @@ An index rename writes no row either: 229 drops ``idx_llm_usage_session`` and cr
 nothing it touches can gain a foreign-key violation.
 
 231 appends ``cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0`` to two usage
-summaries: ``ADD COLUMN`` never rewrites a stored row and the column declares no
-reference. The summary refresh fills any recorded 1-hour counts.
+summaries and creates a partial index on ``llm_usage.created_at`` for recorded
+splits. Neither change rewrites existing rows or adds a foreign key. The summary
+refresh fills any recorded 1-hour counts.
 
 A table a step creates may declare a foreign key into an existing one: it is
 created empty, and the additive path checks foreign keys for newly created

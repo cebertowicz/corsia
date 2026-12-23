@@ -18,7 +18,7 @@ from connections import fact_memo
 
 from api.measurement_actual import build_actual
 from api.measurement_average import cost_average
-from api.measurement_breaks import source_started_period
+from api.measurement_breaks import local_date, source_start_instant, source_started_period
 from api.measurement_join import joined_read
 from api.measurement_queries import (
     PREPARED_OUTCOMES, PREPARED_SCOPE, prepare_outcome_periods, prepare_scope_threads,
@@ -32,6 +32,7 @@ from core.measurement_pricing import classify_usage_rows, endpoint_listings
 from core.measurement_scope import Grain, Window
 from infra.database import get_db
 from infra.db_async import run_bulk
+from llm.api_equivalent import api_equivalent
 
 # The size family's minimum n: the same rule that withholds Work per hour of your attention.
 MINIMUM_SIZED = REGISTRY["estimated_human_hours_per_active_hour"].minimum_n
@@ -229,6 +230,27 @@ def _excluded_models(classified: list[dict[str, Any]], grain: Grain) -> dict[str
     }
 
 
+def _cache_write_marks(db, grain: Grain, classified: list[dict[str, Any]], series: list[dict[str, Any]]) -> list[dict[str, str]]:
+    instant = source_start_instant(db, "cache_write_split")
+    if not instant or not series:
+        return []
+    day = local_date(grain, instant)
+    period = grain.period_of(day)
+    drawn = [row["period"] for row in series]
+    if period not in drawn or period == drawn[0]:
+        return []
+    listings = endpoint_listings(db)
+    def has_rate(row: dict[str, Any]) -> bool:
+        model = str(row["model"])
+        harness = model.partition("/")[0]
+        listing = listings.get(harness.removeprefix("external@")) if harness.startswith("external@") else None
+        return api_equivalent(model, 0, 0, 1, 0, one_hour_cache_write=1, listing=listing) is not None
+    before = any(row["outcome"] == "priced" and row["period"] < period
+                 and row["cache_creation_tokens"] > 0 and has_rate(row) for row in classified)
+    after = any(row["period"] >= period and row["cache_creation_1h_tokens"] > 0 for row in classified)
+    return [{"period": period, "date": day, "reason": "calculation changed"}] if before and after else []
+
+
 def build_cost(db, params: dict[str, Any], ledger: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Build Cost from Measurement's already prepared scope and outcome periods.
 
@@ -249,8 +271,13 @@ def build_cost(db, params: dict[str, Any], ledger: list[dict[str, Any]] | None =
         if str(row["period"]) in grain.latest.periods:
             records[row["outcome"]] += int(row["records"])
     excluded_models = _excluded_models(classified, grain)
+    marks = _cache_write_marks(db, grain, classified, series)
+    not_compared = next((mark for mark in marks
+                         if grain.previous.first < mark["period"] <= grain.latest.last), None)
     return {
         "definition_version": 1,
+        "marks": marks,
+        "not_compared": not_compared,
         "series": series,
         "latest": _pooled(every, grain.latest, grain) if every else None,
         "previous": _pooled(every, grain.previous, grain) if every else None,

@@ -165,6 +165,9 @@ _PINNED_BODIES = {
             columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if "cache_creation_1h_tokens" not in columns:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0")
+        if "llm_usage" in tables:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_llm_usage_cache_write_split_start ON llm_usage(created_at) "
+                         "WHERE cache_creation_1h_tokens IS NOT NULL")
     ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the

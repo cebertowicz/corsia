@@ -149,9 +149,20 @@ def derive_breaks(db, metrics: Iterable[str], grain: Grain) -> dict[str, list[di
     return result
 
 
+def source_start_instant(db, metric: str) -> str | None:
+    """Return the canonical seeded or live start instant without a second lookup."""
+    group = source_group(metric)
+    seeded = _seeded_starts(db, (group,))[group]
+    if seeded or not has_live_start(group):
+        return seeded
+    row = db.execute(live_starts_query((group,))).fetchone()
+    value = row[live_source(group)] if row else None
+    return str(value) if value else None
+
+
 def source_started_period(db, metric: str, grain: Grain) -> str | None:
     """Return a non-series caller's canonical start from the same resolver."""
-    return _metadata(db, (metric,), grain, with_marks=False)[0][source_group(metric)]
+    return _period(grain, source_start_instant(db, metric))
 
 
 def first_availability_period(breaks: Iterable[dict[str, str]]) -> str | None:

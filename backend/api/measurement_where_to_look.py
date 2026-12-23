@@ -216,6 +216,10 @@ def build_where_to_look(
     firsts = (grain.previous.first, grain.latest.first)
     scope_items = _scope_items(scope, windows, comparable, firsts, cost)
     subject_items = _agent_items(agents, windows, comparable, firsts) + _model_items(models, comparable, firsts)
+    if cost and cost.get("not_compared"):
+        excluded = {"cost_per_hour", "dollars_per_hour", "cost_per_task"}
+        scope_items = [item for item in scope_items if item["measure"] not in excluded]
+        subject_items = [item for item in subject_items if item["measure"] not in excluded]
     order = lambda item: (-abs(item["change"]), item["subject"]["name"], item["measure"])
     seen: set[tuple[str, str]] = set()
     worse = [item for item in scope_items if item["worse"]]
