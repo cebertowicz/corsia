@@ -231,18 +231,18 @@ def _validated_intent_paths(
             f"Durable write intent {row['id']} has an invalid source path."
         )
     if row["operation"] == "promote":
-        session = db.execute(
+        thread_row = db.execute(
             "SELECT project_id FROM threads WHERE id=?",
             (row["actor_thread_id"],),
         ).fetchone()
-        if session is None or source is None:
+        if thread_row is None or source is None:
             raise RuntimeError(
                 f"Durable promotion intent {row['id']} lost its owning thread."
             )
         scope_root, _project_id = _scope_root(
             workspace=workspace,
             thread_id=row["actor_thread_id"],
-            project_id=session["project_id"],
+            project_id=thread_row["project_id"],
             direct_user=False,
             db=db,
         )

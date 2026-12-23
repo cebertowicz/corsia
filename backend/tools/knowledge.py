@@ -28,7 +28,7 @@ class WriteKnowledgeTool(Tool):
             "DO NOT use this for:\n"
             "- Ephemeral in-conversation scratchpad — the KB is durable, "
             "not a turn-scoped whiteboard.\n"
-            "- Mid-conversation handoffs to future sessions — CTX and Documents "
+            "- Mid-conversation handoffs to future threads — CTX and Documents "
             "own those future surfaces; the KB is not a handoff queue.\n\n"
             "Categories: facts | entities | decisions | preferences"
         )

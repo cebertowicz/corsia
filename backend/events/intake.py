@@ -327,7 +327,7 @@ def _admit_sync(event_type: str, facts: dict[str, Any], origin: str, producer: s
             refused = _store(conn, event_type, facts, owner, event_id, stamps)
             if refused is not None:
                 return refused
-        # Only the emit tool knows its sender; a CLI emit names a session, which a hook or script may also claim.
+        # Only the emit tool knows its sender; a CLI emit names a thread, which a hook or script may also claim.
         target_filter = None
         if origin == "agent":
             target_filter = lambda target, _db: (

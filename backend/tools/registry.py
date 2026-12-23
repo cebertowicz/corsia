@@ -266,7 +266,7 @@ class ToolRegistry(ToolStore):
                 return identity_error + _HINT
             if thread_context is None:
                 return (
-                    "Error: Tool execution session identity is unavailable."
+                    "Error: Tool execution thread identity is unavailable."
                     + _HINT
                 )
             reach_refusal = await mcp_reach_refusal(tool, thread_context)
@@ -309,7 +309,7 @@ class ToolRegistry(ToolStore):
         if not isinstance(thread_id, str) or not thread_id:
             return (
                 None,
-                "Error: Tool execution requires an exact current session identity.",
+                "Error: Tool execution requires an exact current thread identity.",
             )
         turn_identity = state._current_turn_identity.get(None)
         if turn_identity is not None and not isinstance(
@@ -362,7 +362,7 @@ class ToolRegistry(ToolStore):
         if not context or not context.get("user_id"):
             return (
                 None,
-                "Error: Tool execution session identity is unavailable.",
+                "Error: Tool execution thread identity is unavailable.",
             )
         if not turn_is_active:
             return (

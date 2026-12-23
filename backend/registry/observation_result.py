@@ -51,5 +51,5 @@ async def observe_settled_tool_result(
         from loguru import logger
 
         logger.warning(
-            f"registration observer failed for session {thread_id}: {error}"
+            f"registration observer failed for thread {thread_id}: {error}"
         )

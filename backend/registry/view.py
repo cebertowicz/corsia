@@ -1,7 +1,7 @@
 """Build the hierarchical thread artifact pane: nodes and needs_attention.
 
 The pane is a typed projection of artifacts only — no ``threads.spawned_by``
-query, no subagent/session rows. Live worktree files collapse under a derived
+query, no subagent/thread rows. Live worktree files collapse under a derived
 worktree-group node (Git built in via the grouping-provider registry); every
 visible row carries a backend-resolved presentation descriptor. The one
 non-artifact node is the collapsed ``Deleted`` group at the very end: what

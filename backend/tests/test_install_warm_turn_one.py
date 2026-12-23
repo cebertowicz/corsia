@@ -137,7 +137,7 @@ async def _warm(conductor: str, model: str, wire, monkeypatch) -> dict:
     from infra import state
 
     monkeypatch.setattr(api_runtime, "authenticate", lambda _t: {"id": "newcomer"})
-    response = await api_runtime.warm_session_cache(conductor, token=WIRE_TOKEN, model=model)
+    response = await api_runtime.warm_thread_cache(conductor, token=WIRE_TOKEN, model=model)
     assert response["ok"] is True, response
     await state._active_warm_tasks[conductor]
     return wire["warm"][-1]

@@ -36,7 +36,7 @@ def _require_human(actor: PlanActor) -> None:
         raise OperatorNotFound(_UNAVAILABLE)
 
 
-def _session(thread_id: str, actor: PlanActor, *, db):
+def _thread(thread_id: str, actor: PlanActor, *, db):
     row = db.execute(
         "SELECT * FROM threads WHERE id=? AND user_id=? AND purged_at IS NULL",
         (thread_id, actor.user_id),
@@ -65,20 +65,20 @@ def _project(project_id: str, actor: PlanActor, *, db):
 
 
 def _plan_for_thread(thread_id: str, actor: PlanActor, *, db):
-    """The actor's thread session and its readable plan, None when it has none yet."""
-    session = _session(thread_id, actor, db=db)
+    """The actor's thread row and its readable plan, None when it has none yet."""
+    thread_row = _thread(thread_id, actor, db=db)
     plan = db.execute(
         """SELECT * FROM plans
            WHERE owner_kind='thread' AND owner_id=? AND state != 'archived'""",
         (thread_id,),
     ).fetchone()
     if plan is None:
-        return session, None
+        return thread_row, None
     try:
         _authorize_plan_scope(db, plan["id"], actor)
     except (PermissionError, service.PlanError) as exc:
         raise OperatorNotFound(_UNAVAILABLE) from exc
-    return session, plan
+    return thread_row, plan
 
 
 def _review_targets(
@@ -127,7 +127,7 @@ def _review_targets(
             if parent_reviews is None:
                 parent_reviews = delegation_harvest.parent_reviews(db, item.plan)
             if node["id"] in parent_reviews:
-                owner = _session(item.plan["owner_id"], actor, db=db)
+                owner = _thread(item.plan["owner_id"], actor, db=db)
                 reviewer_id = owner["spawned_by"] or item.plan["owner_id"]
             else:
                 reviewer_id = item.plan["owner_id"]
@@ -135,7 +135,7 @@ def _review_targets(
                 reviewers[reviewer_id] = {
                     "kind": "thread",
                     "id": reviewer_id,
-                    "label": _session(reviewer_id, actor, db=db)["title"] or "Parent agent",
+                    "label": _thread(reviewer_id, actor, db=db)["title"] or "Parent agent",
                 }
             targets[node["id"]] = {
                 "kind": "parent_agent",
@@ -269,7 +269,7 @@ def record_thread_view(
 ) -> dict:
     """Record that the pane showed this thread's plan to its reader (``plans.pane_views``)."""
     _require_human(actor)
-    _session(thread_id, actor, db=db)
+    _thread(thread_id, actor, db=db)
     return pane_views.record(
         db, user_id=actor.user_id, thread_id=thread_id,
         seen_through=seen_through,
@@ -310,13 +310,13 @@ def read_project(project_id: str, *, actor: PlanActor, db) -> dict:
 def read_thread(thread_id: str, *, actor: PlanActor, db) -> dict:
     """Read one accessible thread through the canonical operator plan contract."""
     _require_human(actor)
-    session, plan = _plan_for_thread(thread_id, actor, db=db)
+    thread_row, plan = _plan_for_thread(thread_id, actor, db=db)
     memo: dict = {}
     seen = pane_views.read(db, user_id=actor.user_id, thread_id=thread_id)
     projected = [] if plan is None else [
         open_rollup.rollup_thread(plan["id"], db=db, memo=memo, window=open_tree.FoldWindow(since=seen)),
     ]
-    target = {"kind": "thread", "id": thread_id, "label": session["title"] or "Untitled thread"}
+    target = {"kind": "thread", "id": thread_id, "label": thread_row["title"] or "Untitled thread"}
     return _envelope(
         target, projected, actor, db=db, include_archived=True, seen=seen, memo=memo,
     )
@@ -342,10 +342,10 @@ def read_child(node_id: str, *, actor: PlanActor, db) -> dict:
     )
     if child is None or child.plan["state"] == "archived":
         raise OperatorNotFound(_UNAVAILABLE)
-    session = _session(child.plan["owner_id"], actor, db=db)
+    thread_row = _thread(child.plan["owner_id"], actor, db=db)
     target = {
         "kind": "thread",
         "id": child.plan["owner_id"],
-        "label": session["title"] or "Untitled thread",
+        "label": thread_row["title"] or "Untitled thread",
     }
     return _envelope(target, [child], actor, db=db, include_archived=True, memo=memo)

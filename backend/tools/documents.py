@@ -181,7 +181,7 @@ class DocCommentCreateTool(Tool):
             try:
                 authoring = get_thread_for_user(actor_thread_id, actor["user_id"], db=db)
                 if authoring is None:
-                    raise PermissionError("current session is not owned by the authenticated principal")
+                    raise PermissionError("current thread is not owned by the authenticated principal")
                 author = (authoring["title"] or "").strip() or actor_thread_id
                 return author, _resolve_comment_target(db, actor_thread_id, actor, parent_id, kwargs)
             finally:

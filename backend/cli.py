@@ -51,7 +51,7 @@ def _sandboxed_bootstrap_denial_error() -> RuntimeError:
     return RuntimeError(
         f"Cannot access {BOOTSTRAP_PATH}: permission denied. This is "
         f"expected inside a sandboxed agent environment where the real home "
-        f"directory is hard-denied. A sandboxed session must set both "
+        f"directory is hard-denied. A sandboxed agent run must set both "
         f"CORSIA_WORKSPACE and CORSIA_STATE_DIR directly instead of "
         f"running 'init'."
     )
