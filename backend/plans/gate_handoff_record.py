@@ -124,15 +124,14 @@ def _answers(db, node_ids: list[str], order: str):
 def person_sent_back_sql(rejection: str) -> str:
     """Trusted alias of a ``review_rejected`` event: 1 when the send-back is the person's, else 0.
 
-    It is theirs when they recorded it, or when an agent recorded it after their latest answer on that step
-    was Request changes. A review the platform settled (no actor) is the reviewer's own verdict.
+    It is theirs when they recorded it, or when an agent recorded it on a step they had answered with Request
+    changes. A review the platform settled (no actor) is the reviewer's own verdict.
     """
     return f"""CASE WHEN {rejection}.actor_id IS NULL THEN 0 WHEN {rejection}.actor_id LIKE 'user:%' THEN 1
-      ELSE COALESCE((SELECT json_extract(a.payload_json,'$.detail.verdict') FROM plan_node_events a
+      ELSE EXISTS (SELECT 1 FROM plan_node_events a
         WHERE a.node_id={rejection}.node_id AND a.event='hold_cleared' AND a.provenance='{_ANSWERED_BY_PERSON}'
           AND a.created_at<={rejection}.created_at AND json_valid(a.payload_json)
-          AND json_type(a.payload_json,'$.detail.verdict')='text'
-        ORDER BY a.created_at DESC,a.rowid DESC LIMIT 1)='{_CHANGES_REQUESTED}',0) END"""
+          AND json_extract(a.payload_json,'$.detail.verdict')='{_CHANGES_REQUESTED}') END"""
 
 
 def _corrections(db, phases: list[tuple[str, str]]) -> list[tuple[str, str]]:

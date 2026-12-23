@@ -1,7 +1,7 @@
 """The Workflows section's "Your corrections per run" and "you sent it back" cover only what the person sent back.
 
-A rejection is the person's when they recorded it, or when their latest answer on that step before it was
-Request changes and an agent then recorded it. An agent's own review, and a review the platform settled, are not.
+A rejection is the person's when they recorded it, or when an agent recorded it on a step they had answered with
+Request changes. An agent's own review, and a review the platform settled, are not.
 """
 from __future__ import annotations
 
@@ -23,12 +23,12 @@ CHANGES, APPROVED = "changes_requested", "approved"
 
 
 def sent_back_run(db, *, actor: str | None, answers: tuple[str, ...] = ()) -> None:
-    """One finished run whose first step was sent back after ``answers`` from the person, then revised."""
+    """One finished run whose acceptance gate was sent back after ``answers`` from the person, then revised."""
     phase(db, "run", "plan-root", version=V4, created="2026-10-12T09:00:00Z")
-    step(db, "draft", "plan-root", "run", "draft", title="Draft report", state="closed",
+    step(db, "draft", "plan-root", "run", "draft", title="Draft report", gate="acceptance", state="closed",
          created="2026-10-12T09:10:00Z", ended="2026-10-12T10:00:00Z")
-    step(db, "draft-2", "plan-root", "run", "draft", title="Draft report", order=1, follows="draft",
-         created="2026-10-12T10:00:00Z", ended="2026-10-12T11:00:00Z")
+    step(db, "draft-2", "plan-root", "run", "draft", title="Draft report", gate="acceptance", order=1,
+         follows="draft", created="2026-10-12T10:00:00Z", ended="2026-10-12T11:00:00Z")
     for minute, verdict in enumerate(answers):
         gate_answer(db, "draft", verdict=verdict, at=f"2026-10-12T09:4{minute}:00Z")
     send_back(db, "draft", actor=actor, at="2026-10-12T09:50:00Z")
@@ -42,18 +42,15 @@ def sent_back_run(db, *, actor: str | None, answers: tuple[str, ...] = ()) -> No
     pytest.param(AGENT, (CHANGES,), 1, id="the person asks for changes and an agent records it"),
     pytest.param(PERSON, (CHANGES,), 1, id="the person asks for changes and rejects: one send-back"),
     pytest.param(AGENT, (APPROVED,), 0, id="an agent rejects what the person approved"),
-    pytest.param(AGENT, (CHANGES, APPROVED), 0, id="the person's later approval settled their request"),
+    pytest.param(AGENT, (CHANGES, APPROVED), 1, id="the person asks for changes, then approves the revision"),
+    pytest.param(AGENT, (APPROVED, CHANGES), 1, id="the person approves, then asks for changes"),
     pytest.param(SYSTEM, (), 0, id="the platform settles a failed review"),
 ])
 def test_only_the_persons_send_back_counts_as_theirs(db, actor, answers, count) -> None:
     seed()
     sent_back_run(db, actor=actor, answers=answers)
     row = rows_by_id(read())["run"]
-    assert row["corrections"] == count
-    if count:
-        assert row["caught"] == "sent_back"
-    elif CHANGES not in answers:  # an earlier Request changes is still the person's, and the run's record says so
-        assert row["caught"] is None
+    assert (row["corrections"], row["caught"]) == (count, "sent_back" if count else None)
 
 
 def test_an_agents_send_back_hides_no_later_correction_by_the_person(db) -> None:

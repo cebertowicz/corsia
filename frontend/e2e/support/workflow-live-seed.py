@@ -24,7 +24,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from infra.database import get_db
+from infra.database import get_db, write_transaction
 from core.corrections_classifier import Classification
 from core.corrections_recording import ACTIVE_VERSION_SETTING, ClassifierVersion, version_key
 from core.turn_core import TurnIdentity
@@ -35,6 +35,7 @@ from infra.llm_usage import record_llm_usage
 from infra.measure_registry import sync as sync_measures
 from infra.settings import set_setting
 from infra.thread_driver import finish_turn as settle_turn
+from infra.thread_input_types import ClaimedBatch
 from infra.thread_inputs import start_idle_turn
 from jobs.corrections_recording import candidate_for_message, record_classification
 from plans import holds, service
@@ -122,23 +123,25 @@ class Seed:
         finally:
             db.close()
 
-    async def wait_idle(self) -> None:
-        """Wait until the server's own turn has taken a correction and settled: no running turn, no queued input.
+    async def when_idle(self, write=lambda db: None):
+        """Once the thread has no running turn and no queued input, do ``write`` and return what it returns.
 
-        The server is not woken by inputs this process writes, so it takes one only on its own sweep; the
-        next run's Turn starts once that turn has settled, as a person's next message would.
+        The server runs turns of its own here (these plan writes wake it, and its sweep takes queued input), so
+        ``write`` happens in the transaction that saw the thread idle: no server turn can start in between.
+        It waits 60 seconds, the interval of that sweep (``CONTINUATION_SWEEP_INTERVAL``), then says so.
         """
         for _ in range(600):
             db = get_db()
             try:
-                busy = db.execute(
-                    "SELECT 1 FROM active_turns WHERE thread_id=:t AND status='running' UNION ALL "
-                    "SELECT 1 FROM messages WHERE thread_id=:t AND delivery_state='queued' LIMIT 1",
-                    {'t': self.thread_id}).fetchone()
+                with write_transaction(db, scope='seed_when_idle'):
+                    busy = db.execute(
+                        "SELECT 1 FROM active_turns WHERE thread_id=:t AND status='running' UNION ALL "
+                        "SELECT 1 FROM messages WHERE thread_id=:t AND delivery_state='queued' LIMIT 1",
+                        {'t': self.thread_id}).fetchone()
+                    if busy is None:
+                        return write(db)
             finally:
                 db.close()
-            if busy is None:
-                return
             await asyncio.sleep(0.1)
         raise RuntimeError(f'Thread {self.thread_id} did not go idle within 60 seconds')
 
@@ -181,21 +184,18 @@ class Seed:
         finally:
             db.close()
         turn_id = f'{phase}-turn'
-        # A turn of the server's own, woken by these plan writes, can take the input before this process starts
-        # its Turn on it. Then that turn settles, and the person's message comes again.
-        for attempt in range(10):
-            await self.wait_idle()
-            db = get_db()
-            try:
-                accept_thread_input(self.thread_id, role='user', content='Run the workflow step.',
-                                    intent='apply_now', message_id=f'{phase}-input-{attempt}', created_at=stamp, db=db)
-                batch = start_idle_turn(self.thread_id, turn_id=turn_id, boot_epoch='e2e', started_at=stamp, db=db)
-            finally:
-                db.close()
-            if batch is not None and hasattr(batch, 'turn_order'):
-                break
-        else:
-            raise RuntimeError(f'Could not start real turn for {phase}: {batch}')
+
+        def start_turn(db):
+            accept_thread_input(self.thread_id, role='user', content='Run the workflow step.',
+                                intent='apply_now', message_id=f'{phase}-input', created_at=stamp, db=db)
+            batch = start_idle_turn(self.thread_id, turn_id=turn_id, boot_epoch='e2e', started_at=stamp, db=db)
+            if not isinstance(batch, ClaimedBatch):
+                queued = db.execute("SELECT id,delivery_state,delivery_error FROM messages WHERE thread_id=? "
+                                    "AND delivery_state='queued' ORDER BY input_order", (self.thread_id,)).fetchall()
+                raise RuntimeError(f'Could not start real turn for {phase}: {batch}; queued={[tuple(row) for row in queued]}')
+            return batch
+
+        batch = await self.when_idle(start_turn)
         db = get_db()
         try:
             self.identity = TurnIdentity(turn_id, batch.turn_order)
@@ -253,14 +253,16 @@ class Seed:
         db = get_db()
         try:
             batch = start_idle_turn(self.thread_id, turn_id=turn_id, boot_epoch='e2e', started_at=stamp, db=db)
-            if batch is not None and hasattr(batch, 'turn_order'):
+            if isinstance(batch, ClaimedBatch):
                 begin_batch_write(batch, attempt_id=f'{turn_id}-write', started_at=stamp, db=db)
                 settle_batch_write(f'{turn_id}-write', outcome='accepted', db=db)
         finally:
             db.close()
-        if batch is None or not hasattr(batch, 'turn_order'):
-            await self.wait_idle()
+        if batch is None:
+            await self.when_idle()
             return
+        if not isinstance(batch, ClaimedBatch):
+            raise RuntimeError(f'Could not deliver the correction for {phase}: {batch}')
         ended = (datetime.fromisoformat(stamp) + timedelta(minutes=1)).isoformat()
         result = settle_turn(turn_id, outcome='completed', ended_at=ended, successor_turn_id=f'{turn_id}-successor',
                              boot_epoch='e2e', mark_idle_checkpoint=False)
