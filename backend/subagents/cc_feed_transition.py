@@ -57,6 +57,8 @@ class CCFeedTransition:
     refresh_callback: Callable[[], Awaitable[PreparedContextPayload]] | None
     # The transition lock generation this input holds; only it may publish.
     held_lock: asyncio.Lock
+    # The admitted Turn this input belongs to; a launch rebinds it.
+    turn_id: str | None = None
     refreshed: bool = False
 
     async def refresh_once(self) -> PreparedContextPayload | None:
@@ -86,6 +88,7 @@ class CCFeedTransition:
             self.thread_id,
             target=self.target,
             effort=self.effort,
+            turn_id=self.turn_id,
             claude_dir=self.claude_dir,
             binary=self.binary,
             broadcast=self.broadcast,
