@@ -53,7 +53,7 @@ def _emit_invocation_event(
     _add_backend_to_path()
     try:
         from infra.product_events import emit_product_event  # type: ignore[import-not-found]
-    except ImportError as exc:
+    except Exception as exc:  # noqa: BLE001 - importing it reads CORSIA's config, which raises with no workspace
         _log.debug("product_events not importable; skipping emit: %s", exc)
         return
     try:

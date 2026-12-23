@@ -12,6 +12,11 @@ just the dev-tool emit-point contract.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from antipatterns import cli as ap_cli
@@ -119,6 +124,28 @@ def test_real_helper_skips_when_disabled(monkeypatch):
         findings_count=2,
         severity_counts={"error": 1, "warn": 1},
     )
+
+
+@pytest.mark.parametrize(("source", "exit_code"), [
+    ("x = 1\n", 0),
+    ("try:\n    x = 1\nexcept Exception:\n    pass\n", 1),
+])
+def test_exit_code_reflects_findings_with_no_workspace(tmp_path, source, exit_code):
+    """The real command, as a clone with no CORSIA workspace runs it (#4169)."""
+    target = tmp_path / "sample.py"
+    target.write_text(source)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CORSIA_")}
+    env |= {"HOME": str(home), "PYTHONPATH": str(Path(ap_cli.__file__).parents[1])}
+
+    done = subprocess.run(
+        [sys.executable, "-m", "antipatterns", "--repo-root", str(tmp_path), "--paths", str(target)],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )
+
+    assert done.returncode == exit_code, done.stderr
+    assert "Traceback" not in done.stderr
 
 
 def test_detect_mode_pre_commit(monkeypatch):
