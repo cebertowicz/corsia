@@ -742,8 +742,9 @@ for (const { split, atMin, scheme, name, width = 1440, wide = false } of TAB_CLO
 		}
 		// The pill's floor is its close plus a few characters of name, never less.
 		expect(geometry.pill.width, `the pill keeps its floor: ${JSON.stringify(geometry.pill)}`).toBeGreaterThanOrEqual(96);
-		// The name draws shortened by fitting itself (MiddleName), so whole means the text drawn is the whole name.
-		const wholeName = geometry.name.shown === name;
+		// The name draws shortened by fitting itself (MiddleName), so whole means the text drawn is the whole name
+		// AND the label is not cut by its own box — a typical name clipped at the box edge would otherwise count whole.
+		const wholeName = geometry.name.shown === name && geometry.name.scrollWidth <= geometry.name.clientWidth + 0.5;
 		if (longName) {
 			// A name past the pill's cap is shortened, and the close stays whole inside the row (asserted above).
 			expect(wholeName, `a name past the pill's cap is shortened: ${JSON.stringify(geometry.name)}`).toBe(false);

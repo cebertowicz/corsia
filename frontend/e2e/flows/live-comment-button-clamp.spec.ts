@@ -61,19 +61,21 @@ for (const width of [1440, 393]) {
 		// #3261: a mouse keeps the floating button beside the selection; a touch screen offers
 		// Comment only in a bar fixed at the bottom of the visible screen.
 		const touch = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
-		const box = (await button.boundingBox())!;
+		let box = (await button.boundingBox())!;
 		if (touch) {
 			const bar = page.locator('.touch-comment-bar.offered');
 			await expect(bar).toBeVisible();
 			await expect(page.locator('.sel-comment')).toHaveCount(1);
 			await expect.poll(async () => { const drawn = (await button.boundingBox())!; return drawn.height >= 44 && drawn.width >= 44; }, { message: 'the button is a 44 px target' }).toBe(true);
+			// The bar's button settles after the bar appears; read its box after those waits, not before them.
+			box = (await button.boundingBox())!;
 			const geometry = await bar.evaluate((element) => {
 				const rect = element.getBoundingClientRect(), viewport = window.visualViewport!;
 				return { bottom: rect.bottom, visibleBottom: viewport.offsetTop + viewport.height };
 			});
 			expect(Math.abs(geometry.bottom - geometry.visibleBottom), 'the bar sits at the bottom of the visible screen').toBeLessThanOrEqual(1);
-			expect(box.x, 'button starts inside the column').toBeGreaterThanOrEqual(column.x - 1);
-			expect(box.x + box.width, 'button ends inside the column').toBeLessThanOrEqual(column.x + column.width + 1);
+			expect(box.x, 'button starts inside the column').toBeGreaterThanOrEqual(column.x);
+			expect(box.x + box.width, 'button ends inside the column').toBeLessThanOrEqual(column.x + column.width);
 		} else {
 			await expect.poll(async () => (await button.boundingBox())!.x, { message: 'the button follows the end of the selected line' }).toBeGreaterThan(column.x + column.width * 0.5);
 			expect(box.x, 'button starts inside the column').toBeGreaterThanOrEqual(column.x);
