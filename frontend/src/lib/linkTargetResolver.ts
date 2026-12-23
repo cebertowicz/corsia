@@ -203,9 +203,17 @@ function defaultDeps(): LinkResolverDeps {
 	};
 }
 
-/** Opens a link written in a document: a relative target resolves from that document's folder, not the workspace root. */
-export function openDocumentLink(href: string, docPath: string | null) {
-	return resolveLinkTarget(documentLinkTarget(docPath, href), defaultDeps());
+/** The pane a link was pressed in names its chat; a link pressed outside any pane opens in the active chat. */
+function inPane(deps: LinkResolverDeps, threadId: string | null | undefined): LinkResolverDeps {
+	return threadId ? { ...deps, activeThreadId: () => threadId } : deps;
+}
+
+/**
+ * Opens a link written in a document, in the pane that shows it: a relative target resolves from that document's
+ * folder, not the workspace root.
+ */
+export function openDocumentLink(href: string, docPath: string | null, threadId: string | null) {
+	return resolveLinkTarget(documentLinkTarget(docPath, href), inPane(defaultDeps(), threadId));
 }
 
 function preservesNativeLinkBehavior(event: MouseEvent, anchor: HTMLAnchorElement, href: string): boolean {
@@ -260,7 +268,8 @@ export function installLinkTargetResolver(root: Document = document, deps = defa
 		event.preventDefault();
 		// A comment on a document resolves its links as that document's body does.
 		const docPath = anchor.closest<HTMLElement>('[data-doc-path]')?.dataset.docPath;
-		void resolveLinkTarget(docPath ? documentLinkTarget(docPath, href) : href, currentDeps);
+		const paneThread = anchor.closest<HTMLElement>('[data-link-thread]')?.dataset.linkThread;
+		void resolveLinkTarget(docPath ? documentLinkTarget(docPath, href) : href, inPane(currentDeps, paneThread));
 	};
 	root.addEventListener('click', handler);
 	root.addEventListener('auxclick', handler);

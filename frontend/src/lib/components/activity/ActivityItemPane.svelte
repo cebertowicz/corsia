@@ -4,7 +4,6 @@
 	import { EMAIL_DRAFT_SETTLED } from '$lib/emailDraft';
 	import ActivityFallback from './ActivityFallback.svelte';
 	import UnopenableDocument from './UnopenableDocument.svelte';
-	import { openActivityBrowser, openActivityDocument } from './activityDocumentOpen';
 	import { Button } from '$lib/components/ui';
 	import { keepInView } from '$lib/actions/keepInView';
 	import ErrorReference from '$lib/components/ui/ErrorReference.svelte';
@@ -16,29 +15,29 @@
 	import { isPickAny, OTHER_OPTION_ID, type DecisionDetail } from '$lib/api/attentionQueue';
 	import { markDocumentsRead, type ActivityQueueItem } from '$lib/api/activityQueue';
 	import { docComments, commentLoads } from '$lib/stores/docComments';
-	import { threadWorkspaces } from '$lib/stores/artifactWorkspace';
 	import { connectionState } from '$lib/stores/connection';
 	import { unreadReplyCount } from '$lib/docUnread';
 	import type { HeldVerb } from '$lib/api/heldReplies';
 	import { newMutationId, sendAnswer } from '$lib/stores/attentionAnswer.svelte';
 	import { emitProductEvent } from '$lib/product_events';
 	import {
-		agentsLabel, decisionOf, documentDetailOf, documentOf, heldOf, replyPosition, reviewOf, taskOf, taskSteps, answerIsReady,
-		type DecisionDraft, type DocumentLookup,
+		agentsLabel, decisionOf, documentDetailOf, documentOf, heldOf, paneThread, replyPosition, reviewOf, taskOf, taskSteps, answerIsReady,
+		type DecisionDraft,
 	} from './activityItems';
+	import { createItemTab } from './activityItemTab.svelte';
 	import { answerPressed, decideHeldPress, keepingFocus, markTaskDonePress, SUCCEEDED, type PressAction, type Pressed } from './activityPress';
 
 	/**
-	 * The open item, in the pane the chat uses for documents. A document opens in Activity's own workspace (never a
-	 * chat's), read for the chat it came from; every other kind gets the same frame. Each control settles the item
+	 * The open item, in the pane the chat uses for documents. A document opens as a tab of the chat it came from, the
+	 * tab that chat itself shows; every other kind gets the same frame. Each control settles the item
 	 * through the call its own surface already uses; the list then re-reads, and the item leaves only when the server
 	 * stops returning it. Every outcome of a press is reported here; nothing here writes the attention queue's state.
 	 */
-	let { item, workspaceKey, phone = false, showBrowser = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, surface = 'activity', onActed, onKeep, onOpenChat }: {
+	let { item, phone = false, shown = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, surface = 'activity', onActed, onKeep, onOpenChat, onLeaf }: {
 		item: ActivityQueueItem;
-		workspaceKey: string;
 		phone?: boolean;
-		showBrowser?: boolean;
+		/** Off while a phone shows the list instead: an item not on screen opens nothing in its chat. */
+		shown?: boolean;
 		draft?: DecisionDraft;
 		onDraft: (draft: DecisionDraft) => void;
 		onClearDraft: () => void;
@@ -53,6 +52,8 @@
 		/** The server let the item go without doing what was pressed: keep it open, with the reason, until the person moves on. */
 		onKeep: () => void;
 		onOpenChat: (threadId: string) => void;
+		/** Whether the chat's tabs are what this pane shows now. */
+		onLeaf?: (showing: boolean) => void;
 	} = $props();
 
 	// Every band here, the document's own review band included, names the agent asking at rest.
@@ -67,13 +68,8 @@
 	const doc = $derived(documentOf(item));
 	const sourceThread = $derived(item.source.thread_id);
 	const browserThread = untrack(() => task?.browser_thread_id ?? null);
-	$effect(() => { if (browserThread && showBrowser) openActivityBrowser(workspaceKey, browserThread); });
-	// The browser shows while its tab is open here, even with no page in it yet, as in a chat; closing the tab
-	// (tab strip or phone sheet) returns to the task.
-	const browserShown = $derived(!!browserThread && showBrowser
-		&& ($threadWorkspaces[workspaceKey]?.tabs ?? []).some((tab) => tab.kind === 'browser' && tab.threadId === browserThread));
-	// The open document keeps its original lookup context until the person moves on.
-	const documentThread = untrack(() => item.source.thread_id);
+	/** The chat whose tabs this pane shows, fixed until the person moves on. */
+	const thread = untrack(() => paneThread(item));
 	const who = $derived({ name: item.source.thread_label, id: item.source.thread_id ?? item.key });
 
 	let sending = $state(false);
@@ -91,23 +87,24 @@
 		Array.isArray(decision.recommendation) ? decision.recommendation.includes(option.id) : decision.recommendation === option.id,
 	)?.id ?? null);
 	function saveDraft() { onDraft({ selected, picked: [...picked], other }); }
-	let lookup = $state<DocumentLookup | { status: 'resolving' } | null>(null);
 
-	// A document item opens in Activity's workspace as its only tab; the item it replaces is closed through the
-	// ordinary close (which saves a pending edit and sends the open comment batch).
-	// Primitive inputs only: a re-read hands over new item objects, and the document must not reopen for that.
 	const docArtifactId = $derived(doc?.artifactId ?? null);
-	const docPath = $derived(doc?.path);
 	// A document row lands on its newest unread reply. Fixed when the pane opens: an approved review that stays open as
 	// its document must not land again.
 	const landsOnReplies = untrack(() => item.kind === 'document');
-	const replyThread = untrack(() => doc?.commentId);
+	const own = createItemTab({
+		thread,
+		browserThread,
+		artifactId: () => docArtifactId,
+		path: () => doc?.path,
+		landing: landsOnReplies ? { commentId: untrack(() => doc?.commentId) } : null,
+		shown: () => shown,
+	});
+	/** Bring the item's own tab back in front: its row was pressed again. */
+	export function show() { own.show(); }
 	$effect(() => {
-		if (browserThread) return;
-		return openActivityDocument(
-			workspaceKey, docArtifactId, documentThread, landsOnReplies, replyThread,
-			(value) => { lookup = value; }, docPath,
-		);
+		onLeaf?.(own.leafShown);
+		return () => onLeaf?.(false);
 	});
 
 	/**
@@ -205,7 +202,7 @@
 	const labelFor = (action: PressAction, label: string) => (failure?.retry === action ? 'Try again' : label);
 	/** An item the server has let go can't be acted on again. */
 	const settled = $derived(failure?.final ?? false);
-	const lookupFailed = $derived(lookup?.status === 'missing' || lookup?.status === 'failed');
+	const lookupFailed = $derived(own.lookup?.status === 'missing' || own.lookup?.status === 'failed');
 </script>
 
 {#snippet itemNotice()}
@@ -254,20 +251,20 @@
 {/snippet}
 {#snippet taskBottom()}{@render taskBand(true)}{/snippet}
 
-{#if browserShown}
-	<div class="doc-pane"><ArtifactLeaf threadId={workspaceKey} notice={noLonger || stale ? itemNotice : undefined} bottom={task ? taskBottom : undefined} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
+{#if own.browserShown}
+	<div class="doc-pane"><ArtifactLeaf threadId={thread} notice={own.inFront && (noLonger || stale) ? itemNotice : undefined} bottom={own.inFront && task ? taskBottom : undefined} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
 {:else if doc}
 	{#if lookupFailed}
 		<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label={item.title}>
 			{#snippet body()}
-				<UnopenableDocument failed={lookup?.status === 'failed'} thread={sourceThread} threadLabel={item.source.thread_label} {onOpenChat} />
+				<UnopenableDocument failed={own.lookup?.status === 'failed'} thread={sourceThread} threadLabel={item.source.thread_label} {onOpenChat} />
 			{/snippet}
 		</ActivityKindPanel>
-	{:else if lookup?.status !== 'found'}
+	{:else if own.lookup?.status !== 'found'}
 		<div class="doc-pane" aria-busy="true"></div>
 	{:else}
 		<div class="doc-pane">
-			<ArtifactLeaf threadId={workspaceKey} targetThreadId={documentThread} notice={document || noLonger || stale ? documentNotice : undefined} protectReplyLanding={landsOnReplies} collapsible={false} mode={phone ? 'compact' : 'expanded'} />
+			<ArtifactLeaf threadId={thread} notice={own.inFront && (document || noLonger || stale) ? documentNotice : undefined} protectReplyLanding={landsOnReplies} collapsible={false} mode={phone ? 'compact' : 'expanded'} />
 		</div>
 	{/if}
 {:else if decision}

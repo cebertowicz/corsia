@@ -34,13 +34,13 @@
 	import type { ArtifactLeafProps } from '$lib/artifactLeafProps';
 
 	let {
-		threadId, targetThreadId = null, notice, bottom, protectReplyLanding = false, collapsible = true, mode, escapeCloses = false, onEscapeClose, onOpenLightbox = () => {},
+		threadId, notice, bottom, protectReplyLanding = false, collapsible = true, mode, escapeCloses = false, onEscapeClose, onOpenLightbox = () => {},
 	}: ArtifactLeafProps = $props();
 
 	const workspace = $derived(threadId ? ($threadWorkspaces[threadId] ?? emptyWorkspace()) : emptyWorkspace());
 	const activeTab = $derived(getActiveTab(workspace));
 
-	const viewerTarget = (t: ArtifactTab) => targetForTab(t, $uiScope?.id ?? null, targetThreadId ?? threadId);
+	const viewerTarget = (t: ArtifactTab) => targetForTab(t, $uiScope?.id ?? null, threadId);
 
 	// Every tab opens in the document viewer. A file the backend says is an image
 	// is switched to the image viewer for as long as this leaf is mounted; nothing

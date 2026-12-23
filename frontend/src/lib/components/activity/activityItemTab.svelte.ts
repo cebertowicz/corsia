@@ -1,0 +1,99 @@
+import { untrack } from 'svelte';
+import { fromStore, get } from 'svelte/store';
+import { checkThreadRevisions } from '$lib/artifactRevisionWatch';
+import type { ArtifactTab, OpenArtifactInput } from '$lib/artifactTabs';
+import { findDocument, type DocumentLookup } from '$lib/findDocument';
+import { getActiveTab, openArtifactTab, openBrowserPane, threadWorkspaces } from '$lib/stores/artifactWorkspace';
+
+interface ItemTabPort {
+	/** The chat the item came from. Its tabs are the ones the pane shows. */
+	thread: string | null;
+	/** The thread whose browser a browser step shows; null for every other item. */
+	browserThread: string | null;
+	/** The item's document. */
+	artifactId: () => string | null;
+	path: () => string | undefined;
+	/** Land on the document's newest unread reply, in this comment's thread. */
+	landing: { commentId: string | undefined } | null;
+	/** False while a phone shows the list instead: an item not on screen opens nothing in its chat. */
+	shown: () => boolean;
+}
+
+/**
+ * The open item's own tab, among the tabs of the chat it came from. It opens through the calls the chat's own rows
+ * use, and nothing is closed when the person moves on: the tabs are the chat's.
+ */
+export function createItemTab(port: ItemTabPort) {
+	const { thread, browserThread, landing } = port;
+	const workspaces = fromStore(threadWorkspaces);
+	const workspace = $derived(thread ? workspaces.current[thread] : undefined);
+	// Primitives: a re-read of the list hands over new item objects, and the document must not reopen for that.
+	const artifactId = $derived(port.artifactId());
+	const path = $derived(port.path());
+	let lookup = $state<DocumentLookup | { status: 'resolving' } | null>(null);
+	let ownTab = $state<string | null>(null);
+	let seen = $state(false);
+	let opened: OpenArtifactInput | null = null;
+
+	const isOwn = (tab: ArtifactTab) => (browserThread
+		? tab.kind === 'browser' && tab.threadId === browserThread
+		: tab.instanceId === ownTab || (tab.artifactId !== null && tab.artifactId === artifactId));
+	const front = $derived(workspace ? getActiveTab(workspace) : null);
+	const inFront = $derived(!!front && isOwn(front));
+	// The browser shows while its tab is open, even with no page in it yet, as in a chat; closing the tab returns to
+	// the task.
+	const browserShown = $derived(!!browserThread && port.shown() && !!workspace?.tabs.some(isOwn));
+
+	function openDocument(chat: string, input: OpenArtifactInput) {
+		openArtifactTab(chat, input);
+		ownTab = get(threadWorkspaces)[chat]?.activeTabId ?? null;
+		opened = { artifactId: input.artifactId, path: input.path, title: input.title };
+	}
+
+	/** Bring the item's own tab back in front. */
+	function show() {
+		if (!thread) return;
+		if (browserThread) openBrowserPane(thread, false, browserThread);
+		else if (opened) openDocument(thread, opened);
+	}
+
+	$effect(() => { if (port.shown()) seen = true; });
+	$effect(() => { if (browserThread && port.shown()) untrack(show); });
+	$effect(() => {
+		if (browserThread || !seen || (!artifactId && !path)) return;
+		if (!thread) { lookup = { status: 'missing' }; return; }
+		// Changes made while the person was elsewhere, as opening the chat itself checks.
+		checkThreadRevisions(thread);
+		if (!artifactId && path) {
+			const title = path.split('/').pop() ?? path;
+			lookup = { status: 'found', path, title };
+			openDocument(thread, { path, title });
+		}
+		if (!artifactId) return;
+		const id = artifactId;
+		lookup = { status: 'resolving' };
+		let current = true;
+		void findDocument(id).then((found) => {
+			if (!current) return;
+			lookup = found;
+			if (found.status !== 'found') return;
+			openDocument(thread, {
+				artifactId: id,
+				path: found.path,
+				title: found.title ?? found.path.split('/').pop() ?? found.path,
+				...(landing ? { landOn: 'new-replies' as const, landOnCommentId: landing.commentId } : {}),
+			});
+		});
+		return () => { current = false; };
+	});
+
+	return {
+		get lookup() { return lookup; },
+		/** The strip also holds the chat's other tabs, so the item's own bars belong over its own tab only. */
+		get inFront() { return inFront; },
+		get browserShown() { return browserShown; },
+		/** The pane is showing the chat's tabs, not a panel of its own. */
+		get leafShown() { return browserShown || (!browserThread && lookup?.status === 'found'); },
+		show,
+	};
+}

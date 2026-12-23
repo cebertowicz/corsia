@@ -93,6 +93,8 @@ describe('DocCommentSurface suggestions', () => {
 			render({ state, target: { ...target, path: '/workspace/shared/conductor/x.md' } });
 			const body = document.body.querySelector('.md-content');
 			expect(body?.closest('[data-doc-path]')?.getAttribute('data-doc-path')).toBe('/workspace/shared/conductor/x.md');
+			// The pane's chat goes with it, so a link pressed in a comment opens in that pane.
+			expect(body?.closest('[data-link-thread]')?.getAttribute('data-link-thread')).toBe(target.threadId);
 		},
 	);
 

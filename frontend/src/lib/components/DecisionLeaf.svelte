@@ -177,7 +177,6 @@
 		     thread, so `onOpenChat` has nothing here to do. -->
 		<ActivityItemPane
 			{item}
-			workspaceKey={`decision:${threadId}:${instanceId}`}
 			{draft}
 			surface="lane"
 			onDraft={(value) => { chosenHere = true; keepDraft(value); }}

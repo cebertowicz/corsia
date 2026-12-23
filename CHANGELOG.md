@@ -10,6 +10,7 @@ thing it repaired, or left out.
 
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
+- A document you open from Activity now opens in the tabs of the chat it came from, as it does in that chat. A link in it opens beside it, a change made to the file outside CORSIA is marked, and the document is still open when you go to the chat. Before, Activity kept its own separate tabs: a link pressed there could fail with "Open a chat before opening a linked document", and the document closed when you moved on.
 - A workflow step settled by a check script (`settle:`) now settles while the lead agent that registered the script is paused. The check waits only while the plan that holds the step is paused, and runs when that plan resumes. Before, pausing the lead agent held every such step, so a finished review of another agent's work wasn't posted until the lead agent resumed.
 - An answer from a Claude model you use through an Anthropic API key can now be as long as the maximum listed for that model in the LiteLLM price list CORSIA uses. Before, CORSIA cut it off at 32,000 tokens, thinking included, even on models that allow more.
 - An Anthropic API key no longer adds models named only "latest", such as Claude Opus Latest, to your model list. They had no context window or price of their own, so they showed as unavailable and a chat couldn't run on them. The numbered models they stand for, such as Claude Opus 5.6, are listed as before.
