@@ -208,7 +208,7 @@
 		text-align: right;
 		overflow-wrap: anywhere;
 	}
-	.row.err .v { color: var(--red); }
+	.row.err .v { color: var(--red-text); }
 	.row code { font-family: 'SF Mono', monospace; font-size: var(--text-footnote); color: var(--text-secondary); }
 
 	.cap-row {

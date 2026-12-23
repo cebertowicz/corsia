@@ -340,7 +340,7 @@
 		display: flex; align-items: center; justify-content: center; gap: 8px;
 		padding: 12px; color: var(--text-muted); font-size: var(--text-footnote);
 	}
-	.first-load-error { color: var(--red); }
+	.first-load-error { color: var(--red-text); }
 	.first-load-state.full-canvas {
 		height: 100%; flex-direction: column; justify-content: center;
 	}
