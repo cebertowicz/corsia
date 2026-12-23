@@ -1,5 +1,21 @@
 //! Why a starting service never answered, with launcher refusals kept visible.
+use serde::{Deserialize, Serialize};
 use std::{fmt, fs::File, io::{Read, Seek, SeekFrom}, path::Path};
+
+/// The backend's refusal of data too old for it to upgrade. The backend owns the words and the
+/// release; the window shows the one and opens the other's page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataTooOld {
+    pub message: String,
+    pub release: Release,
+}
+
+/// The last release that still upgrades data this app can't.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Release {
+    pub version: String,
+    pub url: String,
+}
 
 /// Each way a startup wait ends without health. Callers branch on the variant,
 /// never on the wording.
@@ -13,8 +29,8 @@ pub enum StartupFailure {
     Exited { refusal: Option<String> },
     /// The cap passed without health.
     TimedOut { refusal: Option<String> },
-    /// The backend refused data too old to upgrade, in words written for the person.
-    DataTooOld(String),
+    /// The backend refused data too old to upgrade.
+    DataTooOld(DataTooOld),
     /// Asking launchd for the service's PID, or finding where the service keeps its log and state, failed.
     PidUnreadable(String),
 }
@@ -35,7 +51,7 @@ impl fmt::Display for StartupFailure {
             Self::Restarted => ("the CORSIA service restarted while it was starting", &None),
             Self::Exited { refusal } => ("the CORSIA service stopped while it was starting", refusal),
             Self::TimedOut { refusal } => ("the CORSIA service did not become ready in time", refusal),
-            Self::DataTooOld(words) | Self::PidUnreadable(words) => return f.write_str(words),
+            Self::DataTooOld(DataTooOld { message: words, .. }) | Self::PidUnreadable(words) => return f.write_str(words),
         };
         match refusal {
             Some(line) => write!(f, "{summary}: {line}"),

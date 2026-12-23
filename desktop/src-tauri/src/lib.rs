@@ -49,7 +49,7 @@ mod startup_failure;
 mod state_move;
 #[cfg(test)]
 mod test_tls;
-use startup_failure::StartupFailure;
+use startup_failure::{DataTooOld, StartupFailure};
 mod trust;
 mod unfinished_setup;
 mod version_check;
@@ -217,8 +217,9 @@ enum ServiceStartup {
     Ready { url: String },
     RequiresApproval,
     DiskImage,
-    /// The service refused data too old for it to upgrade; the window shows the backend's words.
-    DataTooOld { message: String },
+    /// The service refused data too old for it to upgrade; the window shows the backend's words and opens the
+    /// page of the release that still upgrades it.
+    DataTooOld(DataTooOld),
     /// An existing install this app can adopt: the window asks the person first.
     AdoptionOffered { workspace: String },
     /// An earlier adoption's undo could not finish; the window offers the recovery the backend chose.
@@ -674,9 +675,9 @@ struct StartupProgress {
     phase: String,
     done: Option<u64>,
     total: Option<u64>,
-    /// Why the backend refused this data, in words for the person. It reaches the page as a startup outcome only.
+    /// Why the backend refused this data, and the release that still upgrades it. It reaches the page as a startup outcome only.
     #[serde(default, skip_serializing)]
-    refusal: Option<String>,
+    refusal: Option<DataTooOld>,
 }
 
 fn read_startup_progress_file(file: &Path) -> Option<StartupProgress> {
@@ -1010,7 +1011,7 @@ fn start_service_in<R: tauri::Runtime>(
     match register_or_report_status(port)? {
         service_management::ServiceStatus::Enabled => {
             match wait_for_service(port, &app_dir) {
-                Err(StartupFailure::DataTooOld(message)) => return Ok(ServiceStartup::DataTooOld { message }),
+                Err(StartupFailure::DataTooOld(refused)) => return Ok(ServiceStartup::DataTooOld(refused)),
                 outcome => outcome?,
             }
             local_service_ready(app, service, port)
@@ -2889,19 +2890,27 @@ mod tests {
             &file,
             serde_json::json!({
                 "schema": 1, "pid": std::process::id(), "seq": 3, "phase": "failed",
-                "error": "private diagnostic", "refusal": "This data is too old.",
+                "error": "private diagnostic",
+                "refusal": { "message": "This data is too old.", "terminal": "For a terminal.", "release": { "version": "1.0", "url": "https://example.test/1.0" } },
             })
             .to_string(),
         )
         .unwrap();
         let (outcome, elapsed) = wait_on_progress(&file, Duration::from_secs(10));
-        assert_eq!(outcome.unwrap_err(), StartupFailure::DataTooOld("This data is too old.".into()));
+        let refused = DataTooOld {
+            message: "This data is too old.".into(),
+            release: startup_failure::Release { version: "1.0".into(), url: "https://example.test/1.0".into() },
+        };
+        assert_eq!(outcome.unwrap_err(), StartupFailure::DataTooOld(refused.clone()));
         assert!(elapsed < Duration::from_millis(300));
         let reading = current_startup_progress(&file, Some(std::process::id())).unwrap();
         assert!(serde_json::to_value(reading).unwrap().get("refusal").is_none());
         assert_eq!(
-            serde_json::to_value(ServiceStartup::DataTooOld { message: "This data is too old.".into() }).unwrap(),
-            serde_json::json!({ "state": "data_too_old", "message": "This data is too old." })
+            serde_json::to_value(ServiceStartup::DataTooOld(refused)).unwrap(),
+            serde_json::json!({
+                "state": "data_too_old", "message": "This data is too old.",
+                "release": { "version": "1.0", "url": "https://example.test/1.0" },
+            })
         );
     }
 
@@ -3119,8 +3128,15 @@ mod tests {
         let app = acl_test_app();
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
         for command in commands {
+            let answer = invoke_from(&webview, command, "tauri://localhost");
+            if command.starts_with("plugin:") {
+                // This app loads no plugin, so a granted plugin command fails for another reason than the grant.
+                let error = answer.unwrap_err().to_string();
+                assert!(!error.contains("not allowed"), "{command} is not granted to the startup shell: {error}");
+                continue;
+            }
             assert!(SHELL_COMMANDS.contains(&command), "{command} is not a registered app command");
-            assert!(invoke_from(&webview, command, "tauri://localhost").is_ok(), "{command} is not granted to the startup shell");
+            assert!(answer.is_ok(), "{command} is not granted to the startup shell");
         }
     }
 
@@ -3421,14 +3437,14 @@ mod tests {
     }
 
     #[test]
-    fn local_and_proxy_opener_receive_http_scopes() {
+    fn startup_shell_local_and_proxy_opener_receive_http_scopes() {
         let plugin = tauri::plugin::Builder::<tauri::test::MockRuntime>::new("opener")
             .invoke_handler(tauri::generate_handler![open_url]).build();
         let app = tauri::test::mock_builder().plugin(plugin).build(generated_context()).unwrap();
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
         local_service_ready(app.handle(), &AppServiceState::default(), 47895).unwrap();
         grant_remote_proxy_origin(app.handle(), 47911).unwrap();
-        for origin in [service_url(47895), service_url(47911)] {
+        for origin in ["tauri://localhost".to_owned(), service_url(47895), service_url(47911)] {
             for (target, expected) in [("https://example.com", true), ("file:///etc/hosts", false)] {
                 let response = tauri::test::get_ipc_response(&webview, tauri::webview::InvokeRequest {
                     cmd: "plugin:opener|open_url".into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1),
