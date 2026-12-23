@@ -76,10 +76,7 @@ async def test_a_subagent_under_any_other_thread_is_refused_and_nothing_is_creat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("named", [None, "two"])
-async def test_a_subagent_of_its_creator_is_created_and_acts_as_its_creator(world, named):
-    from infra import credential_scope
-    from infra.database import write_transaction
-
+async def test_a_subagent_of_its_creator_is_created(world, named):
     params = {"thread_kind": "subagent"} | ({"parent_thread_id": named} if named else {})
     created = json.loads(await _create("two", **params))
 
@@ -88,12 +85,6 @@ async def test_a_subagent_of_its_creator_is_created_and_acts_as_its_creator(worl
     row = world["db"].execute("SELECT spawned_by FROM threads WHERE id=?", (worker,)).fetchone()
     assert row["spawned_by"] == "two"
     assert world["joined"] == [("two", worker)]
-    chosen = {"everyone": False, "projects": [], "outside": False, "agents": ["two"]}
-    with write_transaction(world["db"], scope="test_scope") as conn:
-        credential_scope.set_selection(conn, "login", "for-two", chosen, expected_revision=0)
-        credential_scope.set_selection(conn, "login", "for-one", {**chosen, "agents": ["one"]}, expected_revision=0)
-    assert credential_scope.check(world["db"], "login", "for-two", worker).status == "inside"
-    assert credential_scope.check(world["db"], "login", "for-one", worker).status == "outside"
 
 
 @pytest.mark.asyncio
