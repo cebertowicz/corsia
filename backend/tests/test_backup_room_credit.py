@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import errno
 import logging
-import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -69,37 +68,23 @@ def test_cloned_old_backups_are_not_credited_for_room_they_do_not_free(tmp_path,
     assert all(path.exists() for path in backups), "a cloned backup frees nothing; none may be pruned"
 
 
-def test_page_copied_old_backups_are_still_credited_in_full(tmp_path, ladder, monkeypatch):
-    """The same setup with ordinary copies: they still count for their whole size and are pruned."""
+def test_page_copied_old_backups_are_still_credited_in_full(tmp_path, monkeypatch):
+    """Ordinary copies still count for their whole size: both older ones go to make the room."""
     if sys.platform != "darwin" and _supports_clone(tmp_path):
         pytest.skip("this file system clones and reports no private size: full copies are credited nothing")
-    def fail_clone(*_args, **_kwargs):
-        raise OSError("clone failed")
-
-    monkeypatch.setattr(migrations, "clone_database", fail_clone)
-    ladder[3] = lambda conn: conn.execute("CREATE TABLE migrated (x)")
     source = tmp_path / "live.db"
     writer = _wal_database(source, 3)
-    _checkpoint_then_commit(writer)
-    wal_bytes = Path(f"{source}-wal").stat().st_size
-    old = []
-    for stamp in ("20260101T000000Z", "20260201T000000Z"):
-        target = source.with_name(f"{source.name}.pre-migration-v3-{stamp}.bak")
-        shutil.copyfile(source, target)
-        old.append(target)
-    newest = source.with_name(f"{source.name}.pre-migration-v3-20260301T000000Z.bak")
-    shutil.copyfile(source, newest)
-
-    _free_space(monkeypatch, room=wal_bytes)
-    conn = sqlite3.connect(source)
     try:
-        with pytest.raises(migrations.MigrationError, match="not enough free space"):
-            migrate_to_current(conn, 4)
+        _checkpoint_then_commit(writer)
+        *old, newest = (
+            tmp_path / f"live.db.pre-migration-v3-2026010{day}T000000Z.bak" for day in (1, 2, 3)
+        )
+        for path in (*old, newest):
+            path.write_bytes(source.read_bytes())
+        _free_space_that_grows(monkeypatch, tmp_path, room=Path(f"{source}-wal").stat().st_size)
+        migrations._ensure_backup_room(source, 3)
     finally:
-        conn.close()
         writer.close()
-    # The refusal after the deletion loop is an artifact of the mocked free space, which does not
-    # grow when files go; what matters is that the older backups are credited and pruned.
     assert not any(path.exists() for path in old), "an ordinary backup frees its whole size; it must be pruned"
     assert newest.exists(), "the newest backup is never deleted"
 
@@ -205,18 +190,34 @@ def test_making_room_keeps_a_clone_that_frees_almost_nothing(tmp_path, monkeypat
     assert clone.exists() and newest.exists() and not copied.exists()
 
 
-@pytest.mark.parametrize("freed, shortfall, order", [
-    ([10, 10, 10], 10, [0, 1, 2]),  # equal copies: the oldest goes
-    ([10, 10, 10], 15, [0, 1, 2]),
-    ([1, 10, 10], 10, [1, 0, 2]),  # the near-empty oldest is not needed
-    ([1, 10, 10], 11, [0, 1, 2]),  # it is needed here
-    ([1, 2, 10], 10, [2, 0, 1]),
-    ([0, 1, 1], 10, [0, 1, 2]),  # not enough in all: nothing is spared
+@pytest.mark.parametrize("credited, freed, short, deleted", [
+    ([10, 10, 10], [10, 10, 10], 10, [0]),  # equal copies: the oldest goes
+    ([10, 10, 10], [10, 10, 10], 15, [0, 1]),
+    ([1, 10, 10], [1, 10, 10], 10, [1]),  # the near-empty oldest is not needed
+    ([1, 10, 10], [1, 10, 10], 11, [0, 1]),  # it is needed here
+    ([1, 2, 10], [1, 2, 10], 10, [2]),
+    ([0, 1, 1], [0, 1, 1], 10, None),  # not enough in all: refused, nothing goes
+    ([1, 10, 10], [1, 8, 10], 10, [1, 2]),  # the first freed less: the next is chosen for what is left
+    ([1, 10, 10], [1, 0, 10], 20, None),  # the first freed nothing and the rest cannot: no more go
 ])
-def test_the_oldest_backups_that_are_needed_go_first(tmp_path, monkeypatch, freed, shortfall, order):
-    stale = [tmp_path / str(index) for index in range(len(freed))]
-    monkeypatch.setattr(migrations, "bytes_freed_by_deleting", lambda path: freed[int(path.name)])
-    assert migrations._needed_first(stale, shortfall) == [stale[index] for index in order]
+def test_only_the_backups_needed_for_the_room_are_deleted(tmp_path, monkeypatch, credited, freed, short, deleted):
+    source = tmp_path / "live.db"
+    source.write_bytes(b"x" * 1000)
+    backups = [tmp_path / f"live.db.pre-migration-v3-2026010{day}T000000Z.bak" for day in range(1, 5)]
+    for path in backups:
+        path.write_bytes(b"x")
+    monkeypatch.setattr(migrations, "bytes_freed_by_deleting", lambda path: credited[backups.index(path)])
+    required = migrations._backup_room_state(source)[0]
+    monkeypatch.setattr(migrations.shutil, "disk_usage", lambda _path: SimpleNamespace(
+        free=required - short + sum(size for path, size in zip(backups, freed) if not path.exists()),
+    ))
+    if deleted is None:
+        with pytest.raises(migrations.BackupRoomError):
+            migrations._ensure_backup_room(source, 3)
+        deleted = [index for index, size in enumerate(credited) if size != freed[index]]
+    else:
+        migrations._ensure_backup_room(source, 3)
+    assert [index for index, path in enumerate(backups) if not path.exists()] == deleted
 
 
 @pytest.mark.parametrize("clones", [True, False])
