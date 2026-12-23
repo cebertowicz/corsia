@@ -329,8 +329,9 @@ def summary(
         )
     if reason == REVIEW_MISSING:
         return (
-            f"{pr}: CI passed for head {h7} {minutes} min ago, but the reviewer has not "
-            "finished. CORSIA has reported it. Do other work; do not poll."
+            f"{pr}: CI passed for head {h7} {minutes} min ago, and no review result is on "
+            "that commit. If the review is yours to start and none is running, start it now. "
+            "Otherwise CORSIA has reported it: do other work; do not poll."
         )
     if view.conflicting:
         return (
