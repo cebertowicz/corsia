@@ -149,7 +149,11 @@ def _upload(name: str) -> UploadFile:
 def route(monkeypatch):
     events: list[tuple[str, dict]] = []
     monkeypatch.setattr(browser_api, "emit_product_event", lambda _category, action, **fields: events.append((action, fields)))
-    monkeypatch.setattr(browser_api, "authenticate", lambda token: {"id": "user-1"} if token == "valid" else None)
+
+    async def signed_in(token):
+        return {"id": "user-1"} if token == "valid" else None
+
+    monkeypatch.setattr(browser_api, "authenticate_async", signed_in)
     monkeypatch.setattr(browser_api, "get_db", lambda: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(browser_api, "get_thread_for_user", lambda thread_id, *_args, **_kwargs: thread_id == "thread-r" or None)
     return events

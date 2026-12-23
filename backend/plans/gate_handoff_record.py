@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 OFFER_EVENT = "gate_handoff_offered"
 _ANSWERED_BY_PERSON = "user.ask_cleared"
+_CHANGES_REQUESTED = "changes_requested"
 #: An offer's decision states that end it: answered, or withdrawn (the person's Won't do, a closed run, an archive).
 _SETTLED = ("answered", "invalidated")
 
@@ -118,6 +119,19 @@ def _answers(db, node_ids: list[str], order: str):
         verdict = (json.loads(row["payload_json"] or "{}").get("detail") or {}).get("verdict")
         if isinstance(verdict, str):
             yield row["node_id"], verdict, row["created_at"]
+
+
+def person_sent_back_sql(rejection: str) -> str:
+    """Trusted alias of a ``review_rejected`` event: 1 when the send-back is the person's, else 0.
+
+    It is theirs when they recorded it, or when an agent recorded it on a step they had answered with Request
+    changes. A review the platform settled (no actor) is the reviewer's own verdict.
+    """
+    return f"""CASE WHEN {rejection}.actor_id IS NULL THEN 0 WHEN {rejection}.actor_id LIKE 'user:%' THEN 1
+      ELSE EXISTS (SELECT 1 FROM plan_node_events a
+        WHERE a.node_id={rejection}.node_id AND a.event='hold_cleared' AND a.provenance='{_ANSWERED_BY_PERSON}'
+          AND a.created_at<={rejection}.created_at AND json_valid(a.payload_json)
+          AND json_extract(a.payload_json,'$.detail.verdict')='{_CHANGES_REQUESTED}') END"""
 
 
 def _corrections(db, phases: list[tuple[str, str]]) -> list[tuple[str, str]]:

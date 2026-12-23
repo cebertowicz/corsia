@@ -43,7 +43,7 @@ from doceditor.comment_actions import (
 )
 from doceditor.comment_batch_actions import accept_all_open, decide_all_from_author
 from doceditor.comments import CommentTargetMoved, CrossArtifactIdError
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.database import get_db, write_transaction
 from api.doc_comment_access import NotCommentable, _artifact_for_read, _artifact_for_write, _assert_owns_artifact, not_commentable_response
 from api.doc_comment_decisions import comment_action_status, decision_refusal, selection_refusal
@@ -61,7 +61,7 @@ async def list_comments(
     artifact_id: str, token: str,
     timing: Annotated[str | None, Header(alias=COMMENT_TIMING_HEADER)] = None,
 ):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     log_comment_timing(timing, "GET", artifact_id)
@@ -119,7 +119,7 @@ async def _post_comment(
     artifact_id: str, token: str, body: CommentCreate,
     timing: Annotated[str | None, Header(alias=COMMENT_TIMING_HEADER)] = None,
 ):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     log_comment_timing(timing, "POST", artifact_id)
@@ -238,7 +238,7 @@ class SuggestionHistoryTransition(BaseModel):
 
 @router.post("/artifacts/{artifact_id}/suggestions/history")
 async def suggestion_history_transition(artifact_id: str, token: str, body: SuggestionHistoryTransition):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     from doceditor.suggestion_history_actions import transition_suggestion_history
@@ -257,7 +257,7 @@ async def suggestion_history_transition(artifact_id: str, token: str, body: Sugg
 @router.post("/artifacts/{artifact_id}/suggestions/accept-all")
 async def accept_all_suggestions(artifact_id: str, token: str):
     """Accept every open suggestion on the document, from every author, in one write."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -283,7 +283,7 @@ async def accept_all_suggestions(artifact_id: str, token: str):
 
 @router.post("/comments/{comment_id}/decision")
 async def decide_comment(comment_id: str, token: str, body: CommentDecision):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -333,7 +333,7 @@ class CommentPatch(BaseModel):
 
 @router.patch("/comments/{comment_id}")
 async def patch_comment(comment_id: str, token: str, body: CommentPatch):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     fields = {k: v for k, v in body.model_dump(exclude={"delivery_policy"}).items() if v is not None}

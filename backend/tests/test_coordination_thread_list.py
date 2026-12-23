@@ -24,7 +24,9 @@ async def test_list_threads_includes_owned_visible_coordination_separately(isola
                ('corsia_agent_thread_id', json.dumps({'session_id': 'workspace'}), 't'))
     db.commit()
     db.close()
-    monkeypatch.setattr(route, 'authenticate', lambda _: {'id': 'u'})
+    async def _auth_stub(_):
+        return {'id': 'u'}
+    monkeypatch.setattr(route, "authenticate_async", _auth_stub)
     result = await route.list_threads('test')
     assert {r['id'] for r in result['threads']} == {'normal', 'ordinary-archived-project'}
     assert {r['id']: r['coordination'] for r in result['coordination']} == {
