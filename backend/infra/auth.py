@@ -18,6 +18,26 @@ from fastapi import Depends, Header, HTTPException, Query
 from infra.accounts import resolve_token
 
 
+def _sign_in_step(token: str | None) -> tuple[dict | None, str | None]:
+    """The shared front of both sign-in paths.
+
+    Returns ``(user, None)`` when the request already carries an in-process
+    internal identity, ``(None, None)`` when there is no token to look up, and
+    ``(None, token)`` when the caller must still resolve the token. The
+    internal identity is a context variable, and a worker thread does not
+    inherit context variables: the lookup that moves off the loop must never
+    take this step with it.
+    """
+    from infra.internal_principal import current_internal_user
+
+    internal_user = current_internal_user()
+    if internal_user is not None:
+        return internal_user, None
+    if not token:
+        return None, None
+    return None, token
+
+
 def authenticate(token: str | None) -> dict | None:
     """Resolve a raw token to its user record, or None.
 
@@ -25,15 +45,33 @@ def authenticate(token: str | None) -> dict | None:
     a caller through. A token is a row in ``auth_tokens`` — a browser session,
     a CLI-issued api token, or the lifecycle shell's short-lived service token
     — and an expired one resolves to None exactly like an unknown one.
-    """
-    from infra.internal_principal import current_internal_user
 
-    internal_user = current_internal_user()
-    if internal_user is not None:
-        return internal_user
-    if not token:
-        return None
-    return resolve_token(token)
+    Runs the token lookup inline; an ``async`` caller awaits
+    :func:`authenticate_async` so the lookup leaves the event loop.
+    """
+    user, lookup = _sign_in_step(token)
+    if user is not None or lookup is None:
+        return user
+    return resolve_token(lookup)
+
+
+async def authenticate_async(token: str | None) -> dict | None:
+    """:func:`authenticate` with the token lookup off the event loop.
+
+    ``async`` routes and WebSocket handshakes use this: the lookup is a
+    synchronous SQLite read, and on the loop it would hold up every other
+    request while the disk is slow. ``api/drain.py`` keeps the inline lookup:
+    its routes steer a restart and must not wait behind page reads. The read
+    runs on the DB read lane, which never writes, so it cannot queue behind
+    writes. Only the lookup moves; the internal-identity check stays on the
+    loop (see :func:`_sign_in_step`).
+    """
+    from infra.db_async import run_read
+
+    user, lookup = _sign_in_step(token)
+    if user is not None or lookup is None:
+        return user
+    return await run_read(resolve_token, lookup)
 
 
 def token_from_request(token: str | None, authorization: str | None) -> str | None:

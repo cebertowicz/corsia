@@ -75,8 +75,10 @@ def delete_db(tmp_path, monkeypatch):
 
     for pool in ("_pool", "_read_pool", "_bulk_pool"):
         monkeypatch.setattr(db_async, pool, _InlineExecutor())
-    monkeypatch.setattr(threads_mod, "authenticate",
-                        lambda t: {"id": "steve"} if t == "tok" else None)
+    async def _auth(t):
+        return {"id": "steve"} if t == "tok" else None
+
+    monkeypatch.setattr(threads_mod, "authenticate_async", _auth)
     monkeypatch.setattr(threads_mod, "emit_product_event",
                         lambda *a, **kw: None)
 

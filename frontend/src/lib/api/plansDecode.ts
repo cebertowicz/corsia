@@ -37,7 +37,7 @@ const isExecution = (v: unknown): boolean =>
 const isMeasure = (v: unknown): boolean => isObject(v) && isNumOrNull(v.known) && isNum(v.unknown_rows);
 const isAmount = (v: unknown): boolean => {
 	if (!isObject(v) || !isMeasure(v.tokens) || !isMeasure(v.model_cost_usd)) return false;
-	if (!isNum(v.usage_recording_failures) || !isObject(v.execution)) return false;
+	if (!isNum(v.usage_recording_failures) || !isNum(v.priceable_recording_failures) || !isObject(v.execution)) return false;
 	if (!isObject(v.waiting) || !isNum(v.waiting.settled_seconds) || !isStrArray(v.waiting.open_starts)) return false;
 	const execution = v.execution as Record<string, unknown>;
 	return isNum(execution.settled_seconds) && isStrArray(execution.open_starts) && isNum(execution.unknown_turns) && isObject(execution.turns);
@@ -49,6 +49,7 @@ const isInitiative = (v: unknown): boolean =>
 const isCommitmentCost = (v: unknown): boolean =>
 	v === null || (isObject(v) && isStr(v.commitment_id) && isObject(v.attempts) && isNum(v.attempts.total)
 		&& isMeasure(v.tokens) && isMeasure(v.model_cost_usd) && isNum(v.usage_recording_failures)
+		&& isNum(v.priceable_recording_failures)
 		&& isObject(v.elapsed_seconds)
 		&& isNum(v.elapsed_seconds.settled_seconds) && isStrArray(v.elapsed_seconds.open_starts) && isObject(v.user_effort) && isNum(v.user_effort.known_plan_actions));
 const isEvidence = (v: unknown): boolean =>

@@ -31,18 +31,19 @@ concurrency:
 
 jobs:
   e2e:
-    name: Playwright UI-E2E (mock) ${{ matrix.shard }}/3
+    name: Playwright UI-E2E (mock) ${{ matrix.shard }}/5
     runs-on: ubuntu-24.04
     # Inside a job the suite is serial (workers: 1, fullyParallel: false, because the mock backend is shared), so it is split
-    # into three Playwright shards, each on its own VM with its own mock backend. A serial run of both projects needs over
-    # 5h; a third of that is about 2h, and 180 min leaves an hour of headroom per shard.
+    # into five Playwright shards, each on its own VM with its own mock backend. In three shards, run 51222280607 took 180 min
+    # (cut at the limit with 66 tests left), 174 min and 109 min. Playwright splits by test count, not time, so the parts are
+    # uneven: from that run's own times, five take about 60 to 135 min each, which leaves the slowest about 45 min.
     timeout-minutes: 180
 
     strategy:
       fail-fast: false
       matrix:
         run-index: ${{ fromJSON(github.event.inputs.runs || '[0]') }}
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
 
     env:
       # A GitHub-hosted runner is a throwaway VM with no CORSIA install, so
@@ -121,9 +122,9 @@ jobs:
           E2E_GREP: ${{ inputs.grep }}
         run: |
           if [ -n "$E2E_GREP" ]; then
-            bash scripts/e2e-local --grep "$E2E_GREP" --shard=${{ matrix.shard }}/3
+            bash scripts/e2e-local --grep "$E2E_GREP" --shard=${{ matrix.shard }}/5
           else
-            bash scripts/e2e-local --shard=${{ matrix.shard }}/3
+            bash scripts/e2e-local --shard=${{ matrix.shard }}/5
           fi
 
       # Every failing test keeps its trace (playwright.config.ts retain-on-failure); a failure that does not

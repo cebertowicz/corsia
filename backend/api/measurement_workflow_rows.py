@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from core.corrections_recording import (
     SOURCE_KIND_CHAT_COMMENT, SOURCE_KIND_DECISION_ANSWER, SOURCE_KIND_DOC_COMMENT,
-    SOURCE_KIND_MESSAGE, SOURCE_KIND_SENT_BACK,
+    SOURCE_KIND_MESSAGE,
 )
 from core.workflow_verdicts import Run, parse_ts
 from tools.workflow_task_fields import version_short_hash
@@ -23,7 +23,7 @@ CAUGHT_LATER = "corrected_later"
 STEP_DONE = "done"
 STEP_FAILED = "failed"
 RUN_FAILED = "failed"
-#: Person-sourced corrections: a later correction, as opposed to a reviewer sending a step back.
+#: Person-sourced corrections: a later correction, as opposed to the person sending a step back.
 _PERSON_SOURCES = frozenset({SOURCE_KIND_MESSAGE, SOURCE_KIND_DOC_COMMENT, SOURCE_KIND_CHAT_COMMENT,
                              SOURCE_KIND_DECISION_ANSWER})
 
@@ -47,7 +47,7 @@ def run_row(run: Run, record: Mapping[str, Any] | None, titles: Mapping[str, str
         "gate_rounds": _gate_rounds(record),
         "corrections": None if run.terminal_at is None else len({
             (fact.source_kind, fact.source_id) for fact in run.corrections if fact.is_correction and
-            fact.source_kind in _PERSON_SOURCES | {SOURCE_KIND_SENT_BACK}}),
+            (fact.source_kind in _PERSON_SOURCES or fact.sent_back_by_person)}),
         "finished": record is not None,
         "first_try": None if record is None else all(
             step["state"] == STEP_DONE and int(step["rounds"]) == 0 and
@@ -77,17 +77,17 @@ def _failed_step_id(record: Mapping[str, Any] | None) -> str | None:
 
 
 def _caught(run: Run, record: Mapping[str, Any] | None) -> str | None:
-    """How the run came to light as wrong: the agent's own failed step, a send-back, or a later correction.
+    """How the run came to light as wrong: the agent's own failed step, the person's send-back, or their later correction.
 
     The order is the order the facts can arrive: a failed required step fails its run once the run's work
     settles (``plans.run_end.fail_run`` closes what depends on it), a person's send-back keeps it running,
     and a correction follows a run that settled. A run that settled clean and was never corrected reads None; a run whose only
-    not-done step was closed some other way (the person's Won't do, a handed-off gate) reads None too,
-    since none of the three words fits it.
+    not-done step was closed some other way (the person's Won't do, a handed-off gate) reads None too, as
+    does one only an agent's review sent back, since none of the three words fits it.
     """
     if record is not None and any(step["required"] and step["state"] == STEP_FAILED for step in record["steps"]):
         return CAUGHT_AGENT
-    if (any(fact.source_kind == SOURCE_KIND_SENT_BACK for fact in run.corrections) or
+    if (any(fact.sent_back_by_person for fact in run.corrections) or
             record is not None and any(step.get("gate_answer") == "changes_requested" for step in record["steps"])):
         return CAUGHT_SENT_BACK
     if any(fact.is_correction and fact.source_kind in _PERSON_SOURCES for fact in run.corrections):

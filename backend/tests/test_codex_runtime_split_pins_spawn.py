@@ -155,6 +155,10 @@ def test_spawn_turn_resolves_payload_in_its_own_db_from_the_caller_values(monkey
         "prepared_context": kwargs["prepared_context"],
         "working_dir": kwargs["working_dir"],
         "project_id": kwargs["project_id"],
+        "manifest_turn_id": kwargs["successor_turn_id"],
+        "harness": kwargs["harness"],
+        "transport_model": kwargs["model"],
+        "expected_reported_model": kwargs["expected_reported_model"],
         "db": None,
     }
     assert seen["binary"] == ("requested-binary", None)
