@@ -62,7 +62,9 @@ LONGEST_WAIT = 300
 # How long the connection may go without being healthy before someone is told, whatever the cause. An ordinary outage
 # ends by itself sooner, and the relay keeps a batch for days longer. A restart starts the count again, so it is hours.
 TELL_AFTER = 4 * 3600
-LOOK_SECONDS = 300
+# How far apart the looks are. One healthy look starts that count again, so a recovery as long as the longest wait
+# between tries is always seen and a shorter one may not be. A report is at most this late.
+LOOK_SECONDS = LONGEST_WAIT
 # The same wait the measure receiver gives its senders while CORSIA is restarting.
 RESTART_WAIT = 5.0
 # How a database says "not now": busy, locked, out of memory, read-only, interrupted, I/O error, damaged,
@@ -147,10 +149,17 @@ def _where(error: Exception) -> str:
     return f"{type(error).__name__} at {steps}"
 
 
+async def _reply(ws: ClientConnection, kind: str) -> dict[str, Any]:
+    """The relay's next frame, which must be of this kind."""
+    async with asyncio.timeout(REPLY_SECONDS):  # Not wait_for: on 3.11 it can swallow a stop that lands with it (#3364).
+        return _frame(await ws.recv(), kind)
+
+
 async def _hold(ws: ClientConnection, seconds: float) -> None:
     """Wait before trying a batch again, or raise ConnectionClosed as soon as the connection it came on is gone."""
     try:
-        await asyncio.wait_for(ws.wait_closed(), seconds)
+        async with asyncio.timeout(seconds):  # Not wait_for, as in _reply.
+            await ws.wait_closed()
     except TimeoutError:
         return
     raise ws.protocol.close_exc
@@ -296,7 +305,7 @@ class RelayClient:
                     await ws.send(json.dumps({"t": "ack", "seq": seq, "refused": refused}))
 
     async def _sign_in(self, ws: ClientConnection, key: Ed25519PrivateKey, host: str) -> None:
-        hello = _frame(await asyncio.wait_for(ws.recv(), REPLY_SECONDS), "hello")
+        hello = await _reply(ws, "hello")
         try:
             nonce = base64.b64decode(hello.get("nonce") or "", validate=True)
         except (binascii.Error, TypeError, ValueError):
@@ -306,7 +315,7 @@ class RelayClient:
         signature = key.sign(CONTEXT + host.encode() + b"\0" + nonce)
         await ws.send(json.dumps({
             "t": "auth", "key": relay_key.public_half(key), "sig": base64.b64encode(signature).decode()}))
-        ready = _frame(await asyncio.wait_for(ws.recv(), REPLY_SECONDS), "ready")
+        ready = await _reply(ws, "ready")
         if ready.get("role") != "receive":
             raise Stopped("the relay enrolled this key to send, not to receive")
 

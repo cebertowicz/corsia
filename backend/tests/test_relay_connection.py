@@ -20,6 +20,7 @@ import pytest_asyncio
 from loguru import logger
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from websockets.asyncio.client import ClientConnection
 from websockets.asyncio.server import serve
 
 import infra.relay_key as relay_key
@@ -313,6 +314,33 @@ async def test_a_connection_lost_while_a_batch_is_held_is_seen_at_once(world, mo
     await relay.sockets[0].close(1011, "gone")
     await until(lambda: client.state == "waiting")
     assert client.detail == "the connection was lost" and not left and list(relay.waiting) == [1]
+
+
+@pytest.mark.parametrize(("wait", "nth"), [("recv", 1), ("recv", 2), ("wait_closed", 1)], ids=["hello", "ready", "held"])
+async def test_a_stop_that_lands_with_the_awaited_answer_still_stops(world, monkeypatch, wait, nth) -> None:
+    relay, client, connection = world
+    real, answers, stops = getattr(ClientConnection, wait), [], []
+
+    async def answer(ws, *args, **kwargs):
+        value = await real(ws, *args, **kwargs)
+        answers.append(wait)
+        if len(answers) == nth:
+            stops.append(asyncio.create_task(client.stop()))
+        return value
+
+    monkeypatch.setattr(ClientConnection, wait, answer)
+    if wait == "wait_closed":
+        _failing(monkeypatch, _busy())
+        hold = relay_client._hold
+        monkeypatch.setattr(relay_client, "_hold", lambda ws, _seconds: hold(ws, 60))
+        relay.put(batch(rec("a")))
+    await client.start(connection)
+    if wait == "wait_closed":
+        await until(lambda: "can't be stored yet" in (client.detail or ""))
+        await relay.sockets[0].close(1011, "gone")
+    await until(lambda: stops)
+    await until(stops[0].done)
+    assert client.state == "off"
 
 
 async def test_the_largest_batch_the_protocol_allows_is_taken(world) -> None:
