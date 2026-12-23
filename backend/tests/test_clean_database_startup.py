@@ -174,7 +174,7 @@ def test_schema_v2_database_refuses_because_no_migration_reaches_it() -> None:
 
         with pytest.raises(
             SchemaVersionError,
-            match="no migration registered from schema version 2",
+            match="from before CORSIA .* can’t upgrade it",
         ):
             initialize_schema(old)
 
@@ -197,7 +197,7 @@ def test_schema_v4_database_refuses_because_no_migration_reaches_it() -> None:
 
         with pytest.raises(
             SchemaVersionError,
-            match="no migration registered from schema version 4",
+            match="from before CORSIA .* can’t upgrade it",
         ):
             initialize_schema(old)
 

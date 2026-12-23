@@ -18,7 +18,10 @@ process named by ``pid`` is still making progress. The other fields:
     pre-migration copy), ``migrating``, ``validating`` (post-migration checks),
     ``recovering`` (startup work after the data is open), ``serving`` (startup
     finished; HTTP answers next), or ``failed`` (startup raised; ``error`` says
-    why).
+    why, for diagnosis).
+``refusal``
+    Set with ``failed`` when startup refused data too old to upgrade: words
+    written for the person, which the desktop app shows. ``null`` otherwise.
 ``done`` / ``total``
     Counts within the phase, or ``null`` when the phase has none: pages copied
     of the database for ``backing_up``, migration steps finished for
@@ -56,6 +59,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from infra.fs_durability import write_atomic
+from infra.migration_plan import DataTooOldError
 
 log = logging.getLogger(__name__)
 
@@ -101,7 +105,7 @@ def begin(runtime_dir: Path | None = None) -> None:
         _state = {
             "schema": 1, "pid": os.getpid(), "seq": 0, "phase": "starting",
             "done": None, "total": None, "from_version": None, "to_version": None,
-            "error": None, "started_at": now, "updated_at": now,
+            "error": None, "refusal": None, "started_at": now, "updated_at": now,
         }
         _write()
 
@@ -240,7 +244,11 @@ def fail(error: BaseException | str) -> None:
     with _lock:
         if _state is None:
             return
-        mark("failed", error=str(error)[:500] or type(error).__name__)
+        refused = isinstance(getattr(error, "__cause__", None), DataTooOldError)
+        mark(
+            "failed", error=str(error)[:500] or type(error).__name__,
+            refusal=str(error) if refused else None,
+        )
         _state = None
 
 

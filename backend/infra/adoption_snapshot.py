@@ -14,9 +14,11 @@ from pathlib import Path
 from uuid import uuid4
 
 from automation.restart_rule import parse, row_is_active
+from infra.data_version import data_too_old, stored_data_version
 from infra.database_migrations import backup_room, pre_migration_backups
 from infra.fs_durability import fsync_directory, fsync_file
 from infra.ignored_environment import IGNORED_VARIABLES
+from infra.migration_plan import DATA_TOO_OLD, DATA_TOO_OLD_NEXT_STEP
 
 #: Exit status of :func:`preflight_main` when adoption is refused with a message
 #: that is safe to show; any other failure is not forwarded.
@@ -162,21 +164,6 @@ def restart_in_flight_age(state_root: Path) -> float | None:
     return min(ages) if ages else None
 
 
-def database_schema_version(database: Path) -> int | None:
-    """The ``user_version`` in the 100-byte header, or ``None`` when the header cannot be read.
-
-    Only the header is read: the file can be gigabytes, and the source service holds it open.
-    """
-    try:
-        with open(database, "rb") as handle:
-            header = handle.read(100)
-    except OSError:
-        return None
-    if len(header) < 64 or not header.startswith(b"SQLite format 3\0"):
-        return None
-    return int.from_bytes(header[60:64], "big")
-
-
 def restart_in_flight(state_root: Path) -> bool:
     """Whether the source install is partway through restarting itself (a read-only look)."""
     return restart_in_flight_age(state_root) is not None
@@ -192,9 +179,14 @@ def check_adoption_preflight(state_root: Path, variables: list[str]) -> None:
     state_root = Path(state_root).resolve()
     from infra.schema import SCHEMA_VERSION
 
-    found = database_schema_version(state_root / "corsia.db")
+    try:
+        found = stored_data_version(state_root / "corsia.db")
+    except (OSError, sqlite3.Error):
+        raise AdoptionRefused("CORSIA couldn’t read your existing data. Choose Retry.") from None
     if found is not None and found > SCHEMA_VERSION:
         raise AdoptionDataNewer("The existing data is newer than this app.")
+    if data_too_old(found):
+        raise AdoptionRefused(f"{DATA_TOO_OLD} {DATA_TOO_OLD_NEXT_STEP}")
     present = set(variables)
     wanted = {variable: entry for entry, variable in IGNORED_VARIABLES.items() if variable in present}
     stored = stored_key_names(state_root)

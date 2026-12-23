@@ -1,18 +1,42 @@
 """Pure version-ladder planning, separate from migration execution and backups."""
 
 
+#: What the person reads, the same words on every screen. They name the release that wrote
+#: the lowest version this build upgrades and the last release that upgrades everything
+#: older, so raising the lowest registered step means rewriting them.
+DATA_TOO_OLD = "This data is from before CORSIA 0.4.1, and this version can’t upgrade it."
+DATA_TOO_OLD_NEXT_STEP = (
+    "Install CORSIA 0.5.2 from https://github.com/cebertowicz/corsia/releases/tag/v0.5.2,"
+    " start it once, then update."
+)
+
+
 class MigrationError(RuntimeError):
     """A migration refused or failed; the database is unchanged."""
 
 
+class DataTooOldError(MigrationError):
+    """The data is older than the first step this build has. Its text is written for the person."""
+
+    def __init__(self):
+        super().__init__(f"{DATA_TOO_OLD} Your data wasn’t changed. {DATA_TOO_OLD_NEXT_STEP}")
+
+
+def refuse_data_too_old(from_version, to_version, migrations):
+    """Refuse data below the lowest registered step. With no steps registered there is no floor."""
+    if from_version < to_version and migrations and from_version < min(migrations):
+        raise DataTooOldError
+
+
 def plan_steps(from_version, to_version, migrations):
-    """Return ordered source versions, refusing downgrade or a missing step."""
+    """Return ordered source versions, refusing downgrade, data below the first step or a gap."""
     if from_version > to_version:
         raise MigrationError(
             f"database schema version {from_version} is newer than this build's"
             f" {to_version}; a newer CORSIA wrote it, so this build must not"
             " downgrade it. Deploy the newer build instead."
         )
+    refuse_data_too_old(from_version, to_version, migrations)
     steps = []
     version = from_version
     while version < to_version:

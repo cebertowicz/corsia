@@ -129,9 +129,9 @@ def test_init_db_refuses_unversioned_database_without_mutating_benchmarks(
 
     from infra.database import SchemaVersionError, init_db
 
-    # An unversioned legacy database has no registered migration reaching it,
+    # An unversioned legacy database is older than the lowest registered step,
     # so startup refuses rather than guessing — leaving its rows untouched.
-    with pytest.raises(SchemaVersionError, match="no migration registered"):
+    with pytest.raises(SchemaVersionError, match="from before CORSIA .* can’t upgrade it"):
         init_db()
 
     with sqlite3.connect(init_db_path) as db:
