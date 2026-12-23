@@ -1,23 +1,7 @@
 """The guidance sweep searches without the lock and records under it (issue #4020).
 
-Every test was run on both sides. The tests guarding new behavior fail where the behavior is
-missing and pass with the fix:
-
-- failing on dev (the sweep held the guidance lock through its search): a save whose search is
-  slow makes another save wait for the lock; a save landing between search and recording cannot
-  get the lock at all; 500 candidates that fail the check read the settings row per path with
-  the search under the lock; ten saves at once with a slow status lose some to lock give-ups.
-- failing when the search runs unlocked but keeps git's optional locks: it takes
-  ``.git/index.lock`` and holds it through the walk, breaking the save beside it; a busy lock during the sweep's own
-  recording answers a fault line instead of waiting quietly.
-
-The parity, facts-equivalence and restore-probe tests pass on both sides by design — they pin
-behavior that must not change: an outside edit, a new skill, a changed one and a whole deleted
-skills folder are all swept; shared facts give the same answer as the per-path reads; and what a
-re-save can and cannot restore of a failed save's author and reason.
-
-Slowness is injected (a patched ``_git_bytes`` that sleeps, a FIFO ``.gitignore`` that pauses a
-walk, small temporary repositories); these are not real-load measurements.
+Slowness is injected (a ``git status`` that sleeps) in small temporary repositories; nothing here
+measures a machine under real load.
 """
 
 from __future__ import annotations
@@ -529,3 +513,77 @@ def test_a_re_save_after_a_sweep_recorded_it_cannot_restore_the_reason(history_s
     again = _save(workspace, skill, LOST_BODY, reason="the late reason")
     assert again.outcome == "unchanged", again
     assert "the late reason" not in _log_text(workspace), "the wording must not promise this restore"
+
+# --- What the search returns, records and reports -----------------------------
+
+
+def test_a_skills_other_new_files_are_never_checked_one_by_one(history_scope, monkeypatch):
+    """Untracked references and a symlinked skill are not guidance: the search leaves them out, so they
+    cost no per-path check on this save or any later one."""
+    import core.guidance_paths as guidance_paths
+
+    workspace, _ = history_scope
+    references = workspace / "skills" / "bulky" / "references"
+    references.mkdir(parents=True)
+    for index in range(40):
+        (references / f"note-{index}.md").write_text("reference\n")
+    (references.parent / "SKILL.md").write_text(SKILL_BODY)
+    elsewhere = workspace / "library" / "linked"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "SKILL.md").write_text(SKILL_BODY)
+    (workspace / "skills" / "linked").symlink_to(elsewhere)
+    bracketed = workspace / "projects" / "a [draft]" / "skills" / "kept"
+    bracketed.mkdir(parents=True)
+    (bracketed / "SKILL.md").write_text(SKILL_BODY)
+    checked: list[str] = []
+    real = guidance_paths.classify_guidance_path
+
+    def count(path, **kwargs):
+        if "facts" in kwargs:  # the sweep's own calls
+            checked.append(Path(path).relative_to(workspace.resolve()).as_posix())
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(guidance_paths, "classify_guidance_path", count)
+    _save(workspace, _history(workspace, "demo"), "a save\n", reason="a save")
+
+    assert checked == ["projects/a [draft]/skills/kept/SKILL.md", "skills/bulky/SKILL.md"]
+
+
+def test_a_file_that_stops_being_text_while_the_sweep_waits_is_not_recorded(history_scope, monkeypatch):
+    from infra import guidance_git
+
+    workspace, _ = history_scope
+    outside = _skill(workspace, "outside")
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text(SKILL_BODY)
+    real_acquire, calls = guidance_git._acquire, []
+
+    def swap_then_acquire(repo, *args):
+        calls.append(repo)
+        if len(calls) == 2:  # the sweep's own acquire, after its search
+            outside.write_bytes(b"\0" * 4096)
+        return real_acquire(repo, *args)
+
+    monkeypatch.setattr(guidance_git, "_acquire", swap_then_acquire)
+    saved = _save(workspace, _history(workspace, "demo"), "a save\n", reason="a save")
+
+    assert saved.outcome == "written" and len(calls) == 2
+    assert not _git(["log", "--all", "--format=%H", "--", "skills/outside/SKILL.md"], cwd=workspace).strip()
+
+
+def test_a_save_kept_only_when_recorded_says_nothing_was_kept_and_a_retry_records_its_reason(history_scope, monkeypatch):
+    from infra import guidance_git
+
+    workspace, _ = history_scope
+    skill = _skill(workspace, "whole")
+    _save(workspace, skill, SKILL_BODY, reason="first")
+    state = _fail_first_commit(guidance_git, monkeypatch)
+    changed = SKILL_BODY + "\nSecond.\n"
+
+    failed = _save(workspace, skill, changed, reason="second reason", atomic=True)
+    assert failed.outcome == "failed" and skill.read_text() == SKILL_BODY
+    assert "Nothing from this save was kept" in failed.line and "on disk" not in failed.line
+
+    state["fail"] = False
+    retried = _save(workspace, skill, changed, reason="second reason", atomic=True)
+    assert retried.outcome == "written" and "Reason: second reason" in _log_text(workspace)

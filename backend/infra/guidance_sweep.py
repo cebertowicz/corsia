@@ -17,6 +17,7 @@ from infra.guidance_history_paths import read_regular
 from infra.guidance_states import _LockBusy
 from infra.history_ignore import ignored
 
+# Keeps the lock hold short. Nothing is dropped: the rest wait for the next save, and a line says so.
 _SWEEP_LIMIT = 100
 
 
@@ -39,16 +40,14 @@ def sweep_others(repo: Path, workspace: Path, exclude: set[str]) -> list[str]:
     try:
         with closing(get_db()) as db:
             facts = workspace_facts(workspace, db)
-            globs, literals = sweep_pathspecs(workspace, db, facts=facts)
+            changed_specs, new_specs = sweep_pathspecs(workspace, db, facts=facts)
             no_optional_locks = {"GIT_OPTIONAL_LOCKS": "0"}
-            seen = set(guidance_git._changed(repo, globs, untracked=False, env=no_optional_locks))
-            if literals:
-                seen.update(guidance_git._changed(repo, literals, env=no_optional_locks))
+            seen = set(guidance_git._changed(repo, changed_specs, untracked=False, env=no_optional_locks))
+            if new_specs:
+                seen.update(guidance_git._changed(repo, new_specs, env=no_optional_locks))
             found: list[str] = []
             left = 0
-            checked = 0
             for rel in sorted(seen):
-                checked += 1
                 if len(found) == _SWEEP_LIMIT:
                     left += 1
                 elif rel not in exclude and classify_guidance_path(repo / rel, workspace=workspace, db=db, facts=facts) and is_history_text(read_regular(repo / rel)):
@@ -67,9 +66,9 @@ def sweep_others(repo: Path, workspace: Path, exclude: set[str]) -> list[str]:
                 except _LockBusy:
                     # Another save holds the guidance lock; the next save's own sweep picks the rest up.
                     logger.info(
-                        "guidance sweep: {} changed paths seen, {} checked, {:.0f} ms searching, "
+                        "guidance sweep: {} changed paths seen, {} left for the next save, {:.0f} ms searching, "
                         "{:.0f} ms waiting for the lock, 0 ms holding the lock",
-                        len(seen), checked, searching_ms, (time.monotonic() - wait_start) * 1000,
+                        len(seen), len(found) + left, searching_ms, (time.monotonic() - wait_start) * 1000,
                     )
                     return [f"{len(found) + left} more changed guidance candidates wait for the next save."]
                 held_start = time.monotonic()
@@ -83,9 +82,9 @@ def sweep_others(repo: Path, workspace: Path, exclude: set[str]) -> list[str]:
                 finally:
                     held_ms = (time.monotonic() - held_start) * 1000
         logger.info(
-            "guidance sweep: {} changed paths seen, {} checked, {:.0f} ms searching, "
+            "guidance sweep: {} changed paths seen, {} left for the next save, {:.0f} ms searching, "
             "{:.0f} ms waiting for the lock, {:.0f} ms holding the lock",
-            len(seen), checked, searching_ms, waiting_ms, held_ms,
+            len(seen), left, searching_ms, waiting_ms, held_ms,
         )
         return lines + ([f"{left} more changed guidance candidates wait for the next save."] if left else [])
     except Exception as exc:  # the save stands; the sweep failure must still be visible

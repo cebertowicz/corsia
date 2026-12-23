@@ -9,6 +9,7 @@ whose real file is a symlink, leaves the workspace or is not a regular file.
 
 from __future__ import annotations
 
+import glob
 import os
 from pathlib import Path
 
@@ -87,10 +88,10 @@ def _subdirs(base: Path) -> list[Path]:
         return []
 
 
-def _folder_specs(root: Path) -> list[str]:
-    """``:(literal)`` specs for the ``skills`` and ``context`` folders that exist under the root
-    or any scope today's shapes reach: ``.threads/<id>``, each project, and each project's
-    threads. The untracked walk then only descends into folders that are there."""
+def _new_file_specs(root: Path) -> list[str]:
+    """The guidance shapes under each ``skills`` and ``context`` folder that exists, in the root,
+    ``.threads/<id>``, each project and each project's threads. Naming the folder keeps the untracked
+    walk to folders that are there; naming the shape keeps a skill's other files out of the answer."""
     scopes = [root]
     threads = root / _THREADS_DIR
     projects = root / _PROJECTS_DIR
@@ -104,10 +105,8 @@ def _folder_specs(root: Path) -> list[str]:
                 scopes += _subdirs(inner)
     specs = []
     for scope in scopes:
-        for folder in ("skills", "context"):
-            candidate = scope / folder
-            if candidate.is_dir():
-                specs.append(f":(literal){candidate.relative_to(root).as_posix()}")
+        prefix = "" if scope == root else f"{glob.escape(scope.relative_to(root).as_posix())}/"
+        specs += [f":(glob){prefix}{shape}" for shape in _SHAPES if (scope / shape.split("/")[0]).is_dir()]
     return specs
 
 
@@ -116,8 +115,8 @@ def sweep_pathspecs(workspace: Path, db, facts: WorkspaceFacts | None = None) ->
 
     The first bounds the search for *changed and deleted* files: today's glob shapes plus every
     configured source path; the caller runs it with ``--untracked-files=no``. The second bounds
-    the search for *new* files: every configured source path plus each ``skills`` and ``context``
-    folder that exists under a scope the shapes reach. ``facts`` passes one sweep's already-read
+    the search for *new* files: every configured source path plus the same shapes, only under the
+    ``skills`` and ``context`` folders that exist. ``facts`` passes one sweep's already-read
     configured paths."""
     root = workspace.resolve(strict=False)
     paths = facts.source_paths if facts is not None else configured_source_paths(workspace, db)
@@ -125,5 +124,5 @@ def sweep_pathspecs(workspace: Path, db, facts: WorkspaceFacts | None = None) ->
         f":(literal){path.resolve(strict=False).relative_to(root).as_posix()}"
         for path in sorted(paths) if path.resolve(strict=False).is_relative_to(root)
     ]
-    globs = [f":(glob){shape}" for shape in _guidance_shapes()]
-    return [*globs, *configured_specs], [*configured_specs, *_folder_specs(root)]
+    shapes = [f":(glob){shape}" for shape in _guidance_shapes()]
+    return [*shapes, *configured_specs], [*configured_specs, *_new_file_specs(root)]

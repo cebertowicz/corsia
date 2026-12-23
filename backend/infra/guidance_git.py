@@ -27,7 +27,7 @@ from infra.guidance_cache_lock import cache_lock
 from infra.guidance_history_paths import digest as digest, file_version as file_version, find_commit as find_commit, is_empty_git_dir, write_bytes as _write_bytes
 from infra.guidance_index_sync import CORSIA_COMMITTER, consume_records, index_lock_fault, record_failure, seed_legacy_records
 from infra.guidance_messages import (
-    SAVE_COMMITTED, SAVE_FAILED, SAVE_HISTORY_OFF, SAVE_UNRECORDED, commit_message,
+    SAVE_COMMITTED, SAVE_FAILED, SAVE_HISTORY_OFF, SAVE_NOT_KEPT, SAVE_UNRECORDED, commit_message,
     is_person_author, recorded_reason, unforgeable,
 )
 from infra.guidance_states import HistoryOff, GitFault, NoRepository, _LockBusy, history_is_off
@@ -39,10 +39,6 @@ from infra.skill_save_validation import refused_save
 
 _LOCK_NAME, _LOCK_WAIT_SECONDS = "corsia-guidance.lock", 30.0
 _GIT_TIMEOUT_SECONDS = 30
-# A git call slower than this (or timed out) gets one warning line; the line names the call, its
-# milliseconds and the load average. No processor time: child totals mix every subprocess in the
-# server, so they say nothing about one call.
-_SLOW_GIT_SECONDS = 1.0
 _GIT_CONFIG = (*GIT_CONFIG_ARGS, "-c", "commit.gpgsign=false", "-c", "safe.bareRepository=explicit")
 _OUTSIDE = "Unknown editor <outside-edit@corsia.local>"
 # A workspace's own repository and Git directory, by the ``.git`` entry they were read through: neither
@@ -55,31 +51,20 @@ _GIT_DIRS: dict[tuple[Path, tuple[int, int] | None], Path] = {}
 def _git_bytes(repo: Path, *args: str, env: dict[str, str] | None = None,
                data: bytes | None = None, ok: tuple[int, ...] = (0,)) -> bytes:
     """Run the one configured Git subprocess path and retain raw object bytes."""
-    started = time.monotonic()
     try:
         done = subprocess.run(
             ["git", "-C", str(repo), *_GIT_CONFIG, *args], input=data, capture_output=True,
             timeout=_GIT_TIMEOUT_SECONDS, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})},
         )
     except subprocess.TimeoutExpired as exc:
-        _log_slow_git(args[0], time.monotonic() - started, timed_out=True)
+        # Temporary: tells a busy machine from a stuck git. Delete it when issue #4020 closes.
+        logger.warning("git {} timed out (load {:.2f})", args[0], os.getloadavg()[0])
         raise GitFault(f"git {args[0]}: {exc}") from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise GitFault(f"git {args[0]}: {exc}") from exc
-    if (elapsed := time.monotonic() - started) > _SLOW_GIT_SECONDS:
-        _log_slow_git(args[0], elapsed, timed_out=False)
     if done.returncode not in ok:
         raise GitFault(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()[:200] or done.returncode}")
     return done.stdout
-
-
-def _log_slow_git(name: str, elapsed: float, *, timed_out: bool) -> None:
-    """One warning for a git call over ``_SLOW_GIT_SECONDS`` or timed out: the call name, its
-    milliseconds and the load average. No file paths, no contents, no processor time."""
-    logger.warning(
-        "slow git call: git {} {} after {:.0f} ms (load {:.2f})",
-        name, "timed out" if timed_out else "ran", elapsed * 1000, os.getloadavg()[0],
-    )
 
 
 def _git(repo: Path, *args: str, env: dict[str, str] | None = None,
@@ -323,6 +308,8 @@ def _save(
 ) -> SaveResult:
     from infra.history_record import Version, put_back, record, write_checked
 
+    not_recorded = SAVE_NOT_KEPT if atomic else SAVE_FAILED
+
     def unrecorded(outcome: str, why: str, line: str | None) -> SaveResult:
         if not atomic:
             if isinstance(stale := write_checked(writes, expected, write), SaveResult):
@@ -338,7 +325,7 @@ def _save(
         return unrecorded("ordinary", "not text up to 1 MB", None)
     repo, why = workspace_repository(workspace, create=True)
     if repo is None and not history_is_off(why):
-        return unrecorded("failed", why or "", SAVE_FAILED.format(error=why))
+        return unrecorded("failed", why or "", not_recorded.format(error=why))
     if repo is None:
         return unrecorded("history-off", why or "", SAVE_HISTORY_OFF.format(why=why))
     try:
@@ -348,9 +335,9 @@ def _save(
         directory = git_dir(repo)
         handle, timing["lock_wait_ms"] = _acquire(repo, directory)
     except _LockBusy as exc:
-        return unrecorded("deferred", "deferred-guidance-lock", SAVE_FAILED.format(error=exc))
+        return unrecorded("deferred", "deferred-guidance-lock", not_recorded.format(error=exc))
     except (GitFault, ValueError) as exc:
-        return unrecorded("failed", str(exc), SAVE_FAILED.format(error=exc))
+        return unrecorded("failed", str(exc), not_recorded.format(error=exc))
     with _locked(handle) as db:
         if isinstance(prior := write_checked(writes, expected, write), SaveResult):
             return prior  # the edit that made it stale is recorded by the next save at its path
@@ -361,7 +348,7 @@ def _save(
         if fault is not None or not landed_all:
             if atomic:
                 put_back(prior, writes)
-            return SaveResult("failed", str(fault), line="\n".join([*lines, SAVE_FAILED.format(error=fault)]))
+            return SaveResult("failed", str(fault), line="\n".join([*lines, not_recorded.format(error=fault)]))
         landed = landed_all[0]
         if landed is not None:
             lines += ([done.format(sha=landed.sha[:7])] if done and landed.changed and not landed.unsynced else []) + landed.unsynced_line()
