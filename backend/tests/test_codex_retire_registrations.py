@@ -3,6 +3,9 @@
 Each route is held open inside its archive job. With the lock still held, the job archives every active
 registration of the thread. Once Stop has abandoned the lock, a newer turn may have registered its own
 provider thread, so the job archives only the provider thread that the route was retiring.
+
+The last two tests abandon the lock before the archive job, while the retirement is still waiting for
+something else.
 """
 
 from __future__ import annotations
@@ -184,21 +187,28 @@ async def _resumable_after_restart() -> str | None:
     return codex_runtime._CODEX_THREADS.get(THREAD)
 
 
-@pytest.mark.parametrize("route", ROUTES)
-async def test_abandoned_retirement_keeps_a_newer_turns_registration(
-    isolated_db, monkeypatch, held_job, route,
-):
+async def _abandon_and_register_a_newer_turn() -> None:
+    """Stop abandons the lock; a newer turn registers its provider thread and its process exits."""
     from registry.service import register_codex_thread
     from subagents import codex_runtime
-
-    await asyncio.to_thread(_seed, "provider-old")
-    task = await _start(route, monkeypatch, held_job)
 
     codex_runtime._LIVE.abandon(THREAD, OLD_TURN)
     async with asyncio.timeout(_HANG_LIMIT_SECONDS):
         async with codex_runtime._LIVE.lock(THREAD):
             codex_runtime._CODEX_THREADS[THREAD] = "provider-newer"
             await asyncio.to_thread(register_codex_thread, THREAD, "provider-newer")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+async def test_abandoned_retirement_keeps_a_newer_turns_registration(
+    isolated_db, monkeypatch, held_job, route,
+):
+    from subagents import codex_runtime
+
+    await asyncio.to_thread(_seed, "provider-old")
+    task = await _start(route, monkeypatch, held_job)
+
+    await _abandon_and_register_a_newer_turn()
     held_job.release.set()
     await asyncio.gather(task, return_exceptions=True)
 
@@ -221,3 +231,41 @@ async def test_retirement_under_its_lock_archives_every_active_registration(
     kept = "provider-replacement" if route == "checkpoint_continuation" else None
     assert _active_registrations() == ({kept} if kept else set())
     assert await _resumable_after_restart() == kept
+
+
+async def test_lock_abandoned_while_context_is_prepared_retires_nothing(isolated_db, monkeypatch):
+    from subagents import codex_runtime
+    from subagents.live_registry import StaleTransition
+
+    await asyncio.to_thread(_seed, "provider-old")
+
+    async def resolve(*_args, **_kwargs):
+        await _abandon_and_register_a_newer_turn()
+        return None, SimpleNamespace(delivery_mode="cold")
+
+    monkeypatch.setattr(codex_runtime, "_resolve_prepared_codex_context", resolve)
+    lock = codex_runtime._LIVE.lock(THREAD)
+    with pytest.raises(StaleTransition):
+        async with lock:
+            await codex_runtime._prepare_dispatch_context(
+                THREAD, "continue", catalog_model_id="codex/luna", prepared_context=None,
+                refresh_prepared_context=None, broadcast=None, db=None, held_lock=lock,
+            )
+
+    assert "provider-newer" in _active_registrations()
+    assert codex_runtime._CODEX_THREADS[THREAD] == "provider-newer"
+    assert await _resumable_after_restart() == "provider-newer"
+
+
+async def test_lock_abandoned_while_the_old_process_terminates_keeps_the_newer_id(isolated_db):
+    from subagents import codex_runtime
+
+    await asyncio.to_thread(_seed, "provider-old")
+    codex_runtime._APP_SESSIONS[THREAD] = SimpleNamespace(
+        codex_thread_id="provider-old", terminate=_abandon_and_register_a_newer_turn,
+    )
+    assert await codex_runtime.retire(THREAD) is True
+
+    assert _active_registrations() == {"provider-newer"}
+    assert codex_runtime._CODEX_THREADS[THREAD] == "provider-newer"
+    assert await _resumable_after_restart() == "provider-newer"

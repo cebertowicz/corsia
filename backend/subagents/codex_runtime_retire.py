@@ -56,6 +56,13 @@ def _retiring_provider_thread(thread_id: str, live: _LiveCodex | None) -> str | 
     return _CODEX_THREADS.get(thread_id) or getattr(live, "codex_thread_id", None)
 
 
+def _drop_provider_thread(thread_id: str, retiring: str | None, held_lock: asyncio.Lock) -> bool:
+    """Forget the in-memory provider thread id; once Stop abandons the lock, only the retiring one."""
+    if _LIVE.holds(thread_id, held_lock) or _CODEX_THREADS.get(thread_id) == retiring:
+        return _CODEX_THREADS.pop(thread_id, None) is not None
+    return False
+
+
 async def _retire_locked(
     thread_id: str,
     *,
@@ -65,6 +72,7 @@ async def _retire_locked(
     keep_resume_handle: bool = False,
 ) -> bool:
     """Retire local state, optionally preserving the durable provider thread."""
+    _LIVE.require_held(thread_id, held_lock)
     changed = False
     live = _LIVE.get(thread_id)
     retiring = _retiring_provider_thread(thread_id, live)
@@ -115,8 +123,7 @@ async def _retire_locked(
                 extra_pops=[_CODEX_THREADS, _APP_SESSIONS],
             )
     if not keep_resume_handle:
-        if _CODEX_THREADS.pop(thread_id, None) is not None:
-            changed = True
+        changed = _drop_provider_thread(thread_id, retiring, held_lock) or changed
         changed = await run_in_db_unless_owned(
             db, _retire_registered_thread_artifacts, thread_id, db=db,
             held_lock=held_lock, retiring_thread_id=retiring,
