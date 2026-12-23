@@ -369,7 +369,10 @@ _PRE_MIGRATION_BACKUPS_KEEP = max(
     1, int(os.getenv("CORSIA_PRE_MIGRATION_BACKUPS_KEEP", "2"))
 )
 
-#: From here a backup deletion is logged as slow, as a slow post-commit checkpoint is.
+#: Temporary diagnosis for #3978, log only: from here a backup deletion logs at WARNING, the level
+#: the diagnostic log keeps. One second is well below the 60 seconds of startup silence that
+#: fails an update, so a step that adds to one shows. Delete this and the WARNING level, with the "database
+#: opened" line in ``app_startup_init``, once #3978's silent startup step is named and fixed.
 _BACKUP_DELETION_SLOW_SECONDS = 1.0
 
 #: How long a losing starter waits for the migration's write lock.

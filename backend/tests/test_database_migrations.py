@@ -1293,7 +1293,7 @@ def test_short_room_with_only_the_newest_backup_refuses_as_before(
 
 
 def test_pruning_logs_one_info_line_with_bytes_reclaimed(
-    tmp_path, ladder, restart_clock, caplog,
+    tmp_path, ladder, restart_clock, caplog, monkeypatch,
 ):
     ladder[1] = lambda conn: conn.execute("CREATE TABLE migrated (x)")
     path = _database(tmp_path, 1)
@@ -1303,6 +1303,8 @@ def test_pruning_logs_one_info_line_with_bytes_reclaimed(
         "test.db.pre-migration-v11-20260201T000000Z.bak",
         "test.db.pre-migration-v12-20260301T000000Z.bak",
     )
+
+    _slow_backup_deletion(monkeypatch, seconds=0.0)
 
     with caplog.at_level("INFO", logger="infra.database_migrations"):
         _attempt(path)

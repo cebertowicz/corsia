@@ -29,6 +29,7 @@ def initialize_startup(logger) -> None:
     phase_started = time.monotonic()
     logger.info("startup phase: database initialization started")
     init_db()
+    # Temporary diagnosis for #3978; delete with _BACKUP_DELETION_SLOW_SECONDS.
     logger.info("startup phase: database opened in {:.1f}s", time.monotonic() - phase_started)
     heal_moved_state_paths()
     repair_moved_projections()
