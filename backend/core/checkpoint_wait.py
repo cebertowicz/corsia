@@ -5,12 +5,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TypeVar
 
 from core.checkpoint_types import CheckpointRecord
-
-
-_T = TypeVar("_T")
+from infra.app_loop import shutting_down
 
 
 @dataclass(slots=True)
@@ -44,19 +41,32 @@ async def cancel_waiting_checkpoint(scope: CheckpointWaitScope) -> CheckpointRec
     return await cancel_checkpoint(checkpoint_id)
 
 
+def _ended(waiter: asyncio.Future[CheckpointRecord]) -> CheckpointRecord:
+    """Return the attempt's end, or cancel the Turn when shutdown kept it from installing.
+
+    A cancelled Turn leaves its input queued for the next startup
+    (``infra.shutdown_claims``); a failed one would end that input too.
+    """
+    if shutting_down() and not waiter.cancelled() and (
+        waiter.exception() is not None or waiter.result().status != "installed"
+    ):
+        raise asyncio.CancelledError
+    return waiter.result()
+
+
 async def await_checkpoint_or_stop(
     scope: CheckpointWaitScope,
     checkpoint_id: str,
-    await_checkpoint: Callable[[str], Awaitable[_T]],
+    await_checkpoint: Callable[[str], Awaitable[CheckpointRecord]],
     on_stop: Callable[[CheckpointWaitScope], Awaitable[object]] | None = None,
-) -> _T:
-    """Await one checkpoint unless Stop releases the Turn.
+) -> CheckpointRecord:
+    """Await one checkpoint unless Stop or shutdown releases the Turn.
 
     ``on_stop`` runs while the scope still names the awaited checkpoint, so
     its owner can end an attempt that is part of the stopped Turn's work.
     """
     scope.checkpoint_id = checkpoint_id
-    checkpoint_waiter: asyncio.Future[_T] = asyncio.ensure_future(
+    checkpoint_waiter: asyncio.Future[CheckpointRecord] = asyncio.ensure_future(
         await_checkpoint(checkpoint_id)
     )
     stop_waiter = asyncio.create_task(scope._stop.wait())
@@ -68,7 +78,7 @@ async def await_checkpoint_or_stop(
         )
         if stop_waiter in done:
             raise asyncio.CancelledError
-        result = checkpoint_waiter.result()
+        result = _ended(checkpoint_waiter)
         settled = True
         return result
     finally:

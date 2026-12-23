@@ -62,7 +62,10 @@ async def retry_until_committed(
                 subject, result.error,
             )
         elif tries <= 5 or tries % 20 == 0:
-            log.warning("terminal write for %s still refused after %d attempts", subject, tries)
+            log.warning(
+                "terminal write for %s still refused after %d attempts: %s",
+                subject, tries, result.error,
+            )
         await asyncio.sleep(delay)
         delay = min(delay * 2, MAX_DELAY_S)
     raise AssertionError("unreachable")

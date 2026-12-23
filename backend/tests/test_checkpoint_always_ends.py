@@ -10,16 +10,20 @@ from dataclasses import replace
 
 import pytest
 
+from app_shutdown_runtime import shutdown_fork_owners
 from core import checkpoint_runtime as runtime
 from core import fork_runtime
 from core.checkpoint_resume import InstalledContinuation, ProviderBoundary, maintain_before_provider_call
 from core.checkpoint_wait import CheckpointWaitScope
 from core.checkpoint_warm_request import CheckpointAdmission
 from core.fork_types import ProviderForkResult
+from core.turn_core import commit_turn_terminal
 from infra import app_loop, checkpoint_queries, lock_retry
 from infra import checkpoints as store
+from infra.database import get_db
 from infra.input_writes import dispatch_fenced_batch
 from infra.thread_driver import admit_input
+from infra.thread_driver_types import TerminalResult
 from tests.test_checkpoint_runtime import _checkpoint, _clean_runtime, _provider, _seed  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults", "isolated_db", "fast_retry")
@@ -264,27 +268,17 @@ async def test_no_attempt_starts_once_shutdown_has_begun(monkeypatch):
     assert (launched, _status("cp")) == ([], "running")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("sender", ["person", "agent"])
-async def test_the_thread_takes_the_next_input_after_a_refused_end(monkeypatch, sender):
-    """The reported wedge: every later turn and send joined a row nothing would end."""
-    _seed("t")
-    _fails_with(monkeypatch, RuntimeError("provider failed"))
-    _refuse(monkeypatch, "fail", ERRORS["lock"]())
-    await _start()
-    await asyncio.wait({fork_runtime.handles["cp"].task}, timeout=10)
-
-    async def invoke(_request, _cancel):
-        return ProviderForkResult("body", None)
-
-    monkeypatch.setattr(runtime, "_invoke", invoke)
+def _next_input(metadata=None):
     batch = admit_input(
         "t", role="user", content="next", intent="apply_now", message_id="next-input",
-        turn_id="next-turn", boot_epoch="boot", admitted_at="t2",
-        metadata={"sender_kind": "agent", "from_thread": "peer"} if sender == "agent" else None,
+        turn_id="next-turn", boot_epoch="boot", admitted_at="t2", metadata=metadata,
     ).batch
     assert batch is not None
+    return batch
 
+
+async def _send_at_the_context_limit(batch):
+    """Drive ``batch`` to a provider call that must have a checkpoint first."""
     async def prepare(checkpoint_id, _required):
         request = replace(_checkpoint("t", checkpoint_id), originating_turn_id="next-turn")
         return CheckpointAdmission(request, _provider("t", checkpoint_id))
@@ -304,8 +298,66 @@ async def test_the_thread_takes_the_next_input_after_a_refused_end(monkeypatch, 
         evidence.mark_accepted()
         return continuation
 
-    continuation = await asyncio.wait_for(
+    return await asyncio.wait_for(
         dispatch_fenced_batch(batch, dispatch, attempt_id="attempt", started_at="t3"), 10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["person", "agent"])
+async def test_the_thread_takes_the_next_input_after_a_refused_end(monkeypatch, sender):
+    """The reported wedge: every later turn and send joined a row nothing would end."""
+    _seed("t")
+    _fails_with(monkeypatch, RuntimeError("provider failed"))
+    _refuse(monkeypatch, "fail", ERRORS["lock"]())
+    await _start()
+    await asyncio.wait({fork_runtime.handles["cp"].task}, timeout=10)
+
+    async def invoke(_request, _cancel):
+        return ProviderForkResult("body", None)
+
+    monkeypatch.setattr(runtime, "_invoke", invoke)
+    continuation = await _send_at_the_context_limit(_next_input(
+        {"sender_kind": "agent", "from_thread": "peer"} if sender == "agent" else None))
 
     assert continuation.checkpoint_id != "cp" and _status(continuation.checkpoint_id) == "installed"
     assert _status("cp") == "failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meets", ["while_waiting", "with_its_end_refused", "after_the_join"])
+async def test_shutdown_keeps_the_input_of_a_turn_that_needs_a_checkpoint(monkeypatch, meets):
+    """The next startup sends it, as it does for any Turn shutdown cancels (#4406)."""
+    _seed("t")
+
+    async def invoke(_request, cancel):
+        await cancel.wait()
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(runtime, "_invoke", invoke)
+    batch = _next_input()
+
+    async def shut_down():
+        monkeypatch.setattr(app_loop, "_ENDING", asyncio.get_running_loop())
+        await shutdown_fork_owners()
+
+    if meets == "after_the_join":
+        await shut_down()
+        turn = asyncio.create_task(_send_at_the_context_limit(batch))
+    else:
+        turn = asyncio.create_task(_send_at_the_context_limit(batch))
+        while not fork_runtime.handles:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        if meets == "with_its_end_refused":
+            _refuse(monkeypatch, "cancel", ERRORS["lock"](), times=float("inf"))
+            with pytest.raises(sqlite3.OperationalError):
+                await shut_down()
+        else:
+            await shut_down()
+
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    settled = await commit_turn_terminal("next-turn", "cancelled")
+    with get_db() as db:
+        state = db.execute("SELECT delivery_state FROM messages WHERE id='next-input'").fetchone()[0]
+    assert (settled.result, state) == (TerminalResult.LEFT_RUNNING, "queued")
