@@ -20,9 +20,10 @@ from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
-from host_access import browser_cdp, browser_control, browser_fill_marks, browser_login_page as page
+from host_access import browser_cdp, browser_control, browser_login_page as page
 from host_access import browser_grant_records, browser_saved_fills, browser_session_commands, browser_step_lifecycle
 from host_access.browser_domain import registrable_domain
+from host_access.browser_login_ready import _usable, clean_page
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
 from infra import credential_generations, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
 from infra.database import write_transaction
@@ -71,31 +72,6 @@ _RESULT_KNOWN = frozenset({"signed_in", "rejected"})
 #: The longest time an agent may ask for, in whole minutes: the grant cap. A standing grant is the person's choice
 #: alone, so nothing an agent passes can ask for one.
 MAX_MINUTES = saved_login_fills.MAX_GRANT_SECONDS // 60
-
-
-def saved_site(url: str) -> str | None:
-    """The https origin a login would be saved under, or None for anything else: the site an agent names to use it."""
-    try:
-        parts = urlsplit(url.strip())
-        return saved_logins.normalized_site(f"{parts.scheme}://{parts.netloc}")
-    except ValueError:
-        return None
-
-
-def _usable(thread_id: str, url: str) -> list[saved_logins.SavedLogin]:
-    """The logins saved for this URL's https origin by the person who owns the thread (C3: the server's thread row).
-
-    In this version an agent may use every login its person saved; each fill still needs their grant. A login
-    someone else saved is left out, so it answers exactly as one that doesn't exist.
-    """
-    origin = saved_site(url)
-    if origin is None:
-        return []
-    try:
-        user_id = saved_login_fills.thread_record(thread_id)[0]
-        return [login for login in saved_logins.logins_for_site(origin) if login.saved_by == user_id]
-    except ValueError:
-        return []
 
 
 def login_named(thread_id: str, site: str, username: str) -> str | None:
@@ -182,23 +158,14 @@ async def _fill(thread_id: str, login: saved_logins.SavedLogin, runtime: Any, co
         async with asyncio.timeout_at(deadline):
             tree = await cdp.call("Page.getFrameTree")
             loader = browser_cdp.loader_id(tree)
+            # Before the first check that can refuse: a fill tried on this visit is never ready again, whatever it ends as.
+            browser_saved_fills.mark_tried_fill(thread_id, session, loader)
             clean = await clean_page(thread_id, session, loader, domain, browser, endpoint)
         if not clean:
             return "not_clean"
         # A sign-in in a frame can land the tab on the page that embedded it: its site is a sign-in's own too.
         page_site = registrable_domain(browser_cdp.main_host(tree))
         return await _fill_on(cdp, thread_id, login, session, endpoint, loader, domain, deadline, page_site)
-
-
-async def clean_page(thread_id: str, session: str | None, loader: str, domain: str, browser: str,
-                     endpoint: str) -> bool:
-    """No agent change in the session, no agent script in this document or on the saved site, no linked window.
-    The saved-item fill (browser_item_fill) runs this same check."""
-    if (browser_fill_marks.session_marked(thread_id, session) or browser_fill_marks.scripted(thread_id, loader)
-            or browser_fill_marks.site_marked(thread_id, session, domain)):
-        return False
-    async with browser_cdp.CdpClient(browser) as cdp:
-        return not await page.linked_windows(cdp, endpoint.rstrip("/").rsplit("/", 1)[-1])
 
 
 async def _fill_on(cdp: browser_cdp.CdpClient, thread_id: str, login: saved_logins.SavedLogin, session: str | None,

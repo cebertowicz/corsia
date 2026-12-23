@@ -100,6 +100,7 @@ from infra.sqlite_clone import (
     bytes_freed_by_deleting,
     can_clone_beside,
     clone_database,
+    next_to_delete,
 )
 from infra.database import write_transaction
 from infra.checkpoint_entry_index import backfill_checkpoint_entry_search
@@ -1105,7 +1106,7 @@ def backup_room(source: Path) -> tuple[int, int]:
     the database's blocks and free almost nothing.
 
     Taking over an existing install reads this too, and must not be given a clone's smaller
-    need: restoring its snapshot after a failure writes a full copy of the database, and
+    need: restoring its snapshot after a failure can fall back to a full copy of the database, and
     deleting a database that a clone shares blocks with frees almost no room for it.
     """
     required, free, stale = _backup_room_state(source)
@@ -1200,42 +1201,27 @@ def _prune_backups(source: Path, keep_path: Path | None) -> None:
     _delete_backups(victims, "retention after migration")
 
 
-def _require_copy_room(source: Path, from_version: int) -> None:
-    """Refuse when a page copy cannot fit, whatever room a clone would need."""
-    required, free = backup_room(source)
-    if free < required:
-        raise _backup_room_error(source, from_version, required, free)
-
-
 def _ensure_backup_room(source: Path, from_version: int) -> None:
-    """Prune oldest superseded backups, never the newest, before copying pages.
+    """Prune superseded backups, never the newest, before copying pages.
 
-    Only backups whose deletion frees something are removed, and only until the
-    copy plus reserve fits. The reserve is required after the copy: a
+    One goes at a time, chosen from what is still short, so none goes that is not
+    needed to make the room; once the rest together cannot make it, none goes and
+    the migration refuses. The reserve is required after the copy: a
     crash-restart attempt is a fresh, uncontested lock winner, so nothing else
     limits how many copies it can write. If pruning cannot make room, refusing
     startup is safer than migrating without a backup.
     """
-    required, free, stale = _backup_room_state(source)
-    if free >= required:
-        return
-    _require_copy_room(source, from_version)
-    removed: list[Path] = []
-    reclaimed = 0
-    for path in stale:
-        freed = bytes_freed_by_deleting(path)  # read while the file is still there
-        if not freed:
-            continue
-        reclaimed += freed
+    while True:
+        required, free, stale = _backup_room_state(source)
+        if free >= required:
+            return
+        frees = {path: bytes_freed_by_deleting(path) for path in stale}
+        if free + sum(frees.values()) < required:
+            raise _backup_room_error(source, from_version, required - sum(frees.values()), free)
+        path = next_to_delete(frees, required - free)
         path.unlink()
-        removed.append(path)
-        if shutil.disk_usage(source.parent).free >= required:
-            break
-    log.info(
-        "Pruned %d pre-migration backup(s), reclaimed %d bytes (making room for the backup)",
-        len(removed), reclaimed,
-    )
-    _require_copy_room(source, from_version)
+        log.info("Pruned pre-migration backup %s, reclaimed %d bytes (making room for the backup)",
+                 path.name, frees[path])
 
 
 def _write_backup(conn: sqlite3.Connection, from_version: int) -> Path | None:

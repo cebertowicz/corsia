@@ -16,7 +16,7 @@ import pytest
 
 from tests.project_ref_helpers import select_workspace
 from tests.test_checkpoint_placement import _add, _drain, _log, _mark, _raw, _repo
-from tests.test_continuity_staging import _connect, _db, _seed_thread, _tool_db
+from tests.test_continuity_staging import _db, _seed_thread, _tool_db
 
 THREAD = "owner"
 PERSON_WORDS = "Always cite the commit a check ran on."
@@ -40,7 +40,7 @@ class Env:
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch) -> Env:
+def env(tmp_path, monkeypatch, use_database) -> Env:
     from core import placement_worker
 
     workspace = _repo(tmp_path)
@@ -50,7 +50,7 @@ def env(tmp_path, monkeypatch) -> Env:
     _seed_thread(db, THREAD)
     db.execute("UPDATE threads SET title='Lane', agent_enabled=1 WHERE id=?", (THREAD,))
     db.commit()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(path)))
+    use_database(path)
     monkeypatch.setattr(
         "core.context_source_paths.append_context_source_change", lambda *a, **k: None,
     )

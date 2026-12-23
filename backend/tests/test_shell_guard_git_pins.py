@@ -13,6 +13,7 @@ if str(_BACKEND_DIR) not in sys.path:
 
 from infra.project_repo_policy import RepoPolicy  # noqa: E402
 from tools import git_branch_options, git_command_shape, shell_guard  # noqa: E402
+from tools import repo_sandbox_profile  # noqa: E402
 from tools.repo_worktree_guidance import branch_pinned_worktree_guidance  # noqa: E402
 
 
@@ -42,7 +43,7 @@ def _register(monkeypatch, *policies: RepoPolicy, remotes=("origin",)) -> None:
     monkeypatch.setattr(
         git_command_shape, "_configured_remote_names", lambda _repo: set(remotes)
     )
-    monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _p: [])
+    monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _p: [])
 
 
 def _pinned(monkeypatch, tmp_path, *, protect=True, **kwargs):
