@@ -52,7 +52,7 @@ from api.measurement_workflow_copy import summary as _summary
 from api.measurement_workflow_threads import agents as _agents, labels as _labels, plan_targets as _plan_targets
 from api.measurement_scope import resolve_grain, validate_scope
 from api.measurement_workflow_engine import priced_scope_runs, verdicts as _verdicts
-from api.measurement_workflow_rows import run_row as _run_row
+from api.measurement_workflow_rows import change_requests as _change_requests, run_row as _run_row
 from api.measurement_workflow_table import PAGE as TABLE_PAGE, table as _table
 from core.measurement_scope import Grain, MeasurementScope, Window, parse_zone, query_params, scope_cte
 from core.workflow_builtin_operands import scoped_runs
@@ -247,6 +247,7 @@ def _entries(db: sqlite3.Connection, windowed: Snapshot, full: Snapshot, grain: 
         return []
     ids = [run.run_id for run in history_runs]
     records = run_end_records(db, ids)
+    asked = _change_requests(db, history_runs)
     titles = _step_titles(db, {node_id for record in records.values()
                                for step in record["steps"] for node_id in step["node_ids"]})
     agents = _agents(db, ids)
@@ -256,8 +257,8 @@ def _entries(db: sqlite3.Connection, windowed: Snapshot, full: Snapshot, grain: 
     working = _working_seconds(db, ids)
     verdicts, calls = _verdicts(db, full)
     by_ref = {history.ref: history for history in full.workflows}
-    rows = {run.run_id: _run_row(run, records.get(run.run_id), titles, agents.get(run.run_id),
-                                 working.get(run.run_id), parse_zone(grain.zone))
+    rows = {run.run_id: _run_row(run, records.get(run.run_id), asked.get(run.run_id, ()), titles,
+                                 agents.get(run.run_id), working.get(run.run_id), parse_zone(grain.zone))
             for run in history_runs}
     for run_id, row in rows.items():
         row["plan_target"] = targets.get(run_id)
