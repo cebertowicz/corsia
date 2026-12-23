@@ -1,11 +1,12 @@
 """What a process shutdown does with the Turns it interrupts, and with queued input.
 
-A shutdown cancels the tasks that drive Turns. Ending such a Turn ``cancelled`` would
-end its input with it, or leave its work stopped with nothing to resume it (#4406, #4622).
-So the Turn is left running, as a crash at the same moment leaves it: ``recover_threads``
-ends it at the next startup, claims an input that was never written again, and wakes the
-agent to continue. Input that arrives once the stop has begun waits in the queue for that
-startup. A person's Stop commits its own terminal (``ws.stop_control``) and still ends both.
+A shutdown cancels the tasks that drive Turns, and an interrupted Turn ends ``cancelled``.
+Two kinds are left running instead, as a crash at the same moment leaves them, for
+``recover_threads`` to end at the next startup: a Turn holding input that never reached a
+provider, which is claimed again (#4406), and a Turn whose open tool call the stop signal
+itself ended, whose agent is woken to continue (#4622). Input that arrives once the stop
+has begun waits in the queue for that startup. A person's Stop commits its own terminal
+(``ws.stop_control``) and still ends both.
 """
 
 from __future__ import annotations
@@ -17,6 +18,14 @@ from infra.app_loop import shutting_down
 from infra.database import get_db
 from infra.provider_write_evidence import ProviderWriteEvidence
 from infra.thread_driver_types import TerminalResult, TerminalSettlement
+
+# The Turns whose open tool call the stop signal ended; they matter only until this process exits.
+_CUT_OFF: set[str] = set()
+
+
+def cut_off(turn_id: str) -> None:
+    """Record that the stop signal is ending this Turn's open tool call."""
+    _CUT_OFF.add(turn_id)
 
 
 def shutdown_cancelled(outcome: str, error: object = None) -> bool:
@@ -44,10 +53,9 @@ def left_for_next_startup(
 ) -> TerminalSettlement | None:
     """The result for a Turn to leave running, or None to end it as usual.
 
-    Recovery ends the Turn, claims again an input never fenced for a write, and wakes the
-    agent to continue. It never sends an input that was written, or may have been. So a
-    Turn whose write is unsettled ends here, as does one whose only input may or may not
-    have arrived: nothing may answer that input automatically.
+    Recovery claims again an input never fenced for a write, and never sends one that was
+    written, or may have been. It also wakes the agent, so a cut-off Turn with an ambiguous
+    input ends here instead: nothing may answer that input automatically.
     """
     if not shutdown_cancelled(outcome, error):
         return None
@@ -59,9 +67,9 @@ def left_for_next_startup(
             "AND write_started_at IS NOT NULL AND write_outcome IS NULL) "
             "AND (EXISTS (SELECT 1 FROM messages WHERE active_turn_id=t.id "
             "AND delivery_state='queued' AND write_started_at IS NULL) "
-            "OR NOT EXISTS (SELECT 1 FROM messages WHERE active_turn_id=t.id "
-            "AND write_outcome='ambiguous'))",
-            (turn_id,),
+            "OR (? AND NOT EXISTS (SELECT 1 FROM messages WHERE active_turn_id=t.id "
+            "AND write_outcome='ambiguous')))",
+            (turn_id, turn_id in _CUT_OFF),
         ).fetchone()
     finally:
         connection.close()

@@ -99,16 +99,6 @@ def _running_turn() -> str:
         db.close()
 
 
-def _recovery_registrations() -> list[tuple[str, str]]:
-    from infra.database import get_db
-
-    db = get_db()
-    try:
-        return [tuple(row) for row in db.execute("SELECT turn_id,reason FROM restart_wake_registrations")]
-    finally:
-        db.close()
-
-
 async def _shut_down() -> None:
     """Forget the loop, stop Native owners and drain, in the order ``lifespan`` does.
 
@@ -403,10 +393,7 @@ async def test_a_native_turn_waiting_to_call_its_model_is_claimed_by_the_next_st
 async def test_a_native_turn_whose_response_started_is_not_sent_again(
     thread, drained, monkeypatch, saved,  # noqa: F811
 ):
-    """Once a response starts the model has the message, even if saving that fact fails.
-
-    Saved, the shutdown leaves the Turn for the next startup to end and wake the agent (#4622).
-    """
+    """Once a response starts the model has the message, even if saving that fact fails."""
     from core import native_turn_runtime
 
     published = _native(monkeypatch, thread)
@@ -431,17 +418,12 @@ async def test_a_native_turn_whose_response_started_is_not_sent_again(
     await asyncio.wait_for(reached.wait(), _HANG_GUARD_SECONDS)
     await _shut_down()
 
-    published.assert_not_awaited()  # only a committed terminal is shown
-    if saved:
-        assert _state() == (("delivered", "accepted", True), ["running"])
-        turn_id = _running_turn()
+    assert published.await_count == saved  # only a committed terminal is shown
     recovered = _next_startup()
     message, turns = _state()
     assert message[:2] == (("delivered", "accepted") if saved else ("ambiguous", "ambiguous"))
-    assert turns == ["error"]  # one Turn: nothing claimed it again
+    assert turns == ["cancelled" if saved else "error"]  # one Turn: nothing claimed it again
     assert recovered.batches == ()
-    if saved:
-        assert _recovery_registrations() == [(turn_id, "restart_recovery")]
 
 
 @pytest.mark.asyncio

@@ -37,6 +37,7 @@ class Provider:
 
     def __init__(self, slow_exit: bool = False) -> None:
         self.slow_exit = slow_exit
+        self.on_event = None
 
     def _request_terminate(self) -> None:
         return None
@@ -49,6 +50,13 @@ class Provider:
 
     close = terminate
 
+    async def carry_on(self) -> None:
+        """What the CLI does when its call fails: ask the model again, and end the Turn with that answer."""
+        await asyncio.sleep(0.3)
+        if self.returncode is None:
+            await self.on_event({"kind": "result", "stop_reason": "end_turn", "result": "answered without the tool"})
+        say(f"CLI {'answered' if self.returncode is None else 'killed'}")
+
 
 def run_turn(thread_id: str, turn_id: str, *, spawned_by: str | None = None, slow_exit: bool = False) -> None:
     """Give the thread a live Claude Code process whose Turn has accepted its input."""
@@ -57,6 +65,8 @@ def run_turn(thread_id: str, turn_id: str, *, spawned_by: str | None = None, slo
     from infra.input_writes import begin_batch_write, settle_batch_write
     from infra.thread_driver import admit_input
     from infra.thread_input_types import TurnIdentity
+    from subagents.cc_runtime_events import _make_on_event
+    from subagents.cc_runtime_helpers import _default_broadcast
     from subagents.cc_runtime_state import _LIVE, _Live
 
     db = get_db()
@@ -68,10 +78,12 @@ def run_turn(thread_id: str, turn_id: str, *, spawned_by: str | None = None, slo
                         turn_id=turn_id, boot_epoch=BOOT_EPOCH, admitted_at="t1").batch
     begin_batch_write(batch, attempt_id=f"{turn_id}:write", started_at="t1")
     settle_batch_write(f"{turn_id}:write", outcome="accepted")
-    _LIVE.put(thread_id, _Live(
+    live = _Live(
         session=Provider(slow_exit), parent_thread_id=spawned_by, name=thread_id, turn_active=True,
         corsia_turn=TurnIdentity(turn_id, batch.turn_order), tool_registry=SimpleNamespace(), tool_token=TOKEN,
-    ))
+    )
+    live.session.on_event = _make_on_event(live, thread_id, _default_broadcast, None)
+    _LIVE.put(thread_id, live)
 
 
 def send_second() -> None:
@@ -90,7 +102,14 @@ def tool(case: str):
 
             return await DelegateStopTool().execute(WORKER, _thread_id=THREAD)
         say("OPEN")
-        await asyncio.Event().wait()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if case == "carry_on":
+                from infra.background_tasks import track_background_task
+                from subagents.cc_runtime_state import _LIVE
+
+                track_background_task(asyncio.create_task(_LIVE.get(THREAD).session.carry_on()))
 
     return execute
 
@@ -114,6 +133,48 @@ def open_fork() -> None:
     )
 
 
+def hold_result_for_checkpoint() -> None:
+    """The tool returns at once; its result waits on a checkpoint whose provider never answers.
+
+    That one is due, and the result's own record, are given. The attempt, the wait and their end are real.
+    """
+    import api.cc_attach as attach
+    from core import checkpoint_runtime as runtime
+    from core.checkpoint_types import CheckpointProviderForkRequest, CheckpointRequest
+    from core.checkpoint_wait import await_checkpoint_or_stop, cancel_waiting_checkpoint
+    from infra.database import get_db
+    from subagents import harness_tool_bridge
+
+    async def returned(*_args, turn_identity, **_kwargs):
+        return SimpleNamespace(turn_identity=turn_identity)
+
+    async def never_answers(_request, cancel_event):
+        say("OPEN")
+        await cancel_event.wait()
+
+    async def settle(live, thread_id, _result, identity):
+        db = get_db()
+        through, seq = db.execute("SELECT id,seq FROM messages WHERE thread_id=? AND id<>'second'", (thread_id,)).fetchone()
+        db.close()
+        target = SimpleNamespace(harness="native", catalog_id="openai/test", provider="openai")
+        record = await runtime.request_checkpoint(CheckpointRequest(
+            id="checkpoint", thread_id=thread_id, history_epoch=0, previous_generation_id=None,
+            through_seq=seq, through_message_id=through, trigger="pressure", mode="warm",
+            source_harness="claude-code", source_model=MODEL, writer_harness=target.harness,
+            writer_model=target.catalog_id, originating_turn_id=identity.turn_id, first_included_seq=seq, started_at="t2",
+        ), CheckpointProviderForkRequest(
+            fork_id="checkpoint", thread_id=thread_id, target=target, instruction="checkpoint",
+            reasoning_effort=None, working_dir=os.environ["CORSIA_WORKSPACE"],
+        ), owned=True)
+        await await_checkpoint_or_stop(
+            live.checkpoint_wait_scope, record.id, runtime.await_checkpoint, on_stop=cancel_waiting_checkpoint)
+        return True
+
+    attach.execute_tool = returned
+    runtime._invoke = never_answers
+    harness_tool_bridge.settle_cc_tool_result = settle
+
+
 def loopback_socket() -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
@@ -129,7 +190,7 @@ def main(case: str) -> None:
     assert config.DB_PATH.resolve().is_relative_to(state)
 
     import uvicorn
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Response
 
     import api.cc_attach as attach
     import main as backend
@@ -152,6 +213,8 @@ def main(case: str) -> None:
                 run_turn(WORKER, "worker-turn", spawned_by=THREAD, slow_exit=True)
             if case == "fork":
                 open_fork()
+            if case == "checkpoint":
+                hold_result_for_checkpoint()
             send_second()
             say("READY")
             yield
@@ -169,11 +232,14 @@ def main(case: str) -> None:
         receipt = await do_stop({"id": "user-1"}, THREAD, None, None, "open-turn", owns_thread_fn=owns)
         return {"outcome": receipt.outcome}
 
-    @app.get("/__never")
-    async def never():
-        say("OPEN")
-        await asyncio.Event().wait()
+    async def never(request):
+        """Open until its client leaves."""
+        say("HELD")
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.01)
+        return Response()
 
+    app.add_route("/__never", never)
     app.mount("/", backend.app)
     sock = loopback_socket()
     say(f"DB {config.DB_PATH.resolve()}")

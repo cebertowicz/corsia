@@ -79,11 +79,11 @@ def start(tmp_path):
         backend.process.wait(timeout=10)
 
 
-async def _open(backend: Backend, method: str, path: str, **kwargs):
+async def _open(backend: Backend, method: str, path: str, opened_line: str = "OPEN", **kwargs):
     """Send one request and return once it is open; its client stays connected."""
     client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{backend.said_already('PORT ')}", timeout=None)
     request = asyncio.create_task(client.request(method, path, **kwargs))
-    opened = asyncio.create_task(asyncio.to_thread(backend.said, "OPEN"))
+    opened = asyncio.create_task(asyncio.to_thread(backend.said, opened_line))
     await asyncio.wait({request, opened}, return_when=asyncio.FIRST_COMPLETED)
     assert not request.done(), f"{request}: {backend.output()[-4000:]}"
     await opened
@@ -93,6 +93,10 @@ async def _open(backend: Backend, method: str, path: str, **kwargs):
 async def _signal_and_wait(backend: Backend, number: int, client, request) -> None:
     """Signal the backend and wait for it to exit with the client still connected."""
     backend.process.send_signal(number)
+    await _exited(backend, client, request)
+
+
+async def _exited(backend: Backend, client, request) -> None:
     try:
         await asyncio.to_thread(backend.process.wait, _STOP_SECONDS)
     except subprocess.TimeoutExpired:
@@ -141,6 +145,22 @@ async def test_an_open_tool_call_does_not_hold_the_stop(start, monkeypatch, numb
 
 
 @pytest.mark.asyncio
+async def test_a_result_waiting_on_a_checkpoint_does_not_hold_the_stop(start, monkeypatch):
+    """The tool has returned; its call stays open until a checkpoint ends, and that one never would."""
+    backend = start("checkpoint")
+    call = await _open(backend, "POST", f"/api/cc/_tool-bridge/{THREAD}", **_tool_call())
+    await _signal_and_wait(backend, signal.SIGTERM, *call)
+
+    assert "Application shutdown complete" in backend.output()
+    assert backend.rows("SELECT status FROM checkpoints") == [("cancelled",)]
+    assert backend.rows(_TURNS) == [("open-turn", "running")]
+    assert _next_start(backend, monkeypatch) == [(THREAD, "open-turn", "restart_recovery")]
+    # The message queued behind the Turn runs once, in the one Turn the next start opens.
+    assert backend.rows(_TURNS) == [("open-turn", "error"), (f"next-{THREAD}", "running")]
+    assert backend.rows(_SECOND) == [("queued", None, f"next-{THREAD}")]
+
+
+@pytest.mark.asyncio
 async def test_an_open_fork_call_does_not_hold_the_stop(start):
     backend = start("fork")
     call = await _open(backend, "POST", f"/api/cc/_tool-bridge/{THREAD}", **_tool_call(**{"X-CORSIA-Fork-Id": "fork"}))
@@ -177,7 +197,25 @@ async def test_a_worker_its_parent_was_stopping_at_the_signal_stays_stopped(star
 async def test_a_second_sigint_still_forces_the_server_to_quit(start):
     """A request CORSIA does not own is not cut short, so the first signal waits for it."""
     backend = start("other")
-    client, request = await _open(backend, "GET", "/__never")
+    client, request = await _open(backend, "GET", "/__never", "HELD")
     backend.process.send_signal(signal.SIGINT)
     await asyncio.to_thread(backend.said, "INFO:     Waiting for connections to close")
     await _signal_and_wait(backend, signal.SIGINT, client, request)
+
+
+@pytest.mark.asyncio
+async def test_no_answer_is_built_on_a_call_the_stop_ended(start, monkeypatch):
+    """Another request holds the stop open, long enough for the CLI to carry on without its tool."""
+    backend = start("carry_on")
+    held_client, held = await _open(backend, "GET", "/__never", "HELD")
+    call = await _open(backend, "POST", f"/api/cc/_tool-bridge/{THREAD}", **_tool_call())
+    backend.process.send_signal(signal.SIGTERM)
+    await asyncio.to_thread(backend.said, "CLI ")
+    assert backend.process.poll() is None  # still held open
+    assert backend.rows(_TURNS) == [("open-turn", "running")]
+
+    held.cancel()
+    await asyncio.gather(held, return_exceptions=True)
+    await held_client.aclose()
+    await _exited(backend, *call)
+    assert _next_start(backend, monkeypatch) == [(THREAD, "open-turn", "restart_recovery")]

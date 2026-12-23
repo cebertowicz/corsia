@@ -1,4 +1,4 @@
-"""A Turn a stop interrupts resumes once at the next start, on every harness (#4622).
+"""What a stop does with the Turn it interrupts, and with the message queued behind it (#4622).
 
 The runtimes' own shutdown and the whole startup recovery pass are real. The provider
 processes are stand-ins, and nothing is sent to a model.
@@ -44,14 +44,14 @@ def _send(message_id: str, turn_id: str, *, intent: str = "queue_after_turn", me
                        materialize_passive_digest=False).batch
 
 
-def _claude_turn(metadata: dict | None = None) -> str:
+def _claude_turn(metadata: dict | None = None, outcome: str = "accepted") -> str:
     from infra.input_writes import begin_batch_write, settle_batch_write
     from infra.thread_input_types import TurnIdentity
     from subagents.cc_runtime_state import _LIVE, _Live
 
     batch = _send("first", "stopped-turn", intent="apply_now", metadata=metadata)
     begin_batch_write(batch, attempt_id="write", started_at="t1")
-    settle_batch_write("write", outcome="accepted")
+    settle_batch_write("write", outcome=outcome)
     _LIVE.put(THREAD, _Live(
         session=SimpleNamespace(terminate=AsyncMock()), parent_thread_id=None, name="cc",
         corsia_turn=TurnIdentity(batch.turn_id, batch.turn_order), turn_active=True,
@@ -120,74 +120,58 @@ async def _start_again(monkeypatch, boot: str = "next-boot", *, told_to_stop: bo
 @pytest.fixture(autouse=True)
 def _no_runtime_left():
     from codex_runtime_fixtures import _reset_runtime
+    from infra import shutdown_claims
     from subagents.cc_runtime_state import _LIVE
 
     yield
+    shutdown_claims._CUT_OFF.clear()  # a real one ends with its process
     _LIVE.pop(THREAD, None)
     _reset_runtime()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", ["claude-code", "codex", "native"])
-async def test_a_stopped_turn_resumes_once_and_its_queued_message_runs_once(
+async def test_a_stop_ends_the_turn_and_its_queued_message_runs_once(
     thread, drained, monkeypatch, harness,  # noqa: F811
 ):
+    """With no tool call for the signal to end, nothing resumes the Turn."""
     turn_id = await _open_turn(harness, monkeypatch, thread)
     _send("second", "unused")
     await _stop_process()
 
-    assert _rows("SELECT id,status FROM active_turns") == [(turn_id, "running")]
+    assert _rows("SELECT id,status FROM active_turns") == [(turn_id, "cancelled")]
     assert _rows("SELECT delivery_state,active_turn_id FROM messages WHERE id='second'") == [("queued", None)]
-    # Nothing tells the person their Turn was ended: it resumes.
-    assert _rows("SELECT COUNT(*) FROM messages WHERE content LIKE '%backend shutdown%'") == [(0,)]
-
     recovered = await _start_again(monkeypatch)
-    (settled,) = recovered.settlements
-    assert [item.message_id for item in settled.successor.items] == ["second"]
-    assert _rows(f"SELECT status FROM active_turns WHERE id='{turn_id}'") == [("error",)]
-    assert _wakes() == 1
-    await _start_again(monkeypatch)  # the same boot again adds nothing
-    assert _wakes() == 1
+    assert [[item.message_id for item in batch.items] for batch in recovered.batches] == [["second"]]
+    assert (recovered.settlements, _wakes()) == ((), 0)
 
 
 @pytest.mark.asyncio
-async def test_a_stopped_recovery_turn_gets_no_second_wake(thread, drained, monkeypatch):  # noqa: F811
-    _claude_turn({"kind": "restart_recovery"})
-    await _stop_process()
-    await _start_again(monkeypatch)
-    assert _wakes() == 1  # the input that started it
-    assert _rows("SELECT COUNT(*) FROM restart_wake_registrations") == [(0,)]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("asked_to_resume", [False, True], ids=["not-registered", "restart_resume-registered"])
-@pytest.mark.parametrize("stops_in_time", [False, True], ids=["still-running", "stopped-by-the-cap"])
-async def test_a_hard_capped_turn_gets_exactly_one_wake(
-    thread, drained, monkeypatch, asked_to_resume, stops_in_time,  # noqa: F811
+@pytest.mark.parametrize("case", ["once", "asked-to-resume", "is-a-recovery", "ambiguous-input"])
+async def test_a_turn_whose_call_the_stop_ended_is_woken_at_most_once(
+    thread, drained, monkeypatch, case,  # noqa: F811
 ):
-    from automation import restart, restart_wakes, self_restart
-    from core.turn_core import settle_turn_terminal
-    from subagents.cc_runtime_state import _LIVE
+    from automation import restart_wakes, self_restart
+    from infra.shutdown_claims import cut_off
 
-    turn_id = _claude_turn()
-    operation = self_restart.try_acquire(None, None, None, None, "test restart")
-    for before, after in (("holding", "steering"), ("steering", "draining")):
-        assert self_restart.transition_operation(operation, expected=before, target=after)
-    if asked_to_resume:
+    turn_id = _claude_turn({"kind": "restart_recovery"} if case == "is-a-recovery" else None,
+                           "ambiguous" if case == "ambiguous-input" else "accepted")
+    if case == "asked-to-resume":
+        operation = self_restart.try_acquire(None, None, None, None, "test restart")
+        for before, after in (("holding", "steering"), ("steering", "draining")):
+            assert self_restart.transition_operation(operation, expected=before, target=after)
         restart_wakes.register_restart_resume(THREAD, turn_id)
-
-    async def force_stop(_turn):
-        if stops_in_time:
-            await settle_turn_terminal(turn_id, "cancelled")
-            _LIVE.pop(THREAD, None)
-        return stops_in_time
-
-    monkeypatch.setattr(restart, "_force_stop_turn", force_stop)
-    assert (await restart.enforce_restart_hard_cap(operation))["force_stop_ready"]
+    cut_off(turn_id)
     await _stop_process()
-    assert _rows("SELECT status FROM active_turns") == [("cancelled" if stops_in_time else "running",)]
-    await _start_again(monkeypatch)
-    assert _wakes() == 1
+    # Nothing may answer a message that may not have arrived, so that Turn ends here.
+    left = case != "ambiguous-input"
+    assert _rows("SELECT status FROM active_turns") == [("running" if left else "cancelled",)]
+
+    for _ in range(2):  # the same boot again adds nothing
+        await _start_again(monkeypatch)
+        assert _rows(f"SELECT status FROM active_turns WHERE id='{turn_id}'") == [("error" if left else "cancelled",)]
+        # A recovery Turn's one wake is the input that started it.
+        assert _wakes() == (1 if left else 0)
 
 
 @pytest.mark.asyncio
