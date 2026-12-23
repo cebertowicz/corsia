@@ -16,28 +16,31 @@ from loguru import logger
 
 from infra import service_log_rotation
 from infra.log_format import LOGURU_FORMAT
+from infra.service_log_writer import write_line
 
 _DEFAULT_HANDLER_ID = 0
 
 
 def _stderr_sink(stream: TextIO) -> Callable[[str], None]:
-    """A sink that writes to ``stream`` like the plain stream sink, and drives the rotation check.
+    """A sink that sends lines to ``stream`` and drives the rotation check.
 
     The stream is bound when the handler is added, as ``logger.add(sys.stderr)`` binds it: a
     later swap of ``sys.stderr`` (pytest's capsys, a CLI capturing its own output) does not
     pull log lines into the swapped stream. A rotation re-points fd 2 itself, so the bound
     stream follows it.
 
-    Loguru calls handler sinks under the handler's own lock (loguru 0.7.3 ``_handler.emit``),
-    so the rotation the check may run cannot interleave with another loguru write in this
-    process. Between checks the rotation call costs one ``time.monotonic`` read, and nothing
-    at all unless the process adopted the service log at startup (infra.service_log_rotation).
+    In a running server the line is queued, and the writer thread writes it and runs the check
+    (infra.service_log_writer). Otherwise both happen here. Loguru calls handler sinks under the
+    handler's own lock (loguru 0.7.3 ``_handler.emit``), so either way the rotation the check may
+    run cannot interleave with another loguru write in this process. Between checks the rotation
+    call costs one ``time.monotonic`` read, and nothing at all unless the process adopted the
+    service log at startup (infra.service_log_rotation).
     """
 
     def sink(message: str) -> None:
-        stream.write(message)
-        stream.flush()
-        service_log_rotation.check()
+        # A plain str: loguru's message also carries its record, which must not wait in a queue.
+        if write_line(stream, str(message)):
+            service_log_rotation.check()
 
     return sink
 
