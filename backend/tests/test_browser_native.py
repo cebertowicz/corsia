@@ -344,6 +344,43 @@ async def test_native_pane_open_writes_reach_targets_a_smooth_scroll_brings_into
             browser_pane.clear_page_endpoint(thread, 'pane')
 
 
+@pytest.mark.parametrize('pane', ['closed', 'open'])
+async def test_a_click_opens_a_link_that_wraps_around_a_blank_middle_in_chrome(native_owner, monkeypatch, pane):
+    """The middle of the link's outline is on neither of its lines, on the page and in a frame."""
+    from host_access import browser_control
+    thread = f'native-wrapped-link-{pane}'
+    monkeypatch.setattr(browser_pane.PROCESS_OWNER, 'browser_sessions', lambda: native_owner)
+    with popup_fixture() as base:
+        for name, title in (('Read more', 'page link'), ('See all', 'frame link')):
+            assert not (await native_owner.run(thread, ('open', f'{base}/wrapped'))).startswith('Error:')
+            blank = await native_owner.run(thread, ('eval', 'blankMiddle()'), session='existing')
+            assert 'true' in blank, blank
+            snapshot = await native_owner.run(thread, ('snapshot', '-i'), session='existing')
+            ref = re.search(rf'"{name}" \[ref=(e\d+)\]', snapshot)
+            assert ref, snapshot
+            if pane == 'open':
+                await browser_pane.match_pane(thread, browser_pane.PaneAppearance(700, 900, 2, 'light'))
+                browser_control.pane_connected(thread, 'pane')
+            try:
+                await native_owner.run(thread, ('click', '@' + ref.group(1)), session='existing')
+                assert title in await native_owner.run(thread, ('get', 'title'), session='existing')
+            finally:
+                if pane == 'open':
+                    browser_control.pane_disconnected(thread, 'pane')
+                    browser_pane.clear_page_endpoint(thread, 'pane')
+
+
+async def test_a_click_on_a_wrapped_link_that_opens_a_confirm_box_says_so_and_returns_in_chrome(native_owner):
+    thread = 'native-wrapped-confirm'
+    with popup_fixture() as base:
+        assert not (await native_owner.run(thread, ('open', f'{base}/wrapped#confirm'))).startswith('Error:')
+        blank = await native_owner.run(thread, ('eval', 'blankMiddle()'), session='existing')
+        assert 'true' in blank, blank
+        async with asyncio.timeout(15):  # the click's own limit is 30 s
+            said = await native_owner.run(thread, ('click', '#ask'), session='existing')
+        assert '"dialogOpened": true' in said, said
+
+
 async def test_native_pane_open_writes_on_a_stale_or_off_page_ref_say_why(native_owner, monkeypatch):
     """A re-rendered ref says to take a new snapshot; a hidden element has no box; an off-page link never comes into view."""
     from host_access import browser_control
@@ -648,6 +685,16 @@ def popup_fixture():
         '/popup': b'''<!doctype html><title>Popup</title><label>Account<input id="account"></label>
                        <button id="finish" onclick="window.opener.postMessage(document.querySelector('#account').value, '*');
                        setTimeout(() => window.close())">Finish</button>''',
+        # Links whose first line starts far right and whose second ends far left, so the middle of each is blank.
+        '/wrapped': b'''<!doctype html><title>Wrapped</title>
+            <p><span style="display: inline-block; width: 300px">Notice</span><a href="#" id="ask"
+              onclick="if (location.hash) confirm('Open it?'); document.title = 'page link'; return false">Read <br>more</a></p>
+            <iframe style="width: 500px; height: 120px" srcdoc="<p><span style='display: inline-block; width: 200px'>List</span><a
+              href='#' onclick='top.document.title = &quot;frame link&quot;; return false'>See <br>all</a></p>"></iframe>
+            <script>function blankMiddle() {
+              return [document, document.querySelector('iframe').contentDocument].every(page => {
+                const link = page.querySelector('a'), box = link.getBoundingClientRect();
+                return !link.contains(page.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); }); }</script>''',
         # A smooth-scrolling page: scrollintoview returns before its targets stop moving.
         '/smooth': b'''<!doctype html><title>Smooth</title><style>html { scroll-behavior: smooth }
             li { height: 40px } #cover { position: fixed; top: 0; right: 0; width: 160px; height: 60px;

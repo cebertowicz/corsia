@@ -28,6 +28,8 @@ class Target:
         self.covers = covers or {}
         # The frames (by world) whose document holds an element with the target's box, whatever covers it.
         self.holds = set(holds)
+        # Per frame, the lines of its wrapped element when the middle of the target's box is blank.
+        self.lines = {}
         self.calls = []
         self.worlds = []
         self.resolved = []
@@ -91,6 +93,8 @@ class Target:
         if method == "Page.createIsolatedWorld":
             self.worlds.append(params["frameId"])
             return {"executionContextId": len(self.worlds)}
+        if method == "Runtime.callFunctionOn" and "getClientRects" in params["functionDeclaration"]:
+            return {"result": {"type": "object", "value": self.lines.get(self.worlds[params["executionContextId"] - 1], [])}}
         if method == "Runtime.callFunctionOn" and "querySelectorAll" in params["functionDeclaration"]:
             self.hold_reads += 1
             frame = self.worlds[params["executionContextId"] - 1]
@@ -188,6 +192,82 @@ async def test_a_write_into_a_frame_does_not_scroll_the_persons_page_first(monke
 
     assert await browser_dom_write.shared_action(run, PAGE_URL, ("click", "@e2")) == "ok"
     assert page.written == ["field"] and not [command for command in commands if command[0] == "scrollintoview"]
+
+
+# The link's text wraps: its two lines, from the frame's corner, leave the middle of its box blank.
+LINES = [{"x": 108, "y": 34, "width": 40, "height": 8}, {"x": 48, "y": 46, "width": 40, "height": 8}]
+LINE_HIT = (128, 38)
+FRAMED_LINE_HIT = (8 + 128, 68 + 38)
+
+
+@pytest.mark.asyncio
+async def test_a_click_on_a_wrapped_link_in_a_same_origin_frame_finds_it_by_a_line(monkeypatch):
+    page = _page(hit=COVER, frames=("child",), owners={"child": OWNER})
+    page.hits[FRAMED_LINE_HIT], page.lines = LINK, {"child": LINES}
+    _connect(monkeypatch, **{PAGE_URL: page})
+    assert await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2")) == "ok"
+    assert page.resolved[-1] == LINK and page.worlds[-1] == "child" and page.written == ["field"]
+
+
+@pytest.mark.asyncio
+async def test_a_click_on_a_wrapped_link_in_a_cross_site_frame_finds_it_by_a_line(monkeypatch):
+    page = _page(hit=OWNER, frames=(), owners={"oopif": OWNER})
+    page.hits[FRAMED_LINE_HIT] = OWNER
+    frame = _frame(hit=COVER)
+    frame.hits[LINE_HIT], frame.lines = LINK, {"oopif": LINES}
+    _connect(monkeypatch, **{PAGE_URL: page, FRAME_URL: frame})
+    assert await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2")) == "ok"
+    assert frame.written == ["field"] and page.written == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("covered_line", [False, True])
+async def test_a_line_that_something_covers_is_not_clicked(monkeypatch, covered_line):
+    page = _page(hit=COVER, frames=("child",), owners={"child": OWNER})
+    page.hits[FRAMED_LINE_HIT] = COVER if covered_line else LINK
+    page.lines = {"child": LINES[:1]}
+    _connect(monkeypatch, **{PAGE_URL: page})
+    if not covered_line:
+        assert await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2")) == "ok"
+        return
+    with pytest.raises(browser_dom_write.DomWriteRefused):
+        await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2"))
+    assert page.written == []
+
+
+def _wrapped_on_page(*, holds=()):
+    """The page itself holds the wrapped link; a frame may hold a look-alike."""
+    page = _page(frames=("child",), owners={"child": OWNER}, holds={"main", *holds})
+    page.hits = {TOP_HIT: COVER, LINE_HIT: LINK, FRAMED_HIT: COVER}
+    page.boxes[LINK], page.lines = {"border": RAW}, {"main": LINES}
+    return page
+
+
+@pytest.mark.asyncio
+async def test_a_wrapped_link_on_the_page_is_clicked_by_a_line_when_no_frame_holds_a_look_alike(monkeypatch):
+    page = _wrapped_on_page()
+    _connect(monkeypatch, **{PAGE_URL: page})
+    assert await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2")) == "ok"
+    # The frame and the page itself are each searched once.
+    assert page.resolved[-1] == LINK and page.written == ["field"] and page.hold_reads == 2
+
+
+@pytest.mark.asyncio
+async def test_a_wrapped_link_on_the_page_with_a_look_alike_in_a_frame_is_refused(monkeypatch):
+    page = _wrapped_on_page(holds={"child"})
+    _connect(monkeypatch, **{PAGE_URL: page})
+    with pytest.raises(browser_dom_write.DomWriteRefused, match="more than one frame"):
+        await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2"))
+    assert page.written == []
+
+
+@pytest.mark.asyncio
+async def test_only_a_click_looks_for_a_line(monkeypatch):
+    page = _wrapped_on_page()
+    _connect(monkeypatch, **{PAGE_URL: page})
+    with pytest.raises(browser_dom_write.DomWriteRefused):
+        await browser_dom_write.shared_action(_run, PAGE_URL, ("fill", "@e2", "text"))
+    assert page.written == []
 
 
 @pytest.mark.asyncio

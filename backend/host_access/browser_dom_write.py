@@ -8,6 +8,7 @@ from typing import Callable, Sequence
 
 from host_access import browser_dom_hit
 from host_access.browser_cdp import CdpClient, Rect, RunCommand, border_rect, protocol_int
+from host_access.browser_cdp_frames import Session
 from host_access.browser_dom_frames import locate_in_frames, moved, shifted, walk_frames
 from host_access.browser_dom_hit import (
     Located, box_matches as _box_matches, cover_tag as _cover, in_viewport as _in_viewport,
@@ -43,6 +44,7 @@ PAGE_CHANGED_VALUE = ("Written, but the page then changed the field, so it no lo
                       "is right before you go on.")
 _SETTLE_INTERVAL = browser_dom_hit.SETTLE_INTERVAL
 _SETTLE_READS = browser_dom_hit.SETTLE_READS
+_ON_A_LINE = "on_a_line"  # how a node was found, never a refusal
 
 
 class DomWriteRefused(BrowserSessionError):
@@ -72,28 +74,34 @@ async def shared_action(run: RunCommand, endpoint: str, args: Sequence[str],
     """
     async with CdpClient(endpoint) as page:
         try:
-            found, unresolved, cover = await _locate(run, page, args[1])
-            if found is None:
-                raise DomWriteRefused(unresolved, cover)
-            cdp = found.cdp
-            context_id = await _isolated_context(cdp, found.frame_id)
-            resolved = await cdp.call("DOM.resolveNode", backendNodeId=found.node, executionContextId=context_id)
-            object_id = _object_id(resolved)
-            outcome = await cdp.call("Runtime.callFunctionOn", objectId=object_id, functionDeclaration=_WRITE,
-                                     arguments=_write_arguments(args), awaitPromise=True, returnByValue=True,
-                                     silent=True)
-        except DomWriteRefused:
-            raise
+            found, unresolved, cover = await _locate(run, page, args[1], by_line=args[0] == "click")
         except BrowserSessionError as exc:
             raise DomWriteRefused("page_error") from exc
-        # A page function that throws is reported here, not as a protocol error.
-        if "exceptionDetails" in outcome:
-            raise DomWriteRefused("page_error")
-        status = outcome.get("result", {}).get("value")
-        if status not in {"ok", "page_changed"}:
-            raise DomWriteRefused(status if status in _WRITE_REFUSALS else "page_error")
-        if on_field is not None and args[0] in {"fill", "type"}:
-            await _report_field(cdp, found.node, object_id, on_field, found.shift)
+        if found is None:
+            raise DomWriteRefused(unresolved, cover)
+        return await write_to(found, args, on_field)
+
+
+async def write_to(found: Located, args: Sequence[str], on_field: FieldTarget | None = None) -> str:
+    """Run the page-context write on a target already located; shared_action says what it returns."""
+    cdp = found.cdp
+    try:
+        context_id = await _isolated_context(cdp, found.frame_id)
+        resolved = await cdp.call("DOM.resolveNode", backendNodeId=found.node, executionContextId=context_id)
+        object_id = _object_id(resolved)
+        outcome = await cdp.call("Runtime.callFunctionOn", objectId=object_id, functionDeclaration=_WRITE,
+                                 arguments=_write_arguments(args), awaitPromise=True, returnByValue=True,
+                                 silent=True)
+    except BrowserSessionError as exc:
+        raise DomWriteRefused("page_error") from exc
+    # A page function that throws is reported here, not as a protocol error.
+    if "exceptionDetails" in outcome:
+        raise DomWriteRefused("page_error")
+    status = outcome.get("result", {}).get("value")
+    if status not in {"ok", "page_changed"}:
+        raise DomWriteRefused(status if status in _WRITE_REFUSALS else "page_error")
+    if on_field is not None and args[0] in {"fill", "type"}:
+        await _report_field(cdp, found.node, object_id, on_field, found.shift)
     return "ok" if status == "ok" else PAGE_CHANGED_VALUE
 
 
@@ -126,10 +134,10 @@ async def target_node(run: RunCommand, endpoint: str, selector: str) -> int | No
         return (await _locate_in_page(run, cdp, selector, scroll=False))[0]
 
 
-async def locate_target(run: RunCommand, page: CdpClient, selector: str) -> Located | None:
+async def locate_target(run: RunCommand, page: CdpClient, selector: str, *, by_line: bool = False) -> Located | None:
     """The node an agent ref or CSS selector names, in the page or a frame, located exactly as a write
     locates it (scrolling it into view as the native fill does); None when it can't be located."""
-    return (await _locate(run, page, selector))[0]
+    return (await _locate(run, page, selector, by_line=by_line))[0]
 
 
 async def is_dropdown(run: RunCommand, endpoint: str, selector: str) -> bool:
@@ -158,8 +166,12 @@ async def is_dropdown(run: RunCommand, endpoint: str, selector: str) -> bool:
     return name == "SELECT"
 
 
-async def _locate(run: RunCommand, page: CdpClient, selector: str) -> tuple[Located | None, str, str | None]:
+async def _locate(run: RunCommand, page: CdpClient, selector: str, *,
+                  by_line: bool = False) -> tuple[Located | None, str, str | None]:
     """Find the node a write acts on, why not if absent, and the tag of what covers it.
+
+    ``by_line`` (a click) also finds a wrapped link by one of its lines when the middle of its outline is blank.
+    That match is known only by its outline, so the frames are searched for a look-alike before it is used.
 
     The main page is tried first. Only when it fails is the target looked for in a frame, because
     agent-browser measures an element inside a frame from that frame's own corner. Frames are searched
@@ -167,16 +179,16 @@ async def _locate(run: RunCommand, page: CdpClient, selector: str) -> tuple[Loca
     test and would otherwise scroll the person's page on every write into a frame. That scroll moves the
     frames too, so their places are read again after it.
     """
-    node, reason, box = await _locate_in_page(run, page, selector)
+    node, reason, box = await _locate_in_page(run, page, selector, by_line=by_line)
     walk = None
-    deferred = False
+    deferred = reason == _ON_A_LINE
     for retry in (False, True):
         if node is not None and not deferred:
             return Located(node, page), reason, None
         if walk is None:
             walk = await walk_frames(page)
         found, framed, framed_cover = await locate_in_frames(
-            run, page, selector, box, walk, defer_when_missed=not retry and reason == "covered")
+            run, page, selector, box, walk, defer_when_missed=not retry and reason == "covered", by_line=by_line)
         if framed == "ambiguous":
             return None, framed, None
         if node is not None:
@@ -194,7 +206,7 @@ async def _locate(run: RunCommand, page: CdpClient, selector: str) -> tuple[Loca
         deferred = True
         # The page's own box settles first; then the frame owners are read until they hold still too, since a
         # target measured from its frame's corner doesn't move while the frame does.
-        node, reason, box = await _settled_hit(run, page, selector, await _box(run, selector))
+        node, reason, box = await _settled_hit(run, page, selector, await _box(run, selector), by_line=by_line)
         walk = await moved(walk)
     if framed:
         return None, reason, framed_cover
@@ -202,7 +214,7 @@ async def _locate(run: RunCommand, page: CdpClient, selector: str) -> tuple[Loca
 
 
 async def _locate_in_page(run: RunCommand, cdp: CdpClient, selector: str, *,
-                          scroll: bool = True) -> tuple[int | None, str, dict | None]:
+                          scroll: bool = True, by_line: bool = False) -> tuple[int | None, str, dict | None]:
     """Find the node at the centre of agent-browser's box for a ref or selector, why not if absent, and the last box read."""
     box = await _box(run, selector)
     if box is not None and not _is_empty(box) and not _in_viewport(await _viewport(cdp), box):
@@ -212,11 +224,11 @@ async def _locate_in_page(run: RunCommand, cdp: CdpClient, selector: str, *,
         # agent-browser's own click scrolls its target into view the same way.
         await run(("scrollintoview", selector), 10)
         box = await _box(run, selector)
-    return await _settled_hit(run, cdp, selector, box)
+    return await _settled_hit(run, cdp, selector, box, by_line=by_line)
 
 
-async def _settled_hit(run: RunCommand, cdp: CdpClient, selector: str,
-                       box: dict | None) -> tuple[int | None, str, dict | None]:
+async def _settled_hit(run: RunCommand, cdp: CdpClient, selector: str, box: dict | None, *,
+                       by_line: bool = False) -> tuple[int | None, str, dict | None]:
     # The box comes from agent-browser and the hit test from CDP, so the page can move between the two
     # reads. A hit test holds only when the box was in view and the same before and after it.
     seen = False
@@ -228,9 +240,10 @@ async def _settled_hit(run: RunCommand, cdp: CdpClient, selector: str,
         in_view = _in_viewport(await _viewport(cdp), box)
         seen = seen or in_view
         node = await _hit(cdp, selector, box) if in_view else None
+        on_a_line = await browser_dom_hit.node_on_a_line(cdp, box) if by_line and in_view and node is None else None
         after = await _box(run, selector)
         if in_view and after == box:
-            return node, "covered", box
+            return (on_a_line, _ON_A_LINE, box) if on_a_line else (node, "covered", box)
         box = after
         await asyncio.sleep(_SETTLE_INTERVAL)
     # The target never held still in view, so no hit test on it can be trusted.
@@ -284,7 +297,7 @@ def _is_ref(selector: str) -> bool:
     return re.fullmatch(r"(?:@|ref=)?e\d+", selector) is not None
 
 
-async def _report_field(cdp: CdpClient, node: int, object_id: str, on_field: FieldTarget,
+async def _report_field(cdp: Session, node: int, object_id: str, on_field: FieldTarget,
                         shift: tuple[float, float] = (0, 0)) -> None:
     field = await border_rect(cdp, backendNodeId=node)
     if field is None or field["width"] <= 0 or field["height"] <= 0:

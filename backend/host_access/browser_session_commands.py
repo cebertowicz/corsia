@@ -10,7 +10,7 @@ from functools import partial
 from typing import Any, Sequence
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
-from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
+from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload, browser_wrapped_click
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
 from host_access.browser_url import _javascript_url
 from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
@@ -249,7 +249,8 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
                 if args[0] == "upload":  # attached on the checked page's own target, never by agent-browser
                     result, unfinished = browser_cli.CommandResult(0, await browser_upload.attach(command, endpoint, args[1], args[2:], timeout, thread_id), ""), False
                 else:
-                    result, unfinished = await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
+                    result, unfinished = await browser_wrapped_click.click_or_run(
+                        owner, runtime, command, endpoint, args, lease_id=lease_id, timeout=timeout)
                 finished(not unfinished and not result.timed_out)
             finally:
                 # Rule 7's marks land before the held pane restarts, and it restarts however the command ends.

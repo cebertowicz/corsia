@@ -503,7 +503,8 @@ async def test_a_target_still_covered_after_scrolling_is_refused_naming_only_the
     with pytest.raises(browser_dom_write.DomWriteRefused, match=r"another element covers it \(a <dialog>\)") as refused:
         await browser_dom_write.shared_action(_recording_run(commands), "ws://page.test", ("click", "@e2"))
     assert refused.value.reason == "covered"
-    assert commands.count(("scrollintoview", "@e2")) == 1 and "Runtime.callFunctionOn" not in cdp.calls
+    # A click may ask the page for the target's lines, but a write starts by resolving the target.
+    assert commands.count(("scrollintoview", "@e2")) == 1 and "DOM.resolveNode" not in cdp.calls
 
 
 @pytest.mark.asyncio

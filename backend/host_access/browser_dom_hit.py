@@ -14,6 +14,39 @@ from host_access.browser_session_state import BrowserSessionError
 # runs a box command and a hit test, so the wait is longer than reads times interval.
 SETTLE_INTERVAL = 0.05
 SETTLE_READS = 40
+# The live Wikipedia United States article had 21,865 elements in Chrome on 2026-11-24
+# (https://en.wikipedia.org/wiki/United_States). Allow that heavy page with some headroom.
+ELEMENT_LIMIT = 25000
+# The boxes of a target's lines, when its text wraps and none of them holds the middle of its outline. Elements with
+# this outline that aren't nested in one another could each be the target, so they give no lines.
+_LINES = """function(box, limit) {
+  // Avoid querySelectorAll('*'): it materializes every element before a limit can be applied.
+  const near = (rect) => ['x', 'y', 'width', 'height'].every((key) => Math.abs(rect[key] - box[key]) <= 1);
+  const roots = [document], outlined = [];
+  let count = 0, chain = [];
+  while (roots.length) {
+    const walker = document.createTreeWalker(roots.pop(), NodeFilter.SHOW_ELEMENT);
+    let element;
+    while ((element = walker.nextNode())) {
+      if (++count > limit) return [];
+      if (near(element.getBoundingClientRect())) outlined.push(element);
+      if (element.shadowRoot !== null) roots.push(element.shadowRoot);
+    }
+  }
+  for (const element of outlined) {
+    const above = [];
+    for (let at = element; at; at = at.parentElement || at.getRootNode().host || null) above.push(at);
+    if (above.length > chain.length) chain = above;
+  }
+  const nested = new Set(chain);
+  if (!outlined.length || !outlined.every((element) => nested.has(element))) return [];
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  // Within a pixel of a line's edge the hit test, which rounds, may already miss the line.
+  const holds = (rect) => x > rect.left + 1 && x < rect.right - 1 && y > rect.top + 1 && y < rect.bottom - 1;
+  if (outlined.some((element) => Array.from(element.getClientRects()).some(holds))) return [];
+  const lines = Array.from(chain[0].getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
+  return lines.length > 1 ? lines.map(({x, y, width, height}) => ({x, y, width, height})) : [];
+}"""
 
 
 @dataclass(frozen=True)
@@ -62,6 +95,29 @@ def in_viewport(viewport: dict, box: dict) -> bool:
 async def node_for_box(cdp: Session, box: dict, *, strict: bool = False, max_ancestors: int | None = None) -> int | None:
     node = await node_at_centre(cdp, box, strict=strict)
     return await matching_ancestor(cdp, node, box, strict=strict, max_ancestors=max_ancestors) if node else None
+
+
+async def blank_centre_lines(cdp: Session, box: dict, frame_id: str | None = None) -> list[dict]:
+    """The line boxes of the wrapped element with this box, when the middle of the box is on none of them.
+
+    A link that wraps can be blank in the middle of its outline: the gap between two lines, or the empty end of a
+    short one. A click there misses the link. Anything else, a covered target included, gives no lines.
+    """
+    result = await cdp.call(
+        "Runtime.callFunctionOn", executionContextId=await isolated_context(cdp, frame_id), functionDeclaration=_LINES,
+        arguments=[{"value": {key: box[key] for key in ("x", "y", "width", "height")}}, {"value": ELEMENT_LIMIT}],
+        returnByValue=True, silent=True)
+    lines = result.get("result", {}).get("value")
+    return lines if isinstance(lines, list) else []
+
+
+async def node_on_a_line(cdp: Session, box: dict) -> int | None:
+    """The wrapped element with this box, found where one of its lines can be clicked."""
+    for line in await blank_centre_lines(cdp, box):
+        node = await node_at_centre(cdp, line)
+        if node and (found := await matching_ancestor(cdp, node, box)):
+            return found
+    return None
 
 
 async def node_at_centre(cdp: Session, box: dict, *, strict: bool = False) -> int | None:

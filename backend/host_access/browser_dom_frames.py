@@ -23,9 +23,7 @@ from host_access.browser_dom_hit import (
 )
 from host_access.browser_session_state import BrowserSessionError
 
-# The live Wikipedia United States article had 21,865 elements in Chrome on 2026-11-24
-# (https://en.wikipedia.org/wiki/United_States). Allow that heavy page with some headroom.
-_HOLDS_LIMIT = 25000
+_HOLDS_LIMIT = browser_dom_hit.ELEMENT_LIMIT
 _HOLDS = """function(box, limit) {
   // Avoid querySelectorAll('*'): it materializes every element before a limit can be applied.
   const near = (rect) => ['x', 'y', 'width', 'height'].every((key) => Math.abs(rect[key] - box[key]) <= 1);
@@ -152,16 +150,18 @@ async def moved(walk: FrameWalk) -> FrameWalk:
 
 
 async def locate_in_frames(run: RunCommand, page: CdpClient, selector: str, box: dict | None,
-                           walk: FrameWalk, *, defer_when_missed: bool = False) -> tuple[Located | None, str | None, str | None]:
+                           walk: FrameWalk, *, defer_when_missed: bool = False,
+                           by_line: bool = False) -> tuple[Located | None, str | None, str | None]:
     """Find a frame's unique holder, refusing ambiguity, unreadable documents and a moving frame."""
     try:
-        return await _locate_in_frames(run, page, selector, box, walk, defer_when_missed=defer_when_missed)
+        return await _locate_in_frames(run, page, selector, box, walk, defer_when_missed=defer_when_missed, by_line=by_line)
     except (OSError, TimeoutError, WebSocketException, AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
         raise BrowserSessionError(PAGE_CHECK_FAILED) from exc
 
 
 async def _locate_in_frames(run: RunCommand, page: CdpClient, selector: str, box: dict | None,
-                            walk: FrameWalk, *, defer_when_missed: bool) -> tuple[Located | None, str | None, str | None]:
+                            walk: FrameWalk, *, defer_when_missed: bool,
+                            by_line: bool) -> tuple[Located | None, str | None, str | None]:
     frames = walk.frames
     if not frames:
         if not await _stable_walk(page, walk):
@@ -176,7 +176,7 @@ async def _locate_in_frames(run: RunCommand, page: CdpClient, selector: str, box
     for frame in frames:
         viewport = frame.viewport
         shown = frame.direct and viewport is not None and _shows(view, viewport, box)
-        located, cover = await _hit_in_frame(page, frame, box) if shown else (None, None)
+        located, cover = await _hit_in_frame(page, frame, box, by_line) if shown else (None, None)
         hits.append((frame, located, cover, shown))
     # No frame was hit: let the caller scroll before the one full document scan.
     if defer_when_missed and not any(located is not None for _, located, _, _ in hits):
@@ -232,7 +232,33 @@ async def _holds(cdp: Session, frame_id: str | None, box: dict) -> bool:
     return value
 
 
-async def _hit_in_frame(page: CdpClient, frame: ChildFrame, box: dict) -> tuple[Located | None, str | None]:
+async def _hit_in_frame(page: CdpClient, frame: ChildFrame, box: dict, by_line: bool) -> tuple[Located | None, str | None]:
+    located, cover = await _hit_at_centre(page, frame, box)
+    if located is None and by_line:
+        located = await _hit_on_a_line(page, frame, box)
+    return located, None if located else cover
+
+
+async def _hit_on_a_line(page: CdpClient, frame: ChildFrame, box: dict) -> Located | None:
+    """A frame's wrapped element, found where one of its lines can be clicked in the page too."""
+    viewport = frame.viewport
+    if viewport is None:
+        return None
+    shift = (viewport["x"], viewport["y"])
+    for line in await browser_dom_hit.blank_centre_lines(frame.session, box, frame.frame_id):
+        hit = await node_at_centre(page, shifted(line, shift)) if _inside(viewport, shifted(line, shift)) else None
+        if hit and not frame.cross_process:
+            node = await browser_dom_hit.matching_ancestor(page, hit, shifted(box, shift))
+            if node:
+                return Located(node, page, frame.frame_id)
+        elif hit == frame.owner and (inner := await node_at_centre(frame.session, line)):
+            node = await browser_dom_hit.matching_ancestor(frame.session, inner, box)
+            if node:
+                return Located(node, frame.session, None, shift)
+    return None
+
+
+async def _hit_at_centre(page: CdpClient, frame: ChildFrame, box: dict) -> tuple[Located | None, str | None]:
     viewport = frame.viewport
     if viewport is None:
         return None, None
