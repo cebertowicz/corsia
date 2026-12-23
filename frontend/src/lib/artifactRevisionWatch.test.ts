@@ -166,6 +166,31 @@ describe('artifact revision watch', () => {
 		}
 	});
 
+	it('keeps checking the chat Activity shows when an earlier showing of the same chat ends after a new one began', async () => {
+		openLoaded('thread-a', 'art-1', '/a.md');
+		uiScope.set(null);
+		mocks.fetchRevision.mockResolvedValue(revision('r0'));
+		const stop = startArtifactRevisionWatch();
+		const leaveFirst = watchShownChat('thread-a');
+		const leaveSecond = watchShownChat('thread-a');
+		const idle = () => new Promise((resolve) => setTimeout(resolve, 0));
+		try {
+			leaveFirst();
+			await idle();
+			mocks.fetchRevision.mockClear();
+			emit('artifacts_changed', { artifact_id: 'art-1' });
+			await vi.waitFor(() => expect(mocks.fetchRevision).toHaveBeenCalledTimes(1));
+			await idle();
+			leaveSecond();
+			emit('artifacts_changed', { artifact_id: 'art-1' });
+			await idle();
+			expect(mocks.fetchRevision).toHaveBeenCalledTimes(1);
+		} finally {
+			leaveSecond();
+			stop();
+		}
+	});
+
 	it('probes a hidden subagent tab through its current-scope parent', async () => {
 		openLoaded('child-1', 'art-1', '/child.md');
 		subagentMeta.set(new Map([['child-1', {

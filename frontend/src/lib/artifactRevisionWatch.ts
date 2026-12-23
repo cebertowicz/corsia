@@ -33,7 +33,7 @@ function resetProbes(): void {
 }
 
 /** The chat whose tabs Activity is showing. It can belong to any project, whatever scope is loaded. */
-let shownChat: string | null = null;
+let shownChat: { threadId: string } | null = null;
 
 /** A tab identity and baseline are the guard against a late probe re-dirtying a save. */
 interface ProbeTarget {
@@ -77,7 +77,7 @@ function sameProbeTarget(tab: ProbeTarget | undefined, target: ProbeTarget): boo
 
 /** The tab the person is looking at: the active tab of the chat on screen, in Activity or its own view. */
 function visibleTabId(): { threadId: string; instanceId: string } | null {
-	const threadId = shownChat ?? get(activeThreadId);
+	const threadId = shownChat?.threadId ?? get(activeThreadId);
 	const instanceId = threadId ? get(threadWorkspaces)[threadId]?.activeTabId : null;
 	return threadId && instanceId ? { threadId, instanceId } : null;
 }
@@ -120,7 +120,7 @@ function chatOf(threadId: string) {
 /** Persisted tabs are global, but probes stay within the loaded UI scope and the chat Activity shows. */
 function isCheckedThread(threadId: string): boolean {
 	const chat = chatOf(threadId);
-	return !!chat && (threadId === shownChat || (chat.project_id ?? null) === (get(uiScope)?.id ?? null));
+	return !!chat && (threadId === shownChat?.threadId || (chat.project_id ?? null) === (get(uiScope)?.id ?? null));
 }
 
 function scheduleTabCheck(threadId: string, instanceId: string, sweep: SweepProbes | null = null): void {
@@ -239,9 +239,11 @@ export function checkThreadRevisions(threadId: string | null): void {
 
 /** Checks the tabs of the chat Activity shows, and keeps them checked until the returned stop. */
 export function watchShownChat(threadId: string): () => void {
-	shownChat = threadId;
+	// Each showing is its own object: one that ends late never ends a newer showing of the same chat.
+	const showing = { threadId };
+	shownChat = showing;
 	checkThreadRevisions(threadId);
-	return () => { if (shownChat === threadId) shownChat = null; };
+	return () => { if (shownChat === showing) shownChat = null; };
 }
 
 export function startArtifactRevisionWatch(): () => void {

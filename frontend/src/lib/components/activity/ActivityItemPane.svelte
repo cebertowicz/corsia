@@ -33,7 +33,7 @@
 	 * through the call its own surface already uses; the list then re-reads, and the item leaves only when the server
 	 * stops returning it. Every outcome of a press is reported here; nothing here writes the attention queue's state.
 	 */
-	let { item, phone = false, shown = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, surface = 'activity', onActed, onKeep, onOpenChat, onLeaf, onOpenLightbox }: {
+	let { item, phone = false, shown = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, surface = 'activity', onActed, onKeep, onOpenChat, onOpenLightbox }: {
 		item: ActivityQueueItem;
 		phone?: boolean;
 		/** Off while a phone shows the list instead: an item not on screen opens nothing in its chat. */
@@ -52,8 +52,6 @@
 		/** The server let the item go without doing what was pressed: keep it open, with the reason, until the person moves on. */
 		onKeep: () => void;
 		onOpenChat: (threadId: string) => void;
-		/** Whether the chat's tabs are what this pane shows now. */
-		onLeaf?: (showing: boolean) => void;
 		onOpenLightbox?: (url: string) => void;
 	} = $props();
 
@@ -105,10 +103,8 @@
 	});
 	/** Bring the item's own tab back in front: its row was pressed again. */
 	export function show() { own.show(); }
-	$effect(() => {
-		onLeaf?.(own.leafShown);
-		return () => onLeaf?.(false);
-	});
+	/** Whether the chat's tabs are what this pane shows now. */
+	export function showsLeaf() { return own.leafShown; }
 
 	/**
 	 * Runs one press: busy while it runs, then the list re-reads, or the reason shows under the buttons. A refusal

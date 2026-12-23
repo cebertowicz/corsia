@@ -17,8 +17,13 @@ vi.mock('$lib/stores/viewport', async (original) => {
 	return { ...(await original<typeof import('$lib/stores/viewport')>()), isMobile: mobile.store };
 });
 vi.mock('$lib/product_events', () => ({ emitProductEvent: vi.fn() }));
+// Every document here opens as its saved file, which is all these tests need.
+vi.mock('$lib/stores/liveDocuments', async (original) => ({
+	...(await original<typeof import('$lib/stores/liveDocuments')>()), openLiveDocument: vi.fn(async () => null),
+}));
 
 import ActivityView from './ActivityView.svelte';
+import { startArtifactRevisionWatch } from '$lib/artifactRevisionWatch';
 import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
 import {
 	applyTabLoadSignal, openArtifactTab, openSubagentConversationTab, setActiveTab, threadWorkspaces,
@@ -39,9 +44,12 @@ let notes: ActivityQueueItem[] = [];
 let revisionReads: string[] = [];
 /** Documents an agent has asked the person to review. */
 let asked: string[] = [];
+/** Documents with an answer the person hasn't read, so the viewer draws its "1 new" control. */
+let unread: string[] = [];
+const instant = Element.prototype.animate;
 
 function respond(status: number, body: unknown): Response {
-	return { ok: status < 400, status, json: async () => body } as Response;
+	return { ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) } as Response;
 }
 
 async function settle() {
@@ -83,6 +91,35 @@ async function render(props: { projectId?: string | null; onOpenLightbox?: (url:
 	await settle();
 }
 
+/** Holds every animation, so what the pane before this one drew stays until `finish`, as it does for a moment in a browser. */
+function holdAnimations(): { finish: () => Promise<void> } {
+	const held = new Set<(event: Event) => void>();
+	document.documentElement.style.setProperty('--dur-standard', '220ms');
+	Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+	Range.prototype.getBoundingClientRect = () => new DOMRect();
+	Element.prototype.animate = function animate() {
+		let finish: ((event: Event) => void) | null = null;
+		const animation = { ...instant.call(this, null), cancel() { if (finish) held.delete(finish); } };
+		Object.defineProperty(animation, 'onfinish', {
+			set(callback: ((event: Event) => void) | null) {
+				if (finish) held.delete(finish);
+				finish = callback;
+				if (callback) held.add(callback);
+			},
+		});
+		return animation as unknown as Animation;
+	};
+	return { finish: async () => {
+		// Svelte starts the visible part of a transition when its delay finishes, so one round can leave another.
+		for (let round = 0; held.size && round < 10; round += 1) {
+			const due = [...held];
+			held.clear();
+			for (const callback of due) callback(new Event('finish'));
+			await settle();
+		}
+	} };
+}
+
 async function openNotification(at: number) {
 	host.querySelector<HTMLButtonElement>('[role="tab"][data-tab="notifications"]')!.click();
 	await settle();
@@ -103,6 +140,7 @@ beforeEach(() => {
 	notes = [activityDocument('plan-pane', {}, 1), activityDocument('tabs', {}, 30)];
 	revisionReads = [];
 	asked = [];
+	unread = [];
 	mobile.store!.set(false);
 	connectionState.set('connected');
 	token.set('signed-in');
@@ -121,6 +159,15 @@ beforeEach(() => {
 			return respond(200, { review: { verdict: 'approved', note: null, feedback_counts: NO_FEEDBACK } });
 		}
 		if (review) return respond(200, reviewRead(review[1]));
+		const comments = url.match(/\/api\/artifacts\/(art-[^/?]+)\/comments/);
+		if (comments && unread.includes(comments[1])) {
+			const at = '2026-11-24T04:00:00Z', id = `${comments[1]}-root`;
+			return respond(200, { feedback: { open_count: 1, owner_label: null, undelivered_batches: [] }, comments: [{
+				id, artifact_id: comments[1], parent_id: null, author: 'you', author_kind: 'user', body: 'Why?', anchor_text: 'Text',
+				from_off: 0, to_off: 4, created_at: at, review: false, resolved: false, new_reply_ids: [`${id}-reply`],
+				replies: [{ id: `${id}-reply`, author: 'Structured Plans', author_kind: 'agent', body: 'Because.', created_at: at }],
+			}] });
+		}
 		if (url.includes('/api/files/content')) {
 			const path = new URL(url, 'http://localhost').searchParams.get('path')!;
 			const id = path.replace(/^\/docs\/|\.md$/g, '');
@@ -145,6 +192,8 @@ afterEach(() => {
 	if (component) unmount(component);
 	component = null;
 	host.remove();
+	Element.prototype.animate = instant;
+	document.documentElement.style.removeProperty('--dur-standard');
 	threads.set([]);
 	token.set(null);
 	uiScope.set(null);
@@ -258,6 +307,30 @@ describe('Activity opens a document where its chat keeps it', () => {
 		await settle();
 		expect(tabs().find((tab) => tab.instanceId === mine)?.latestRevision).toBe('changed-outside');
 	});
+
+	it('keeps checking the chat’s files when the document before this one finishes leaving', async () => {
+		uiScope.set(null);
+		unread = ['art-first'];
+		served = [review('art-first'), review('art-second')];
+		const mine = openInChat('art-mine');
+		const leaving = holdAnimations();
+		const stop = startArtifactRevisionWatch();
+		try {
+			await render({ projectId: null });
+			await vi.waitFor(() => expect(pane().querySelector('[data-doc-jump]')).not.toBeNull());
+			rows()[1].click();
+			await vi.waitFor(() => expect(inFront()?.artifactId).toBe('art-second'));
+			await settle();
+			expect(pane().querySelector('[data-doc-jump]')).not.toBeNull();
+			await leaving.finish();
+			expect(pane().querySelector('[data-doc-jump]')).toBeNull();
+			applyTabLoadSignal(CHAT, { instanceId: mine, status: 'ready', revision: 'r0', artifactId: 'art-mine', writable: true });
+			emit('artifacts_changed', { artifact_id: 'art-mine' });
+			await vi.waitFor(() => expect(tabs().find((tab) => tab.instanceId === mine)?.latestRevision).toBe('changed-outside'));
+		} finally {
+			stop();
+		}
+	});
 });
 
 describe('Activity on a phone, over the chat’s tabs', () => {
@@ -307,5 +380,22 @@ describe('Activity on a phone, over the chat’s tabs', () => {
 		await settle();
 		expect(get(activityPhoneItem)).not.toBeNull();
 		expect(get(activityPhoneItem)?.artifact).toBeUndefined();
+	});
+
+	it('keeps the document’s name in the header when the one before it finishes leaving', async () => {
+		unread = ['art-first'];
+		served = [review('art-first'), review('art-second')];
+		const leaving = holdAnimations();
+		await render();
+		rows()[0].click();
+		await vi.waitFor(() => expect(pane().querySelector('[data-doc-jump]')).not.toBeNull());
+		get(activityPhoneItem)!.onBack();
+		await settle();
+		rows()[1].click();
+		await vi.waitFor(() => expect(get(activityPhoneItem)?.artifact?.title).toBe('art-second.md'));
+		expect(pane().querySelector('[data-doc-jump]')).not.toBeNull();
+		await leaving.finish();
+		expect(pane().querySelector('[data-doc-jump]')).toBeNull();
+		expect(get(activityPhoneItem)?.artifact?.title).toBe('art-second.md');
 	});
 });
