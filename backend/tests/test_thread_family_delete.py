@@ -132,7 +132,9 @@ def stopped(isolated_db, monkeypatch):
             stops.effects[thread_id]()
         return {}
 
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _token: {"id": "user"})
+    async def _auth_stub(_token):
+        return {"id": "user"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
     monkeypatch.setattr(
         thread_mutations.runtime_boundary, "quiesce_thread_runtimes", _quiesce,
     )

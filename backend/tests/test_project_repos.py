@@ -150,7 +150,10 @@ async def _run_now(callback):
 
 
 def _configure_repo_api(monkeypatch, module, workspace: Path, db) -> None:
-    monkeypatch.setattr(module, "authenticate", lambda _token: True)
+    async def _auth(_token):
+        return True
+
+    monkeypatch.setattr(module, "authenticate_async", _auth)
     monkeypatch.setattr(module, "_workspace_dir_for", lambda _id: workspace)
     monkeypatch.setattr(module, "run_in_db", _run_now)
     monkeypatch.setattr(module, "get_db", lambda: _NoClose(db))
@@ -207,7 +210,9 @@ async def test_list_repos_loads_full_policies_once(monkeypatch, tmp_path):
             )
         }
 
-    monkeypatch.setattr(project_repos, "authenticate", lambda _token: True)
+    async def _auth_stub(_token):
+        return True
+    monkeypatch.setattr(project_repos, "authenticate_async", _auth_stub)
     monkeypatch.setattr(project_repos, "_workspace_dir_for", lambda _id: tmp_path)
     monkeypatch.setattr(project_repos, "list_source_repos", lambda _path: repos)
     monkeypatch.setattr(project_repos, "run_in_db", _run_now)
@@ -1275,7 +1280,9 @@ async def test_repo_mutations_for_same_project_are_serialized(
         db.row_factory = sqlite3.Row
         return db
 
-    monkeypatch.setattr(project_repos, "authenticate", lambda _token: True)
+    async def _auth_stub2(_token):
+        return True
+    monkeypatch.setattr(project_repos, "authenticate_async", _auth_stub2)
     monkeypatch.setattr(project_repos, "_workspace_dir_for", lambda _id: workspace)
     monkeypatch.setattr(project_repos, "run_in_db", _run_in_thread)
     monkeypatch.setattr(project_repos, "get_db", _connection)

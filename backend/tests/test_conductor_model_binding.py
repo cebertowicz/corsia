@@ -269,7 +269,9 @@ async def test_the_human_project_route_binds_the_human_conductor_model(monkeypat
     async def _run_now(callback):
         return callback()
 
-    monkeypatch.setattr(projects, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(projects, "authenticate_async", _auth_stub)
     monkeypatch.setattr(projects, "get_db", _Db)
     monkeypatch.setattr(projects, "run_in_db", _run_now)
     monkeypatch.setattr(projects, "initialize_project", _initialize)

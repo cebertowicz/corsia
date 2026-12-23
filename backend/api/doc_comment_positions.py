@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from api.doc_comment_access import _artifact_for_write
 from doceditor import snapshot_reanchor
 from doceditor.doc_text import read_doc_text
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.database import get_db
 from infra.db_async import run_in_db
 from registry import models as registry_models
@@ -29,7 +29,7 @@ def add_position_routes(router) -> None:
     @router.post("/artifacts/{artifact_id}/comments/positions")
     async def update_positions(artifact_id: str, token: str, body: PositionUpdates):
         """Persist client-remapped anchor offsets (batched on autosave flush)."""
-        user = authenticate(token)
+        user = await authenticate_async(token)
         if not user:
             raise HTTPException(401)
 
