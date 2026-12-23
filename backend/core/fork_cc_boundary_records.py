@@ -154,7 +154,11 @@ def _tool_group_proved(
     required = set(boundary.tool_call_ids)
     if not required or not required.issubset(result_ids):
         return False
-    return sum(calls == required for calls in assistant_groups.values()) == 1
+    # The messages holding these calls hold no other call, and each call once. A
+    # transcript Claude wrote has one such message; one CORSIA rebuilt gives each
+    # saved row its own.
+    owning = [calls for calls in assistant_groups.values() if calls & required]
+    return set().union(*owning) == required and sum(map(len, owning)) == len(required)
 
 
 def _trailing_batch_results(
