@@ -130,6 +130,19 @@ read_startup_progress() {
     echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"
 }
 
+# The words for the person when the process this start launched refused their data
+# as too old. Its pid is the service's, or the one start_backend recorded; a
+# refusal another process left in the file is not this start's.
+read_startup_refusal() {
+    local progress pid
+    progress="$(read_startup_progress)" || return 1
+    pid="${progress%% *}"
+    [ "${progress##* }" = failed ] || return 1
+    [ "$pid" = "$1" ] || [ "$pid" = "${_corsia_direct_backend_pid:-}" ] || return 1
+    "$PYTHON" -I -c 'import json, sys
+print(json.load(open(sys.argv[1], encoding="utf-8"))["refusal"]["terminal"])' "$(startup_progress_file)" 2>/dev/null
+}
+
 # launchd's process for the service being started, or nothing when no job is
 # loaded or this shell does not manage one.
 startup_service_pid() {
@@ -153,7 +166,7 @@ startup_ceiling_seconds() {
 # startup; after a minute with no progress; or at the ceiling.
 wait_for_backend_health() {
     local started_at now elapsed idle_since ceiling tty=0 line_open=0
-    local pid first_pid="" progress last_progress="" phase="" shown_phase="" why=idle
+    local pid first_pid="" progress last_progress="" phase="" shown_phase="" refusal why=idle
     [ -t 1 ] && tty=1
     started_at="$(runtime_epoch_seconds)"
     idle_since="$started_at"
@@ -166,6 +179,10 @@ wait_for_backend_health() {
         now="$(runtime_epoch_seconds)"
         elapsed=$(( now - started_at ))
         pid="$(startup_service_pid)"
+        if refusal="$(read_startup_refusal "${first_pid:-$pid}")"; then
+            why=refused
+            break
+        fi
         if [ -n "$first_pid" ] && [ "$pid" != "$first_pid" ]; then
             if [ -n "$pid" ]; then
                 why=restarted
@@ -218,6 +235,10 @@ wait_for_backend_health() {
     done
     [ "$line_open" -eq 0 ] || echo
     case "$why" in
+        refused)
+            fail "$refusal"
+            return 1
+            ;;
         restarted) fail "CORSIA stopped while starting, and launchd started it again." ;;
         exited) fail "CORSIA stopped while starting." ;;
         failed) fail "CORSIA reported that it could not start." ;;
@@ -793,6 +814,7 @@ start_backend() {
         -u CORSIA_TEST_MODE -u CORSIA_ALLOW_HOME_WORKSPACE_IN_CI \
         CORSIA_DEVICES_DISABLE=1 BACKEND_PORT="$BACKEND_PORT" \
         nohup "$PYTHON" -m uvicorn main:app --host "$bind" --port "$BACKEND_PORT" > "$BACKEND_LOG" 2>&1 7>&- &
+    _corsia_direct_backend_pid=$!
 }
 
 read_backend_start_iso() {
