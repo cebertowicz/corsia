@@ -8,14 +8,13 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from core import turn_core
-from infra.db_async import run_in_db, run_in_db_unless_owned
-from infra.database import write_transaction
+from infra.db_async import run_in_db
 from infra.queries import get_thread_project_id, insert_message
 from llm.context_window import WindowFacts
 from llm.resolution import ExecutionTarget, Harness
 from core.turn_core import (
     TerminalSettlement,
-    TurnIdentity, TurnTerminalResult,
+    TurnIdentity,
     persist_turn_terminal as persist_turn_terminal,
 )
 from subagents.codex_runtime_errors import (
@@ -24,7 +23,6 @@ from subagents.codex_runtime_errors import (
     cache_error_marker,
 )
 from subagents.codex_runtime_support import require_owned_accept_db
-from subagents.codex_shutdown_error import record_and_broadcast_shutdown_marker
 from subagents.codex_retirement import retire_if_current as retire_if_current
 from subagents.codex_runtime_event_delivery import (
     arm_delivery_event_barrier as _arm_delivery_event_barrier,
@@ -86,18 +84,20 @@ from subagents.codex_runtime_support import (
     is_stale_stop_live as _is_stale_stop_live,  # noqa: F401 — seam: codex_turn_transitions reads runtime._is_stale_stop_live at call time
     request_exact_stop as _request_exact_stop,  # noqa: F401 — seam: codex_turn_transitions reads runtime._request_exact_stop at call time
     restore_thread_id as _restore_thread_id,
-    terminate_app_session as _terminate_app_session,
     working_dir_for_reconstruction as _working_dir_for_reconstruction,
 )
 from subagents.codex_runtime_broadcast import _default_broadcast
 from subagents.codex_turn_settlement import (
-    _DYNAMIC_TOOL_DRAIN_TIMEOUT_S, _UNVERIFIED_INPUT_DELIVERY_DETAIL, _end_owned_turn,
-    _finish_interrupted_turn, _finish_transport_exit, _finish_unverified_input_delivery,
-    _settle_and_release_delivery_event_barrier, _start_live_turn,
+    _UNVERIFIED_INPUT_DELIVERY_DETAIL, _end_owned_turn, _finish_transport_exit,
+    _finish_unverified_input_delivery, _settle_and_release_delivery_event_barrier,
+    _start_live_turn,
 )
 from subagents.codex_live_fence import (
     _fence_exact_live, _finish_fenced_live, _quiesce_tool_turn, _release_exact_live,
-    _terminate_exact_live,
+)
+from subagents.codex_runtime_retire import (
+    _mark_dead_locked, _retire_locked, _retire_registered_thread_artifacts,
+    _shutdown_idle_app_owner, _shutdown_live_owner,
 )
 
 if TYPE_CHECKING:
@@ -1253,90 +1253,6 @@ async def feed_main(
     )
 
 
-def _retire_registered_thread_artifacts(
-    thread_id: str, db=None, *, keep_thread_id: str | None = None,
-) -> bool:
-    from registry import models
-
-    with write_transaction(db, scope="retire_codex_thread_artifacts") as _db:
-        rows = _db.execute(
-            """SELECT i.id,i.external_id
-               FROM artifact_identities i
-               JOIN artifact_registrations r ON r.artifact_id=i.id
-               WHERE r.parent_thread_id=? AND i.integration='codex'
-                 AND i.type='thread' AND i.state='active'
-                 AND r.relationship_state IN ('owner-pinned', 'owner-active')
-                 AND (? IS NULL OR i.external_id<>?)""",
-            (thread_id, keep_thread_id, keep_thread_id),
-        ).fetchall()
-        for row in rows:
-            models.retire(row["id"], db=_db)
-        return bool(rows)
-
-
-async def _retire_locked(
-    thread_id: str,
-    *,
-    db=None,
-    broadcast=None,
-    keep_resume_handle: bool = False,
-) -> bool:
-    """Retire local state, optionally preserving the durable provider thread."""
-    changed = False
-    live = _LIVE.get(thread_id)
-    bcast = broadcast or _default_broadcast
-    drain_result = (
-        await _quiesce_tool_turn(thread_id, live, bcast, db=db)
-        if live is not None
-        else None
-    )
-    if drain_result is False:
-        return False
-    if live is not None and drain_result is True:
-        if not await _finish_fenced_live(
-            thread_id,
-            live,
-            "retire_requested",
-            bcast,
-            db=db,
-        ):
-            return False
-    if live is not None and drain_result is None:
-        identity = live.corsia_turn
-        if identity is not None:
-            await _finish_interrupted_turn(
-                thread_id,
-                live,
-                "retire_requested",
-                bcast,
-                db,
-                create_marker=False,
-            )
-        live.provider_context_untrusted = True
-    live_session = getattr(live, "session", None) if live is not None else None
-    app_session = _APP_SESSIONS.get(thread_id)
-    if app_session is not None:
-        changed = True
-        if app_session is not live_session:
-            if not await _terminate_app_session(thread_id):
-                return False
-    if live is not None:
-        changed = True
-        if drain_result is not True:
-            from subagents.lifecycle import terminate_and_pop
-
-            await terminate_and_pop(
-                thread_id,
-                live_registry=_LIVE,
-                extra_pops=[_CODEX_THREADS, _APP_SESSIONS],
-            )
-    if not keep_resume_handle:
-        if _CODEX_THREADS.pop(thread_id, None) is not None:
-            changed = True
-        changed = await run_in_db_unless_owned(db, _retire_registered_thread_artifacts, thread_id, db=db) or changed
-    return changed
-
-
 async def retire(thread_id: str, *, db=None, broadcast=None) -> bool:
     """Clear Codex continuation state without permanently marking it dead.
 
@@ -1355,153 +1271,10 @@ async def retire(thread_id: str, *, db=None, broadcast=None) -> bool:
         )
 
 
-async def _mark_dead_locked(thread_id: str, *, broadcast=None) -> None:
-    """Permanently retire one Codex continuation under its transition lock."""
-    live = _LIVE.get(thread_id)
-    bcast = broadcast or _default_broadcast
-    drain_result = (
-        await _quiesce_tool_turn(thread_id, live, bcast) if live is not None else None
-    )
-    if drain_result is False:
-        return
-    if live is not None and drain_result is True:
-        if not await _finish_fenced_live(
-            thread_id,
-            live,
-            "mark_dead_requested",
-            bcast,
-        ):
-            return
-        _DEAD.add(thread_id)
-        _CODEX_THREADS.pop(thread_id, None)
-        await run_in_db(_retire_registered_thread_artifacts, thread_id)
-        return
-
-    _DEAD.add(thread_id)
-    if live is not None:
-        identity = live.corsia_turn
-        if identity is not None:
-            await _finish_interrupted_turn(
-                thread_id,
-                live,
-                "mark_dead_requested",
-                bcast,
-                create_marker=False,
-            )
-        live.provider_context_untrusted = True
-    if not await _terminate_app_session(thread_id):
-        return
-    from subagents.lifecycle import terminate_and_pop
-
-    await terminate_and_pop(
-        thread_id,
-        live_registry=_LIVE,
-        dead_set=_DEAD,
-        extra_pops=[_CODEX_THREADS, _APP_SESSIONS],
-    )
-    await run_in_db(_retire_registered_thread_artifacts, thread_id)
-
-
 async def mark_dead(thread_id: str, *, broadcast=None) -> None:
     lock = _LIVE.lock(thread_id)
     async with lock:
         await _mark_dead_locked(thread_id, broadcast=broadcast)
-
-
-async def _force_shutdown_unsettled_app_server(
-    thread_id: str,
-    live: _LiveCodex,
-    bcast,
-) -> None:
-    """Kill one fenced app-server reader, then settle its durable tool debt."""
-    session = live.session
-    current = _LIVE.get(thread_id)
-    if current is not None and current is not live:
-        raise RuntimeError(
-            f"Codex live owner changed before forced shutdown: {thread_id}"
-        )
-    if _APP_SESSIONS.get(thread_id) is not session:
-        raise RuntimeError(
-            f"Codex app-server owner changed before forced shutdown: {thread_id}"
-        )
-    revoke = getattr(session, "revoke_dynamic_tool_admission", None)
-    wait_requests_idle = _async_method(
-        session,
-        "wait_dynamic_tool_requests_idle",
-    )
-    terminate = _async_method(session, "terminate")
-    if not callable(revoke) or wait_requests_idle is None or terminate is None:
-        raise RuntimeError(
-            f"Codex app-server cannot force-stop exact reader: {thread_id}"
-        )
-    revoke()
-    live.provider_context_untrusted = True
-    await terminate()
-    await asyncio.wait_for(
-        wait_requests_idle(),
-        timeout=_DYNAMIC_TOOL_DRAIN_TIMEOUT_S,
-    )
-    current = _LIVE.get(thread_id)
-    if current is not None and current is not live:
-        raise RuntimeError(
-            f"Codex live owner changed during forced shutdown: {thread_id}"
-        )
-    code = getattr(session, "returncode", None)
-    await _finish_transport_exit(
-        thread_id,
-        live,
-        session,
-        code,
-        "Codex app-server was force-terminated during backend shutdown after "
-        "its dynamic tool did not settle.",
-        bcast,
-    )
-
-
-async def _shutdown_live_owner(
-    thread_id: str,
-    live: _LiveCodex,
-    bcast,
-) -> None:
-    from subagents.lifecycle import terminate_and_pop
-
-    turn_id = getattr(live.corsia_turn, "turn_id", None)
-    drain_result = await _quiesce_tool_turn(thread_id, live, bcast)
-    if _LIVE.get(thread_id) is not live:
-        return
-    if drain_result is False:
-        if _APP_SESSIONS.get(thread_id) is not live.session:
-            raise RuntimeError(f"Codex app-server tool settlement failed: {thread_id}")
-        await _force_shutdown_unsettled_app_server(thread_id, live, bcast)
-        return
-    terminal = await _finish_interrupted_turn(
-        thread_id,
-        live,
-        "backend_shutdown",
-        bcast,
-        create_marker=False,
-    )
-    if _LIVE.get(thread_id) is not live:
-        return
-    if drain_result is True:
-        cleaned = await _terminate_exact_live(thread_id, live)
-    else:
-        cleaned = await terminate_and_pop(
-            thread_id,
-            live_registry=_LIVE,
-            extra_pops=[_APP_SESSIONS, _CODEX_THREADS],
-        )
-    if not cleaned:
-        raise RuntimeError(f"Codex exact live survived shutdown: {thread_id}")
-    if terminal is TurnTerminalResult.APPLIED:
-        await record_and_broadcast_shutdown_marker(thread_id, turn_id)
-
-
-async def _shutdown_idle_app_owner(thread_id: str) -> None:
-    if await _terminate_app_session(thread_id):
-        _CODEX_THREADS.pop(thread_id, None)
-        return
-    raise RuntimeError(f"{thread_id}: idle app-server session survived shutdown")
 
 
 async def shutdown_all() -> None:

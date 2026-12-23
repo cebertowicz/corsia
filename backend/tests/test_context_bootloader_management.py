@@ -66,7 +66,6 @@ def _context_state(body: dict) -> tuple[list[str], int]:
         db.close()
 
 
-@pytest.mark.integration
 class TestContextBootloaderManagement:
     def test_http_context_change_cannot_claim_task_actor(self, integration_client):
         actor = integration_client.post(

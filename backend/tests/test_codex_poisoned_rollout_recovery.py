@@ -301,7 +301,7 @@ async def test_interrupted_turn_settles_tool_debt_before_terminal(
     monkeypatch.setattr(codex_turn_settlement, "_settle_live_tool_debt", record_settle)
     monkeypatch.setattr(codex_turn_settlement, "_claim_live_terminal", record_claim)
 
-    result = await codex_runtime._finish_interrupted_turn(
+    result = await codex_turn_settlement._finish_interrupted_turn(
         thread_id, live, "test-interrupt", lambda *_args: None,
     )
 

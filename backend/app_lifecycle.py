@@ -17,6 +17,7 @@ from app_startup_runtime import (
     _startup_cloud_discovery as _startup_cloud_discovery,
     configure_sqlite_fetch_switch_interval, resume_local_setup, start_head_checks_rearm, stop_runtime_logs,
 )
+from app_stop_signals import chain_stop_signals
 from app_shutdown_native import remaining_native_owners, shutdown_native_turns
 import infra.app_loop as app_loop
 import infra.startup_progress as startup_progress
@@ -103,6 +104,7 @@ async def lifespan(app: FastAPI):
     await _begin_startup(app, logger)
     startup_tasks: list[asyncio.Task | None] = [None, None, None, None, None, None]
     body_cancel: asyncio.CancelledError | None = None
+    restore_signals = chain_stop_signals()
     try:
         from api.usage_rollup import schedule_refresh as schedule_usage_rollup_refresh
         from automation import restart_startup
@@ -160,6 +162,7 @@ async def lifespan(app: FastAPI):
     finally:
         startup_progress.fail("startup stopped before it finished")
         app_loop.clear()
+        restore_signals()
         try:
             await _shutdown_runtime_services(startup_tasks)
         except BaseException as cleanup_failure:
@@ -319,9 +322,7 @@ async def _shutdown_mcp_sessions(logger):
     return await _run_cleanup_owner("MCP sessions", stop_mcp_runtime(), logger)
 
 
-async def _shutdown_runtime_services(
-    startup_tasks: list[asyncio.Task | None],
-) -> None:
+async def _shutdown_runtime_services(startup_tasks: list[asyncio.Task | None]) -> None:
     """Quiesce exact runtime owners before product and storage teardown."""
     from loguru import logger as _log_shutdown
 
@@ -386,8 +387,7 @@ async def _shutdown_runtime_services(
             fork_failure, fork_count_failure, host_access_count_failure,
             process_count_failure, rollup_failure, refresh_failure, harness_failure,
             process_failure, host_access_failure, *listener_failures, mcp_failure,
-            handoff_failure, background_failure,
-            pool_failure,
+            handoff_failure, background_failure, pool_failure,
         ),
         process_failure=process_failure,
         pending_cancel=pending_cancel,

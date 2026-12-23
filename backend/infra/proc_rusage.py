@@ -11,6 +11,8 @@ macOS keeps them per process in ``struct rusage_info_v2`` (``<sys/resource.h>``)
 and answers them from the task, so one call is exact and cheap. Other platforms
 have no counterpart here: :func:`snapshot` returns ``None`` and the caller says
 so in its own words instead of printing a figure that never moves.
+:func:`disk_read_bytes` answers the second counter alone, and on Linux too, where
+``/proc/self/io`` keeps it.
 """
 
 from __future__ import annotations
@@ -94,6 +96,18 @@ def snapshot() -> tuple[int, int] | None:
     not the same as zero: a caller must not print zero for it.
     """
     return None if _READ is None else _READ()
+
+
+def disk_read_bytes() -> int | None:
+    """Bytes this process has read from the storage device since it started, or ``None`` when unknown."""
+    if _READ is not None:
+        reading = _READ()
+        return None if reading is None else reading[1]
+    try:
+        with open("/proc/self/io", encoding="ascii") as counters:
+            return next((int(line.split()[1]) for line in counters if line.startswith("read_bytes:")), None)
+    except OSError:  # no /proc, or a container that hides it
+        return None
 
 
 def format_window(started: tuple[int, int] | None) -> str:
