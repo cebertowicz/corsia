@@ -332,6 +332,34 @@ async def test_a_cancel_before_the_task_exists_reaches_the_provider_call(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refusals", [0, 1, 5])
+async def test_stop_while_waiting_ends_the_row_before_the_turn(monkeypatch, refusals):
+    """Stop and the attempt both write the end; a refusal of either must not leave the row running."""
+    _seed("t")
+    _refuse(monkeypatch, "cancel", ERRORS["lock"](), times=refusals)
+    called, scope = asyncio.Event(), CheckpointWaitScope()
+
+    async def invoke(_request, cancel):
+        called.set()
+        await cancel.wait()
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(runtime, "_invoke", invoke)
+    turn = asyncio.create_task(_send_at_the_context_limit(_next_input(), scope))
+    await asyncio.wait_for(called.wait(), 10)
+    while scope.checkpoint_id is None:
+        await asyncio.sleep(0.01)
+    scope.request_stop()
+
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    with get_db() as db:
+        rows = [row[0] for row in db.execute("SELECT status FROM checkpoints")]
+    assert rows == ["cancelled"]
+    await asyncio.gather(*(handle.task for handle in fork_runtime.handles.values()))
+
+
+@pytest.mark.asyncio
 async def test_shutdown_leaves_a_refused_end_for_startup_and_logs_it(monkeypatch, caplog):
     _seed("t")
     _fails_with(monkeypatch, RuntimeError("provider failed"))
