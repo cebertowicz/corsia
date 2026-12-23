@@ -342,6 +342,34 @@ async def test_a_close_while_the_check_before_the_lookup_is_deciding_opens_no_st
 
 
 @pytest.mark.asyncio
+async def test_a_close_queued_behind_the_second_decision_opens_no_step(opened):
+    """The lookup has answered, and its decision is already waiting for the step lock when the browser closes."""
+    tasks: list[asyncio.Task] = []
+
+    async def lookup(_visit):
+        lock = lifecycle._probe_locks[THREAD]
+        await lock.acquire()  # another event is being decided
+
+        async def closes_next():
+            while len(lock._waiters or ()) < 1:  # until the second decision is waiting
+                await asyncio.sleep(0)
+            tasks.append(asyncio.create_task(commands.end_session(THREAD, "s1")))
+            while len(lock._waiters or ()) < 2:  # and the close behind it
+                await asyncio.sleep(0)
+            lock.release()
+
+        tasks.append(asyncio.create_task(closes_next()))
+
+    async with asyncio.timeout(5):
+        decision = await lifecycle.step_event(
+            THREAD, lifecycle.Event("probe", _probe(), session="s1"), login_ready=lookup)
+        for task in tasks:  # the first adds the close
+            await task
+    assert decision.refusal == "session_ended" and opened == []
+    assert not lifecycle.has_step(THREAD) and THREAD not in lifecycle._sessions and lifecycle._lookups == {}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("visit", ["L1", "L2"])
 async def test_a_step_opened_during_the_lookup_is_kept_and_refuses_as_today(ready, monkeypatch, opened, visit):
     """A pane's re-probe can open the step meanwhile, on this page or on a newer one this check never saw."""

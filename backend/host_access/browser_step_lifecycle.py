@@ -44,8 +44,10 @@ async def step_event(thread_id: str, event: Event, *,
     sends session_ended here. So the second decision reads the state as it is then.
     """
     lock = _probe_locks.setdefault(thread_id, asyncio.Lock())
+    if event.name == "session_ended":  # Before the lock: a second decision may already be waiting for it ahead of this close.
+        _lookups.pop(thread_id, None)
     async with lock:
-        if event.name == "session_ended":  # Under the lock: a check deciding as the browser closed has set its marker by now.
+        if event.name == "session_ended":  # And under it: a first decision may have set its marker while this close waited.
             _lookups.pop(thread_id, None)
         state = await _step_state(thread_id, event)
         decision = decide(state, event)
