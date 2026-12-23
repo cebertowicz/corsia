@@ -1207,9 +1207,33 @@ def _require_copy_room(source: Path, from_version: int) -> None:
         raise _backup_room_error(source, from_version, required, free)
 
 
-def _ensure_backup_room(source: Path, from_version: int) -> None:
-    """Prune oldest superseded backups, never the newest, before copying pages.
+def _needed_first(stale: list[Path], shortfall: int) -> list[Path]:
+    """``stale``, oldest first, with the backups that need not go to free ``shortfall`` moved last.
 
+    The oldest that together free enough are taken, then any of those the rest can do without is
+    left out, smallest first: a clone that shares nearly all its blocks frees a few kilobytes and
+    would otherwise be deleted for nothing just before a full copy that frees enough by itself.
+    """
+    needed: list[tuple[int, Path]] = []
+    total = 0
+    for path in stale:
+        if total >= shortfall:
+            break
+        freed = bytes_freed_by_deleting(path)
+        needed.append((freed, path))
+        total += freed
+    for item in sorted(needed):
+        if total - item[0] >= shortfall:
+            needed.remove(item)
+            total -= item[0]
+    first = [path for _, path in needed]
+    return first + [path for path in stale if path not in first]
+
+
+def _ensure_backup_room(source: Path, from_version: int) -> None:
+    """Prune superseded backups, never the newest, before copying pages.
+
+    The oldest go first, passing over any that is not needed to make the room.
     Only backups whose deletion frees something are removed, and only until the
     copy plus reserve fits. The reserve is required after the copy: a
     crash-restart attempt is a fresh, uncontested lock winner, so nothing else
@@ -1222,7 +1246,7 @@ def _ensure_backup_room(source: Path, from_version: int) -> None:
     _require_copy_room(source, from_version)
     removed: list[Path] = []
     reclaimed = 0
-    for path in stale:
+    for path in _needed_first(stale, required - free):
         freed = bytes_freed_by_deleting(path)  # read while the file is still there
         if not freed:
             continue
