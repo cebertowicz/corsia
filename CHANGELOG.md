@@ -10,7 +10,7 @@ thing it repaired, or left out.
 
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
-## v0.5.3 — Steadier updates for large databases, fewer freezes on slow disks, and a shorter model list
+## v0.5.3 — Steadier updates for large databases, fixes for several slow-disk freezes, and a shorter model list
 
 Released 2026-12-23.
 
