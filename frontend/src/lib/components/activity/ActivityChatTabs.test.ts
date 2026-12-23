@@ -232,6 +232,24 @@ describe('Activity opens a document where its chat keeps it', () => {
 		expect(artifacts()).toEqual(['art-mine', 'art-plan-pane', 'art-tabs']);
 	});
 
+	it('sends the comments waiting on the item’s document when the person moves on or leaves Activity', async () => {
+		const sends = () => vi.mocked(fetch).mock.calls
+			.filter(([url]) => String(url).includes('/api/doc-feedback/send'))
+			.map(([, init]) => JSON.parse(String(init?.body)).artifact_id);
+		openInChat('art-mine');
+		await render();
+		await openNotification(0);
+		expect(sends()).toEqual([]);
+		rows()[1].click();
+		await vi.waitFor(() => expect(sends()).toEqual(['art-plan-pane']));
+		await vi.waitFor(() => expect(inFront()?.artifactId).toBe('art-tabs'));
+		unmount(component!);
+		component = null;
+		await vi.waitFor(() => expect(sends()).toEqual(['art-plan-pane', 'art-tabs']));
+		await settle();
+		expect(sends(), 'the chat’s other document is the chat’s to send').toHaveLength(2);
+	});
+
 	it('shows the item’s bar only while the item’s own document is in front', async () => {
 		const mine = openInChat('art-mine');
 		await render();

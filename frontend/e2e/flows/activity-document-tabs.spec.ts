@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/test';
@@ -8,6 +9,7 @@ import { isolatedDb, setDeliveryPreference } from '../support/heldComments';
 import { selectReadingPassage } from '../support/phoneReading';
 import { raiseAsk } from '../support/reviewAsk';
 import { settled } from '../support/reviewFixtures';
+import { syntheticPng } from '../support/syntheticImages';
 
 test.use({ seedPerTest: true, video: process.env.ACTIVITY_OUT ? 'on' : 'off' });
 
@@ -127,4 +129,66 @@ test('coming back to an item in Activity shows its tab among many', async ({ pag
 		await expect(page.locator('.pane-col').getByRole('tab')).toHaveCount(count);
 	}
 	await expect(openTab, 'the open document’s tab is whole in the strip').toBeInViewport({ ratio: 0.99 });
+});
+
+/** In a short row the other tabs give their room before the open one does. */
+test('the open file keeps its name among many tabs', async ({ page, request }, info) => {
+	test.skip(info.project.name === 'chromium-mobile', 'a phone names the open document instead of showing a strip');
+	test.setTimeout(120_000);
+	page.setDefaultTimeout(15_000);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const title = `names-${Date.now()}`;
+	const [many, one] = [await createThread(request, title), await createThread(request, `${title}-other`)];
+	const tab = (artifactId: string, at: string, name: string) => ({ kind: 'document', instanceId: `doc-${name}`, artifactId, path: at, title: name, threadId: null, loadedRevision: null, latestRevision: null, status: 'ready' });
+	const tabs = [];
+	for (const name of ['permits-and-insurance', 'crew-leads', 'budget']) {
+		const doc = await createDocument(request, many, `${title}-${name}.md`);
+		tabs.push(tab(doc.artifactId, doc.docPath, doc.name));
+	}
+	const imageName = 'launch-screen.png';
+	const imagePath = path.join(path.dirname(tabs[0].path), imageName);
+	writeFileSync(imagePath, syntheticPng(900, 560));
+	const registered = await request.post('/api/files/register', { params: { token: TEST_TOKEN }, data: { path: imagePath, thread_id: many } });
+	expect(registered.ok(), await registered.text()).toBeTruthy();
+	tabs.push(tab((await registered.json()).artifact.id, imagePath, imageName));
+	// Names of one length, so the only difference between the two rows is how many tabs share them.
+	const shared = await createDocument(request, many, `${title}-plan.md`);
+	const alone = await createDocument(request, one, `${title}-sign.md`);
+	raiseAsk(many, shared.artifactId, 'Review the plan');
+	raiseAsk(one, alone.artifactId, 'Review the sign');
+	await page.addInitScript(([id, open]) => {
+		localStorage.setItem('corsia:artifactWorkspace:v1', JSON.stringify({
+			threads: { [id as string]: { tabs: open, activeTabId: null, visible: true, activeSurface: 'artifact' } }, splitWidth: null,
+		}));
+	}, [many, tabs] as const);
+
+	await loginByUrl(page);
+	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
+	const openTab = page.locator('.pane-col .tab-wrap.active');
+	const close = openTab.locator('.tab-close');
+	const width = async (text: string, name: string) => {
+		await page.locator('[data-activity-row]').filter({ hasText: text }).click();
+		await expect(openTab).toContainText(name);
+		await settled(page);
+		await expect(openTab, `${name} is whole in the strip`).toBeInViewport({ ratio: 0.99 });
+		await expect(close, 'with its close').toBeInViewport({ ratio: 0.99 });
+		return (await openTab.boundingBox())!.width;
+	};
+	for (const viewport of [1440, 1280, 1024, 900]) {
+		await page.setViewportSize({ width: viewport, height: 900 });
+		const byItself = await width('Review the sign', alone.name);
+		const amongMany = await width('Review the plan', shared.name);
+		await page.screenshot({ path: path.join(process.env.ACTIVITY_OUT ?? info.outputDir, `names-${viewport}.png`), animations: 'disabled' });
+		expect.soft(amongMany, `at ${viewport}, the open file has the room it has by itself`).toBeGreaterThanOrEqual(byItself - 4);
+	}
+
+	// An image publishes no tools of its own, so its row is shorter than a document's in the same window.
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await settled(page);
+	await page.locator('.pane-col').getByRole('tab', { name: imageName }).click();
+	await expect(openTab).toContainText(imageName);
+	await settled(page);
+	await page.screenshot({ path: path.join(process.env.ACTIVITY_OUT ?? info.outputDir, 'names-image.png'), animations: 'disabled' });
+	await expect(openTab.getByTestId('middle-name-shown')).toHaveText(imageName);
+	await expect(close).toBeInViewport({ ratio: 0.99 });
 });

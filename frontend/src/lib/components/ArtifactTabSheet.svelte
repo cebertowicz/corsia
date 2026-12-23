@@ -13,7 +13,8 @@
 	import { isTabChanged, type ArtifactTab } from '$lib/stores/artifactWorkspace';
 	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 	import { emailTabTitle } from '$lib/emailDraft';
-	import { tabIcon, tabIconKind } from './ArtifactTabStrip.svelte';
+	import MiddleName from './MiddleName.svelte';
+	import { extensionOf, tabIcon, tabIconKind } from './ArtifactTabStrip.svelte';
 
 	let { tabs, activeKey, onSelect, onClose, onCloseSheet }: {
 		tabs: ArtifactTab[];
@@ -45,7 +46,7 @@
 					<span class="sheet-ico">
 						{@render tabIcon(tabIconKind(t, { email: !!(t.artifactId && $emailDraftHeaders[t.artifactId]), image: false }), 16, 1.7, undefined)}
 					</span>
-					<span class="sheet-title">{title}</span>
+					<span class="sheet-title"><MiddleName name={title} tail={extensionOf(title)} /></span>
 					{#if t.status === 'error' || t.status === 'unavailable'}
 						<span class="sheet-tag err">{t.status === 'error' ? 'Failed' : 'Unavailable'}</span>
 					{:else if t.status === 'readonly'}

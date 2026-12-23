@@ -57,6 +57,7 @@ describe('ArtifactTabStrip reveal', () => {
 		flushSync();
 		await tick();
 		expect(scrollIntoView).toHaveBeenCalledOnce();
+		expect(scrollIntoView, 'a tab picked while the strip is up is scrolled to').toHaveBeenCalledWith(expect.objectContaining({ behavior: 'smooth' }));
 	});
 
 	it('reveals the open tab again when the strip changes size, until the person scrolls it', async () => {
@@ -76,6 +77,7 @@ describe('ArtifactTabStrip reveal', () => {
 
 			resized();
 			expect(scrollIntoView, 'the row was laid out again, so the open tab moved').toHaveBeenCalledOnce();
+			expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'auto' }));
 			expect((scrollIntoView.mock.contexts[0] as HTMLElement).querySelector('[aria-label="Close b.md"]')).not.toBeNull();
 
 			for (const own of [new WheelEvent('wheel', { deltaY: -40, bubbles: true }), new WheelEvent('wheel', { deltaX: -40, bubbles: true }), new Event('pointerdown', { bubbles: true })]) {

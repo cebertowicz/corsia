@@ -16,6 +16,9 @@
 		return known.image ? 'image' : 'document';
 	}
 
+	/** The ending a cut name keeps: its extension, and never fewer than four characters. */
+	export const extensionOf = (name: string) => name.slice(-Math.max(4, /\.[A-Za-z0-9]{1,5}$/.exec(name)?.[0].length ?? 0));
+
 	export { tabIcon };
 </script>
 
@@ -52,10 +55,6 @@
 
 	let stripEl = $state<HTMLElement | undefined>(undefined);
 	let tabFloor = $state(0);
-	const extensionOf = (name: string) => {
-		const extension = /\.[A-Za-z0-9]{1,5}$/.exec(name)?.[0] ?? '';
-		return name.slice(-Math.max(4, extension.length));
-	};
 	$effect(() => {
 		const active = tabs.find((tab) => tab.instanceId === activeKey);
 		const name = active ? emailTabTitle(active.artifactId ? $emailDraftHeaders[active.artifactId] : undefined, active.title) : undefined;
@@ -90,12 +89,17 @@
 	/** The tab last brought into view, until the person scrolls the strip themselves. */
 	let revealed: string | null = null;
 
-	function revealTab(instanceId: string) {
+	/** The strip is drawn, and laid out again, with the open tab already in view; only a later pick or focus is scrolled to. */
+	let placed = false;
+
+	function revealTab(instanceId: string, move = true) {
+		const smooth = move && placed && !reducedMotion();
+		placed = true;
 		revealed = instanceId;
 		const tab = Array.from(stripEl?.querySelectorAll<HTMLElement>('.tab') ?? [])
 			.find((element) => element.dataset.tabId === instanceId);
 		// The whole pill, so its close comes into view with its name.
-		tab?.closest('.tab-wrap')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+		tab?.closest('.tab-wrap')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: smooth ? 'smooth' : 'auto' });
 		requestAnimationFrame(refreshScrollEdges);
 	}
 
@@ -115,7 +119,7 @@
 		// A strip that changes size lays its names out again, so the open tab is no longer where the last scroll was aimed.
 		const observer = new ResizeObserver(() => {
 			refreshScrollEdges();
-			if (revealed) revealTab(revealed);
+			if (revealed) revealTab(revealed, false);
 		});
 		observer.observe(el);
 		return () => observer.disconnect();
@@ -221,16 +225,17 @@
 	.tabs {
 		display: flex; align-items: stretch; flex: 1; min-width: min(var(--tab-floor), 100%);
 		overflow-x: auto; scrollbar-width: none;
-		scroll-padding-inline: var(--space-4); /* a revealed tab stops clear of the edge fades below */
+		--edge: var(--space-4);
+		scroll-padding-inline: var(--edge); /* a revealed tab stops clear of the edge fades below */
 		gap: 2px;
 	}
 	.tabs::-webkit-scrollbar { display: none; }
 	/* Hidden tabs leave a soft edge instead of an extra overflow control. */
-	.tabs.start-hidden { -webkit-mask-image: linear-gradient(to right, transparent, currentColor var(--space-4)); mask-image: linear-gradient(to right, transparent, currentColor var(--space-4)); }
-	.tabs.end-hidden { -webkit-mask-image: linear-gradient(to left, transparent, currentColor var(--space-4)); mask-image: linear-gradient(to left, transparent, currentColor var(--space-4)); }
+	.tabs.start-hidden { -webkit-mask-image: linear-gradient(to right, transparent, currentColor var(--edge)); mask-image: linear-gradient(to right, transparent, currentColor var(--edge)); }
+	.tabs.end-hidden { -webkit-mask-image: linear-gradient(to left, transparent, currentColor var(--edge)); mask-image: linear-gradient(to left, transparent, currentColor var(--edge)); }
 	.tabs.start-hidden.end-hidden {
-		-webkit-mask-image: linear-gradient(to right, transparent, currentColor var(--space-4), currentColor calc(100% - var(--space-4)), transparent);
-		mask-image: linear-gradient(to right, transparent, currentColor var(--space-4), currentColor calc(100% - var(--space-4)), transparent);
+		-webkit-mask-image: linear-gradient(to right, transparent, currentColor var(--edge), currentColor calc(100% - var(--edge)), transparent);
+		mask-image: linear-gradient(to right, transparent, currentColor var(--edge), currentColor calc(100% - var(--edge)), transparent);
 	}
 	/* A tab is a pill in the transcript's pill geometry (32 px, fully round); wide enough for a typical file name. */
 	.tab-wrap {
@@ -281,6 +286,10 @@
 		/* 3. Only when the bar has nothing left to give does the tab shorten, by its own truncation, and it keeps a whole
 		 * close inside the row: a tab drawn past the row's clip is painted but not clickable, and no inset gives that back. */
 		.tab-wrap { flex-shrink: 1; min-width: 6rem; }
+		/* The open document's own name stays readable: the other tabs give their room first, then scroll. It may fill the row,
+		 * so the edges fade only over a tab's own side padding, never its icon or its close. */
+		.tab-wrap.active { flex-shrink: 0; }
+		.tabs { --edge: var(--space-2); scroll-padding-inline: 0; }
 	}
 	.collapse-btn {
 		display: flex; align-items: center; justify-content: center; flex-shrink: 0;

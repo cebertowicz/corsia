@@ -1,6 +1,7 @@
-import { untrack } from 'svelte';
+import { onDestroy, untrack } from 'svelte';
 import { fromStore, get } from 'svelte/store';
 import { watchShownChat } from '$lib/artifactRevisionWatch';
+import { sendCommentsOnLeaving } from '$lib/artifactTabClose';
 import type { ArtifactTab, OpenArtifactInput } from '$lib/artifactTabs';
 import { findDocument, type DocumentLookup } from '$lib/findDocument';
 import { getActiveTab, openArtifactTab, openBrowserPane, threadWorkspaces } from '$lib/stores/artifactWorkspace';
@@ -21,7 +22,8 @@ interface ItemTabPort {
 
 /**
  * The open item's own tab, among the tabs of the chat it came from. It opens through the calls the chat's own rows
- * use, and nothing is closed when the person moves on: the tabs are the chat's.
+ * use, and nothing is closed when the person moves on: the tabs are the chat's. The comments waiting on the item's own
+ * document go then, since the person is done with it here.
  */
 export function createItemTab(port: ItemTabPort) {
 	const { thread, browserThread, landing } = port;
@@ -88,6 +90,11 @@ export function createItemTab(port: ItemTabPort) {
 			});
 		});
 		return () => { current = false; };
+	});
+
+	onDestroy(() => {
+		const own = thread && ownTab ? get(threadWorkspaces)[thread]?.tabs.find((tab) => tab.instanceId === ownTab) : undefined;
+		if (own) void sendCommentsOnLeaving(own);
 	});
 
 	return {
