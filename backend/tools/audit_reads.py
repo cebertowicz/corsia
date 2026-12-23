@@ -200,9 +200,9 @@ _RESTART_HOLDS = (
     "own installed checkpoints each entry revision rode, and reviewed_at_age buckets each "
     "active entry's last-review age with never_reviewed its own bucket. No entry text or ids "
     "leave the read. "
-    "This report reads in short pieces: on a large install one day can take about a minute and "
-    "seven days a few. One runs at a time, so a second call waits for the first; make one call and "
-    "let it finish. Rows added "
+    "This report reads in short pieces: on a large install one day can take a minute or more and "
+    "seven days several. One runs at a time, so a second call waits for the first; make one call "
+    "and let it finish. Rows added "
     "while it runs can be missed, and threads_gone_while_reading counts threads archived or "
     "deleted meanwhile, whose figures may be partly missing. "
 )
