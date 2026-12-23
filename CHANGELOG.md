@@ -30,6 +30,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - When an agent hands back a review, CORSIA now looks only at the work under review to check that the reviewer had no part in it. Before, it read every task in every plan while other saves waited, which could take seconds on an install with many tasks.
 - When the disk is too full for an update's safety backup, the update is now refused before it starts and your older safety backups are kept. Before, on a disk where a backup can share space with your data, as on a Mac, CORSIA could count those backups at their full size, delete them, find it had gained almost no room, and still not start. Take over now counts those backups the same way, so it can ask for more free space than before. When older backups do have to be deleted to make room, any that isn't needed for that is kept.
 - When your disk is slow to write, CORSIA no longer freezes while it writes a line of its own log. Before, the whole app waited for that line, sometimes for several seconds. If CORSIA crashes or is force-quit, the last lines from just before that can be missing from the log.
+- While a reply is being written, CORSIA no longer holds up the rest of the app to read the Focus setting. Before, a slow disk at the start of a reply could freeze every open chat until that read finished.
 
 ## v0.5.2 — Set work aside for later, comments answered while agents are busy, and a shared browser that handles sign-in codes and files
 
