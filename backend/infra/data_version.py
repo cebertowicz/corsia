@@ -51,7 +51,7 @@ def update_check_main(state_root: str) -> int:
     if not data_too_old(stored_data_version(runtime_db_paths(Path(state_root).resolve())[0])):
         return 0
     print(
-        f"{DATA_TOO_OLD} {DATA_UNCHANGED} Do this now, before CORSIA restarts: "
+        f"{DATA_TOO_OLD} {DATA_UNCHANGED} Do this now: "
         f"{TERMINAL_NEXT_STEP[0].lower()}{TERMINAL_NEXT_STEP[1:]}"
     )
     return TOO_OLD

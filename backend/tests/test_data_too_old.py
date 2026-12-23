@@ -156,7 +156,7 @@ def test_a_restart_refuses_old_data_before_it_drains_or_stops(tmp_path, command,
     result, trace = _restart(command, state, tmp_path, force)
     assert result.returncode != 0
     assert result.stdout.count("FAIL: This data is from before CORSIA") == 1, result.stdout + result.stderr
-    assert "Do this now, before CORSIA restarts: install CORSIA" in result.stdout
+    assert "Do this now: install CORSIA" in result.stdout
     assert not trace.exists()
     assert database.read_bytes() == before
 
