@@ -78,9 +78,9 @@ test('a document opened from Activity uses its chat’s tabs', async ({ page, re
 	await frame('3-commented');
 
 	if (phone) {
-		const close = page.getByRole('button', { name: 'Close comments' });
-		if (await close.isVisible()) await close.click();
-		await expect(page.getByRole('dialog', { name: 'Document comments' })).toBeHidden();
+		const sheet = page.getByRole('dialog', { name: 'Document comments' });
+		await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+		await expect(sheet).toBeHidden();
 		await page.locator('main').getByRole('button', { name: /^Your tasks|^Notifications/ }).click();
 		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	}
