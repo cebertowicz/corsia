@@ -58,11 +58,13 @@ def authenticate(token: str | None) -> dict | None:
 async def authenticate_async(token: str | None) -> dict | None:
     """:func:`authenticate` with the token lookup off the event loop.
 
-    Every ``async`` route and WebSocket handshake uses this: the lookup is a
+    ``async`` routes and WebSocket handshakes use this: the lookup is a
     synchronous SQLite read, and on the loop it would hold up every other
-    request while the disk is slow. The read runs on the DB read lane, which
-    never writes, so it cannot queue behind writes. Only the lookup moves;
-    the internal-identity check stays on the loop (see :func:`_sign_in_step`).
+    request while the disk is slow. ``api/drain.py`` keeps the inline lookup:
+    its routes steer a restart and must not wait behind page reads. The read
+    runs on the DB read lane, which never writes, so it cannot queue behind
+    writes. Only the lookup moves; the internal-identity check stays on the
+    loop (see :func:`_sign_in_step`).
     """
     from infra.db_async import run_read
 

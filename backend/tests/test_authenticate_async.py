@@ -51,9 +51,11 @@ async def test_a_blocked_token_lookup_does_not_hold_up_the_loop(isolated_db, mon
 
     request = asyncio.create_task(route.list_threads(OWNER_TOKEN))
     # Let the request reach its lookup before the companion exists, so the
-    # lookup is genuinely blocked when the companion is created.
-    while not started.is_set():
-        await asyncio.sleep(0.01)
+    # lookup is genuinely blocked when the companion is created. A request that
+    # ends before its lookup leaves the loop too, and raises its own error below.
+    async with asyncio.timeout(10):  # hang guard only
+        while not (started.is_set() or request.done()):
+            await asyncio.sleep(0.01)
     release = asyncio.create_task(companion())
     result = await asyncio.wait_for(request, timeout=10)
     await release
