@@ -601,7 +601,6 @@ async def test_settlement_failure_records_error_and_clears_claim(tmp_path, monke
     assert "journal write failed" in row["last_error"]
 
 
-@pytest.mark.integration
 def test_tool_registers_script_and_lists_its_status(isolated_db, tmp_path, monkeypatch):
     from infra.database import get_db
     from tools import automations

@@ -57,7 +57,6 @@ def _stale_clone(tmp_path: Path) -> tuple[Path, Path, str, str]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.integration
 async def test_worktree_create_fetches_before_resolving_remote_base(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -94,7 +93,6 @@ async def test_worktree_create_fetches_before_resolving_remote_base(
 
 
 @pytest.mark.asyncio
-@pytest.mark.integration
 async def test_worktree_create_fetch_failure_creates_no_branch_or_path(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

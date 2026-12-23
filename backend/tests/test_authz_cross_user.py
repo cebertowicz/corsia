@@ -38,7 +38,6 @@ def _register_for(client, token: str, sid: str, doc_file) -> str:
 
 
 
-@pytest.mark.integration
 class TestFilesOwnership:
     def test_B_cannot_open_into_As_thread(self, integration_client, doc_file):
         a_sid = _create_thread(integration_client, _A)
@@ -70,7 +69,6 @@ class TestFilesOwnership:
 
 
 
-@pytest.mark.integration
 class TestCommentsOwnership:
     def _a_owned_artifact(self, client, doc_file) -> tuple[str, str]:
         a_sid = _create_thread(client, _A)
@@ -117,7 +115,6 @@ class TestCommentsOwnership:
 
 
 
-@pytest.mark.integration
 class TestArtifactPatchOwnership:
     def test_B_cannot_patch_As_artifact_description(self, integration_client, doc_file):
         a_sid = _create_thread(integration_client, _A)
@@ -143,7 +140,6 @@ class TestArtifactPatchOwnership:
 
 
 
-@pytest.mark.integration
 class TestProjectScopeConfines:
     def test_project_scope_rejects_bare_workspace_path(self, integration_client, doc_file):
         p = integration_client.post(
@@ -160,7 +156,6 @@ class TestProjectScopeConfines:
 
 
 
-@pytest.mark.integration
 class TestRegisterTOCTOU:
     def test_concurrent_first_register_no_integrity_error(self, integration_client):
         from infra.database import get_db

@@ -3,13 +3,11 @@ from __future__ import annotations
 
 import uuid
 
-import pytest
 from auth_fixtures import OWNER_SESSION_TOKEN, OWNER_TOKEN
 
 _TOKEN = OWNER_TOKEN
 
 
-@pytest.mark.integration
 class TestThreadCreateEffort:
 
     def test_create_thread_with_effort_persists(self, integration_client):
@@ -39,7 +37,6 @@ class TestThreadCreateEffort:
         assert row.get("reasoning_effort") is None
 
 
-@pytest.mark.integration
 class TestThreadCreate:
 
     def test_create_thread_returns_thread_id(self, integration_client):
@@ -61,7 +58,6 @@ class TestThreadCreate:
         assert resp.status_code == 401
 
 
-@pytest.mark.integration
 class TestThreadMetadataPatch:
 
     def test_patch_updates_and_clears_ordinary_fields(self, integration_client):
@@ -93,7 +89,6 @@ class TestThreadMetadataPatch:
         assert tuple(row) == ("After patch", None, 0)
 
 
-@pytest.mark.integration
 class TestThreadList:
 
     def test_list_threads_returns_wrapper(self, integration_client):
@@ -230,7 +225,6 @@ class TestThreadList:
         assert ids["purged"] not in all_rows
 
 
-@pytest.mark.integration
 class TestThreadArchiveLifecycle:
     def _create(self, integration_client, title: str) -> str:
         response = integration_client.post(
@@ -344,7 +338,6 @@ class TestThreadArchiveLifecycle:
         assert len(ended) == 1
 
 
-@pytest.mark.integration
 class TestThreadGet:
 
     def test_get_messages_for_thread(self, integration_client):
@@ -368,7 +361,6 @@ class TestThreadGet:
         assert resp.status_code == 404
 
 
-@pytest.mark.integration
 class TestThreadMessagePaging:
 
     def _seed_thread(self, integration_client, n: int) -> str:
@@ -467,7 +459,6 @@ class TestThreadMessagePaging:
         assert resp.status_code == 400
 
 
-@pytest.mark.integration
 class TestThreadListRoleFilter:
 
     def _thread_ids(self, integration_client) -> list[str]:
