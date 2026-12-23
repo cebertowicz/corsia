@@ -4,12 +4,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 
-from host_access import browser_editable_text
-from host_access.browser_cli import CommandResult
+from host_access import browser_editable_text, browser_session_commands
+from host_access.browser_cli import CommandCancelled, CommandResult
 from host_access.browser_session_state import BrowserSessionError
 
 BOX = {"x": 10, "y": 20, "width": 100, "height": 30}
@@ -119,3 +120,19 @@ async def test_a_check_that_fails_is_refused_and_logged_by_kind_only(monkeypatch
         await _check(monkeypatch, page, BOX, BOX, timeout=0.1 if page.silent else 30)
     assert str(refused.value) == browser_editable_text.TEXT_UNCHECKED
     assert [record.getMessage() for record in caplog.records] == [f"browser get text check failed for thread thread-1: {kind}"]
+
+
+async def test_time_that_runs_out_during_the_checks_own_command_is_refused_as_unchecked(monkeypatch, caplog):
+    class Held:
+        async def _run_admitted(self, *_args, **_kwargs):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                raise CommandCancelled(CommandResult(-1, "", "")) from None
+
+    monkeypatch.setattr(browser_editable_text, "CdpClient", lambda _endpoint, **_: Page())
+    command = partial(browser_session_commands._command, Held(), None, None)
+    with caplog.at_level(logging.WARNING), pytest.raises(BrowserSessionError) as refused:
+        await browser_editable_text.time_for_read("thread-1", command, "ws://page", ("get", "text", "@e1"), 0.05)
+    assert str(refused.value) == browser_editable_text.TEXT_UNCHECKED
+    assert [record.getMessage() for record in caplog.records] == ["browser get text check failed for thread thread-1: TimeoutError"]
