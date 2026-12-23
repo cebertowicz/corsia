@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
-from doceditor import page_claims, review_lifecycle, side_run_notes
+from doceditor import page_claims, review_lifecycle, review_requests, side_run_notes
 from infra.database import get_db, write_transaction
 from infra.time import utc_now_iso
 from page_claim_helpers import person_reply, side_run_page
@@ -154,7 +154,7 @@ def test_the_start_note_is_read_before_the_next_input_and_carries_nothing_but_it
     side_run_notes.start_comment_note(fork_id)  # the launch point's own write
     content, metadata, message_id = digest(db)
     sentence = text.SIDE_RUN_STARTED.format(
-        page=public.artifact_name(db, artifact_id), who=side_run_notes.batch_author(db, fork_id),
+        page=public.artifact_name(db, artifact_id), who=side_run_notes.batch_author(db, page, fork_id),
         why="commented there")
     assert content == "[PASSIVE CONTEXT DIGEST]\n" + sentence
     assert [event["summary"] for event in metadata["context_events"]] == [sentence]
@@ -218,14 +218,13 @@ def test_a_run_refused_after_its_warm_launch_leaves_no_unread_start_note(db, dig
 
 def test_a_review_refused_after_its_warm_launch_leaves_no_unread_start_note(db, digest):
     """The review copy's refusal: warm signalled at the fork's real launch, then the request fails back
-    out of 'forked'. Its end note is written where the request leaves the running state, under the same
-    one rule, so no unread start note is left."""
+    out of 'forked'. Its end note is written as its fork lets go, under the same one rule, so no unread
+    start note is left."""
     artifact_id, _root, page, fork_id = side_run_page(db)
     _review_request(db, artifact_id, fork_id, page)
     digest(db)  # flush the fixture's plan status row so the notes stand alone
     side_run_notes.start_review_note("review-1")  # warm signalled at the fork's real launch
-    with write_transaction(db, scope="test_side_run_notes") as connection:
-        review_lifecycle.transition(connection, "review-1", "handed_back", reason="no_cold")
+    review_requests.escalate_fork(db, "review-1", reason="no_cold")
     content, _, _ = digest(db)
     assert content == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_ENDED.format(
         page=public.artifact_name(db, artifact_id))
@@ -299,22 +298,15 @@ def test_a_review_copy_leaves_both_notes_whether_or_not_its_page_has_a_task(db, 
     content, _, _ = digest(db)
     assert content == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_STARTED.format(
         page=public.artifact_name(db, artifact_id), who="steve", why="asked you for a review")
-    with write_transaction(db, scope="test_side_run_notes") as connection:
-        review_lifecycle.transition(connection, "review-1", "submitted")
-    content2, _, _ = digest(db)
-    assert content2 == "[PASSIVE CONTEXT DIGEST]\n" + text.SIDE_RUN_ENDED.format(page=public.artifact_name(db, artifact_id))
+    _submit_review(db, artifact_id)
+    content2, _, _ = digest(db)  # the submit's own receipt is in the same digest
+    assert content2.count(text.SIDE_RUN_ENDED.format(page=public.artifact_name(db, artifact_id))) == 1
 
 
 @pytest.mark.parametrize("holds_claim", [True, False])
 def test_escalate_fork_leaves_one_artifact_keyed_end_note_with_or_without_a_claim(db, holds_claim):
-    """M1, through the real escalation path: a review fork leaves its one artifact-keyed end note whether
-    or not it held the page's claim. The fork id survives transition() and let_go(), so _end_note keys the
-    note by the artifact and the release adds no comment-path note of its own; a copy whose fork held no
-    claim is ended the same way. Both cases are red before the fix: the id was cleared inside the write
-    before transition read it, so the note was missing, or (a claim held) written by the release under the
-    comment run's key instead."""
-    from doceditor import review_requests
-
+    """Through the real escalation path: a review fork leaves its one end note, keyed by the artifact as its
+    start note was, whether or not it held the page's claim, and no note under a comment run's key."""
     artifact_id, _root, page, fork_id = side_run_page(db)
     if not holds_claim:
         db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (page,))
@@ -334,16 +326,108 @@ def test_escalate_fork_leaves_one_artifact_keyed_end_note_with_or_without_a_clai
 
 
 def test_a_cancelled_review_fork_keeps_its_fork_id(db):
-    """M1's guard: only an escalation clears the fork id (in let_go, after the release). A cancel is a
-    withdrawn let_go and leaves the id on the request exactly as before the change."""
-    from doceditor import review_requests
-
+    """Only an escalation clears the fork id; a cancel leaves it on the request."""
     artifact_id, _root, page, fork_id = side_run_page(db)
     _review_request(db, artifact_id, fork_id, page)
     actor = review_requests.ReviewActor("user", "steve", "owner", "owner-token", "Steve")
     review_requests.cancel(db, "review-1", actor)
     row = db.execute("SELECT state, fork_id FROM doc_review_requests WHERE id='review-1'").fetchone()
     assert (row["state"], row["fork_id"]) == ("withdrawn", fork_id)
+
+
+def _submit_review(db, artifact_id: str) -> None:
+    with write_transaction(db, scope="test_side_run_notes") as connection:
+        review_lifecycle.submit_without_batch(connection, artifact_id, "owner", fork_end=True)
+
+
+def _cancel_review(db) -> None:
+    review_requests.cancel(db, "review-1", review_requests.ReviewActor("user", "steve", "owner", "owner-token", "Steve"))
+
+
+def _ended_notes(db, artifact_id: str) -> int:
+    return db.execute(
+        "SELECT COUNT(*) FROM context_change_journal WHERE object_kind='thread_context' AND object_id='owner' "
+        "AND summary=?", (text.SIDE_RUN_ENDED.format(page=public.artifact_name(db, artifact_id)),)).fetchone()[0]
+
+
+def _live_lines(db, fork_id: str) -> int:
+    return db.execute("SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:%' "
+                      "AND id LIKE ?", (f"%:{fork_id}:%",)).fetchone()[0]
+
+
+def _review_on_mains_page(db, *, holds_claim: bool, only_input: bool) -> tuple[str, str]:
+    """A review copy running while main works that same page's task. With ``only_input`` nothing else on the
+    task is open, so the review's submit finishes the task. Returns the artifact and the copy's fork id."""
+    seed_thread(db, "owner")
+    artifact_id, fork_id = seed_document(db, "owner"), "fork-review"
+    add_person_comment(db, artifact_id)
+    (node,) = feedback_nodes(db, "owner")
+    page = str(node["id"])
+    if holds_claim:
+        db.execute("UPDATE doc_page_claims SET holder='fork', fork_id=? WHERE node_id=?", (fork_id, page))
+    else:
+        db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (page,))
+    if only_input:
+        db.execute("UPDATE doc_feedback_batches SET author_kind='agent' WHERE delivered_node_id=?", (page,))
+        db.execute("UPDATE doc_comments SET resolved=1 WHERE artifact_id=?", (artifact_id,))
+        db.commit()
+    open_turn(db, "owner")
+    assert page_claims.main_state(db, "owner", page) == page_claims.RELATED
+    _review_request(db, artifact_id, fork_id, page)
+    side_run_notes.start_review_note("review-1")
+    return artifact_id, fork_id
+
+
+@pytest.mark.parametrize("holds_claim", [True, False])
+@pytest.mark.parametrize("end", ["submit", "submit_finishes_task", "escalate", "usage_limit", "cancel"])
+def test_main_hears_a_reviews_end_exactly_once(db, holds_claim, end):
+    """Every way a review copy ends, while main is on that page's task: main hears it live or reads one end
+    note, never neither and never both. A submit that finishes the task leaves main on nothing related, a
+    copy that holds no claim tells no one, and a usage limit tells no line, so there main gets the note."""
+    artifact_id, fork_id = _review_on_mains_page(db, holds_claim=holds_claim,
+                                                 only_input=end == "submit_finishes_task")
+    if end.startswith("submit"):
+        _submit_review(db, artifact_id)
+    elif end == "cancel":
+        _cancel_review(db)
+    else:
+        review_requests.escalate_fork(db, "review-1", reason="limit" if end == "escalate" else end)
+    live = _live_lines(db, fork_id)
+    assert live == (1 if holds_claim and end in ("submit", "escalate", "cancel") else 0)
+    assert live + _ended_notes(db, artifact_id) == 1
+
+
+@pytest.mark.parametrize("kind", ["comment", "review", "review_without_claim"])
+def test_an_end_that_commits_first_leaves_no_start_note(db, monkeypatch, kind):
+    """The run ends between the start note's first read and its write. The write reads the run's state again
+    under the lock, so main is never told of a run that is over and will get no end note."""
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    if kind != "comment":
+        _review_request(db, artifact_id, fork_id, page)
+    if kind == "review_without_claim":
+        db.execute("DELETE FROM doc_page_claims WHERE node_id=?", (page,))
+        db.commit()
+
+    from infra import database
+    real = database.write_transaction
+
+    def end_first(connection, **kwargs):
+        monkeypatch.setattr(database, "write_transaction", real)
+        other = get_db()
+        try:
+            _fail(other, fork_id) if kind == "comment" else _cancel_review(other)
+        finally:
+            other.close()
+        return real(connection, **kwargs)
+    monkeypatch.setattr(database, "write_transaction", end_first)
+    if kind == "comment":
+        side_run_notes.start_comment_note(fork_id)
+    else:
+        side_run_notes.start_review_note("review-1")
+
+    assert db.execute("SELECT COUNT(*) FROM context_change_journal WHERE object_kind='thread_context' "
+                      "AND json_valid(details_json) AND json_extract(details_json,'$.run')=?",
+                      (fork_id,)).fetchone()[0] == 0
 
 
 # --- the launch point's write, off the loop ------------------------------------------------------------------
@@ -536,8 +620,7 @@ def test_a_review_that_waited_reads_only_the_rows_since_its_copy_launched(db, mo
         review_lifecycle.transition(connection, "review-1", "forked")
     if launched:
         side_run_notes.start_review_note("review-1")
-    with write_transaction(db, scope="test_side_run_notes") as connection:
-        review_lifecycle.transition(connection, "review-1", "handed_back", reason="no_cold")
+    review_requests.escalate_fork(db, "review-1", reason="no_cold")
 
     assert 1 <= counter[0] <= 4  # at most two lookups, each stopping at the first row older than the launch
     ended = text.SIDE_RUN_ENDED.format(page=public.artifact_name(db, artifact_id))
@@ -551,17 +634,50 @@ def test_batch_author_names_the_batches_author_and_falls_back_to_someone(db):
     artifact_id, _root, page, fork_id = side_run_page(db)
     # The run's oldest given batch is the fixture's person comment, whose author is the reserved UI
     # principal: the existing owner label reads "the user".
-    assert side_run_notes.batch_author(db, fork_id) == "the user"
+    assert side_run_notes.batch_author(db, page, fork_id) == "the user"
     # An agent author reads as the agent's thread title.
     db.execute("UPDATE doc_feedback_batches SET author_kind='agent', author_id='agent-thread' "
                "WHERE delivered_node_id=? AND given_run=?", (page, fork_id))
     db.commit()
-    assert side_run_notes.batch_author(db, fork_id) == "Priya's analyst"
+    assert side_run_notes.batch_author(db, page, fork_id) == "Priya's analyst"
     # A person author who is not the reserved principal reads "someone".
     db.execute("UPDATE doc_feedback_batches SET author_kind='user', author_id='steve' "
                "WHERE delivered_node_id=? AND given_run=?", (page, fork_id))
     db.commit()
-    assert side_run_notes.batch_author(db, fork_id) == "someone"
+    assert side_run_notes.batch_author(db, page, fork_id) == "someone"
+
+
+@pytest.mark.parametrize("run", ["comment", "review"])
+def test_the_notes_scan_no_growing_table(db, monkeypatch, run):
+    """Every read a run's two notes add, start to end, is an index search on the tables that grow for good:
+    the requests, the batches and the journal. Read off the statements that ran, not a copy of them."""
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    if run == "review":
+        _review_request(db, artifact_id, fork_id, page)
+    statements: list[str] = []
+    tables = ("doc_review_requests", "doc_feedback_batches", "context_change_journal")
+
+    def traced():
+        connection = get_db()
+        connection.set_trace_callback(statements.append)
+        return connection
+    monkeypatch.setattr("infra.database.get_db", traced)
+    ending = traced()
+    try:
+        if run == "comment":
+            side_run_notes.start_comment_note(fork_id)
+            _fail(ending, fork_id)
+        else:
+            side_run_notes.start_review_note("review-1")
+            review_requests.escalate_fork(ending, "review-1", reason="limit")
+    finally:
+        ending.close()
+    reads = {sql for sql in statements if sql.lstrip().upper().startswith("SELECT") and any(t in sql for t in tables)}
+    assert reads
+    scans = [(sql, str(row["detail"])) for sql in reads for row in db.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+             if str(row["detail"]).startswith("SCAN") and any(t in sql for t in tables)
+             and not str(row["detail"]).startswith("SCAN json")]
+    assert scans == []
 
 
 # --- the wrap-up line -------------------------------------------------------------------------------------
@@ -646,6 +762,38 @@ def test_the_wrap_up_rides_an_error_result_too(db, monkeypatch):
     assert result.startswith("Error: the tool broke\n\nThis side run stops in about 5 minutes.")
 
 
+def _media():
+    from core.media_reads import IMAGE_KIND, MediaReadReference
+
+    return MediaReadReference(path="/workspace/a.png", mime_type="image/png", kind=IMAGE_KIND, byte_size=3,
+                              sha256="0" * 64)
+
+
+def test_the_wrap_up_keeps_what_the_result_carries(db, monkeypatch):
+    """The line is added below the text only: the tool's own verdict, a connected app's stamp and a picture
+    all reach the harness as they do without it, so a picture is still delivered and the call is still
+    recorded as what it was."""
+    from core.media_reads import MediaToolResult
+    from infra.tool_result_errors import ToolResultText, is_error_result, reported_failure
+    from tools.mcp_stamp import ConnectedAppResult, result_stamp
+
+    _artifact, _root, page, fork_id = side_run_page(db)
+
+    def wrapped(result):
+        _started_at(fork_id, 25 * 60 + 1)
+        carried = _run_executor(fork_id, result=result, monkeypatch=monkeypatch)
+        assert carried.startswith(f"{result}\n\nThis side run stops in about 5 minutes.")
+        return carried
+
+    assert is_error_result(wrapped(ToolResultText("No such file", True))) is True
+    assert is_error_result(wrapped(ToolResultText("Error handling: a chapter", False))) is False
+    stamp = {"mcp_app": "calendar", "mcp_tool": "list"}
+    app = wrapped(ConnectedAppResult("Not found", stamp, True))
+    assert (result_stamp(app), reported_failure(app)) == (stamp, True)
+    picture = _media()
+    assert wrapped(MediaToolResult("[Image: a.png]", picture)).media is picture
+
+
 def test_a_refusal_does_not_consume_the_wrap_up(db, monkeypatch):
     from core import comment_side_run_runtime as runtime
     from core.comment_side_run_kind import execute_side_run_tool
@@ -724,9 +872,11 @@ def test_the_wrap_up_rides_the_codex_harness_path(db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_wrap_up_rides_the_claude_code_harness_path(db, monkeypatch):
+@pytest.mark.parametrize("with_picture", [False, True])
+async def test_the_wrap_up_rides_the_claude_code_harness_path(db, monkeypatch, with_picture):
     from core import comment_side_run_runtime as runtime
     from core import fork_cc_bridge
+    from core.media_reads import MediaToolResult
     from core.comment_side_run_kind import COMMENT_SIDE_RUN_KIND
     from core.fork_runtime import ForkHandle
     from subagents import harness_tool_bridge
@@ -743,9 +893,11 @@ async def test_the_wrap_up_rides_the_claude_code_harness_path(db, monkeypatch):
         return await fork_policy.execute(name, arguments)
     monkeypatch.setattr(harness_tool_bridge, "execute_tool", _execute)
 
+    picture = _media() if with_picture else None
+
     class Registry:
         async def execute(self, name, arguments):
-            return "done"
+            return MediaToolResult("done", picture) if with_picture else "done"
 
     async def run(operation, call_id, name, arguments):
         return await operation()
@@ -761,6 +913,7 @@ async def test_the_wrap_up_rides_the_claude_code_harness_path(db, monkeypatch):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     assert result.startswith("done\n\nThis side run stops in about 5 minutes.")
+    assert getattr(result, "media", None) is picture
 
 
 # --- the scenarios the wrap-up instructs, which the change must not move ----------------------------------

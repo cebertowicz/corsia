@@ -181,7 +181,7 @@ def page_artifact(db, node_id: str) -> str | None:
 
 def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
                      follow_ups: list[tuple[str, str]] | tuple = (), settle: bool = False,
-                     wrapped_up: bool = False) -> str | None:
+                     wrapped_up: bool = False, request=None) -> str | None:
     """A side run's clean end, in one write transaction.
 
     Marks checked the edits it was given, appends its note for the agent to the page task, leaves a
@@ -196,17 +196,18 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
     run's clean end) a task left owing nothing is marked done first, and its row or progress note says so. A review
     fork lets go here too, with no note, no writes counted and no settling: its submit settles the task. A run whose
     thread is archived only lets go (``_thread_gone``). Returns the new holder, or None when the page is free.
-    A comment run's end note (``side_run_notes``) is written here under the one rule: its start note is
-    in the journal and main didn't hear the end live. A review copy's end note is written where its
-    request leaves the running state (``review_lifecycle.transition``), not here.
+    The run's end note (``side_run_notes``) is written here under the one rule: its start note is in the
+    journal and main didn't hear the end live. ``request`` is a review copy's request as it stood while the
+    copy ran; a copy that held no claim told no one, so its note is written before returning.
     """
-    from doceditor import feedback_answered, side_run_notes, side_run_progress
+    from doceditor import feedback_answered, side_run_progress
     from plans import public
     from doceditor.feedback_settlement import open_review
     from prompts.comment_side_run import SIDE_RUN_SETTLED, progress_end
 
     claim = db.execute("SELECT * FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,)).fetchone()
     if claim is None:
+        _write_end_note(db, None, request, told=False)
         return None
     _record_side_run_end(db, claim, "clean", wrapped_up=wrapped_up)
     node_id, thread_id = str(claim["node_id"]), str(claim["thread_id"])
@@ -229,10 +230,7 @@ def release_side_run(db, fork_id: str, *, note: str | None, writes: int,
     # Main on related work hears the end in its progress note; otherwise, or if it can't be told, a row waits.
     told = side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(
         finished=True, open_lines="", settled_page=doc if settled else None), related=state == RELATED)
-    if not _review_fork(db, fork_id):
-        side_run_notes.write_comment_end_note(db, fork_id, thread_id=thread_id, node_id=node_id,
-                                              page=doc, told=told is not None,
-                                              since=str(claim["claimed_at"]))
+    _write_end_note(db, claim, request, told=told is not None)
 
     def end(listed: str) -> str:
         news = None if told is not None else side_run_progress.ended_news(
@@ -270,10 +268,18 @@ def _record_side_run_end(db, claim, how: str, starter: str | None = None, *, wra
     end(db, claim, how, starter, wrapped_up=wrapped_up)
 
 
-def _review_fork(db, fork_id: str) -> bool:
-    """Whether this fork is a review copy's: its end note is written where the request leaves its running
-    state (``review_lifecycle.transition``), not in the release that lets its page go."""
-    return db.execute("SELECT 1 FROM doc_review_requests WHERE fork_id=? LIMIT 1", (fork_id,)).fetchone() is not None
+def _write_end_note(db, claim, request, *, told: bool) -> None:
+    """The ending run's end note: a review copy's when ``request`` is given, else the comment run's holding
+    ``claim``. ``told`` is whether main was told of the end live in this write, never a guess at it."""
+    from doceditor import side_run_notes, side_run_progress
+
+    if request is not None:
+        side_run_notes.write_review_end_note(db, request, told=told)
+    elif claim is not None:
+        node_id = str(claim["node_id"])
+        side_run_notes.write_comment_end_note(
+            db, str(claim["fork_id"]), thread_id=str(claim["thread_id"]), node_id=node_id,
+            page=side_run_progress.page_name(db, node_id), told=told, since=str(claim["claimed_at"]))
 
 
 def _wall_minutes(how: str) -> int | None:
@@ -285,7 +291,7 @@ def _wall_minutes(how: str) -> int | None:
 
 def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", withdrawn: bool = False, no_copy: bool = False,
                   follow_ups: list[tuple[str, str]] | tuple = (), review: tuple | None = None,
-                  starter: str | None = None, wrapped_up: bool = False) -> bool:
+                  starter: str | None = None, wrapped_up: bool = False, request=None) -> bool:
     """A side run that failed: no re-read. At an account usage limit the page is blocked
     until the thread's next break. A run that couldn't start (``no_copy``) ends in
     ``side_run_not_started.fail``. Otherwise main free takes the page and is woken once with every
@@ -305,16 +311,15 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
     before it stopped are still listed for main's next break, at a limit too
     (``side_run_progress.add_news``). A run whose thread is archived only lets go, at a limit too
     (``_thread_gone``).
-    A comment run's end note (``side_run_notes``) is written here under the one rule: its start note
-    is in the journal and main didn't hear the end live — at a usage limit too, where no line is told,
-    and at ``no_copy`` too, where a refused ``'warm'`` launch already wrote the start note.
-    A review copy's end note is written where its request leaves the running state
-    (``review_lifecycle.transition``), not here."""
-    from doceditor import feedback_answered, side_run_not_started, side_run_notes, side_run_progress
+    The run's end note is written here as at a clean end (``release_side_run``, ``request`` too) — at a
+    usage limit too, where no line is told, and at ``no_copy`` too, where a refused ``'warm'`` launch
+    already wrote the start note."""
+    from doceditor import feedback_answered, side_run_not_started, side_run_progress
     from prompts.comment_side_run import progress_end, side_run_stopped
 
     claim = db.execute("SELECT * FROM doc_page_claims WHERE fork_id=? AND holder='fork'", (fork_id,)).fetchone()
     if claim is None:
+        _write_end_note(db, None, request, told=False)
         return False
     _record_side_run_end(db, claim, how, starter, wrapped_up=wrapped_up)
     node_id, thread_id = str(claim["node_id"]), str(claim["thread_id"])
@@ -325,9 +330,7 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
     if no_copy:
         # A launch refused after 'warm' already wrote its start note: the one rule ends it here, so
         # main never reads a stale "is working on" for a run that could not start. No start note, no note.
-        side_run_notes.write_comment_end_note(db, fork_id, thread_id=thread_id, node_id=node_id,
-                                              page=side_run_progress.page_name(db, node_id), told=False,
-                                              since=str(claim["claimed_at"]))
+        _write_end_note(db, claim, request, told=False)
         side_run_not_started.fail(db, thread_id, node_id, fork_id)
         return True
     still_open = "" if withdrawn or at_limit else side_run_progress.open_lines(db, node_id)
@@ -335,10 +338,7 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
         finished=False, open_lines=still_open, wall_minutes=_wall_minutes(how)))
     told = at_limit or live is not None
     doc = side_run_progress.page_name(db, node_id)
-    if not _review_fork(db, fork_id):
-        side_run_notes.write_comment_end_note(db, fork_id, thread_id=thread_id, node_id=node_id,
-                                              page=doc, told=live is not None,
-                                              since=str(claim["claimed_at"]))
+    _write_end_note(db, claim, request, told=live is not None)
 
     def end(listed: str) -> str:
         return side_run_progress.news_text(None if told else side_run_stopped(

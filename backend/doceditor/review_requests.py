@@ -336,7 +336,7 @@ def escalate_fork(db, request_id: str, *, reason: str = "limit",
         state = state or ("handed_back" if reason == "limit" else "failed")
         note = "\n\n".join(part for part in (row["note"], continuation(comment_count, reason)) if part)
         joined = page_reviews.open_page_task(connection, row)
-        request = hand_to_task(connection, row, note=note, state=state, reason=reason, keep_fork=True)
+        request = hand_to_task(connection, row, note=note, state=state, reason=reason)
         page_reviews.let_go(connection, row, reason=reason, joined=(joined, request))
         artifact = models.get_artifact(row["artifact_id"], db=connection)
         if artifact is not None:

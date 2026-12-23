@@ -2,8 +2,8 @@
 
 The start note is written when the run has really started — the launch callback of
 ``core.fork_last_send``, for a comment side run and a review copy alike — and the end note in the write
-that lets the page go (``doceditor.page_claims``) or, for a review copy whose fork held no claim, in
-the write where its request leaves the running state (``doceditor.review_lifecycle``). Both are journal
+that lets the page go (``doceditor.page_claims``), the one place that knows whether main was told live.
+A run that has already ended by the time its start note is written leaves none. Both are journal
 notes the main run reads just before its next input; neither wakes anyone. One key per page task (a
 review copy: per page) keeps the newest note replacing an unread older one. The end note follows one
 rule: it is written only when this run's start note is in the journal and main did not hear the end
@@ -36,15 +36,17 @@ def start_comment_note(fork_id: str) -> None:
         page = page_of(db, fork_id)
         if page is None:
             return
-        thread_id = str(page["thread_id"])
-        working_dir = working_dir_of(db, thread_id)
+        thread_id, node_id = str(page["thread_id"]), str(page["node_id"])
+        path = page_key(page, working_dir_of(db, thread_id))[1]
         with write_transaction(db, scope="comment_side_run_note") as connection:
+            if page_of(connection, fork_id) is None:
+                return  # it ended before this write took the lock, so no end note would follow
             if start_note_exists(connection, thread_id, fork_id, str(page["claimed_at"])):
                 return  # a warm retry can fire the launch point twice; the run's one note stays one
             write_start_note(
                 connection, thread_id=thread_id, fork_id=fork_id,
-                path=page_key(page, working_dir)[1], node_id=str(page["node_id"]),
-                page=str(page["doc"]), who=batch_author(db, fork_id), why="commented there",
+                path=path, node_id=node_id,
+                page=str(page["doc"]), who=batch_author(connection, node_id, fork_id), why="commented there",
             )
     except Exception:
         logger.exception("side run start note failed fork_id=%s", fork_id)
@@ -62,21 +64,21 @@ def start_review_note(request_id: str) -> None:
 
     db = get_db()
     try:
-        row = db.execute(
-            "SELECT state, state_changed_at, fork_id, reviewer_thread_id, artifact_id, requester_kind, requester_id "
-            "FROM doc_review_requests WHERE id=?", (request_id,),
-        ).fetchone()
-        if row is None or row["state"] != "forked" or not row["fork_id"]:
-            return
-        thread_id = str(row["reviewer_thread_id"])
-        artifact_id = str(row["artifact_id"])
         with write_transaction(db, scope="artifact_review_note") as connection:
+            row = connection.execute(
+                "SELECT state, state_changed_at, fork_id, reviewer_thread_id, artifact_id, requester_kind, "
+                "requester_id FROM doc_review_requests WHERE id=?", (request_id,),
+            ).fetchone()
+            if row is None or row["state"] != "forked" or not row["fork_id"]:
+                return  # it ended before this write took the lock, so no end note would follow
+            thread_id = str(row["reviewer_thread_id"])
+            artifact_id = str(row["artifact_id"])
             if start_note_exists(connection, thread_id, str(row["fork_id"]), str(row["state_changed_at"])):
                 return  # a warm retry can fire the launch point twice; the run's one note stays one
             write_start_note(
                 connection, thread_id=thread_id, fork_id=str(row["fork_id"]), path=artifact_id,
-                page=public.artifact_name(db, artifact_id),
-                who=requester_name(db, row) or "the requester", why="asked you for a review",
+                page=public.artifact_name(connection, artifact_id),
+                who=requester_name(connection, row) or "the requester", why="asked you for a review",
             )
     except Exception:
         logger.exception("review start note failed request_id=%s", request_id)
@@ -134,9 +136,9 @@ def write_start_note(db, *, thread_id: str, fork_id: str, path: str, page: str, 
 def write_end_note(db, *, thread_id: str, fork_id: str, path: str, page: str, node_id: str | None = None,
                    told: bool = False, since: str) -> None:
     """The end note, under the one rule: only when this run's start note is in the journal and main did
-    not hear the end live (``told``). Called inside the write that lets the page go, or the review's
-    exit write, so it is one insert in a write that already happens. A run that never started has no
-    start note, so it leaves no end note either."""
+    not hear the end live (``told``). Called inside the write that lets the page go, so it is one insert
+    in a write that already happens. A run that never started has no start note, so it leaves no end
+    note either."""
     if told or not start_note_exists(db, thread_id, fork_id, since):
         return
     from infra.passive_changes import append_thread_context_note
@@ -147,6 +149,18 @@ def write_end_note(db, *, thread_id: str, fork_id: str, path: str, page: str, no
         summary=SIDE_RUN_ENDED.format(page=page),
         details=_details(fork_id, path, node_id),
     )
+
+
+def write_review_end_note(db, request, *, told: bool) -> None:
+    """A review copy's end note, keyed by its page's artifact as its start note was. ``request`` is the
+    request as it stood while the copy ran, so its state's time is the copy's launch: a request can wait
+    on its page task long before that."""
+    from plans import public
+
+    artifact_id = str(request["artifact_id"])
+    write_end_note(db, thread_id=str(request["reviewer_thread_id"]), fork_id=str(request["fork_id"]),
+                   path=artifact_id, page=public.artifact_name(db, artifact_id), told=told,
+                   since=str(request["state_changed_at"]))
 
 
 def write_comment_end_note(db, fork_id: str, *, thread_id: str, node_id: str, page: str, told: bool, since: str) -> None:
@@ -169,14 +183,15 @@ def _details(fork_id: str, path: str, node_id: str | None) -> dict:
     return details
 
 
-def batch_author(db, fork_id: str) -> str:
+def batch_author(db, node_id: str, fork_id: str) -> str:
     """Who started a comment run: the author of the oldest batch it was given — the reserved person
-    principal reads as its owner label, an agent as its thread's title — "someone" otherwise."""
+    principal reads as its owner label, an agent as its thread's title — "someone" otherwise. Read
+    through the page task: a run starts once the delivery that linked its batches to it has committed."""
     from registry import shared_principals
 
     row = db.execute(
-        "SELECT author_kind, author_id FROM doc_feedback_batches WHERE given_run=? ORDER BY created_at, id LIMIT 1",
-        (fork_id,),
+        "SELECT author_kind, author_id FROM doc_feedback_batches WHERE delivered_node_id=? AND given_run=? "
+        "ORDER BY created_at, id LIMIT 1", (node_id, fork_id),
     ).fetchone()
     if row is None:
         return "someone"

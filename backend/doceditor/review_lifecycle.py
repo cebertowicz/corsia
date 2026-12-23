@@ -27,23 +27,13 @@ class ReviewTransition:
 
 
 def transition(db, request_id: str, state: str, *, reason: str | None = None) -> ReviewTransition:
-    """Change only the request; terminal states win races in the write transaction.
-
-    Where a request leaves its running state (``forked``), its review copy's end note is written under
-    the one rule (``side_run_notes``): the fork's start note is in the journal and main didn't hear the
-    end live. A review whose fork never launched has no start note, so it leaves no end note either.
-    """
+    """Change only the request; terminal states win races in the write transaction."""
     from infra.product_events import emit_product_event
 
     if state not in {"forked", "submitted", "withdrawn", *FALLBACK_STATES}:
         raise ValueError(f"unknown review state: {state}")
     if state in FALLBACK_STATES and not reason:
         raise ValueError("a review hand-back requires a reason")
-    prior = db.execute(
-        "SELECT state, state_changed_at, fork_id, reviewer_thread_id, artifact_id, node_id "
-        "FROM doc_review_requests WHERE id=?",
-        (request_id,),
-    ).fetchone()
     source = "state='forked'" if state in FALLBACK_STATES else "state IN ('forked','handed_back','failed')"
     changed = db.execute(
         f"UPDATE doc_review_requests SET state=?,state_changed_at=?,reason=COALESCE(?,reason) "
@@ -59,36 +49,7 @@ def transition(db, request_id: str, state: str, *, reason: str | None = None) ->
         after_commit(db, lambda: emit_product_event(
             "documents", f"review_{state}", properties={"request_id": request_id, "reason": reason},
         ))
-    if prior is not None and prior["state"] == "forked" and state != "forked":
-        _end_note(db, prior, reason=reason)
     return ReviewTransition(True)
-
-
-def _end_note(db, prior, *, reason: str | None) -> None:
-    """The review copy's end note where the request leaves its running state, under the one rule.
-
-    Main hears a review's end live only through the page's progress note, and only on related work for
-    the page task and not at an account usage limit, whose line is never told. A review copy's notes
-    are keyed by the page: its artifact's id, with no page task in the key, since a review copy can
-    exist without one. The start note is looked for since the copy launched, when the request became
-    ``forked``: a request can wait on its page task long before that.
-    """
-    from doceditor import page_claims, side_run_notes
-    from doceditor.page_reviews import USAGE_LIMIT
-    from plans import public
-
-    fork_id = prior["fork_id"]
-    if not fork_id:
-        return
-    thread_id = str(prior["reviewer_thread_id"])
-    node_id = prior["node_id"]
-    told = (reason != USAGE_LIMIT and node_id is not None
-            and page_claims.main_state(db, thread_id, str(node_id)) == page_claims.RELATED)
-    side_run_notes.write_end_note(
-        db, thread_id=thread_id, fork_id=str(fork_id), path=str(prior["artifact_id"]),
-        page=public.artifact_name(db, str(prior["artifact_id"])), node_id=None, told=told,
-        since=str(prior["state_changed_at"]),
-    )
 
 
 def review_state(db, row) -> Literal["open", "ended", "missing"]:
@@ -174,7 +135,7 @@ def _submit_request(db, row, batch_id: str | None) -> ReviewTransition:
 
             # A review fork's clean end lets go of its page through the side runs' release, with
             # its last read.
-            page_claims.release_side_run(db, str(row["fork_id"]), note=None, writes=0)
+            page_claims.release_side_run(db, str(row["fork_id"]), note=None, writes=0, request=row)
     artifact = models.get_artifact(row["artifact_id"], db=db)
     if artifact is not None:
         notify_change(db, row, artifact)

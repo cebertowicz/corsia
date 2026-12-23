@@ -80,6 +80,7 @@ async def execute_side_run_tool(
     from infra.state.context import tool_invocation_context
     from infra.tool_result_errors import is_error_result
     from tools.host_action_admission import without_host_lease
+    from tools.result_sanitizer import carry_result
 
     target, target_arguments = unwrap_side_run_tool(name, arguments)
     try:
@@ -101,7 +102,7 @@ async def execute_side_run_tool(
     # The wrap-up is recorded against the raw result above, then carried below it: the run's one turn,
     # consumed here even where a harness replaces an over-room result with its own finish-now text.
     wrap_up = owed_wrap_up(request.fork_id)
-    return f"{result}\n\n{wrap_up}" if wrap_up is not None else result
+    return carry_result(result, f"{result}\n\n{wrap_up}") if wrap_up is not None else result
 
 
 def _follow_up(result: str) -> dict[str, str] | None:
