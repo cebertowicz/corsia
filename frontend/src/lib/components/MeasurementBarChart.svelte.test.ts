@@ -25,6 +25,12 @@ function render(points: BarPoint[]): HTMLElement {
 	component = mount(MeasurementBarChart, { target: host, props: props(points) });
 	return host.querySelector('.chart') as HTMLElement;
 }
+function renderWith(extra: Record<string, unknown>, points: BarPoint[]): HTMLElement {
+	host = document.createElement('div');
+	document.body.appendChild(host);
+	component = mount(MeasurementBarChart, { target: host, props: { ...props(points), ...extra } });
+	return host.querySelector('.chart') as HTMLElement;
+}
 const texts = (root: Element, cls: string) => [...root.querySelectorAll(`text.${cls}`)].map((n) => n.textContent);
 
 describe('MeasurementBarChart', () => {
@@ -236,5 +242,64 @@ describe('MeasurementBarChart', () => {
 		const rows = [...host.querySelectorAll('table.sr-only tbody tr')].map((tr) => [...tr.children].map((cell) => cell.textContent));
 		expect(rows).toEqual([['2026-08-10', '429.8', '50'], ['2026-08-17', 'no value', '3'], ['2026-08-24', '0.9, fewer than 20 outcomes', '10']]);
 		expect(host.textContent).not.toContain('429.77');
+	});
+
+	it('draws a dotted comparison line in the gap before its bar, on the phone and the desktop chart', () => {
+		const chart = renderWith({ breaks: [{ before: period(2), date: '2026-08-24', reason: 'calculation changed' }] }, [point(0, 8), point(1, 12), point(2, 10)]);
+		for (const [layout, top] of [['.mob svg', '52'], ['.dsk svg', '28']] as const) {
+			const svg = chart.querySelector(layout)!;
+			const bars = [...svg.querySelectorAll('rect.bar')];
+			const line = svg.querySelector('line.cmp-break')!;
+			expect(line).not.toBeNull();
+			const x = Number(line.getAttribute('x1'));
+			// The line stands in the gap: after the previous bar's right edge, before its own bar's left edge.
+			expect(x).toBeGreaterThan(Number(bars[1].getAttribute('x')) + Number(bars[1].getAttribute('width')));
+			expect(x).toBeLessThan(Number(bars[2].getAttribute('x')));
+			// From the top of the plot to the baseline.
+			expect(line.getAttribute('y1')).toBe(top);
+			expect(line.getAttribute('x2')).toBe(line.getAttribute('x1'));
+			expect(Number(line.getAttribute('y2'))).toBe(Number(svg.querySelector('line.zero')!.getAttribute('y1')));
+		}
+	});
+
+	it('names the dotted line in the legend after the other keys and lists each drawn mark under it, on weeks and on days', () => {
+		const points = [point(0, 8, 100, 8), point(1, 12, 100, 12), point(2, 10, 100, 10)];
+		const breaks = [{ before: period(2), date: '2026-08-24', reason: 'calculation changed' }];
+		const weeks = renderWith({ breaks }, points);
+		const keys = [...weeks.querySelectorAll('.lg > span')].map((span) => span.textContent ?? '');
+		expect(keys.find((key) => key.includes('Dotted line'))).toBe("Dotted line: weeks on each side don't compare");
+		expect(keys.indexOf(keys.find((key) => key.includes('Dotted line'))!)).toBeLessThan(keys.indexOf(keys.find((key) => key.includes('moving average'))!));
+		expect([...weeks.querySelectorAll('.break-list .break-name')].map((name) => name.textContent)).toEqual(['Aug 24: calculation changed']);
+		const days = renderWith({ unit: 'day', breaks }, points);
+		expect(days.querySelector('.lg')!.textContent).toContain("Dotted line: days on each side don't compare");
+		// With no marks, neither the key nor the list shows.
+		const plain = render(points);
+		expect(plain.querySelector('.lg')!.textContent).not.toContain('Dotted line');
+		expect(plain.querySelector('.break-list')).toBeNull();
+		expect(plain.querySelector('line.cmp-break')).toBeNull();
+	});
+
+	it('draws no line, key or list for a mark on the first drawn bar or one outside the drawn periods', () => {
+		const chart = renderWith({ breaks: [{ before: period(0), date: '2026-08-10', reason: 'calculation changed' }, { before: '1999-01-04', date: '1999-01-06', reason: 'calculation changed' }] }, [point(0, 8), point(1, 12), point(2, 10)]);
+		for (const layout of ['.mob svg', '.dsk svg']) expect(chart.querySelector(`${layout} line.cmp-break`)).toBeNull();
+		expect(chart.querySelector('.lg')!.textContent).not.toContain('Dotted line');
+		expect(chart.querySelector('.break-list')).toBeNull();
+	});
+
+	it('adds the reason to the screen-reader row of the marked period only', () => {
+		const chart = renderWith({ breaks: [{ before: period(2), date: '2026-08-24', reason: 'calculation changed' }] }, [point(0, 8), point(1, 12), point(2, 10)]);
+		const headers = [...chart.querySelectorAll('table.sr-only tbody th')].map((th) => th.textContent);
+		expect(headers).toEqual([period(0), period(1), `${period(2)}, calculation changed on Aug 24`]);
+	});
+
+	it('renders the same geometry and markup with no breaks as with an empty breaks list', () => {
+		const points = [point(0, 30), point(1, 31, 100, 31), point(2, 32)];
+		const base = { points, axisTitle: 'x', tickFormat: (v: number) => String(v), valueFormat: (v: number) => String(v), minN: 20 };
+		expect(phoneGeometry({ ...base, breaks: [] })).toEqual(phoneGeometry(base));
+		expect(desktopGeometry({ ...base, breaks: [] })).toEqual(desktopGeometry(base));
+		const plain = render(points);
+		const markup = plain.innerHTML;
+		unmount(component!); component = null; host?.remove();
+		expect(renderWith({ breaks: [] }, points).innerHTML).toBe(markup);
 	});
 });

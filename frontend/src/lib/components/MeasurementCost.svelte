@@ -37,6 +37,8 @@
 	const points = $derived(costBarPoints(costState.data?.series ?? []));
 	const chart = $derived(grainChart(costState.data?.period ?? undefined, points, costState.data?.averagePeriods));
 	const unit = $derived(chart.unit);
+	/** Counted-differently marks the server served, named by the bar the line stands before. */
+	const breaks = $derived((costState.data?.marks ?? []).map((mark) => ({ before: mark.period, date: mark.date, reason: mark.reason })));
 	/** The window the Actual figures cover is the latest comparison window, named by its dates like the title. */
 	const periodText = $derived(costState.data?.period ? periodName(costState.data.period.latest) : 'this window');
 	/** The sentence is true only when the first served period falls after the window's own first day: the lead-in before the window is read for the averages, so a series that opens on the window's first day may have begun earlier. */
@@ -86,6 +88,7 @@
 					minN={20}
 					minNText="fewer than 20 outcomes"
 					missingText={`No priced usage that ${unit}`}
+					breaks={breaks}
 					ariaLabel={`API-equivalent dollars per person-hour of work delivered, ${chart.rangeText}`}
 					tickFormat={(value, decimals) => `$${value.toFixed(decimals)}`}
 					valueFormat={(value) => value.toFixed(2)}

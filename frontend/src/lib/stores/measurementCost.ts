@@ -34,6 +34,8 @@ export type CostWindowFigures = {
 };
 export type ExcludedModel = { label: string; records: number };
 export type ExcludedRecords = { kind: string; text: string; records: number; models: ExcludedModel[] };
+/** One counted-differently mark the server serves: the period the change falls in, the day it happened, and why. */
+export type CostMark = { period: string; date: string; reason: string };
 export type WorkspaceSubscriptionContext = { subscription_dollars: number | null; overage_dollars: number | null; subscription_facts: number; overage_facts: number; subscription_coverage: 'none' | 'absent' | 'partial' | 'complete'; overage_coverage: 'none' | 'absent' | 'partial' | 'complete'; overlapping_overage: { amount_cents: number; from_date: string; through: string }[]; allocation: 'unavailable'; overage_unrecorded?: boolean; subscription_unrecorded_accounts?: number };
 export type ActualCost = { subscription_records: number; unknown_charge_records: number; external_unset_records: number; direct_api_dollars: number; complete: boolean; workspace_subscription: WorkspaceSubscriptionContext | null };
 export type MeasurementCost = {
@@ -44,6 +46,10 @@ export type MeasurementCost = {
 	averagePeriods?: number;
 	series: CostPeriod[]; latest: CostWindowFigures | null; previous: CostWindowFigures | null;
 	coverage: { priced_records: number; usage_records: number }; not_api_priced_records: number; excluded: ExcludedRecords[]; actual: ActualCost;
+	/** Periods the series is counted differently in; an older server may omit them. */
+	marks?: CostMark[];
+	/** Set when the latest and previous windows cannot be compared; the server decides, never the browser. */
+	notCompared?: CostMark | null;
 };
 export type CostState = { loading: boolean; error: string | null; data: MeasurementCost | null; scopeKey: string | null; grain: MeasurementGrain | null };
 
@@ -89,6 +95,15 @@ export function decodeMeasurementCost(value: unknown): MeasurementCost {
 		return { from: row.from as string, to: row.to as string, dollars, priced_records: count(row.priced_records), usage_records: count(row.usage_records), outcomes: count(row.outcomes), per_outcome: perOutcome, sized: numberOrNull(row.sized) ?? 0, hours: numberOrNull(row.hours) ?? 0, per_hour: numberOrNull(row.per_hour) };
 	};
 	const actual = body.actual as Record<string, unknown>;
+	// A mark that arrives malformed rejects the response: a half-read date or reason would draw a wrong claim.
+	const mark = (value: unknown): CostMark => {
+		const row = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+		const period = civilDate(row.period), date = civilDate(row.date);
+		if (!period || !date || typeof row.reason !== 'string') throw new Error('cost mark shape');
+		return { period, date, reason: row.reason };
+	};
+	const marks: CostMark[] = body.marks === undefined ? [] : (Array.isArray(body.marks) ? body.marks.map(mark) : (() => { throw new Error('cost mark shape'); })());
+	const notCompared: CostMark | null = body.not_compared === undefined || body.not_compared === null ? null : mark(body.not_compared);
 	const coverage = body.coverage as Record<string, unknown>;
 	// Only All work serves the workspace bill; a project or agent view carries null.
 	const workspace = actual.workspace_subscription as Record<string, unknown> | null | undefined;
@@ -127,6 +142,7 @@ export function decodeMeasurementCost(value: unknown): MeasurementCost {
 			}) };
 		}),
 		actual: { subscription_records: count(actual.subscription_records), unknown_charge_records: count(actual.unknown_charge_records), external_unset_records: actual.external_unset_records === undefined ? 0 : count(actual.external_unset_records), direct_api_dollars: actual.direct_api_dollars as number, complete: actual.complete as boolean, workspace_subscription: workspaceContext },
+		marks, notCompared,
 	};
 }
 
