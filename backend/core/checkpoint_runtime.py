@@ -370,9 +370,10 @@ async def cancel_checkpoint(checkpoint_id: str) -> CheckpointRecord:
     handle = await _live_handle(checkpoint_id)
     if handle is not None:
         handle.cancel_event.set()
-    ended_at = utc_now_iso()
-    cancelled = await commit_end(
-        checkpoint_id, lambda: checkpoint_store.cancel(checkpoint_id, ended_at=ended_at),
+    cancelled = await run_in_db(
+        checkpoint_store.cancel,
+        checkpoint_id,
+        ended_at=utc_now_iso(),
     )
     record = cancelled or await _read(checkpoint_id)
     if cancelled is not None:

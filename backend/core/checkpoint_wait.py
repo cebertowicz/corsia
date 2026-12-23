@@ -6,6 +6,8 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
+from loguru import logger
+
 from core.checkpoint_types import CheckpointRecord
 from infra.app_loop import shutting_down
 
@@ -36,9 +38,15 @@ async def cancel_waiting_checkpoint(scope: CheckpointWaitScope) -> CheckpointRec
     checkpoint_id = scope.checkpoint_id
     if checkpoint_id is None:
         return None
-    from core.checkpoint_runtime import cancel_checkpoint
+    from core.checkpoint_runtime import await_checkpoint, cancel_checkpoint
 
-    return await cancel_checkpoint(checkpoint_id)
+    try:
+        return await cancel_checkpoint(checkpoint_id)
+    except Exception as error:
+        # The attempt has the signal and repeats its own end write, so waiting
+        # for it leaves no running row for the next Turn to join.
+        logger.warning("Stop waits for checkpoint {} to end: {}", checkpoint_id, error)
+        return await await_checkpoint(checkpoint_id)
 
 
 def _ended(waiter: asyncio.Future[CheckpointRecord]) -> CheckpointRecord:

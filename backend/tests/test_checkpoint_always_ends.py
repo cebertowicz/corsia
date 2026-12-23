@@ -332,6 +332,36 @@ async def test_a_cancel_before_the_task_exists_reaches_the_provider_call(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_a_cancel_request_answers_while_its_write_is_refused(monkeypatch):
+    """Only the attempt repeats its end write: a request that did would hold up the server's stop."""
+    from api import checkpoints as api
+
+    _seed("t")
+    with get_db() as db:
+        user = db.execute("SELECT user_id FROM threads WHERE id='t'").fetchone()[0]
+    monkeypatch.setattr(api, "authenticate", lambda _token: {"id": user})
+    allowed_cancel = store.cancel
+    _refuse(monkeypatch, "cancel", ERRORS["disk_full"](), times=float("inf"))
+    called = asyncio.Event()
+
+    async def invoke(_request, cancel):
+        called.set()
+        await cancel.wait()
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(runtime, "_invoke", invoke)
+    await _start()
+    await asyncio.wait_for(called.wait(), 5)
+
+    with pytest.raises(sqlite3.OperationalError):
+        await asyncio.wait_for(api.cancel_exact_checkpoint("t", "cp", token="t"), 5)
+
+    assert _status("cp") == "running"
+    monkeypatch.setattr(store, "cancel", allowed_cancel)
+    assert (await _join()).status == "cancelled"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("refusals", [0, 1, 5])
 async def test_stop_while_waiting_ends_the_row_before_the_turn(monkeypatch, refusals):
     """Stop and the attempt both write the end; a refusal of either must not leave the row running."""
