@@ -144,7 +144,7 @@ def plan_status_stamp(connection: sqlite3.Connection, thread_id: str) -> tuple:
     status shows them as of its own ``as_of``, earlier than the install by the
     wait for the writer.
     """
-    from plans.status_context import CHANGE_KIND
+    from plans.public import STATUS_CHANGE_KIND
 
     row = connection.execute(
         """SELECT p.revision, p.updated_at, dirty.dirty_seq,
@@ -153,7 +153,7 @@ def plan_status_stamp(connection: sqlite3.Connection, thread_id: str) -> tuple:
                    ORDER BY seq DESC LIMIT 1) AS journaled_seq
            FROM plans p LEFT JOIN plan_status_dirty dirty ON dirty.plan_id=p.id
            WHERE p.owner_kind='thread' AND p.owner_id=?""",
-        (CHANGE_KIND, thread_id),
+        (STATUS_CHANGE_KIND, thread_id),
     ).fetchone()
     return (None,) if row is None else tuple(row)
 
