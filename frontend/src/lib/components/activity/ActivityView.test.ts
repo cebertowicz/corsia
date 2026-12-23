@@ -774,7 +774,7 @@ describe('Activity list', () => {
 			return { status: 'success' };
 		});
 		twoTasks();
-		served = [served[0], activityItem({ key: 'draft:next', external_id: 'draft-1', kind: 'draft', title: 'Email draft', open: null, detail })];
+		served = [served[0], activityItem({ key: 'draft:next', external_id: 'draft-1', kind: 'draft', title: 'Email draft', open: null, detail: detail as ActivityQueueItem['detail'] })];
 		render();
 		await settle();
 		rows()[0].click();
