@@ -7,7 +7,11 @@ import { isCommentTask } from '$lib/components/comments/commentTask';
 import type { MenuItem } from '$lib/components/ui/Menu.svelte';
 import { toasts } from '$lib/stores/toast';
 
-/** How long an opening menu waits for the ask's place; past it, the menu opens and nothing in it moves afterwards. */
+/**
+ * How long an opening menu waits for the ask's place; past it, the menu opens and nothing in it moves afterwards.
+ * Basis: about three times the slowest read measured on a plan with 1,614 open rows (136 ms; the table is in
+ * cebertowicz/corsia#4585), which leaves room for a slow remote connection.
+ */
 export const PLACE_WAIT_MS = 400;
 const NOTHING: NodeAsk = { ask: null, nodeRevision: null, serverNow: null, timeZone: null };
 

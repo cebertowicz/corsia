@@ -456,6 +456,33 @@ describe('A plan row that waits on the person', () => {
 		expect(ids()).toEqual(before);
 	});
 
+	it('acts on the second row when its menu is asked for while the first row’s read is still out', async () => {
+		const answers = new Map<string, (value: unknown) => void>();
+		readNodeAsk.mockImplementation((id: string) => new Promise((resolve) => { answers.set(id, resolve); }));
+		component = mount(PlanTree, {
+			target: host,
+			props: withFolds({ nodes: [node({ id: 'first', title: 'First', ...own() }), node({ id: 'second', title: 'Second', ...own() })], onUserAction: vi.fn() }),
+		});
+		flushSync();
+		const [first, second] = host.querySelectorAll<HTMLElement>('.tree-row');
+		rightClick(first);
+		await drain();
+		rightClick(second);
+		await drain();
+		expect(menu()).toBeNull();
+
+		answers.get('first')!({ ...found('later'), ask: { key: 'task:first', place: 'later' } });
+		await drain();
+		expect(menu()).toBeNull();
+		answers.get('second')!({ ...found('today'), ask: { key: 'task:second', place: 'today' } });
+		await drain();
+		expect(menu()!.getAttribute('aria-label')).toBe('Actions for Second');
+		expect(ids().slice(0, 4)).toEqual(['later', 'tomorrow', 'next-week', 'pick']);
+		await pick('later');
+		expect(moveAsk).toHaveBeenCalledTimes(1);
+		expect(moveAsk).toHaveBeenCalledWith('task:second', 'later', undefined);
+	});
+
 	it('still offers set aside when the read fails, and reads again on the choice', async () => {
 		readNodeAsk.mockRejectedValueOnce(new Error('offline'));
 		rightClick(mountTree(own(), vi.fn()));
