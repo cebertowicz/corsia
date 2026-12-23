@@ -23,7 +23,7 @@ from typing import Any
 
 from loguru import logger
 
-from core.placement_decide import GUIDE, destination_texts
+from core.placement_decide import GUIDE, context_file, destination_texts
 
 _HEAD = """[CORSIA saved-entry review]
 Nothing lives in continuity permanently: each entry below is due, so write it
@@ -79,6 +79,9 @@ _HISTORY_CHARS = 240
 #: The kinds that get the earlier-history duplicate check: those a write ends.
 _CHECKED_KINDS = ("lesson", "user_rule")
 
+#: The one bootloader state in which the block drops its copy.
+_LEFT_OUT = "left-out"
+
 
 def _skip(checkpoint_id: str, thread_id: str, reason: str) -> None:
     logger.info(
@@ -93,6 +96,7 @@ def review_block(
     room_tokens: int,
     *,
     db: sqlite3.Connection | None = None,
+    warm: bool = False,
 ) -> str | None:
     """Return the review block for this checkpoint, or None with a logged reason.
 
@@ -100,6 +104,10 @@ def review_block(
     text and destination files come off it first; entries then fill the rest,
     oldest first, up to ``REVIEW_BATCH_TOKENS``. One that does not fit is passed
     over and keeps its place in the queue. With no room for any, nothing is offered.
+
+    ``warm`` says the fork continues from exactly what the thread was last sent,
+    so it already holds the delivered bootloader; the block may then leave that
+    copy out on the two-record proof ``_bootloader_state`` asks for.
     """
     from core.token_estimation import _text_tokens
     from infra.placement_marks import OUTSTANDING_CAP, REVIEW_BATCH_TOKENS, outstanding_count
@@ -115,28 +123,95 @@ def review_block(
         if due is None:
             return None
         writes = outstanding_count(connection) < OUTSTANDING_CAP
-        fixed = _fixed_text(connection, thread_id, writes)
+        bootloader = _bootloader_state(connection, thread_id, warm=warm)
+        fixed = _fixed_text(
+            connection, thread_id, writes, include_bootloader=bootloader != _LEFT_OUT,
+        )
         budget = min(REVIEW_BATCH_TOKENS, room_tokens - _text_tokens(fixed, None))
         entries, history_cut = _fill(connection, thread_id, due, budget)
     finally:
         if db is None:
             connection.close()
     if not entries:
-        _skip(checkpoint_id, thread_id, "no-room")
+        _skip(checkpoint_id, thread_id, f"no-room bootloader={bootloader}")
         return None
     kinds = Counter(entry["kind"] for entry in entries)
     offered = json.dumps(entries, ensure_ascii=False, sort_keys=True)
     logger.info(
         "placement.review_batch thread={} checkpoint={} entries={} passed_over={} "
-        "history_cut={} tokens={} room={} kinds={}",
+        "history_cut={} tokens={} room={} kinds={} bootloader={}",
         thread_id, checkpoint_id, len(entries), len(due) - len(entries), history_cut,
         _text_tokens(fixed + offered, None), room_tokens,
         ",".join(f"{kind}={kinds[kind]}" for kind in sorted(kinds)),
+        bootloader,
     )
     return fixed + offered
 
 
-def _fixed_text(connection: sqlite3.Connection, thread_id: str, writes: bool) -> str:
+def _bootloader_state(
+    connection: sqlite3.Connection, thread_id: str, *, warm: bool,
+) -> str:
+    """``left-out`` when the block may drop the bootloader, else why it stays.
+
+    A warm fork continues from exactly what the thread was last sent, so it
+    already holds the delivered bootloader. Either record of that delivery can
+    disagree with the disk alone: a same-harness model switch keeps the live
+    session while a provider-resume send records a fresh manifest and writes no
+    boundary (``core.installed_context``); a cache warm persists a fresh
+    boundary without sending a turn (``api.thread_cache_warm``). So the block
+    leaves the copy out only when BOTH the latest delivery manifest and the
+    retained row for the path in the install boundary hold the file's hash
+    now. A hash in either record means the whole file was delivered: versions
+    are stamped only when the row's text holds all of it
+    (``core.guidance_manifest.raw_version_of``). Cold, a differing hash in
+    either record, a missing record or row, an unreadable version, or no
+    bootloader file each keep it: ``cold``, ``edited``, ``no-record`` or
+    ``none``.
+    """
+    if not warm:
+        return "cold"
+    from core.placement_answer import thread_place
+
+    context = context_file(thread_place(connection, thread_id))
+    if context is None or not context.exists():
+        return "none"
+    from core.correction_learning import manifest_entries
+    from core.guidance_manifest import _sha256_bytes
+    from core.installed_context import read_boundary, restore_sources
+    from core.lesson_delivery import latest_manifest_id
+    from infra.config import WORKSPACE
+    from tools.filesystem_gate import canonical_target_path
+
+    _, stored = read_boundary(thread_id, connection)
+    rows = (stored or {}).get("sources")
+    if not isinstance(rows, list):
+        return "no-record"
+    target = canonical_target_path(str(context), workspace=WORKSPACE)
+    retained = next(
+        (row for row in restore_sources(rows)
+         if isinstance((row.metadata or {}).get("path"), str)
+         and canonical_target_path(row.metadata["path"], workspace=WORKSPACE) == target),
+        None,
+    )
+    version = (retained.raw_version if retained is not None else None) or {}
+    if version.get("status") != "read":
+        return "no-record"
+    digest = _sha256_bytes(context.read_bytes())
+    if version.get("raw_sha256") != digest:
+        return "edited"
+    for entry in manifest_entries(connection, latest_manifest_id(connection, thread_id)):
+        if not isinstance(entry, dict) or entry.get("path") != target:
+            continue
+        if entry.get("version_kind") != "git_blob":
+            return "no-record"
+        return _LEFT_OUT if entry.get("raw_sha256") == digest else "edited"
+    return "no-record"
+
+
+def _fixed_text(
+    connection: sqlite3.Connection, thread_id: str, writes: bool,
+    *, include_bootloader: bool = True,
+) -> str:
     """The review text that does not depend on the entries offered."""
     head = _HEAD + (_WRITE if writes else "") + _THE_REST
     if not writes:
@@ -146,7 +221,7 @@ def _fixed_text(connection: sqlite3.Connection, thread_id: str, writes: bool) ->
     place = thread_place(connection, thread_id)
     where = {
         "thread": {"title": place.title, "persistent_agent": place.agent},
-        "destinations": destination_texts(place),
+        "destinations": destination_texts(place, include_bootloader=include_bootloader),
     }
     return (
         head + _PLACEMENT + GUIDE + "\n\nWhere it can go:\n"
@@ -288,6 +363,10 @@ async def attach_review(request):
         ) - _part_tokens(request.instruction + "\n\n")
         block = await run_in_db(
             review_block, request.fork_id, request.thread_id, room,
+            # Only a pure warm fork skips the bootloader: a corrected cold
+            # attempt is a new request with its own review block, and a request
+            # carrying both sources stays cold (see _bootloader_state).
+            warm=request.warm_source is not None and request.cold_source is None,
         )
         if block is None:
             return request

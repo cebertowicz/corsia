@@ -1105,7 +1105,7 @@ def backup_room(source: Path) -> tuple[int, int]:
     the database's blocks and free almost nothing.
 
     Taking over an existing install reads this too, and must not be given a clone's smaller
-    need: restoring its snapshot after a failure writes a full copy of the database, and
+    need: restoring its snapshot after a failure can fall back to a full copy of the database, and
     deleting a database that a clone shares blocks with frees almost no room for it.
     """
     required, free, stale = _backup_room_state(source)

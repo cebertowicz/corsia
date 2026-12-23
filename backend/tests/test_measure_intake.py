@@ -198,6 +198,17 @@ def test_credential_looking_value_is_not_echoed_in_the_refusal_text(tmp_path: Pa
     assert secret not in " ".join(admitted.notes) and "[credential]" in " ".join(admitted.notes)
 
 
+@pytest.mark.parametrize("sent, shown", [("k" * 500, "k" * 60), ("password=" + "a1B2c3D4" * 5, "[credential]")])
+def test_a_senders_key_and_time_are_shortened_and_masked_in_the_text(tmp_path: Path, sent: str, shown: str) -> None:
+    db = world(tmp_path)
+    record = {"source": "agent", "provenance": "agent_recorded", "owner_thread_id": QG, "event_name": "qa.review.completed", "run_id": "r"}
+    admitted = admit(db, **record, attributes={**GOOD, sent: "x"})
+    assert admitted.notes == (f'qa.review.completed: attribute "{shown}" is not declared; the attribute was dropped. Declare it on the event and run measure_sync, or stop sending it.',)
+    refused = admit(db, **record, attributes=GOOD, ts=sent)
+    assert refused.refusal is not None and refused.refusal.startswith(f"qa.review.completed: time {shown} is outside the window")
+    assert not any(sent in note for note in REGISTRY.refusals[QG])
+
+
 def test_status_for_an_agent_with_no_intake_is_empty(tmp_path: Path) -> None:
     db = world(tmp_path)
     assert status(db, OTHER)["events"] == {} and status(db, OTHER)["recent_refusals"] == []
