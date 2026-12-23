@@ -590,6 +590,39 @@ async def test_connect_signs_out_a_login_that_cannot_work(agent, monkeypatch, tm
 
 
 @pytest.mark.asyncio
+async def test_connect_keeps_a_sign_in_that_lands_while_it_reads(agent, monkeypatch):
+    """The cause read first says signed out; the account read after it is signed in and good."""
+    from tools import github_agent_account
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    account = _add()
+    read_row = github_agent_account._account_row
+
+    def sign_in_then_read(account_id):
+        from connections.vendor_accounts import set_account_state
+
+        _write_credential(account)
+        set_account_state(account_id, "signed_in", expected_revision=account["revision"])
+        return read_row(account_id)
+
+    monkeypatch.setattr(github_agent_account, "_account_row", sign_in_then_read)
+    connected = json.loads(await GitHubAgentAccountTool().execute(action="connect"))
+    assert connected["cause"] == "signed_out" and connected["next"].startswith("check")
+    assert _ready_view().ready
+
+
+def test_only_a_login_that_cannot_work_is_named_for_sign_out():
+    """A cause added later gets a step that keeps the sign-in until someone lists it here."""
+    from typing import get_args
+
+    from tools.github_agent_account import _signed_in_next
+
+    replaced = {cause for cause in get_args(github_agent.Cause) if _signed_in_next(cause).startswith("sign_out")}
+    assert replaced == {"credential_missing", "token_not_in_home", "token_rejected", "person_account"}
+    assert _signed_in_next("a_cause_added_later").startswith("check")
+
+
+@pytest.mark.asyncio
 async def test_checked_login_needs_no_naming(agent):
     from tools.github_agent_account import GitHubAgentAccountTool
 
