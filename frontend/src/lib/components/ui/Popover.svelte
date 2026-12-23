@@ -57,6 +57,9 @@
 	let rememberedKey: unknown;
 	let anchorSeen: DOMRect | null | undefined;
 	let lastScrollInput = 0;
+	let lastResize = 0;
+	/** Where the anchor and the rectangle to clear were when the card was last placed by them. */
+	let placedBy: { rect: DOMRect; avoided: DOMRect | null } | null = null;
 	/** The area the surface may occupy: the viewport, or the part of `bounds` inside it. */
 	function region() {
 		const edge = anchorRect(bounds);
@@ -69,7 +72,7 @@
 		};
 	}
 	function position(event?: Event) {
-		const rect = anchorRect(anchor);
+		let rect = anchorRect(anchor);
 		const live = typeof anchor === 'function';
 		if (!surface || covered) return;
 		// A scroll inside the card or in another pane left the anchor where it was, so there is nothing to answer.
@@ -104,7 +107,16 @@
 		const gap = 8;
 		const width = Math.min(naturalWidth, area.right - area.left - 2 * gap);
 		const height = Math.min(naturalHeight, area.bottom - area.top - 2 * gap);
-		const avoided = avoidRect?.();
+		// The side holds until the person moves the anchor: growing while they type clamps the surface rather than flipping it away from where they are looking.
+		const key = sideKey ?? anchor;
+		if (key !== rememberedKey || moved) { rememberedKey = key; rememberedSide = null; rememberedPointer = null; placedBy = null; }
+		// What the person is typing stays where it is when a notice or a refitted image moves the anchor: only their own scroll or
+		// a new window size places the card by the anchor again. A card that must keep its anchor in view still follows it.
+		if (event?.type === 'resize') lastResize = performance.now();
+		if (clearAnchor || !typing || performance.now() - Math.max(lastScrollInput, lastResize) < 500) placedBy = null;
+		placedBy ??= { rect, avoided: avoidRect?.() ?? null };
+		const avoided = placedBy.avoided;
+		rect = placedBy.rect;
 		const under = placement === 'bottom-end' || (placement === 'bottom' && rect.left + width > area.right - gap) ? rect.right - width : rect.left;
 		// A card placed below or above its anchor clears the avoided rectangle on that side too.
 		const vertical = placement === 'bottom' || placement === 'bottom-end';
@@ -117,9 +129,6 @@
 			'avoid-below': [under, (avoided?.bottom ?? rect.bottom) + gap],
 			'avoid-above': [under, (avoided?.top ?? rect.top) - height - gap],
 		};
-		// The side holds until the person moves the anchor: growing while they type clamps the surface rather than flipping it away from where they are looking.
-		const key = sideKey ?? anchor;
-		if (key !== rememberedKey || moved) { rememberedKey = key; rememberedSide = null; rememberedPointer = null; }
 		// Clamping an editor whose anchor has scrolled out would cap it at zero height, taking Send with it: leave that surface to the placement below.
 		if (clearAnchor && !(engaged && (rect.bottom < area.top || rect.top > area.bottom)) && (placement === 'pointer' || placement === 'bottom' || placement === 'bottom-end' || (rect.right + gap + width > area.right - gap && rect.left - gap - width < area.left + gap))) {
 			const above = Math.max(0, rect.top - area.top - 2 * gap);
@@ -191,7 +200,7 @@
 		if (onPlace) void tick().then(() => requestAnimationFrame(() => { if (surface) onPlace(surface); }));
 	}
 	$effect(() => {
-		if (!open) { rememberedSide = null; rememberedPointer = null; return; }
+		if (!open) { rememberedSide = null; rememberedPointer = null; placedBy = null; return; }
 		window.addEventListener(ANCHOR_MOVED, position);
 		const viewport = window.visualViewport;
 		viewport?.addEventListener('resize', position);

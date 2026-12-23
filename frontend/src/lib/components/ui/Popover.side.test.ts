@@ -68,6 +68,42 @@ it('ignores a scroll that left its anchor in place, and answers one that moved i
 	} finally { await unmount(fixture); host.remove(); elsewhere.remove(); width.mockRestore(); tall.mockRestore(); }
 });
 
+it('holds a card being typed in where it is when something else moves its anchor, until the person scrolls, resizes or leaves the field', async () => {
+	let height = 100;
+	const host = document.createElement('div'); document.body.appendChild(host);
+	const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(200);
+	const tall = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => height);
+	const clock = vi.spyOn(performance, 'now').mockReturnValue(10_000);
+	const fixture = mount(Fixture, { target: host }); flushSync();
+	try {
+		const surface = () => document.body.querySelector<HTMLElement>('.popover')!;
+		const at = () => [surface().style.left, surface().style.top];
+		const move = (x: number, y: number, ...events: Event[]) => {
+			fixture.setRect(new DOMRect(x, y, 50, 20));
+			for (const event of events) window.dispatchEvent(event);
+			flushSync();
+		};
+		await vi.waitFor(() => expect(document.activeElement).toBe(surface().querySelector('textarea')));
+		expect(at()).toEqual(['400px', '428px']);
+		// A notice arrives above and the image refits: the card, and the text in it, stay put, and it still grows in place.
+		move(435, 456, new Event(ANCHOR_MOVED));
+		expect(at()).toEqual(['400px', '428px']);
+		height = 200; window.dispatchEvent(new Event(ANCHOR_MOVED)); flushSync();
+		expect(at()).toEqual(['400px', '428px']);
+		// The person's own scroll, or a new window size, places it by its anchor again.
+		move(300, 300, new Event('wheel'), new Event('scroll'));
+		expect(at()).toEqual(['300px', '328px']);
+		clock.mockReturnValue(20_000);
+		move(320, 310, new Event('resize'));
+		expect(at()).toEqual(['320px', '338px']);
+		// Out of the field, it follows its anchor as any card does.
+		clock.mockReturnValue(30_000);
+		surface().focus();
+		move(340, 330, new Event(ANCHOR_MOVED));
+		expect(at()).toEqual(['340px', '358px']);
+	} finally { await unmount(fixture); host.remove(); width.mockRestore(); tall.mockRestore(); clock.mockRestore(); }
+});
+
 it('keeps the side a click-opened card chose while it grows, and does not flip above the line', async () => {
 	let height = 100;
 	const host = document.createElement('div'); document.body.appendChild(host);
