@@ -86,6 +86,22 @@ def test_no_positive_priced_one_hour_write_means_no_mark(isolated_db, model, spl
         db.close()
 
 
+def test_a_one_hour_write_that_adds_no_dollars_means_no_mark(isolated_db):
+    """The only 1-hour write is on a model with no 1-hour rate, so no dollar was priced the new way."""
+    from infra.database import get_db
+    db = get_db()
+    try:
+        prepare(db)
+        record(db, 'before', '2026-12-20T12:00:00Z')
+        record(db, 'split', '2026-12-23T12:00:00Z', split=0)
+        record(db, 'unpriced', '2026-12-24T12:00:00Z', split=40, model='claude-code/not-a-listed-model')
+        assert cost(db)['marks'] == []
+        record(db, 'priced', '2026-12-25T12:00:00Z', split=40)
+        assert [mark['date'] for mark in cost(db)['marks']] == ['2026-12-23']
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize(('offset','drawn','compared'), [(-1, True, False), (0, True, False),
     (1, True, True), (3, True, True), (4, True, True), (5, True, True), (7, True, True), (8, False, False)])
 def test_weekly_window_edges(isolated_db, offset, drawn, compared):

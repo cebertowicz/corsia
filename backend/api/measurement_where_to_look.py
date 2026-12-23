@@ -15,6 +15,8 @@ The rules are fixed so the page reads the same on every install:
 * both windows need at least ``MINIMUM_N`` outcomes (a model's size class: the Models
   table's own 14-task floor), and the measure must be comparable across them (no
   definition break between the two windows);
+* the dollar measures are left out while ``/cost`` serves ``not_compared``: the way cost is
+  calculated changed inside the two windows;
 * a move counts from ``MINIMUM_CHANGE`` (10 percent) in either direction;
 * the worse list leads with the largest move and holds one row per agent or model, its
   largest worse move; the improved list is the scope's own page measures that moved the

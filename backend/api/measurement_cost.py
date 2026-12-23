@@ -231,6 +231,10 @@ def _excluded_models(classified: list[dict[str, Any]], grain: Grain) -> dict[str
 
 
 def _cache_write_marks(db, grain: Grain, classified: list[dict[str, Any]], series: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """The drawn period from which 1-hour cache writes are priced at their own rate, when that moved any dollars.
+
+    Both sides must hold priced calls: a refused or unpriced call adds no dollars, so it changes nothing here.
+    """
     instant = source_start_instant(db, "cache_write_split")
     if not instant or not series:
         return []
@@ -247,7 +251,8 @@ def _cache_write_marks(db, grain: Grain, classified: list[dict[str, Any]], serie
         return api_equivalent(model, 0, 0, 1, 0, one_hour_cache_write=1, listing=listing) is not None
     before = any(row["outcome"] == "priced" and row["period"] < period
                  and row["cache_creation_tokens"] > 0 and has_rate(row) for row in classified)
-    after = any(row["period"] >= period and row["cache_creation_1h_tokens"] > 0 for row in classified)
+    after = any(row["outcome"] == "priced" and row["period"] >= period
+                and row["cache_creation_1h_tokens"] > 0 for row in classified)
     return [{"period": period, "date": day, "reason": "calculation changed"}] if before and after else []
 
 
