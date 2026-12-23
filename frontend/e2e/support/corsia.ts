@@ -90,6 +90,17 @@ export function sidebarThread(page: Page, title: string) {
 	return page.locator('aside.sidebar').getByText(title, { exact: true });
 }
 
+/**
+ * Opens the phone drawer before a press on the sidebar. The phone shell keeps the sidebar under the chat
+ * until the person taps the menu (HomeShell slides `.main` aside only when the drawer is open), so a spec
+ * that presses a rail control as its first move must open the drawer the way `openSettings` does.
+ */
+export async function openSidebar(page: Page) {
+	if ((page.viewportSize()?.width ?? 0) <= 768) {
+		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+	}
+}
+
 export async function openSettings(page: Page) {
 	const settingsButton = page.locator('button[title="Settings"]').first();
 	if ((page.viewportSize()?.width ?? 0) <= 768) {

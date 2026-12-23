@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '../support/test';
-import { createThread, openAppPastLanding } from '../support/corsia';
+import { createThread, openAppPastLanding, openSidebar } from '../support/corsia';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -17,7 +17,10 @@ test('a listed decision option succeeds after typing Something else', async ({ p
 		env: { ...process.env, PYTHONPATH: 'backend', CORSIA_TEST_MODE: '1', CORSIA_ANALYTICS_DISABLE: '1', CORSIA_WORKSPACE: workspace, CORSIA_STATE_DIR: state },
 	});
 	await openAppPastLanding(page);
+	await openSidebar(page);
 	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
+	// On a phone the Activity list opens the decision's detail on its row.
+	if ((page.viewportSize()?.width ?? 0) <= 768) await page.locator('[data-activity-row]').filter({ hasText: 'Choose the launch approach' }).click();
 	await expect(page.getByRole('heading', { name: 'Choose the launch approach' })).toBeVisible();
 	await page.getByRole('radio', { name: 'Something else' }).check();
 	await page.getByRole('textbox', { name: 'Your answer' }).fill('A different idea');
