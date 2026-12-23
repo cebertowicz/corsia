@@ -3,6 +3,7 @@ import { test, expect } from './support/test';
 import type { Page, TestInfo } from '@playwright/test';
 import path from 'node:path';
 import { openAppPastLanding } from './support/corsia';
+import { routeLiveSocket } from './support/liveDocument';
 import { mainColumnAtRest } from './support/phoneColumn';
 
 /**
@@ -267,6 +268,28 @@ for (const width of [769, 900, 1100]) {
 			console.info('BAND_NUMBERS', JSON.stringify({ width, scheme, name: longNameItem.source.thread_label, closed }));
 		});
 	}
+}
+
+/** With the connection down both closes wait, and the band says why, as the decision's and the message's bands do. */
+for (const width of [1440, 1100, 393]) {
+	test(`@surface:attention a task's band says why its closes are paused offline (${width})`, async ({ page, context }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		const link = await routeLiveSocket(context);
+		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+		await openItem(page, width, taskItem, taskItem.title);
+		const band = page.locator('.rb-dock');
+		const line = band.getByText('Closing this task is paused until this reconnects.');
+		await expect(line).toHaveCount(0);
+		await link.cut();
+		await expect(line).toBeVisible();
+		for (const name of ['Won’t do', 'Done']) await expect(band.getByRole('button', { name })).toBeDisabled();
+		await expectBandControlsInside(page);
+		await capture(page, info, `task-band-offline-${width}`);
+		link.restore();
+		await expect(line).toHaveCount(0, { timeout: 45_000 });
+		for (const name of ['Won’t do', 'Done']) await expect(band.getByRole('button', { name })).toBeEnabled();
+	});
 }
 
 /** The same band on the phone, at the width the app's own phone layout is built at. */
