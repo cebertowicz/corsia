@@ -480,3 +480,32 @@ def test_the_clone_check_says_no_and_logs_only_a_real_failure(tmp_path, monkeypa
         assert sqlite_clone.can_clone_beside(tmp_path / "live.db") is False
     assert [record.exc_info[1] for record in caplog.records] == ([failure] if logged else [])
     assert list(tmp_path.iterdir()) == []
+
+
+def test_deleting_a_backup_reports_as_it_goes_and_hides_the_name_first(tmp_path, monkeypatch):
+    backup = tmp_path / "live.db.pre-migration-v1-20260101T000000Z.bak"
+    backup.write_bytes(b"x" * 4096)
+    seen = []
+    monkeypatch.setattr(sqlite_clone, "_DELETE_STEP_BYTES", 1024)
+    monkeypatch.setattr(sqlite_clone.startup_progress, "beat", lambda: seen.append(backup.exists()))
+    sqlite_clone.delete_backup(backup)
+    assert seen == [False, False, False]
+    assert not backup.exists()
+
+
+def test_deleting_a_backup_leaves_another_name_for_it_whole(tmp_path, monkeypatch):
+    backup, kept = tmp_path / "old.bak", tmp_path / "kept.bak"
+    backup.write_bytes(b"x" * 4096)
+    kept.hardlink_to(backup)
+    monkeypatch.setattr(sqlite_clone, "_DELETE_STEP_BYTES", 1024)
+    sqlite_clone.delete_backup(backup)
+    assert not backup.exists()
+    assert kept.read_bytes() == b"x" * 4096
+
+
+def test_a_backup_this_process_may_not_open_is_still_deleted(tmp_path):
+    backup = tmp_path / "old.bak"
+    backup.write_bytes(b"x" * 4096)
+    backup.chmod(0o400)
+    sqlite_clone.delete_backup(backup)
+    assert not backup.exists()

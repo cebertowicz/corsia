@@ -100,6 +100,7 @@ from infra.sqlite_clone import (
     bytes_freed_by_deleting,
     can_clone_beside,
     clone_database,
+    delete_backup,
     next_to_delete,
 )
 from infra.database import write_transaction
@@ -1180,7 +1181,7 @@ def _delete_backups(victims: list[Path], reason: str) -> None:
     for path in victims:
         try:
             size = path.stat().st_size
-            path.unlink()
+            delete_backup(path)
         except OSError as error:
             log.warning("Could not remove pre-migration backup %s: %s", path, error)
             continue
@@ -1219,7 +1220,7 @@ def _ensure_backup_room(source: Path, from_version: int) -> None:
         if free + sum(frees.values()) < required:
             raise _backup_room_error(source, from_version, required - sum(frees.values()), free)
         path = next_to_delete(frees, required - free)
-        path.unlink()
+        delete_backup(path)
         log.info("Pruned pre-migration backup %s, reclaimed %d bytes (making room for the backup)",
                  path.name, frees[path])
 
