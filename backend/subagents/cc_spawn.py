@@ -12,7 +12,9 @@ from core.turn_core import BOOT_EPOCH
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.thread_driver import InputAdmission, admit_input
+from infra.thread_input_types import ClaimedBatch
 from infra.time import utc_now_iso
+from infra.turn_claim import run_claiming
 from llm.resolution import ExecutionTarget
 from registry.cc_session import notify_cc_session, persist_cc_session
 from subagents.cc_accept import require_owned_accept_db
@@ -142,14 +144,23 @@ async def _start_process(prepared: PreparedCCSpawn) -> None:
     async with lock:
         _LIVE.publish(prepared.child_id, live, held=lock)
         await session.start()
-        admission = await run_in_db(_admit_initial_task, prepared)
-        marker_id = await run_in_db(
-            persist_subagent_marker,
-            request.parent_thread_id,
-            prepared.child_id,
-            prepared.name,
-            None,
+        admission = await run_claiming(
+            _admit_initial_task, prepared, claim_of=lambda committed: committed.batch,
         )
+        try:
+            marker_id = await run_in_db(
+                persist_subagent_marker,
+                request.parent_thread_id,
+                prepared.child_id,
+                prepared.name,
+                None,
+            )
+        except BaseException as error:  # the process does not own the Turn yet: end it here
+            if isinstance(admission.batch, ClaimedBatch):
+                from infra.failed_child_admission import settle_failed_batch
+
+                await settle_failed_batch(admission.batch, error)
+            raise
         broadcast_subagent_marker(
             request.parent_thread_id,
             prepared.child_id,
