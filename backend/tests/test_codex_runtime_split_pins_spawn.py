@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from codex_runtime_fixtures import _reset_runtime, _run
-from core.guidance_manifest import ManifestHeader
 
 
 @pytest.fixture(autouse=True)
@@ -157,8 +156,9 @@ def test_spawn_turn_resolves_payload_in_its_own_db_from_the_caller_values(monkey
         "working_dir": kwargs["working_dir"],
         "project_id": kwargs["project_id"],
         "manifest_turn_id": kwargs["successor_turn_id"],
-        "manifest_header": ManifestHeader(
-            "codex-alt", "codex/catalog-model", "reported-model", "catalog"),
+        "harness": kwargs["harness"],
+        "transport_model": kwargs["model"],
+        "expected_reported_model": kwargs["expected_reported_model"],
         "db": None,
     }
     assert seen["binary"] == ("requested-binary", None)

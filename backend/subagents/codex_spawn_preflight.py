@@ -57,8 +57,9 @@ def validate_transport_model(model: str | None) -> str | None:
 
 
 def resolve_spawn_payload(
-    *, thread_id: str, codex_thread_id: str | None, manifest_turn_id: str | None,
-    manifest_header: ManifestHeader, db, **kwargs: Any,
+    *, thread_id: str, codex_thread_id: str | None, catalog_model_id: str | None,
+    manifest_turn_id: str | None, harness: str, transport_model: str | None,
+    expected_reported_model: str | None, db, **kwargs: Any,
 ) -> CodexSpawnPayload:
     """Resolve one spawn payload and record the sources a cold start delivers.
 
@@ -68,14 +69,21 @@ def resolve_spawn_payload(
     resume starts cold when a checkpoint replaces its provider thread.
     """
     payload = _spawn_payload(
-        thread_id=thread_id, codex_thread_id=codex_thread_id, db=db, **kwargs)
+        thread_id=thread_id, codex_thread_id=codex_thread_id,
+        catalog_model_id=catalog_model_id, db=db, **kwargs)
     if codex_thread_id is None:
         persist_installed_delivery(
             getattr(payload.reconstruction, "installed", None), mode="launch",
             db=db,
         )
         record_turn_manifest(
-            thread_id, manifest_turn_id, payload.reconstruction, manifest_header)
+            thread_id, manifest_turn_id, payload.reconstruction,
+            ManifestHeader.for_selector(
+                harness=harness, selector=catalog_model_id,
+                expected_reported_model=expected_reported_model,
+                transport_model=transport_model,
+            ),
+        )
     return payload
 
 
