@@ -249,7 +249,7 @@
 	/* A tab is a pill in the transcript's pill geometry (32 px, fully round); wide enough for a typical file name. */
 	.tab-wrap {
 		display: flex; align-items: center; flex-shrink: 0;
-		max-width: min(260px, 100%); height: 32px; margin: auto 0; border-radius: var(--radius-pill);
+		max-width: min(260px, var(--tab-room, 100%)); height: 32px; margin: auto 0; border-radius: var(--radius-pill);
 		color: var(--text-tertiary); font-size: var(--text-footnote); font-weight: var(--fw-medium);
 	}
 	/* Hover eases in; the active mark moves in the same frame as the content it labels, never fading behind it. */
@@ -299,7 +299,7 @@
 		 * leaves 3rem of the row, so part of the next tab still shows, down to the 7.5rem a readable name needs. It may fill
 		 * a shorter row, so the edges fade only over a tab's own side padding, never its icon or its close. */
 		.tab-wrap.active { flex-shrink: 0; }
-		.tab-wrap.active:not(:only-child) { max-width: min(260px, 100%, max(7.5rem, 100% - 3rem)); }
+		.tab-wrap.active:not(:only-child) { --tab-room: min(100%, max(7.5rem, 100% - 3rem)); }
 		.tabs { --edge: var(--space-2); scroll-padding-inline: 0; }
 	}
 	.collapse-btn {
