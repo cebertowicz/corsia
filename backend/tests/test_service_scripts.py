@@ -1961,7 +1961,7 @@ def test_backend_status_reports_source_and_frontend_dirty_states() -> None:
     assert "Dirty state: backend dirty, frontend dirty, checkout clean" in result.stdout
 
 
-def test_backend_status_of_an_installed_app_reports_no_checkout_state() -> None:
+def test_backend_status_of_an_installed_app_reports_no_checkout() -> None:
     result = _run_bash(
         """
     ok() { :; }
@@ -1980,6 +1980,7 @@ def test_backend_status_of_an_installed_app_reports_no_checkout_state() -> None:
 
     assert result.returncode == 0, result.stderr
     assert "Revision: abc123" in result.stdout
+    assert "Checkout" not in result.stdout
     assert "Dirty state" not in result.stdout
 
 

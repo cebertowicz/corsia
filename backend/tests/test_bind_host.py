@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import sqlite3
@@ -149,6 +150,19 @@ class TestCommands:
         assert "Traceback" not in result.stderr
         assert "Run it again in a terminal" in result.stderr
         assert list(tmp_path.iterdir()) == []
+
+    def test_init_without_an_answer_in_the_app_points_to_the_app(self, tmp_path, monkeypatch, capsys):
+        import cli
+
+        bootstrap = tmp_path / ".corsia" / "config.json"
+        monkeypatch.setattr(cli, "BOOTSTRAP_PATH", bootstrap)
+        monkeypatch.setattr(cli, "app_bundle_root", lambda: tmp_path / "CORSIA.app")
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+        assert cli.cmd_init(argparse.Namespace(path=None, setup=None, force=False)) == 2
+        message = capsys.readouterr().err
+        assert "open the app instead" in message
+        assert "terminal" not in message
+        assert not bootstrap.parent.exists()
 
     def test_setup_command_switches_and_requires_a_bootstrap(self, tmp_path):
         result = _cli("setup", "local", home=tmp_path)
