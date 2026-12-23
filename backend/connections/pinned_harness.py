@@ -89,7 +89,23 @@ def start_install(vendor: str) -> asyncio.Task[None]:
         task = _installs[vendor] = asyncio.create_task(
             _install_then_check(vendor), name=f"pinned_harness:install_then_check:{vendor}")
         track_background_task(task)
+        task.add_done_callback(_resume_held_inputs)
     return task
+
+
+def install_running(vendor: str) -> bool:
+    """Whether a background install of this vendor's copy has started and not ended yet."""
+    task = _installs.get(vendor)
+    return task is not None and not task.done()
+
+
+def _resume_held_inputs(task: asyncio.Task[None]) -> None:
+    """Offer inputs held for an install to the driver once it ends: they run, or fail visibly if it failed."""
+    if task.cancelled():  # shutdown: they stay held for the next start
+        return
+    from infra.unavailable_model_recovery import schedule_unavailable_model_recovery
+
+    schedule_unavailable_model_recovery()
 
 
 async def install_used_harnesses() -> None:
@@ -97,12 +113,14 @@ async def install_used_harnesses() -> None:
 
     A copy installed now is recorded on its row and its accounts' catalogs are read,
     since startup discovery ran without it. An installed copy only drops older versions.
+    Missing copies start together, so ``install_running`` holds for each from the outset.
     """
     from tools.managed_runtime import installed_runtime_path
 
+    missing = {vendor: start_install(vendor) for vendor in PINNED_HARNESSES if installed_runtime_path(vendor) is None}
+    await asyncio.gather(*missing.values())
     for vendor in PINNED_HARNESSES:
-        if installed_runtime_path(vendor) is None:
-            await start_install(vendor)
+        if vendor in missing:
             continue
         try:
             await asyncio.to_thread(install_pinned, vendor)

@@ -6,13 +6,12 @@ kind before downgrading to debug. ``CORSIA_ANALYTICS_DISABLE=1`` disables it.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from functools import partial
 from typing import Any
 
 from infra import analytics_db
@@ -30,9 +29,9 @@ _warn_once: dict[str, bool] = {
 _warn_lock = threading.Lock()
 _DEFAULT_PROJECT = "corsia"
 
-# Events handed to an executor and not written yet, so that ``flush`` can wait for them.
-_unwritten: set[partial] = set()
-_unwritten_changed = threading.Condition()
+# Writes emitted events, in the order they were emitted. One thread, because the store's one
+# connection lock admits one write at a time.
+_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="product-events")
 
 
 def _log_failure(kind: str, message: str, exc: BaseException) -> None:
@@ -59,42 +58,21 @@ def emit_product_event(
     user_id: str | None = None,
     properties: dict[str, Any] | None = None,
 ) -> None:
-    """Emit an event; on an event loop, without making the loop wait.
+    """Emit an event without making the caller wait, on an event loop or a worker thread.
 
-    The write waits for the store's one connection lock, so on a loop it goes to
-    the default executor, and ``flush`` waits for it at shutdown. The event keeps the
-    time of this call, so events queued behind a busy store still read in order.
+    The write waits for the store's one connection lock, so it goes to the writer
+    thread, and ``flush`` waits for it at shutdown. The event keeps the time of this
+    call, not of its write.
     """
-    record = partial(
-        _record, datetime.now(timezone.utc), category, action,
-        thread_id=thread_id, user_id=user_id, properties=properties,
-    )
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        record()
+    if analytics_disabled():
         return
-    with _unwritten_changed:
-        _unwritten.add(record)
     try:
-        loop.run_in_executor(None, _write_queued, record)
-    except RuntimeError as exc:  # the executor is closed, or no thread could start
-        # Not written here instead: after a failed thread start the executor still holds the write.
-        _written(record)
-        _log_failure("capture", "analytics emit could not leave the event loop", exc)
-
-
-def _write_queued(record: partial) -> None:
-    try:
-        record()
-    finally:
-        _written(record)
-
-
-def _written(record: partial) -> None:
-    with _unwritten_changed:
-        _unwritten.discard(record)
-        _unwritten_changed.notify_all()
+        _writer.submit(
+            _record, datetime.now(timezone.utc), category, action,
+            thread_id=thread_id, user_id=user_id, properties=dict(properties or {}),
+        )
+    except RuntimeError as exc:  # the interpreter is exiting, or the thread could not start
+        _log_failure("capture", "analytics emit could not be queued", exc)
 
 
 def record_product_event(
@@ -185,16 +163,19 @@ def identify_user(
 
 
 def flush() -> None:
-    """Wait until every event handed to an executor is written.
+    """Wait until every event emitted before this call is written.
 
-    Shutdown calls it: a signal ends the process before the loop joins its executor.
+    Shutdown calls it: a signal can end the process before the writer thread is joined.
     """
-    with _unwritten_changed:
-        _unwritten_changed.wait_for(lambda: not _unwritten)
+    try:
+        _writer.submit(lambda: None).result()  # one thread, so this runs after every earlier event
+    except RuntimeError as exc:
+        _log_failure("flush", "analytics flush could not be queued", exc)
 
 
 def _reset_for_tests() -> None:
-    """Reset module state for tests."""
+    """Reset module state for tests, once every event already emitted is written."""
+    flush()
     with _warn_lock:
         for k in _warn_once:
             _warn_once[k] = False

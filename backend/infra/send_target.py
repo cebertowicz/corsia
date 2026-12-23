@@ -143,12 +143,16 @@ def classify_target_admission(target: ExecutionTarget) -> TargetAdmission:
 
     Catalog/model unavailability can clear through ``notify_models_changed`` and
     waits at the FIFO head. Harness connection state has no live catalog wake,
-    so it fails visibly rather than promising recovery that cannot occur.
+    so it fails visibly rather than promising recovery that cannot occur, except
+    while CORSIA is installing that harness's copy: the install's end always wakes
+    held inputs (``pinned_harness.start_install``).
     """
     if target.available:
         return "run"
     if target.availability_reason == "connection_unavailable":
-        return "fail"
+        from connections.pinned_harness import install_running
+
+        return "wait" if install_running(target.harness) else "fail"
     return "wait"
 
 

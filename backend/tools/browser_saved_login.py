@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from websockets.exceptions import WebSocketException
 
-from host_access import browser_cdp, browser_item_fill, browser_login_fill, browser_login_page
+from host_access import browser_cdp, browser_item_fill, browser_login_fill, browser_login_page, browser_login_ready
 from host_access.browser_session_state import BrowserSessionError
 import infra.saved_items as saved_items  # mypy resolves a new submodule only this way
 
@@ -84,7 +84,7 @@ async def _no_match(thread_id: str) -> str:
     """The list names the site it was chosen by, as a login is matched: a sign-in field in a frame from another
     site lists that frame's logins, and only naming that site reaches them (#3937)."""
     url = await _page_url(thread_id)
-    site = browser_login_fill.saved_site(url) if url else None
+    site = browser_login_ready.saved_site(url) if url else None
     if site is None:
         # A read page with no one https site (fields split across more than one frame, or not https) gives the same
         # answer again; with no browser, a failed read or no web page open, opening the sign-in page can name the site.

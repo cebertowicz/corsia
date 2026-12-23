@@ -1,16 +1,19 @@
-"""Moving a chat, running a turn and routing an event record analytics without holding the event loop.
+"""Moving a chat, running a turn and routing an event record analytics without waiting for the store.
 
 The analytics store has one connection lock. Here another thread holds it, and only the event loop can let it
-go: an event written on the loop leaves the holder to time out instead.
+go: work that waits for its event, on the loop or on a worker thread, leaves the holder to time out instead.
 """
 
 from __future__ import annotations
 
 import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, patch
 
 import pytest
+
+from infra.product_events import flush
 
 THREAD = "moved-thread"
 
@@ -87,6 +90,7 @@ async def test_move_event_leaves_the_loop_free_while_analytics_is_busy(analytics
     holder.join()
 
     assert freed_by_loop == [True]
+    await asyncio.to_thread(flush)
     with analytics.connection() as conn:
         assert conn.execute(
             "SELECT count(*) FROM product_events WHERE action = ? AND thread_id = ?", [event, THREAD],
@@ -107,9 +111,6 @@ async def _run_native_turn(monkeypatch, tmp_path) -> None:
         await on_step("turn_complete", {"context_usage": None})
 
     _install_fake_native_context_agent(monkeypatch)
-    # Listing the skills records its events on a database worker: the turn waits for those, the loop does not.
-    for module in ("core.skill_resolution", "core.skills_registry"):
-        monkeypatch.setattr(f"{module}.emit_product_event", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(ws_turn, "make_provider_params", lambda _model: {})
     monkeypatch.setattr(native_turn_runtime, "run_turn_with_steps", provider)
     monkeypatch.setattr(ws_turn, "run_post_turn_tasks", AsyncMock())
@@ -134,11 +135,15 @@ async def _route_owned_event(_monkeypatch, _tmp_path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("work", "category", "actions"),
-    [(_run_native_turn, "turn", ["started", "completed"]), (_route_owned_event, "event_route", ["accepted"])],
+    ("work", "expected"),
+    [
+        # Listing the skills records its events on a database worker (#4458).
+        (_run_native_turn, {"turn": ["started", "completed"], "skill_registry": ["resolved", "context_injected"]}),
+        (_route_owned_event, {"event_route": ["accepted"]}),
+    ],
 )
 async def test_turn_and_route_finish_while_analytics_is_busy(
-    isolated_db, analytics, monkeypatch, tmp_path, work, category, actions,
+    isolated_db, analytics, monkeypatch, tmp_path, work, expected,
 ):
     held, let_go = threading.Event(), threading.Event()
     freed_by_loop: list[bool] = []
@@ -156,20 +161,24 @@ async def test_turn_and_route_finish_while_analytics_is_busy(
     finally:
         let_go.set()
         holder.join()
-    await asyncio.get_running_loop().shutdown_default_executor()  # what a loop does as it closes
+    await asyncio.to_thread(flush)
 
     assert freed_by_loop == [True]
     with analytics.connection() as conn:
-        assert conn.execute(
-            "SELECT action FROM product_events WHERE category = ? "
-            "AND coalesce(thread_id, json_extract_string(properties, '$.thread_id')) = ? ORDER BY ts",
-            [category, THREAD],
-        ).fetchall() == [(action,) for action in actions]
+        recorded = {
+            category: [action for (action,) in conn.execute(
+                "SELECT action FROM product_events WHERE category = ? "
+                "AND coalesce(thread_id, json_extract_string(properties, '$.thread_id')) = ? ORDER BY ts",
+                [category, THREAD],
+            ).fetchall()]
+            for category in expected
+        }
+    assert recorded == expected
 
 
 @pytest.mark.asyncio
 async def test_shutdown_waits_for_events_queued_behind_a_busy_store(analytics, monkeypatch):
-    """A stop signal ends the process before the loop joins its executor, so storage teardown must wait."""
+    """A stop signal can end the process before the writer thread is joined, so storage teardown must wait."""
     from loguru import logger
 
     import app_lifecycle
@@ -207,11 +216,12 @@ async def test_shutdown_waits_for_events_queued_behind_a_busy_store(analytics, m
         assert conn.execute("SELECT count(*) FROM product_events WHERE action = 'queued'").fetchone() == (1,)
 
 
-@pytest.mark.asyncio
-async def test_an_emit_the_executor_refuses_neither_raises_nor_holds_shutdown(analytics):
+def test_an_emit_the_writer_refuses_neither_raises_nor_holds_shutdown(analytics, monkeypatch):
     from infra import product_events
 
-    await asyncio.get_running_loop().shutdown_default_executor()
+    closed = ThreadPoolExecutor(max_workers=1)
+    closed.shutdown()
+    monkeypatch.setattr(product_events, "_writer", closed)
 
     product_events.emit_product_event("turn", "completed", thread_id=THREAD)
     product_events.flush()

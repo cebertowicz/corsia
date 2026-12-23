@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -73,6 +74,7 @@ def test_emit_anonymous_thread(tmp_analytics_db, monkeypatch):
     monkeypatch.delenv("CORSIA_ANALYTICS_DISABLE", raising=False)
 
     emit_product_event("thread", "anonymous-action")
+    product_events.flush()
 
     conn = analytics_db.get_db()
     rows = conn.execute(
@@ -94,6 +96,7 @@ def test_emit_respects_project_id_property(tmp_analytics_db, monkeypatch):
         thread_id="sess",
         properties={"project_id": "client-acme"},
     )
+    product_events.flush()
 
     conn = analytics_db.get_db()
     rows = conn.execute("SELECT project_id FROM product_events").fetchall()
@@ -106,6 +109,7 @@ def test_emit_fail_silent_on_db_insert_error(tmp_analytics_db, monkeypatch, capl
     monkeypatch.delenv("CORSIA_ANALYTICS_DISABLE", raising=False)
 
     emit_product_event("warmup", "init")
+    product_events.flush()
 
     class _BrokenConn:
         def execute(self, *args, **kwargs):
@@ -138,6 +142,7 @@ def test_emit_fail_silent_on_duckdb_lock_error(tmp_analytics_db, monkeypatch, ca
     with caplog.at_level(logging.DEBUG, logger="infra.product_events"):
         # Must not raise — analytics is non-load-bearing
         emit_product_event("thread", "started", thread_id="s1", user_id="u1")
+        product_events.flush()
 
     warning_records = [r for r in caplog.records if r.levelname == "WARNING"]
     assert any("analytics db open failed" in rec.message for rec in warning_records), (
@@ -176,6 +181,7 @@ def test_emit_fail_silent_on_duckdb_missing(tmp_analytics_db, monkeypatch, caplo
         emit_product_event("test", "first")
         emit_product_event("test", "second")
         emit_product_event("test", "third")
+        product_events.flush()
 
     assert call_count["n"] == 3
     warning_records = [r for r in caplog.records if r.levelname == "WARNING"]
@@ -185,11 +191,21 @@ def test_emit_fail_silent_on_duckdb_missing(tmp_analytics_db, monkeypatch, caplo
 
 
 
-def test_flush_is_noop(tmp_analytics_db, monkeypatch):
+def test_flush_waits_for_events_from_every_thread_in_order(tmp_analytics_db, monkeypatch):
     monkeypatch.delenv("CORSIA_ANALYTICS_DISABLE", raising=False)
+    product_events.flush()  # with nothing queued it returns
+
+    with analytics_db.connection():  # every write below waits for this thread
+        emit_product_event("order", "first")
+        worker = threading.Thread(target=emit_product_event, args=("order", "second"))
+        worker.start()
+        worker.join(60)  # a hang guard: the emit returns while the store is held
+        assert not worker.is_alive()
+        emit_product_event("order", "third")
     product_events.flush()
-    emit_product_event("warmup", "init")
-    product_events.flush()
+
+    rows = analytics_db.get_db().execute("SELECT action FROM product_events ORDER BY rowid").fetchall()
+    assert rows == [("first",), ("second",), ("third",)]
 
 
 def test_identify_user_writes_event_row(tmp_analytics_db, monkeypatch):
@@ -198,6 +214,7 @@ def test_identify_user_writes_event_row(tmp_analytics_db, monkeypatch):
     product_events.identify_user(
         "steve", traits={"plan": "owner", "tz": "America/Los_Angeles"}
     )
+    product_events.flush()
 
     conn = analytics_db.get_db()
     rows = conn.execute(

@@ -18,7 +18,6 @@ def _unique(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
-@pytest.mark.integration
 class TestAgentsApi:
     def _thread(self, client, *, title: str, project_id: str | None = None) -> str:
         body = {"title": title}

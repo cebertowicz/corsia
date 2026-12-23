@@ -4,7 +4,7 @@ import HostAccessPendingRequestDrawer from './HostAccessPendingRequestDrawer.sve
 import HostAccessPendingTrigger from './HostAccessPendingTrigger.svelte';
 import HostAccessActiveLeaseDrawer from './HostAccessActiveLeaseDrawer.svelte';
 import HostAccessActiveLeaseChip from './HostAccessActiveLeaseChip.svelte';
-import { approvalReady, fillDurations, owner, pendingLabel } from '$lib/hostAccess/leaseFormat';
+import { approvalReady, fillDurations, fillKindLabel, owner, pendingLabel } from '$lib/hostAccess/leaseFormat';
 import { decideHostAccessLease, type HostAccessFill, type HostAccessItem } from '$lib/api/hostAccess';
 
 vi.mock('$lib/api/request', () => ({ apiFetch: vi.fn() }));
@@ -55,17 +55,16 @@ function pending(request: HostAccessFill, props: Record<string, unknown> = {}) {
 	const host = target();
 	const onApprove = vi.fn();
 	const onReject = vi.fn();
-	const onClose = vi.fn();
 	const component = mount(HostAccessPendingRequestDrawer, { target: host, props: {
 		lease: request, deciding: false, rejectDisabled: false,
-		approveDisabled: !approvalReady(request), onApprove, onReject, onClose, ...props,
+		approveDisabled: !approvalReady(request), onApprove, onReject, ...props,
 	} });
 	flushSync();
-	return { host, component, onApprove, onReject, onClose };
+	return { host, component, onApprove, onReject };
 }
 
 it('names the agent, site and username, and approves for the duration the person picks', async () => {
-	const { host, component, onApprove, onReject } = pending(fill());
+	const { host, component, onApprove, onReject } = pending(fill(), { inPane: true });
 	const text = host.textContent ?? '';
 	expect(text).toContain('Sign in with a saved login');
 	expect(text).toContain('Bookkeeper');
@@ -94,17 +93,34 @@ it('names the agent, site and username, and approves for the duration the person
 	await unmount(component);
 });
 
-it('puts the status and Done on the title row, with Done closing the sheet', async () => {
-	const { host, component, onClose } = pending(fill());
+it('draws its own head in the Activity pane: the kind, the agent and the status, with nothing to dismiss it', async () => {
+	const { host, component } = pending(fill(), { inPane: true });
 	const head = host.querySelector('.decision-head')!;
-	expect(head.hasAttribute('data-drawer-handle')).toBe(true);
 	expect(head.querySelector('.head-label')?.textContent).toBe('Sign in with a saved login');
 	expect(head.querySelector('h2')?.textContent).toBe('Bookkeeper');
 	expect(head.querySelector('.status')?.textContent).toBe('Needs approval');
-	const done = head.querySelector<HTMLButtonElement>('button.head-done')!;
-	expect(done.textContent).toBe('Done');
-	done.click();
-	expect(onClose).toHaveBeenCalledOnce();
+	// The pane closes by its own list, so the sheet draws no Done; a drawer's own head carries it.
+	expect(head.querySelector('button')).toBeNull();
+	expect([...host.querySelectorAll('button')].some((button) => button.textContent?.trim() === 'Done')).toBe(false);
+	await unmount(component);
+});
+
+it('in a drawer draws no head: the drawer\'s own head carries the kind, and the sheet opens on the agent\'s name', async () => {
+	const { host, component } = pending(fill());
+	expect(host.querySelector('.decision-head')).toBeNull();
+	expect(host.textContent).not.toContain('Needs approval');
+	expect([...host.querySelectorAll('button')].some((button) => button.textContent?.trim() === 'Done')).toBe(false);
+	// The agent's name heads the body, as the host-access sheet's body does.
+	expect(host.querySelector('.decision-body > .lease-heading .lease-owner')?.textContent).toBe('Bookkeeper');
+	await unmount(component);
+});
+
+it('in a drawer shows a long agent name in full, with no ellipsis', async () => {
+	const long = 'Quarterly supplier reconciliation and accounts payable follow-up for the regional cooperative';
+	const { host, component } = pending(fill({ agent: long, root_agent: long }));
+	const name = host.querySelector('.decision-body > .lease-heading .lease-owner')!;
+	expect(name.textContent).toBe(long);
+	expect(name.textContent).not.toContain('…');
 	await unmount(component);
 });
 
@@ -193,7 +209,7 @@ it('shows a live grant with its time left and revokes it', async () => {
 		state: 'active', revision: 2, duration_seconds: 900, expires_at: '2026-01-01T00:15:00Z',
 	});
 	const component = mount(HostAccessActiveLeaseDrawer, { target: host, props: {
-		lease: active, nowMs: Date.parse('2026-01-01T00:05:00Z'), disabled: false, deciding: false, onRevoke, onClose: vi.fn(),
+		lease: active, nowMs: Date.parse('2026-01-01T00:05:00Z'), disabled: false, deciding: false, onRevoke,
 	} });
 	flushSync();
 	const text = host.textContent ?? '';
@@ -367,7 +383,10 @@ it('shows a saved item by its label, with its own head and first line, and appro
 	const item = fill({ fill_kind: 'item', username: '', item_label: 'GitHub webhook secret' });
 	expect(approvalReady(item)).toBe(true);
 	expect(pendingLabel(item)).toBe('Review a request to use a saved item');
-	const { host, component, onApprove } = pending(item);
+	// The kind's words live in one place: the sheet's head here, and the drawer's head in the chat.
+	expect(fillKindLabel(item)).toBe('Use a saved item');
+	expect(fillKindLabel(fill())).toBe('Sign in with a saved login');
+	const { host, component, onApprove } = pending(item, { inPane: true });
 	const text = host.textContent ?? '';
 	expect(text).toContain('Use a saved item');
 	expect(text).not.toContain('Sign in with a saved login');
@@ -396,11 +415,12 @@ it('names a saved item on its pending chip, its live grant and the grant chip', 
 	const drawerHost = target();
 	const drawer = mount(HostAccessActiveLeaseDrawer, { target: drawerHost, props: {
 		lease: live, nowMs: Date.parse('2026-01-01T00:00:00Z'), disabled: false, deciding: false,
-		onRevoke: vi.fn(), onClose: vi.fn(),
+		onRevoke: vi.fn(),
 	} });
 	flushSync();
 	const text = drawerHost.textContent ?? '';
-	expect(text).toContain('Use a saved item');
+	// The drawer's own head carries the kind (pinned through the control); the body opens on the agent's name.
+	expect(drawerHost.querySelector('.active-drawer-body > .lease-heading .lease-owner')?.textContent).toBe('Bookkeeper');
 	expect(text).toContain('CORSIA fills it in on this site for the agent. The agent never sees it.');
 	expect(text).toContain('Saved item');
 	expect(text).toContain('GitHub webhook secret');

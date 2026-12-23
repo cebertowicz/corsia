@@ -40,8 +40,8 @@
 		phone?: boolean;
 		showBrowser?: boolean;
 		draft?: DecisionDraft;
-		onDraft: (draft: DecisionDraft) => void;
-		onClearDraft: () => void;
+		onDraft: (draft: DecisionDraft, key: string) => void;
+		onClearDraft: (key: string) => void;
 		noLonger?: boolean;
 		stale?: boolean;
 		/** The open document's replies were all read while it stayed open (elsewhere, or by Mark all read). */
@@ -72,8 +72,8 @@
 	// (tab strip or phone sheet) returns to the task.
 	const browserShown = $derived(!!browserThread && showBrowser
 		&& ($threadWorkspaces[workspaceKey]?.tabs ?? []).some((tab) => tab.kind === 'browser' && tab.threadId === browserThread));
-	// The open document keeps its original lookup context until the person moves on.
-	const documentThread = untrack(() => item.source.thread_id);
+	// What this pane was opened on, read once: an answer can land after the person moved on, when the prop is another's.
+	const { key: ownKey, source: { thread_id: documentThread } } = untrack(() => item);
 	const who = $derived({ name: item.source.thread_label, id: item.source.thread_id ?? item.key });
 
 	let sending = $state(false);
@@ -90,7 +90,7 @@
 	const rationaleOptionId = $derived(decision?.options.find((option) =>
 		Array.isArray(decision.recommendation) ? decision.recommendation.includes(option.id) : decision.recommendation === option.id,
 	)?.id ?? null);
-	function saveDraft() { onDraft({ selected, picked: [...picked], other }); }
+	function saveDraft() { onDraft({ selected, picked: [...picked], other }, ownKey); }
 	let lookup = $state<DocumentLookup | { status: 'resolving' } | null>(null);
 
 	// A document item opens in Activity's workspace as its only tab; the item it replaces is closed through the
@@ -152,7 +152,7 @@
 				picked: isPickAny(d) ? [...picked] : null,
 				other,
 			}, answerMutation);
-			if (outcome.status === 'ok') onClearDraft();
+			if (outcome.status === 'ok') onClearDraft(ownKey);
 			if (outcome.status === 'ok' || outcome.status === 'gone') answerMutation = null;
 			return answerPressed(outcome);
 		});

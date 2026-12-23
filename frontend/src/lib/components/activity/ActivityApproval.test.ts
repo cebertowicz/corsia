@@ -141,6 +141,20 @@ describe('a fill approval in Activity', () => {
 		await vi.waitFor(() => expect(rows().some((r) => r.textContent?.includes('sign in as'))).toBe(false));
 	});
 
+	it('draws the pane’s own head for the approval: its kind, the agent and the status, with nothing to dismiss it', async () => {
+		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });
+		await settle();
+		rows().find((r) => r.textContent?.includes('sign in as'))!.click();
+		await settle();
+		const head = pane().querySelector('.decision-head')!;
+		expect(head.querySelector('.head-label')?.textContent).toBe('Sign in with a saved login');
+		expect(head.querySelector('h2')?.textContent).toBe('Bookkeeper');
+		expect(head.querySelector('.status')?.textContent).toBe('Needs approval');
+		// The pane closes by its own list, so the sheet draws no Done.
+		expect(head.querySelector('button')).toBeNull();
+		expect(pane().querySelector('.head-done')).toBeNull();
+	});
+
 	it('Reject uses the reject endpoint, and a saved item shows its label', async () => {
 		served = [activityFillApproval({ id: 'fill-2', fill_kind: 'item', item_label: 'Member number', username: '' })];
 		component = mount(ActivityView, { target: host, props: { projectId: 'project-1', onSelectThread: vi.fn() } });

@@ -81,6 +81,17 @@ def _seat(monkeypatch, readings):
     return seen
 
 
+def _own_clock(monkeypatch):
+    """Only the wait's own sleeps pass time, so a busy machine can't use up its limit."""
+    now = [0.0]
+
+    async def sleep(seconds):
+        now[0] += seconds
+
+    loop = SimpleNamespace(time=lambda: now[0])
+    monkeypatch.setattr(carry_in_capacity, "asyncio", SimpleNamespace(get_running_loop=lambda: loop, sleep=sleep))
+
+
 def _status(active=0, waiting=0):
     return {"active_requests": active, "waiting_requests": waiting, "total_requests": 3}
 
@@ -112,6 +123,7 @@ def _rediscovery(monkeypatch, window=41_681):
 ])
 async def test_wait_until_quiet(monkeypatch, readings, timeout, quiet, reads):
     seen = _seat(monkeypatch, readings)
+    _own_clock(monkeypatch)
     read = functools.partial(carry_in_capacity.omlx_state, SID)
     assert await carry_in_capacity.wait_until_quiet(read, timeout=timeout, interval=0.03) is quiet
     assert len(seen) == reads
@@ -353,3 +365,21 @@ async def test_resent_turn_call_keeps_a_local_fork_gated_until_it_answers(monkey
     assert (await asyncio.wait_for(fold, 5)).raw_body == "synthetic checkpoint"
     assert order == ["fork", "turn", "turn", "fork"]
     assert not _capped()
+
+
+def test_a_refusal_sizes_a_local_window_above_the_cloud_default(monkeypatch):
+    """A large local model starts at its own window, and one refusal brings it to what fits."""
+    from llm import context_window as cw
+
+    monkeypatch.setattr(cw, "_profile_context_window", lambda *_a, **_k: None)
+    row = {"id": "large", "harness": "native", "context_window": 1_000_000,
+           "litellm_model": f"omlx@{SID}/{MODEL}"}
+    assert cw.resolve_live_window_facts(row).effective == 1_000_000
+
+    memory_fit.record_refusal(SID, MODEL, GUARD, prompt_tokens=600_000)
+    held = cw.resolve_live_window_facts(row)
+    assert (held.effective, held.discovered, held.source) == (memory_fit.memory_fit_window(row), 1_000_000, "memory")
+    assert cw.DEFAULT_CHECKPOINT_WINDOW < held.effective < 600_000
+
+    memory_fit.end_turn(_current_turn_identity.get().turn_id)
+    assert cw.resolve_live_window_facts(row).effective == 1_000_000

@@ -80,7 +80,7 @@
 	.progress { color: var(--text-tertiary); font-size: var(--text-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 	.progress.oversize { text-decoration: underline dotted; cursor: help; }
 	.lifecycle-error {
-		min-width: 0; overflow: hidden; color: var(--red); font-size: var(--text-caption);
+		min-width: 0; overflow: hidden; color: var(--red-text); font-size: var(--text-caption);
 		text-overflow: ellipsis; white-space: nowrap;
 	}
 </style>

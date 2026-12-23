@@ -95,7 +95,13 @@ from pathlib import Path
 
 import infra.startup_progress as startup_progress
 from infra.checkpoint_schema import CHECKPOINT_ENTRY_SEARCH_SCHEMA_SQL
-from infra.sqlite_clone import CloneUnsupported, clone_database
+from infra.sqlite_clone import (
+    CloneUnsupported,
+    bytes_freed_by_deleting,
+    can_clone_beside,
+    clone_database,
+    next_to_delete,
+)
 from infra.database import write_transaction
 from infra.checkpoint_entry_index import backfill_checkpoint_entry_search
 from infra.db_fts import _init_checkpoint_entry_search_fts
@@ -307,6 +313,8 @@ from infra.migration_224_to_225_declared_indexes import migrate_224_to_225
 from infra.migration_225_to_226_plan_revision_trigger import migrate_225_to_226
 from infra.migration_226_to_227_usage_node_covering import migrate_226_to_227
 from infra.migration_227_to_228_registration_origin_index import migrate_227_to_228
+from infra.migration_229_to_230_thread_names import migrate_229_to_230
+from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
 from infra.migration_mcp_secrets import FROM_VERSION as MCP_SECRETS_FROM_VERSION
 from infra.migration_mcp_secrets import migrate_mcp_secrets
 from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
@@ -408,7 +416,7 @@ class MigrationResult:
 #: build never inherits the ladder.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230})
 """From-versions proven to only create tables or indexes, add nullable columns
 without references, or create or replace triggers, and never branch on data.
 
@@ -416,6 +424,11 @@ A trigger writes no row when it is created or dropped; one may only refuse a lat
 change (214 refuses a change to ``host_access_leases.saved_items``) or write on a
 later change (225 replaces the plan revision trigger), so it cannot add a
 foreign-key violation either.
+
+An index rename writes no row either: 229 drops ``idx_llm_usage_session`` and creates
+``idx_llm_usage_thread`` over the same columns, and renames the thread indexes on
+``messages``, ``active_turns`` and ``artifact_reconcile_receipts`` the same way, so
+nothing it touches can gain a foreign-key violation.
 
 A table a step creates may declare a foreign key into an existing one: it is
 created empty, and the additive path checks foreign keys for newly created
@@ -1047,6 +1060,8 @@ MIGRATIONS[227] = migrate_227_to_228
 if ASK_PLACES_FROM_VERSION in MIGRATIONS:
     raise RuntimeError(f"two migration steps from version {ASK_PLACES_FROM_VERSION}: renumber one")
 MIGRATIONS[ASK_PLACES_FROM_VERSION] = migrate_ask_places
+MIGRATIONS[229] = migrate_229_to_230
+MIGRATIONS[230] = migrate_230_to_231
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:
@@ -1071,48 +1086,73 @@ def _database_bytes(source: Path) -> int:
     return total
 
 
+def _clone_room(source: Path) -> int:
+    """Free space a cloned backup needs: the WAL's pages, which it folds in, plus the reserve."""
+    return _database_bytes(source) - source.stat().st_size + _BACKUP_FREE_FLOOR_BYTES
+
+
 def _backup_room_state(source: Path) -> tuple[int, int, list[Path]]:
-    """Share the preflight and migration room calculation so their decisions agree."""
+    """What a page copy requires, what is free, and the backups its room check may prune."""
     needed = _database_bytes(source)
     required = int(needed * _BACKUP_MIN_FREE_RATIO) + _BACKUP_FREE_FLOOR_BYTES
     return required, shutil.disk_usage(source.parent).free, pre_migration_backups(source)[:-1]
 
 
 def backup_room(source: Path) -> tuple[int, int]:
-    """Share preflight/migration available-room accounting without changing the filesystem."""
+    """Free space a page copy needs and what the disk has; no backup is touched.
+
+    Superseded backups the migration will prune come off the need, not onto the
+    free figure: a refusal shows both numbers, and the second must be the one
+    the person's own computer reports. Each is credited only with the bytes its
+    deletion would really free; on a file system that clones, a backup can share
+    the database's blocks and free almost nothing.
+
+    Taking over an existing install reads this too, and must not be given a clone's smaller
+    need: restoring its snapshot after a failure can fall back to a full copy of the database, and
+    deleting a database that a clone shares blocks with frees almost no room for it.
+    """
     required, free, stale = _backup_room_state(source)
-    return required, free + sum(path.stat().st_size for path in stale)
+    return required - sum(bytes_freed_by_deleting(path) for path in stale), free
 
 
 def _backup_room_error(
-    source: Path, from_version: int, required: int, available: int,
+    source: Path, from_version: int, required: int, free: int, *, clone: bool = False,
 ) -> BackupRoomError:
     """Describe a shared preflight or migration refusal with operator recovery steps."""
     needed = _database_bytes(source)
+    # Either figure can be far below the database's own size, so the sentence says why.
+    basis = (
+        "The backup would share the database's disk blocks, so it needs little room of its own"
+        if clone else "Older backups the migration would delete are already taken off that figure"
+    )
     return BackupRoomError(
         f"not enough free space for the pre-migration backup of schema "
-        f"v{from_version}: {available / 1e9:.2f} GB free, {required / 1e9:.2f} GB "
-        f"required to copy a {needed / 1e9:.2f} GB database and keep a "
-        f"{_BACKUP_FREE_FLOOR_BYTES / 1e9:.2f} GB reserve. Free space, then "
-        f"start again; the database is unchanged. Superseded backups in "
-        f"{source.parent} are the usual place to reclaim it.",
+        f"v{from_version}: {free / 1e9:.2f} GB free, {required / 1e9:.2f} GB "
+        f"required to back up a {needed / 1e9:.2f} GB database and keep a "
+        f"{_BACKUP_FREE_FLOOR_BYTES / 1e9:.2f} GB reserve. {basis}. Free space on the "
+        f"disk that holds {source.parent}, then start again; the database is "
+        f"unchanged.",
         required,
-        available,
+        free,
     )
 
 
-def require_backup_room(source: Path, from_version: int) -> tuple[int, int]:
-    """Refuse before copying when the backup and reserve cannot fit.
+def require_backup_room(source: Path, from_version: int) -> None:
+    """Refuse when neither backup the migration can take fits: a page copy or a clone.
 
-    The reserve is required after the copy: a crash-restart attempt is a fresh,
-    uncontested lock winner, so nothing else limits how many copies it can
-    write. Refusing startup is the honest outcome because migrating without a
-    backup is unsafe.
+    A clone needs far less, so it is asked about only when a copy does not fit,
+    and a refusal then names the clone's smaller need. A pass is not leave to
+    copy pages: ``_ensure_backup_room`` checks the copy's own room.
     """
-    required, available = backup_room(source)
-    if available < required:
-        raise _backup_room_error(source, from_version, required, available)
-    return required, available
+    required, free = backup_room(source)
+    if free >= required:
+        return
+    if can_clone_beside(source):
+        required = _clone_room(source)
+        if free >= required:
+            return
+        raise _backup_room_error(source, from_version, required, free, clone=True)
+    raise _backup_room_error(source, from_version, required, free)
 
 
 def pre_migration_backups(source: Path) -> list[Path]:
@@ -1164,31 +1204,26 @@ def _prune_backups(source: Path, keep_path: Path | None) -> None:
 
 
 def _ensure_backup_room(source: Path, from_version: int) -> None:
-    """Prune oldest superseded backups, never the newest, before copying.
+    """Prune superseded backups, never the newest, before copying pages.
 
-    Only backups credited by the shared preflight calculation are removed, and
-    only until the backup plus reserve fits. If even that cannot make room,
-    refusing is safer than migrating without a backup.
+    One goes at a time, chosen from what is still short, so none goes that is not
+    needed to make the room; once the rest together cannot make it, none goes and
+    the migration refuses. The reserve is required after the copy: a
+    crash-restart attempt is a fresh, uncontested lock winner, so nothing else
+    limits how many copies it can write. If pruning cannot make room, refusing
+    startup is safer than migrating without a backup.
     """
-    required, free, stale = _backup_room_state(source)
-    available = free + sum(path.stat().st_size for path in stale)
-    if available < required:
-        raise _backup_room_error(source, from_version, required, available)
-    if free >= required:
-        return
-    removed: list[Path] = []
-    reclaimed = 0
-    for path in stale:
-        reclaimed += path.stat().st_size
+    while True:
+        required, free, stale = _backup_room_state(source)
+        if free >= required:
+            return
+        frees = {path: bytes_freed_by_deleting(path) for path in stale}
+        if free + sum(frees.values()) < required:
+            raise _backup_room_error(source, from_version, required - sum(frees.values()), free)
+        path = next_to_delete(frees, required - free)
         path.unlink()
-        removed.append(path)
-        if shutil.disk_usage(source.parent).free >= required:
-            break
-    log.info(
-        "Pruned %d pre-migration backup(s), reclaimed %d bytes (making room for the backup)",
-        len(removed), reclaimed,
-    )
-    require_backup_room(source, from_version)
+        log.info("Pruned pre-migration backup %s, reclaimed %d bytes (making room for the backup)",
+                 path.name, frees[path])
 
 
 def _write_backup(conn: sqlite3.Connection, from_version: int) -> Path | None:
@@ -1219,10 +1254,8 @@ def _write_backup(conn: sqlite3.Connection, from_version: int) -> Path | None:
     # A copy-on-write clone takes milliseconds where the page copy below takes about a minute on a
     # 25 GB database, all of it inside this write hold before the app can start. It writes at most
     # the WAL's pages, so it needs that plus the reserve, not room for a full copy; and it runs
-    # before the copy's room check, which credits a backup's whole size as space its deletion
-    # frees and would prune clones that free almost nothing.
-    wal_bytes = _database_bytes(source) - source.stat().st_size
-    if shutil.disk_usage(source.parent).free >= wal_bytes + _BACKUP_FREE_FLOOR_BYTES:
+    # before the copy's room check, which would delete older full copies for room a clone never needs.
+    if shutil.disk_usage(source.parent).free >= _clone_room(source):
         try:
             clone_database(source, target, expected_user_version=from_version)
         except CloneUnsupported as unsupported:
@@ -1232,6 +1265,8 @@ def _write_backup(conn: sqlite3.Connection, from_version: int) -> Path | None:
         else:
             startup_progress.backup_step(0, 0, 1)
             return target
+    else:
+        require_backup_room(source, from_version)  # names the clone's smaller need when it refuses
     _ensure_backup_room(source, from_version)
     # The copy holds whatever the database holds, credentials included before
     # the key-store migrations move them, so only the owner may read it.
@@ -1439,7 +1474,7 @@ def migrate_to_current(conn: sqlite3.Connection, target_version: int) -> Migrati
 
                 # The lock makes this the only backup within one boot. It cannot
                 # bound copies across boots: a crash-restart loop is a fresh
-                # uncontested winner every time, which is why `require_backup_room`
+                # uncontested winner every time, which is why `_ensure_backup_room`
                 # reserves space the copy may not consume.
                 startup_progress.mark(
                     "backing_up", from_version=locked_version, to_version=target_version,

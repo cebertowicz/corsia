@@ -99,7 +99,7 @@ def child_db(tmp_path, monkeypatch):
             created_at TEXT NOT NULL,
             seq INTEGER
         );
-        CREATE UNIQUE INDEX idx_messages_session_seq ON messages(thread_id, seq);
+        CREATE UNIQUE INDEX idx_messages_thread_seq ON messages(thread_id, seq);
         CREATE INDEX idx_messages_turn_calls
             ON messages(thread_id, role, json_extract(metadata, '$.turn_id'))
             WHERE role='assistant' AND json_valid(metadata);

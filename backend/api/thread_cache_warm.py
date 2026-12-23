@@ -10,7 +10,7 @@ from api.thread_cache_warm_probe import (
     probe_progress,
     warm_transport_identity,
 )
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
@@ -371,7 +371,7 @@ async def warm_session_cache(
 
     Only setup asks for ``progress``, which publishes live block counts.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     loaded = _load_warm_target(thread_id, user["id"], model)

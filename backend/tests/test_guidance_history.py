@@ -177,7 +177,7 @@ def test_context_files_the_loaders_load_are_guidance(history_scope):
         assert classify_guidance_path(guide, workspace=workspace, db=db) == "context, agent scope"
         db.execute("UPDATE threads SET archived_at=CURRENT_TIMESTAMP WHERE id=?", (thread_id,))
         db.commit()
-        from core.context_source_paths import configured_source_paths
+        from core.workspace_facts import configured_source_paths
 
         assert guide not in configured_source_paths(workspace, db)
     finally:
@@ -937,7 +937,6 @@ def test_forty_save_burst_reports_lock_wait_p95(history_scope, monkeypatch):
 # --- Document editor (integration) ----------------------------------------
 
 
-@pytest.mark.integration
 def test_editor_save_of_a_guidance_file_commits_as_the_user(integration_client, integration_workspace):
     """The doc-editor PUT commits one guidance save authored by the user."""
     from auth_fixtures import OWNER_TOKEN
@@ -970,7 +969,6 @@ def test_editor_save_of_a_guidance_file_commits_as_the_user(integration_client, 
     assert _git(["show", "--name-only", "--format=", sha], cwd=workspace).split() == [relative]
 
 
-@pytest.mark.integration
 def test_a_rejected_editor_save_never_reaches_guidance_history(integration_client, integration_workspace, monkeypatch):
     """Every editor rejection occurs before the history/Git path, without depending on shared root state."""
     from auth_fixtures import OWNER_TOKEN

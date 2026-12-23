@@ -14,6 +14,20 @@ def warm_capture_refused(thread_id: str, harness: str, reason: str) -> None:
     return None
 
 
+def provider_messages(messages) -> dict[str, str]:
+    """Map each assistant row's id to the provider message it was part of.
+
+    Claude Code writes one line per content block, and each is saved as its own
+    row, so the calls of one parallel send sit on several rows that share one
+    ``provider_message_id``. A row without one is its own message.
+    """
+    return {
+        message.message_id: message.provider_message_id or message.message_id
+        for message in messages
+        if message.role == "assistant"
+    }
+
+
 def warm_boundary(projection, boundary):
     """Return the harness-neutral descriptor of the durable through row."""
     if boundary is None:
@@ -42,19 +56,13 @@ def warm_boundary(projection, boundary):
         if message.role == "tool"
         else (message.message_id if message.role == "assistant" else None)
     )
-    assistant = next(
-        (
-            candidate
-            for candidate in projection.messages
-            if assistant_step_id is not None
-            and candidate.role == "assistant"
-            and candidate.message_id == assistant_step_id
-        ),
-        None,
-    )
+    sent_in = provider_messages(projection.messages)
+    step_message = sent_in.get(assistant_step_id)
     tool_call_ids = tuple(
         str(call["id"])
-        for call in (assistant.tool_calls if assistant is not None else ())
+        for candidate in projection.messages
+        if step_message is not None and sent_in.get(candidate.message_id) == step_message
+        for call in (candidate.tool_calls or ())
         if isinstance(call, dict) and isinstance(call.get("id"), str) and call["id"]
     )
     from history.types import DurableBoundaryMessage

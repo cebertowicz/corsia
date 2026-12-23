@@ -20,7 +20,14 @@ FOLLOW_UP_CALL = (
     "plan_read and use its revision."
 )
 
-INSTRUCTION = """You are a side run of yourself: the same agent, copied from where you were, to work only on {page}. Your main run carries on with what it was doing; don't continue that work here. You can use your tools to find an answer: look things up, run shell commands, ask other agents. You can change only this page and its comments. Comment tools name it as {key} "{value}". The one plan change you can make is adding a follow-up to this page's task; any other is refused.
+# How doc_comment_create takes a reply and a new comment, said the same way in the instruction and in the refusal
+# of a create that names no page. A reply that also names the page is refused (doceditor.comment_validation).
+COMMENT_CREATE_CALL = (
+    'To reply, send parent_id (the comment ID) and body. Omit doc_path and artifact_id. '
+    'For a new comment, name the page with {key} "{value}".'
+)
+
+INSTRUCTION = """You are a side run of yourself: the same agent, copied from where you were, to work only on {page}. Your main run carries on with what it was doing; don't continue that work here. You can use your tools to find an answer: look things up, run shell commands, ask other agents. You can change only this page and its comments. doc_comments_list names it as {key} "{value}". """ + COMMENT_CREATE_CALL + """ The one plan change you can make is adding a follow-up to this page's task; any other is refused.
 
 Your task for this page is "{task}" (task {node_id} in plan {plan_id}). Here is what it holds, as it arrived:
 {description}
@@ -60,6 +67,7 @@ TOOL_REFUSAL = (
 )
 SCOPE_REFUSAL = "This side run can change only {page} and its comments. It can still look things up."
 # A page tool call that names no page at all: ``{key}`` is doc_path, or artifact_id for a page with no stored path.
+# doc_comment_create gets COMMENT_CREATE_CALL instead, since its replies must not name the page.
 NO_PAGE_NAMED = 'Name this page in the call: {key} "{value}".'
 # Names the page's task by its ids, so a run that read none can still make the one plan call it's offered.
 PLAN_REFUSAL = (
@@ -78,6 +86,21 @@ PAGE_GONE_REFUSAL = (
 OVER_ROOM_TEXT = (
     "{excess} {tokens} over the remaining side-run room and was not sent; "
     "answer what you can on the page now and end with your note for the agent."
+)
+
+# The two passive notes the main run reads before its next input while a side run has a page, and the
+# wrap-up line a side run near its wall hears once. Sections 1 and 2 of the side-runs follow-up design;
+# the wording is the design's. ``{why}`` is "commented there" or "asked you for a review"; ``{n}`` is
+# the whole minutes really left, at least 1, and ``{plural}`` is "" at one minute and "s" otherwise
+# (the design text's grammar at one, a fix recorded for the PR body).
+SIDE_RUN_STARTED = ("A side run of yours (you, copied from where you were) is working on {page}, because {who} "
+                    "{why}. Don't change that page or its comments until it ends.")
+SIDE_RUN_ENDED = "Your side run on {page} has ended."
+WRAP_UP_LINE = (
+    "This side run stops in about {n} minute{plural}. Finish the comment you're on if you can. If you can't, "
+    "first add what's left as a follow-up to this page's task, then reply with what's done and what's "
+    "left: once you reply, that comment counts as answered. Don't start another comment; your main run "
+    'takes the ones you leave. Then end with your "For the agent:" note.'
 )
 
 
@@ -167,18 +190,22 @@ def follow_ups_added(page: str, added: list[tuple[str, str]]) -> str:
 
 
 def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, taken: bool = False,
-                     not_started: bool = False) -> str:
+                     not_started: bool = False, wall_minutes: int | None = None) -> str:
     """What a failed side run's end tells the main run.
 
     A stop at an account usage limit is told by the break that unblocks the page, where the main run
     takes the page itself if anything is owed there (``taken``). A run that couldn't start
     (``not_started``: no exact copy of the agent's last send) wrote nothing, so it doesn't say what stays;
-    it is told where the main run takes the page, or by the break that unblocks it.
+    it is told where the main run takes the page, or by the break that unblocks it. A run cut off at its
+    wall is told it ran out of its ``wall_minutes``, which the caller gives only for that end; every
+    other failure keeps the line above.
     """
     if at_limit or not_started:
         text = (f"A side run of yours on {doc} couldn't start." if not_started else
                 f"A side run of yours on {doc} stopped at an account usage limit. What it wrote stays.")
         text += " The page is yours now." if taken else " The page isn't yours; carry on with your task."
+    elif wall_minutes is not None:
+        text = f"A side run of yours on {doc} ran out of its {wall_minutes} minutes. What it wrote stays."
     else:
         text = f"A side run of yours on {doc} stopped before it finished. What it wrote stays."
     if open_lines:
@@ -227,6 +254,8 @@ PROGRESS_FINISHED = "- finished. The page is yours now."
 SIDE_RUN_SETTLED = ("Your side run on {page} answered everything there and marked its task done. "
                     "A new comment there starts a new task.")
 PROGRESS_STOPPED = "- stopped before it finished. What it wrote stays, and the page is yours now."
+# A run cut off at its wall: the same close, naming the wall the design's hard-stop row gives.
+PROGRESS_OUT_OF_TIME = "- ran out of its {minutes} minutes. What it wrote stays, and the page is yours now."
 _TIMES_PREFIX = STEP_PAGE_CHANGED + " ("
 
 
@@ -245,9 +274,12 @@ def progress_note(previous: str | None, line: str, *, doc: str, first: bool) -> 
     return "\n".join(lines)
 
 
-def progress_end(*, finished: bool, open_lines: str, settled_page: str | None = None) -> str:
+def progress_end(*, finished: bool, open_lines: str, settled_page: str | None = None,
+                 wall_minutes: int | None = None) -> str:
     """The closing line(s) of the progress note: a clean end (one that settled the task on
-    ``settled_page`` says so), or a failure with what is still open."""
+    ``settled_page`` says so), or a failure with what is still open. A failure at the run's wall
+    (``wall_minutes`` given) names it; every other failure keeps ``PROGRESS_STOPPED``."""
     if finished:
         return f"- finished.\n{SIDE_RUN_SETTLED.format(page=settled_page)}" if settled_page else PROGRESS_FINISHED
-    return PROGRESS_STOPPED + (f"\n{open_lines}" if open_lines else "")
+    closing = PROGRESS_STOPPED if wall_minutes is None else PROGRESS_OUT_OF_TIME.format(minutes=wall_minutes)
+    return closing + (f"\n{open_lines}" if open_lines else "")

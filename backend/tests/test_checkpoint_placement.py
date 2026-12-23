@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -95,7 +96,7 @@ def test_migration_40_staging_copy_matches_the_live_schema_while_current() -> No
     from infra.migration_39_to_40_placement_marks import STAGING_40_DDL
     from infra.schema import SCHEMA_VERSION
 
-    if SCHEMA_VERSION == 229:
+    if SCHEMA_VERSION == 231:
         assert STAGING_40_DDL == STAGING_SCHEMA_SQL
 
 
@@ -250,7 +251,7 @@ def test_checkpoint_stages_a_flagged_trial_with_its_checkpoint_epoch(tmp_path, m
     trial = _raw(
         q2="task_start", text="On 2026-10-14, name the exact commit a check ran on.",
         skill_name="commit-check", skill_description="Record exact commits for check results.",
-        trial={"kind": "hypothesis", "review_after": "2027-01-01", "boundary": None},
+        trial={"kind": "hypothesis", "review_after": "2099-01-01", "boundary": None},
     )
 
     result = continuity._run(
@@ -415,6 +416,268 @@ def test_a_skill_write_the_loader_refuses_goes_back_to_the_fork(
         "(a lesson description is at most 40 words)."
     )
     assert f"for entry {lesson} with another destination" in refused
+
+
+def _ignored_repo_setup(tmp_path, monkeypatch, *extra_ignores: str):
+    """A review setup whose workspace is a real Git repo ignoring one skill folder."""
+    path, db, lesson, fact = _review_setup(tmp_path, monkeypatch)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text(
+        "".join(line + "\n" for line in (".threads/thread-1/skills/quarantine/", *extra_ignores))
+    )
+    return path, db, lesson, fact
+
+
+def test_an_ignored_destination_is_refused_when_the_answer_is_given(
+    tmp_path, monkeypatch
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch)
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    refused = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select",
+         "placement": _raw(q2="task_start", skill_name="quarantine")},
+        "cp-1",
+    )
+    staged = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select", "placement": _raw()},
+        "cp-1",
+    )
+
+    assert refused.startswith(
+        "Error: .threads/thread-1/skills/quarantine/SKILL.md is ignored by Git, "
+        "so a lesson saved there would not be kept."
+    )
+    assert f"Call review again for entry {lesson} with another destination." in refused
+    assert staged == f"Staged entry {lesson} verdict select."
+    db = _connect(str(path))
+    rows = db.execute(
+        "SELECT operation FROM checkpoint_staged_edits WHERE checkpoint_id='cp-1'"
+    ).fetchall()
+    assert [row["operation"] for row in rows] == ["review"]
+
+
+def test_an_ignored_in_turn_place_is_refused_and_stays_unmarked(
+    tmp_path, monkeypatch
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch)
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    refused = continuity._run(
+        "thread-1", "place",
+        {"entry_id": lesson, "verdict": "written",
+         "placement": _raw(q2="task_start", skill_name="quarantine"),
+         "decision": "placing a lesson without checking where it lands",
+         "rule": "Check the destination is kept before placing a lesson there.",
+         "second_case": "Filing a note into a folder another rule excludes.",
+         "not_when": "The destination is the thread's own bootloader file."},
+    )
+
+    assert refused.startswith(
+        "Error: .threads/thread-1/skills/quarantine/SKILL.md is ignored by Git"
+    )
+    assert f"Call place again for entry {lesson} with another destination." in refused
+    db = _connect(str(path))
+    kept = _mark(db, lesson)
+    assert kept["placement_state"] is None
+
+
+def test_the_git_check_never_runs_inside_the_write_transaction(
+    tmp_path, monkeypatch
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch)
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+    from infra import history_ignore
+
+    real = history_ignore.ignored
+    outcomes: list[str] = []
+
+    def watched(repo, rels, **kwargs):
+        other = sqlite3.connect(str(path), timeout=2)
+        try:
+            other.execute("UPDATE threads SET updated_at=updated_at WHERE id='thread-1'")
+            other.commit()
+            outcomes.append("free")
+        except sqlite3.OperationalError:
+            outcomes.append("locked")
+        finally:
+            other.close()
+        return real(repo, rels, **kwargs)
+
+    monkeypatch.setattr(history_ignore, "ignored", watched)
+    refused = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select",
+         "placement": _raw(q2="task_start", skill_name="quarantine")},
+        "cp-1",
+    )
+
+    assert outcomes == ["free"]
+    assert refused.startswith(
+        "Error: .threads/thread-1/skills/quarantine/SKILL.md is ignored by Git"
+    )
+
+
+def test_a_duplicate_already_at_an_ignored_destination_is_staged(
+    tmp_path, monkeypatch
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(
+        tmp_path, monkeypatch, ".threads/thread-1/context/"
+    )
+    context = tmp_path / ".threads" / "thread-1" / "context"
+    context.mkdir(parents=True)
+    (context / "LESSONS.md").write_text("- run the smallest affected tests\n")
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    staged = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select",
+         "placement": _raw(duplicate_of="run the smallest affected tests")},
+        "cp-1",
+    )
+
+    # The file already says the lesson: the worker settles it already with no
+    # save, so the ignored path is never written and the answer stands.
+    assert staged == f"Staged entry {lesson} verdict select."
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_a_symlinked_destination_never_breaks_the_answer(
+    tmp_path, monkeypatch, ignored
+) -> None:
+    ignores = (".threads/thread-1/context/",) if ignored else ()
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch, *ignores)
+    context = tmp_path / ".threads" / "thread-1" / "context"
+    context.mkdir(parents=True)
+    (context / "kept.md").write_text("- another lesson\n")
+    (context / "LESSONS.md").symlink_to(context / "kept.md")
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    answer = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select",
+         "placement": _raw()},
+        "cp-1",
+    )
+
+    if ignored:
+        assert "is ignored by Git" in answer
+    else:
+        assert answer == f"Staged entry {lesson} verdict select."
+
+
+def test_a_held_trial_at_an_ignored_skill_path_is_staged(
+    tmp_path, monkeypatch
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch)
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    staged = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select",
+         "placement": _raw(
+             q2="task_start", skill_name="quarantine",
+             skill_description="Use when reporting a check result.",
+             trial={"kind": "hypothesis", "review_after": "2099-01-01",
+                    "boundary": None},
+         )},
+        "cp-1",
+    )
+
+    # A held trial is captured to its own file, never to the ignored skill
+    # path, so the refusal must not fire on a path it never writes.
+    assert staged.startswith(f"Staged entry {lesson} verdict select")
+
+
+@pytest.mark.parametrize("skill_name", ["commit-check", None, "Bad Name"])
+def test_a_held_trial_whose_own_file_is_ignored_is_refused(
+    tmp_path, monkeypatch, skill_name
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch, ".threads/")
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    refused = continuity._run(
+        "thread-1", "review",
+        {"entry_id": lesson, "verdict": "select",
+         "placement": _raw(
+             q2="task_start", skill_name=skill_name,
+             skill_description="Use when reporting a check result.",
+             trial={"kind": "hypothesis", "review_after": "2099-01-01", "boundary": None},
+         )},
+        "cp-1",
+    )
+
+    assert refused.startswith("Error: .threads/thread-1/context/captures/")
+    # Its file is the same for every destination, so another one is not offered.
+    assert refused.endswith(
+        f"a trial held there would not be kept. Answer entry {lesson} another way."
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_git_check_holds_no_database_worker(tmp_path, monkeypatch) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch)
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+    from infra import history_ignore
+
+    real = history_ignore.ignored
+    threads: list[str] = []
+
+    def watched(repo, rels, **kwargs):
+        threads.append(threading.current_thread().name)
+        return real(repo, rels, **kwargs)
+
+    monkeypatch.setattr(history_ignore, "ignored", watched)
+    monkeypatch.setattr(
+        continuity.continuity_runtime, "require_context", lambda _kwargs: ("thread-1", {}),
+    )
+    refused = await continuity.ContinuityEditTool().execute(
+        operation="review", entry_id=lesson, verdict="select",
+        placement=_raw(q2="task_start", skill_name="quarantine"),
+        _thread_id="thread-1", _checkpoint_id="cp-1",
+    )
+
+    assert "is ignored by Git" in refused
+    assert len(threads) == 1 and not threads[0].startswith("db")
+
+
+def test_an_activated_trial_at_an_ignored_skill_path_is_refused(
+    tmp_path, monkeypatch
+) -> None:
+    path, db, lesson, _ = _ignored_repo_setup(tmp_path, monkeypatch)
+    entry = _add(db, "decisions", {
+        "statement": "citing the head avoids rework", "rationale": "r",
+        "source_refs": [{"kind": "turn", "reference": "turn-1"}],
+    })
+    db.close()
+    continuity = _tool_db(path, monkeypatch)
+
+    refused = continuity._run(
+        "thread-1", "review",
+        {"entry_id": entry, "verdict": "select",
+         "placement": _raw(
+             q2="task_start", skill_name="quarantine",
+             skill_description="Use when reporting a check result on a pull request.",
+             trial={"kind": "hypothesis", "review_after": "2099-01-01",
+                    "boundary": "A one-line typo fix."},
+         )},
+        "cp-1",
+    )
+
+    assert refused.startswith(
+        "Error: .threads/thread-1/skills/quarantine/SKILL.md is ignored by Git"
+    )
+    assert f"Call review again for entry {entry} with another destination." in refused
 
 
 def _answered() -> str:
@@ -616,9 +879,12 @@ def test_file_issue_is_idempotent_and_prefixes_workspace(monkeypatch) -> None:
     calls = []
 
     def fake_gh(args, *, input_text=None, timeout=30.0):
+        if args[:2] == ["repo", "view"]:
+            return subprocess.CompletedProcess(args, 0, "PRIVATE\n", "")
         calls.append((args, input_text))
         if args[:2] == ["issue", "list"]:
-            body = placement_proposal.marker("t1", 4, 9) if len(calls) > 2 else ""
+            filed = any(call[:2] == ["issue", "create"] for call, _ in calls)
+            body = placement_proposal.issue_marker("t1", 4, 9) if filed else ""
             payload = [{"url": "https://x/1", "body": body}] if body else []
             return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
         return subprocess.CompletedProcess(args, 0, "https://x/2\n", "")
@@ -629,9 +895,10 @@ def test_file_issue_is_idempotent_and_prefixes_workspace(monkeypatch) -> None:
                   rule="Rule.", rationale="Why.")
     created = placement_proposal.file_issue(**kwargs)
     assert (created.outcome, created.url) == ("proposed", "https://x/2")
-    title = calls[1][0][calls[1][0].index("--title") + 1]
+    create, sent = calls[-1]
+    title = create[create.index("--title") + 1]
     assert title.startswith("[workspace] ")
-    assert placement_proposal.marker("t1", 4, 9) in calls[1][1]
+    assert placement_proposal.issue_marker("t1", 4, 9) in sent
     again = placement_proposal.file_issue(**kwargs)
     assert (again.reason, again.url) == ("proposed-existing", "https://x/1")
 
@@ -794,7 +1061,7 @@ def test_placement_save_inside_an_enclosing_repository_writes_nothing(tmp_path) 
 
 
 @pytest.fixture
-def worker_env(tmp_path, monkeypatch):
+def worker_env(tmp_path, monkeypatch, use_database):
     from core import placement_worker
     from infra.placement_marks import set_mark
 
@@ -804,7 +1071,7 @@ def worker_env(tmp_path, monkeypatch):
     _seed_thread(db)
     db.execute("UPDATE threads SET title='Lane', agent_enabled=1 WHERE id='thread-1'")
     db.commit()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(path)))
+    use_database(path)
     monkeypatch.setattr("infra.config.WORKSPACE", workspace)
     tray = workspace / ".threads" / "thread-1"
     monkeypatch.setattr(
@@ -1001,7 +1268,7 @@ async def test_worker_with_an_invalid_answer_leaves_it_for_the_next_checkpoint(
     "Alex's lane needs this every turn",
 ])
 def test_commit_message_screens_the_thread_owners_name(
-    tmp_path, monkeypatch, rationale,
+    tmp_path, use_database, rationale,
 ) -> None:
     from core.placement_outcomes import _message
 
@@ -1009,7 +1276,7 @@ def test_commit_message_screens_the_thread_owners_name(
     _seed_thread(db)
     db.execute("UPDATE threads SET user_id='Alex' WHERE id='thread-1'")
     db.commit()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(tmp_path / "msg.db")))
+    use_database(tmp_path / "msg.db")
     entry = {"thread_id": "thread-1", "entry_id": 1, "revision": 1,
              "body": _lesson("small commits")}
 
@@ -1019,13 +1286,13 @@ def test_commit_message_screens_the_thread_owners_name(
     assert "lex" not in message
 
 
-def test_commit_message_keeps_a_clean_rationale(tmp_path, monkeypatch) -> None:
+def test_commit_message_keeps_a_clean_rationale(tmp_path, use_database) -> None:
     from core.placement_outcomes import _message
 
     db = _db(str(tmp_path / "msg.db"))
     _seed_thread(db)
     db.commit()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(tmp_path / "msg.db")))
+    use_database(tmp_path / "msg.db")
     entry = {"thread_id": "thread-1", "entry_id": 1, "revision": 1,
              "body": _lesson("small commits")}
 

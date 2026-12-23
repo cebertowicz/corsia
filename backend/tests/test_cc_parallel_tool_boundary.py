@@ -107,3 +107,46 @@ def test_parallel_batch_followed_by_other_input_is_not_its_boundary() -> None:
         "toolu-current",
         _durable_boundary(calls, "toolu-b"),
     ) is None
+
+
+def test_calls_saved_line_by_line_are_one_step_in_the_agent_s_last_send(isolated_db) -> None:
+    """The rows the live save path writes for one parallel message prove the cut in Claude's own file."""
+    import sqlite3
+    from io import BytesIO
+
+    from core import fork_last_send
+    from core.fork_cc_boundary_records import boundary_prefix_cut
+    from infra.queries import insert_message
+    from subagents.child_thread import persist_assistant_step, persist_tool_result
+
+    calls = ("toolu-a", "toolu-b", "toolu-c")
+    db = sqlite3.connect(str(isolated_db))
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("INSERT INTO threads (id,user_id,model,created_at,updated_at) "
+                   "VALUES ('cc-live','steve','claude-code/test','t0','t0')")
+        db.execute("INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,boot_epoch) "
+                   "VALUES ('turn-1','cc-live',0,'claude-code/test','running','t0','boot')")
+        insert_message("cc-live", "user", "look", {"turn_id": "turn-1"}, db=db)
+        steps = {
+            call: persist_assistant_step(
+                "cc-live", turn_id="turn-1", content="", db=db, provider_message_id="msg-previous",
+                tool_uses=[{"id": call, "name": "Bash", "arguments": {}}],
+            )
+            for call in calls
+        }
+        db.commit()
+        for call in ("toolu-b", "toolu-a", "toolu-c"):
+            persist_tool_result(
+                "cc-live", turn_id="turn-1", tool_use_id=call, name="Bash",
+                content=f"result {call}", assistant_step_id=steps[call], db=db,
+            )
+        db.commit()
+    finally:
+        db.close()
+    prefix, transcript = _transcript(calls, ("toolu-c", "toolu-a", "toolu-b"))
+
+    _boundary, durable = fork_last_send._cuts("cc-live")[0]
+
+    assert durable.role == "tool" and set(durable.tool_call_ids) == set(calls)
+    assert boundary_prefix_cut(BytesIO(transcript), durable, "live-session") == len(prefix)

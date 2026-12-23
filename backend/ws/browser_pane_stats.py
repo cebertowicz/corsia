@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from infra.background_tasks import track_background_task
 from infra.local_connection import is_direct_loopback
 from infra.request_timing import BUCKET_UPPERS, bucket_percentile
 
@@ -237,7 +238,8 @@ def start(stats: PaneStats) -> None:
     global _ticker
     _active.add(stats)
     if _ticker is None or _ticker.done() or _ticker.get_loop() is not asyncio.get_running_loop():
-        _ticker = asyncio.create_task(_tick(), name="browser-pane-stats")
+        _ticker = asyncio.create_task(_tick(), name="browser_pane_stats:tick")
+        track_background_task(_ticker)
 
 
 def stop(stats: PaneStats) -> None:
