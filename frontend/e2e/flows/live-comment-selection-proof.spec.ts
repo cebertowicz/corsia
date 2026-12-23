@@ -7,6 +7,7 @@ import {
 	observeCreates, openTwoDocuments, outsideClose, selectLine, storedComments, submitButton, switchDocument,
 	type CommentWire,
 } from '../support/liveCommentProof';
+import { enterDocumentEdit } from '../support/documentReading';
 
 const layouts = [[1280, 960, 'chromium-desktop'], [393, 852, 'chromium-mobile']] as const;
 const refusalText = 'The document changed before your comment could be attached. Your draft is kept. Try again.';
@@ -29,6 +30,9 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 		try {
 			const { reader, writer } = pair, creates = observeCreates(reader, document.artifactId), reports = watchPlacementReports(reader);
 			await expect(reader.locator('html')).toHaveAttribute('data-theme', theme);
+			// A touch opening is Reading; press Edit before either page types or selects by key.
+			await enterDocumentEdit(reader);
+			await enterDocumentEdit(writer);
 			await selectLine(reader, quote);
 			const prefix = `remote 𝄞 prefix ${stamp}\n`;
 			await insertPrefix(writer, prefix);
@@ -60,6 +64,9 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 		try {
 			const { reader, writer } = pair, pending = reader.locator('.cm-comment-pending');
 			await expect(reader.locator('html')).toHaveAttribute('data-theme', theme);
+			// A touch opening is Reading; press Edit before either page types or selects by key.
+			await enterDocumentEdit(reader);
+			await enterDocumentEdit(writer);
 			await beginComment(reader, quote, `typing ${stamp}`);
 			await expect(pending).toHaveText(quote);
 			await expect(pending).toBeVisible();
@@ -83,6 +90,9 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 		try {
 			const { reader, writer } = pair, creates = observeCreates(reader, document.artifactId);
 			await expect(reader.locator('html')).toHaveAttribute('data-theme', theme);
+			// A touch opening is Reading; press Edit before either page types or selects by key.
+			await enterDocumentEdit(reader);
+			await enterDocumentEdit(writer);
 			await beginComment(reader, quote, body);
 			await selectLine(writer, quote);
 			await writer.keyboard.press('Backspace');
@@ -124,6 +134,9 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			const { reader, writer } = pair, creates = observeCreates(reader, document.artifactId);
 			await expect(reader.locator('html')).toHaveAttribute('data-theme', theme);
 			hold = await holdRequest(reader, `**/api/artifacts/${document.artifactId}/comments*`);
+			// A touch opening is Reading; press Edit before either page types or selects by key.
+			await enterDocumentEdit(reader);
+			await enterDocumentEdit(writer);
 			await beginComment(reader, quote, body);
 			await submitButton(reader).click();
 			await hold.arrived;
@@ -166,6 +179,9 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			const { reader, writer } = pair, creates = observeCreates(reader, document.artifactId);
 			await expect(reader.locator('html')).toHaveAttribute('data-theme', theme);
 			hold = await holdRequest(reader, `**/api/artifacts/${document.artifactId}/comments*`);
+			// A touch opening is Reading; press Edit before either page types or selects by key.
+			await enterDocumentEdit(reader);
+			await enterDocumentEdit(writer);
 			await beginComment(reader, quote, body);
 			await submitButton(reader).click();
 			await hold.arrived;
