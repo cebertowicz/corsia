@@ -10,10 +10,11 @@ import pytest
 
 from doc_feedback_helpers import add_comment, add_person_comment, feedback_nodes, seed_document, seed_thread
 from doceditor import feedback_batches, page_claims
+from infra import thread_execution
 from infra.database import get_db
-from infra.thread_execution import drive_idle_thread
 from page_claim_helpers import busy_elsewhere
 from plan_execution_helpers import open_turn
+from plans import public
 
 LATER = "9999-01-01T00:00:00+00:00"
 
@@ -63,16 +64,26 @@ def test_a_reply_that_joins_an_idle_agents_task_names_it_to_start(isolated_db, a
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("author_kind", ["user", "agent"])
-async def test_an_agent_already_running_is_not_started_again(isolated_db, author_kind):
-    """Its turn takes the wake at its next boundary; the start it is named for finds the turn running."""
+async def test_an_agent_already_running_is_asked_for_its_boundary_not_started_again(
+    isolated_db, monkeypatch, author_kind,
+):
+    """The callers' own start finds the turn running, so it asks that turn to take the wake when it safely can."""
+    boundaries: list[str] = []
+
+    async def boundary(thread_id: str) -> None:
+        boundaries.append(thread_id)
+
+    monkeypatch.setattr(thread_execution, "_request_active_boundary", boundary)
     db = get_db()
     try:
         artifact_id, root, _node_id = _holding_the_page_task(db)
         turn = open_turn(db, "owner")
 
-        assert _reply(db, artifact_id, root["id"], author_kind) == ["owner"]
-        assert await drive_idle_thread("owner") is None
+        woken = _reply(db, artifact_id, root["id"], author_kind)
+        assert woken == ["owner"]
+        await public.drive_threads(woken)
 
+        assert boundaries == ["owner"]
         assert [row[0] for row in db.execute("SELECT id FROM active_turns WHERE thread_id='owner'")] == [turn.turn_id]
         assert _queued_wakes(db) == 1
     finally:
