@@ -43,17 +43,11 @@ def _add_canonical_message_columns(conn, names):
 
 
 @pytest.fixture
-def child_db(tmp_path, monkeypatch):
-    from infra import config, database
-    from tests.conftest import _reset_db_pool
+def child_db(tmp_path, use_database):
+    from infra.database import get_db
 
-    # Redirect the file below ``get_db()``. A patched ``get_db`` is kept for good by any
-    # module first imported while the patch is on, and later tests then use a closed database.
-    db_path = tmp_path / "test.db"
-    monkeypatch.setattr(config, "DB_PATH", db_path)
-    monkeypatch.setattr(database, "DB_PATH", db_path)
-    _reset_db_pool(database)
-    conn = database.get_db()
+    use_database(tmp_path / "test.db")
+    conn = get_db()
     conn.row_factory = sqlite3.Row
     conn.executescript(
         """
@@ -195,8 +189,7 @@ def child_db(tmp_path, monkeypatch):
 
     signed_in_default("claude-code", db=conn, models=("claude-code/sonnet",))
 
-    yield conn
-    _reset_db_pool(database)
+    return conn
 
 
 def _rows(db, sid):
