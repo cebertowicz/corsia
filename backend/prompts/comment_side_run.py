@@ -189,30 +189,23 @@ def follow_ups_added(page: str, added: list[tuple[str, str]]) -> str:
     return FOLLOW_UPS_ADDED.format(page=page, list=lines)
 
 
-def _wall_minutes() -> int:
-    """The side run's wall in whole minutes, derived from the wall the runtime enforces, so the text
-    never hardcodes a number the runtime owns."""
-    from core.comment_side_run_runtime import SIDE_RUN_WALL_SECONDS
-    return SIDE_RUN_WALL_SECONDS // 60
-
-
 def side_run_stopped(*, doc: str, task: str, at_limit: bool, open_lines: str, taken: bool = False,
-                     not_started: bool = False, out_of_time: bool = False) -> str:
+                     not_started: bool = False, wall_minutes: int | None = None) -> str:
     """What a failed side run's end tells the main run.
 
     A stop at an account usage limit is told by the break that unblocks the page, where the main run
     takes the page itself if anything is owed there (``taken``). A run that couldn't start
     (``not_started``: no exact copy of the agent's last send) wrote nothing, so it doesn't say what stays;
     it is told where the main run takes the page, or by the break that unblocks it. A run cut off at its
-    wall (``out_of_time``) is told it ran out of its 30 minutes; every other failure keeps the line
-    above.
+    wall is told it ran out of its ``wall_minutes``, which the caller gives only for that end; every
+    other failure keeps the line above.
     """
     if at_limit or not_started:
         text = (f"A side run of yours on {doc} couldn't start." if not_started else
                 f"A side run of yours on {doc} stopped at an account usage limit. What it wrote stays.")
         text += " The page is yours now." if taken else " The page isn't yours; carry on with your task."
-    elif out_of_time:
-        text = f"A side run of yours on {doc} ran out of its {_wall_minutes()} minutes. What it wrote stays."
+    elif wall_minutes is not None:
+        text = f"A side run of yours on {doc} ran out of its {wall_minutes} minutes. What it wrote stays."
     else:
         text = f"A side run of yours on {doc} stopped before it finished. What it wrote stays."
     if open_lines:
@@ -282,11 +275,11 @@ def progress_note(previous: str | None, line: str, *, doc: str, first: bool) -> 
 
 
 def progress_end(*, finished: bool, open_lines: str, settled_page: str | None = None,
-                 out_of_time: bool = False) -> str:
+                 wall_minutes: int | None = None) -> str:
     """The closing line(s) of the progress note: a clean end (one that settled the task on
     ``settled_page`` says so), or a failure with what is still open. A failure at the run's wall
-    (``out_of_time``) names the wall; every other failure keeps ``PROGRESS_STOPPED``."""
+    (``wall_minutes`` given) names it; every other failure keeps ``PROGRESS_STOPPED``."""
     if finished:
         return f"- finished.\n{SIDE_RUN_SETTLED.format(page=settled_page)}" if settled_page else PROGRESS_FINISHED
-    closing = PROGRESS_OUT_OF_TIME.format(minutes=_wall_minutes()) if out_of_time else PROGRESS_STOPPED
+    closing = PROGRESS_STOPPED if wall_minutes is None else PROGRESS_OUT_OF_TIME.format(minutes=wall_minutes)
     return closing + (f"\n{open_lines}" if open_lines else "")

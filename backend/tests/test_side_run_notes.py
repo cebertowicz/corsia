@@ -279,10 +279,14 @@ def test_neither_note_wakes_main(db, digest):
     assert db.execute("SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:%'").fetchone()[0] == wakes
 
 
-def _review_request(db, artifact_id: str, fork_id: str, node_id: str | None) -> None:
+def _review_request(db, artifact_id: str, fork_id: str, node_id: str | None, *, state: str = "forked",
+                    created_at: str | None = None) -> None:
+    """A request as ``create`` writes it: its state is stamped when it is made."""
+    created_at = created_at or utc_now_iso()
     db.execute("INSERT INTO doc_review_requests(id,artifact_id,requester_kind,requester_id,reviewer_thread_id,"
-               "client_ids,state,node_id,fork_id,created_at) VALUES ('review-1',?,'user','steve','owner','[]','forked',?,?,?)",
-               (artifact_id, node_id, fork_id, utc_now_iso()))
+               "client_ids,state,state_changed_at,node_id,fork_id,created_at) "
+               "VALUES ('review-1',?,'user','steve','owner','[]',?,?,?,?,?)",
+               (artifact_id, state, created_at, node_id, fork_id, created_at))
     db.commit()
 
 
@@ -511,6 +515,37 @@ def test_the_end_note_lookup_reads_only_the_rows_since_the_start(db):
     assert counter[0] <= 2  # the newest row predates the start: the walk stops at once, not 50 rows deep
 
 
+@pytest.mark.parametrize("launched", [True, False])
+def test_a_review_that_waited_reads_only_the_rows_since_its_copy_launched(db, monkeypatch, launched):
+    """A review can wait on its page task long before its copy launches. Both lookups are bounded by the
+    launch, not the request, so the rows written while it waited are never read, whether the copy
+    launched and ended or was refused with no start note. The one rule still holds in both."""
+    artifact_id, _root, page, fork_id = side_run_page(db)
+    _review_request(db, artifact_id, fork_id, page, state="handed_back", created_at="2026-01-01T00:00:00+00:00")
+    for _ in range(50):
+        db.execute(
+            "INSERT INTO context_change_journal(object_kind,object_id,change_kind,summary,details_json,created_at) "
+            "VALUES ('thread_context','owner','updated','written while it waited',?,?)",
+            (json.dumps({"path": "doc", "run": "another-run"}), "2026-01-02T00:00:00+00:00"))
+    db.commit()
+    counter, lookup = [0], side_run_notes.start_note_exists
+    monkeypatch.setattr(side_run_notes, "start_note_exists",
+                        lambda connection, *args: lookup(_CountingConnection(connection, counter), *args))
+
+    with write_transaction(db, scope="test_side_run_notes") as connection:
+        review_lifecycle.transition(connection, "review-1", "forked")
+    if launched:
+        side_run_notes.start_review_note("review-1")
+    with write_transaction(db, scope="test_side_run_notes") as connection:
+        review_lifecycle.transition(connection, "review-1", "handed_back", reason="no_cold")
+
+    assert 1 <= counter[0] <= 4  # at most two lookups, each stopping at the first row older than the launch
+    ended = text.SIDE_RUN_ENDED.format(page=public.artifact_name(db, artifact_id))
+    (notes,) = db.execute("SELECT COUNT(*) FROM context_change_journal WHERE object_id='owner' AND summary=?",
+                          (ended,)).fetchone()
+    assert notes == (1 if launched else 0)
+
+
 def test_batch_author_names_the_batches_author_and_falls_back_to_someone(db):
     seed_thread(db, "agent-thread", title="Priya's analyst")
     artifact_id, _root, page, fork_id = side_run_page(db)
@@ -538,21 +573,26 @@ def test_the_hard_stop_wording_names_the_real_wall():
     assert 30 == runtime.SIDE_RUN_WALL_SECONDS // 60
 
 
-def test_the_out_of_time_close_derives_its_wall_and_is_byte_identical_at_thirty(monkeypatch):
-    """S2: the hard-stop end line and the progress close name the wall through _wall_minutes, which reads
-    SIDE_RUN_WALL_SECONDS rather than a second hardcoded 30. At the current wall the rendered text is
-    byte-identical to the design's rows; moving the wall moves the text, which is what proves the fix."""
-    from core import comment_side_run_runtime as runtime
-    from prompts import comment_side_run as prompts
-
-    assert prompts.side_run_stopped(doc="the brief", task="t", at_limit=False, open_lines="",
-                                    out_of_time=True) == (
+def test_the_out_of_time_lines_name_the_wall_they_are_given():
+    """The text takes the wall's minutes from its caller. At thirty it is byte-identical to the design's rows."""
+    assert text.side_run_stopped(doc="the brief", task="t", at_limit=False, open_lines="", wall_minutes=30) == (
         "A side run of yours on the brief ran out of its 30 minutes. What it wrote stays.")
-    assert prompts.progress_end(finished=False, open_lines="", out_of_time=True) == (
+    assert text.progress_end(finished=False, open_lines="", wall_minutes=30) == (
         "- ran out of its 30 minutes. What it wrote stays, and the page is yours now.")
+
+
+@pytest.mark.parametrize("related", [True, False])
+def test_a_run_stopped_at_its_wall_names_the_wall_the_runtime_enforces(db, monkeypatch, related):
+    """Moving the runtime's wall moves what main is told, live on related work and at its next break otherwise."""
+    from core import comment_side_run_runtime as runtime
+
     monkeypatch.setattr(runtime, "SIDE_RUN_WALL_SECONDS", 45 * 60)
-    assert "ran out of its 45 minutes" in prompts.side_run_stopped(
-        doc="the brief", task="t", at_limit=False, open_lines="", out_of_time=True)
+    _artifact, _root, page, fork_id = side_run_page(db)
+    monkeypatch.setattr(page_claims, "main_state",
+                        lambda *_args: page_claims.RELATED if related else page_claims.UNRELATED)
+    _fail(db, fork_id, how="out_of_time")
+    told = [str(row[0]) for row in db.execute("SELECT content FROM messages WHERE thread_id='owner'")]
+    assert any("ran out of its 45 minutes." in line for line in (told if related else _news(db, page)))
 
 
 def test_the_wrap_up_line_rides_the_first_result_at_25_minutes_and_once(db, monkeypatch):

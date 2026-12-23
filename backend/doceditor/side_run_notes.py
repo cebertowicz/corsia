@@ -63,7 +63,7 @@ def start_review_note(request_id: str) -> None:
     db = get_db()
     try:
         row = db.execute(
-            "SELECT state, fork_id, reviewer_thread_id, artifact_id, requester_kind, requester_id, created_at "
+            "SELECT state, state_changed_at, fork_id, reviewer_thread_id, artifact_id, requester_kind, requester_id "
             "FROM doc_review_requests WHERE id=?", (request_id,),
         ).fetchone()
         if row is None or row["state"] != "forked" or not row["fork_id"]:
@@ -71,7 +71,7 @@ def start_review_note(request_id: str) -> None:
         thread_id = str(row["reviewer_thread_id"])
         artifact_id = str(row["artifact_id"])
         with write_transaction(db, scope="artifact_review_note") as connection:
-            if start_note_exists(connection, thread_id, str(row["fork_id"]), str(row["created_at"])):
+            if start_note_exists(connection, thread_id, str(row["fork_id"]), str(row["state_changed_at"])):
                 return  # a warm retry can fire the launch point twice; the run's one note stays one
             write_start_note(
                 connection, thread_id=thread_id, fork_id=str(row["fork_id"]), path=artifact_id,

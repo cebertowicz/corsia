@@ -40,7 +40,8 @@ def transition(db, request_id: str, state: str, *, reason: str | None = None) ->
     if state in FALLBACK_STATES and not reason:
         raise ValueError("a review hand-back requires a reason")
     prior = db.execute(
-        "SELECT state, fork_id, reviewer_thread_id, artifact_id, node_id, created_at FROM doc_review_requests WHERE id=?",
+        "SELECT state, state_changed_at, fork_id, reviewer_thread_id, artifact_id, node_id "
+        "FROM doc_review_requests WHERE id=?",
         (request_id,),
     ).fetchone()
     source = "state='forked'" if state in FALLBACK_STATES else "state IN ('forked','handed_back','failed')"
@@ -69,7 +70,8 @@ def _end_note(db, prior, *, reason: str | None) -> None:
     Main hears a review's end live only through the page's progress note, and only on related work for
     the page task and not at an account usage limit, whose line is never told. A review copy's notes
     are keyed by the page: its artifact's id, with no page task in the key, since a review copy can
-    exist without one.
+    exist without one. The start note is looked for since the copy launched, when the request became
+    ``forked``: a request can wait on its page task long before that.
     """
     from doceditor import page_claims, side_run_notes
     from doceditor.page_reviews import USAGE_LIMIT
@@ -85,7 +87,7 @@ def _end_note(db, prior, *, reason: str | None) -> None:
     side_run_notes.write_end_note(
         db, thread_id=thread_id, fork_id=str(fork_id), path=str(prior["artifact_id"]),
         page=public.artifact_name(db, str(prior["artifact_id"])), node_id=None, told=told,
-        since=str(prior["created_at"]),
+        since=str(prior["state_changed_at"]),
     )
 
 
