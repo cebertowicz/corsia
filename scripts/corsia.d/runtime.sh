@@ -1504,6 +1504,7 @@ restart_current_release() {
         restart_prepared
         return $?
     fi
+    refuse_update_of_data_too_old || return 1
     bounce_server
 }
 

@@ -109,7 +109,7 @@ def test_a_missing_or_empty_database_has_no_version(tmp_path):
     assert not data_version.data_too_old(None)
 
 
-def _restart_prepared(state: Path, tmp_path: Path, force: str) -> tuple[subprocess.CompletedProcess, Path]:
+def _restart(command: str, state: Path, tmp_path: Path, force: str) -> tuple[subprocess.CompletedProcess, Path]:
     trace = tmp_path / "effects.log"
     result = subprocess.run(
         ["/bin/bash", "-c", """
@@ -124,8 +124,7 @@ require_port_served_by_this_checkout() { return 0; }
 is_backend_running() { return 0; }
 drain_and_wait() { printf 'drain\\n' >> "$TRACE"; }
 bounce_server() { printf 'bounce\\n' >> "$TRACE"; }
-restart_prepared
-"""],
+""" + command],
         cwd=REPO, text=True, capture_output=True, timeout=60, check=False,
         env={
             "PATH": os.environ["PATH"], "HOME": str(tmp_path), "TRACE": str(trace), "FORCE": force,
@@ -137,27 +136,39 @@ restart_prepared
     return result, trace
 
 
+def _prepare_build(tmp_path: Path) -> None:
+    stage = tmp_path / "checkout/frontend/node_modules/.corsia-dist-stage"
+    stage.mkdir(parents=True)
+    Path(f"{stage}.prepared").touch()
+
+
 @pytest.mark.parametrize("force", ["false", "true"])
-def test_the_updater_refuses_old_data_before_it_drains_or_stops(tmp_path, force):
+@pytest.mark.parametrize("command, prepared", [
+    ("restart_prepared", True), ("restart_current_release", True), ("restart_current_release", False),
+])
+def test_a_restart_refuses_old_data_before_it_drains_or_stops(tmp_path, command, prepared, force):
+    if prepared:
+        _prepare_build(tmp_path)
     state = tmp_path / "state"
     state.mkdir()
     database = _database(state / "corsia.db", FLOOR - 1)
     before = database.read_bytes()
-    result, trace = _restart_prepared(state, tmp_path, force)
+    result, trace = _restart(command, state, tmp_path, force)
     assert result.returncode != 0
-    assert "FAIL: This data is from before CORSIA" in result.stdout, result.stdout + result.stderr
+    assert result.stdout.count("FAIL: This data is from before CORSIA") == 1, result.stdout + result.stderr
     assert "Do this now, before CORSIA restarts: install CORSIA" in result.stdout
     assert not trace.exists()
     assert database.read_bytes() == before
 
 
 @pytest.mark.parametrize("content", [None, b"not a database" * 100])
-def test_the_updater_goes_on_when_the_data_is_current_or_unreadable(tmp_path, content):
+@pytest.mark.parametrize("command, effects", [("restart_prepared", "drain\nbounce\n"), ("restart_current_release", "bounce\n")])
+def test_a_restart_goes_on_when_the_data_is_current_or_unreadable(tmp_path, command, effects, content):
     state = tmp_path / "state"
     state.mkdir()
     if content is None:
         _database(state / "corsia.db", SCHEMA_VERSION)
     else:
         (state / "corsia.db").write_bytes(content)
-    result, trace = _restart_prepared(state, tmp_path, "false")
-    assert trace.read_text() == "drain\nbounce\n", result.stdout + result.stderr
+    result, trace = _restart(command, state, tmp_path, "false")
+    assert trace.read_text() == effects, result.stdout + result.stderr
