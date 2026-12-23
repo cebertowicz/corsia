@@ -24,6 +24,7 @@ from typing import Any
 from loguru import logger
 
 from core.placement_decide import GUIDE, context_file, destination_texts
+from core.review_alternatives import ENTRIES_HEADING, review_alternatives
 
 _HEAD = """[CORSIA saved-entry review]
 Nothing lives in continuity permanently: each entry below is due, so write it
@@ -215,7 +216,7 @@ def _fixed_text(
     """The review text that does not depend on the entries offered."""
     head = _HEAD + (_WRITE if writes else "") + _THE_REST
     if not writes:
-        return head + "\n" + _NO_WRITES + "\n\nEntries:\n"
+        return head + "\n" + _NO_WRITES + ENTRIES_HEADING
     from core.placement_answer import thread_place
 
     place = thread_place(connection, thread_id)
@@ -225,7 +226,7 @@ def _fixed_text(
     }
     return (
         head + _PLACEMENT + GUIDE + "\n\nWhere it can go:\n"
-        + json.dumps(where, ensure_ascii=False, sort_keys=True) + "\n\nEntries:\n"
+        + json.dumps(where, ensure_ascii=False, sort_keys=True) + ENTRIES_HEADING
     )
 
 
@@ -347,6 +348,7 @@ async def attach_review(request):
     The room is what the fork's window leaves for its instruction once its
     output and one tool round trip are held back (``fork_instruction_room``),
     less the instruction already there: a smaller window gets a smaller batch.
+    A fork launched late has less, so shorter versions of the block go with it.
     The review is an addition to the checkpoint, never a reason to fail it: an
     error or a block with no room leaves the request as it was.
     """
@@ -370,6 +372,7 @@ async def attach_review(request):
         )
         if block is None:
             return request
+        reviewed = [f"{request.instruction}\n\n{part}" for part in review_alternatives(block)]
     except Exception:
         logger.exception(
             "placement.review_skipped thread={} checkpoint={} reason=review-error",
@@ -380,9 +383,8 @@ async def attach_review(request):
         "placement.review_offered thread={} checkpoint={}",
         request.thread_id, request.fork_id,
     )
-    reviewed_instruction = request.instruction + "\n\n" + block
     return replace(
         request,
-        instruction=reviewed_instruction,
-        instruction_candidates=(reviewed_instruction, request.instruction),
+        instruction=reviewed[0],
+        instruction_candidates=(*reviewed, request.instruction),
     )
