@@ -10,6 +10,8 @@ from copy import deepcopy
 from uvicorn.config import LOGGING_CONFIG
 from uvicorn.logging import ColourizedFormatter
 
+from infra.service_log_writer import LogStream
+
 LOGURU_FORMAT = "{time:YYYY-MM-DD HH:mm:ss.SSS} | {level} | pid {process.id} | {module}:{function}:{line} - {message}"
 _LOG_FORMAT = "%(asctime)s.%(msecs)03d | %(levelname)s | pid %(process)d | %(module)s:%(funcName)s:%(lineno)d - %(message)s"
 _DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -60,6 +62,8 @@ def configure_uvicorn_logging() -> None:
         handler.setFormatter(type(formatter)(
             fmt=traced[key]["fmt"], datefmt=_DATE_FORMAT, use_colors=formatter.use_colors,
         ))
+        if not isinstance(handler.stream, LogStream):
+            handler.setStream(LogStream(handler.stream))
     configure_stdlib_logging()
 
 
@@ -71,7 +75,7 @@ def configure_stdlib_logging() -> None:
     root = logging.getLogger()
     if any(isinstance(handler, _StderrHandler) for handler in root.handlers):
         return
-    handler = _StderrHandler(sys.stderr)
+    handler = _StderrHandler(LogStream(sys.stderr))
     handler.setLevel(logging.WARNING)
     handler.setFormatter(logging.Formatter(_LOG_FORMAT, datefmt=_DATE_FORMAT))
     root.addHandler(handler)
