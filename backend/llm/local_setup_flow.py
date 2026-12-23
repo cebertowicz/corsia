@@ -55,7 +55,7 @@ async def _setup_new_omlx(report: Callable[..., None], events: list[str],
         from llm.local_model import set_up_model
 
         recorded = await asyncio.to_thread(set_up_model)
-        if not recorded or recorded != model:
+        if not recorded or model is None or recorded.repository != model.repository:
             return {"state": "stopped", "ok": False, "progress": events}
         rows = await _model_rows(server_id)
         if rows is None:

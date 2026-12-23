@@ -160,8 +160,8 @@ async def test_failed_state_sends_one_owner_notice_with_the_asset_reader_text(wo
 
     notices = []
 
-    def send(version, reason, reader, *, tasks):
-        notices.append((version, reason, reader, tasks))
+    def send(version, reason, reader):
+        notices.append((version, reason, reader))
 
     monkeypatch.setattr(update_failure_notice, "tell_corrections_classifier_failure_detached", send)
     worker.versions = [{"location": "corrections-classifier", "version": "v2", "state": "failed", "reason": "bad pin"}]
@@ -172,7 +172,7 @@ async def test_failed_state_sends_one_owner_notice_with_the_asset_reader_text(wo
     worker._set("failed", "bad pin", failure_version="v2")
     worker._set("failed", "new failure", failure_version="v3")
 
-    assert [(version, reason, reader) for version, reason, reader, _ in notices] == [
+    assert notices == [
         ("v2", "bad pin", "The corrections classifier download is damaged. Retry setup."),
         ("v3", "new failure", "The corrections classifier download is damaged. Retry setup."),
     ]
@@ -393,7 +393,7 @@ async def test_only_version_with_two_native_load_exits_notifies_once_and_stays_r
     monkeypatch.setattr(corrections_realtime, "record_classification", AsyncMock(return_value=True))
     monkeypatch.setattr(
         update_failure_notice, "tell_corrections_classifier_load_crash_detached",
-        lambda version, *, tasks: notices.append((version, tasks)),
+        lambda version: notices.append(version),
     )
     recorded = []
     real_record = worker._record_only_version_load_crash
@@ -407,11 +407,11 @@ async def test_only_version_with_two_native_load_exits_notifies_once_and_stays_r
     assert (worker.state, worker.reason) == ("unavailable", "load native exit")
     assert worker.failed_versions == {}
     assert worker.snapshot()["retryable"] is True
-    assert [version for version, _ in notices] == ["v1"]
+    assert notices == ["v1"]
 
     assert (await worker._classify(_candidate("later"))).kind == "outage"
     assert len(ScriptedChild.created) == 2
-    assert [version for version, _ in notices] == ["v1"]
+    assert notices == ["v1"]
 
 
 @pytest.mark.asyncio
@@ -433,7 +433,7 @@ async def test_only_version_load_crash_backoff_clears_after_success_and_new_vers
     monkeypatch.setattr(corrections_realtime, "record_classification", AsyncMock(return_value=True))
     monkeypatch.setattr(
         update_failure_notice, "tell_corrections_classifier_load_crash_detached",
-        lambda version, *, tasks: notices.append(version),
+        lambda version: notices.append(version),
     )
 
     assert (await worker._classify(_candidate())).kind == "outage"
@@ -1161,7 +1161,6 @@ async def test_shutdown_cancels_the_worker_kills_the_child_and_owes_later_arriva
         await asyncio.Event().wait()
 
     monkeypatch.setattr(corrections_realtime, "_startup_worker", blocked_worker)
-    monkeypatch.setattr(corrections_realtime, "cleanup_staging", lambda _root: None)
     child = ScriptedChild(None)
     worker.child = child
     corrections_realtime.startup_scan()

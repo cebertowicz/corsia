@@ -20,7 +20,7 @@ from host_access.refusal_messages import (
 )
 from infra.project_repo_policy import RepoPolicy
 import tools.shell_sandbox as shell_sandbox
-from tools.git_branch_options import branch_mutates as _branch_mutates
+from tools.git_branch_options import changes_branch, only_reads_branch
 from tools.host_access_external import external_agent_sandbox_rules
 from tools.base_git_paths import base_branch_selector_paths, base_git_control_paths, base_git_identity_paths
 from tools.host_path_policy import current_protected_host_path_policy
@@ -49,9 +49,8 @@ from tools.workspace_git_paths import workspace_git_rules
 from tools.shell_environment import agent_account_deny_rule, agent_account_ro_dirs, agent_tool_ro_dirs, shell_env_pass_names
 from tools.git_command_shape import (
     _WORKTREE_DIRECT_ERROR, _WORKTREE_MUTATION_ACTIONS, _WORKTREE_PATH_ACTIONS,
-    _direct_branch_mutation, _direct_git_command, _is_allowed_base_fetch, _is_within_path,
-    _registered_repo_for_path, _symbolic_ref_mutates_head, _worktree_add_creates_branch,
-    _worktree_add_creates_tracked_branch, _worktree_path_args,
+    _direct_git_command, _is_allowed_base_fetch, _is_within_path, _registered_repo_for_path,
+    _worktree_add_creates_branch, _worktree_add_creates_tracked_branch, _worktree_path_args,
 )
 
 AvailabilityCheck = Callable[[], bool]
@@ -262,7 +261,7 @@ def check_worktree_targets(command: str, cwd: str) -> str | None:
             "Error: a branch-pinned base checkout only permits the exact "
             "literal `git pull --ff-only` control operation."
         )
-    if _direct_branch_mutation(subcommand, args):
+    if subcommand != "pull" and changes_branch([subcommand, *args]):
         return f"Error: {branch_pinned_worktree_guidance(policy)}"
     if subcommand == "pull" and args != ["--ff-only"]:
         return (
@@ -295,15 +294,8 @@ def _nonliteral_git_error(command: str, cwd: str) -> str | None:
     if (
         policy is not None
         and repo_worktree_root(Path(cwd), policy.path) is None
-        and (
-            argv[1] == "pull"
-            or argv[1] in {"checkout", "switch"}
-            or (argv[1] == "branch" and _branch_mutates(argv[2:]))
-            or (
-                argv[1] == "symbolic-ref"
-                and _symbolic_ref_mutates_head(argv[2:])
-            )
-        )
+        and changes_branch(argv[1:])
+        and not only_reads_branch(command)
     ):
         return f"Error: {branch_pinned_worktree_guidance(policy)}"
     return None

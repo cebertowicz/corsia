@@ -139,6 +139,8 @@ async def lifespan(app: FastAPI):
         enabled, outside_address = await asyncio.gather(run_in_db(get_devices_enabled), run_in_db(get_devices_outside_address))
         await devices_runtime.restore(app, enabled, outside_address)
         await _start_otlp_listener()
+        from infra.relay_client import client as relay_client
+        await relay_client.restore()
         await start_documents()
         await resume_local_setup()
         schedule_usage_rollup_refresh()
@@ -329,7 +331,7 @@ async def _shutdown_runtime_services(
     )
 
     pending_cancel = await _shutdown_owned_tasks(startup_tasks, _log_shutdown)
-    (devices_failure, otlp_failure), pending_cancel = await shutdown_listeners(
+    listener_failures, pending_cancel = await shutdown_listeners(
         _log_shutdown, pending_cancel, _run_cleanup_owner,
     )
     host_access_failure, host_access_cancel = await _shutdown_host_access(_log_shutdown)
@@ -383,7 +385,7 @@ async def _shutdown_runtime_services(
         (
             fork_failure, fork_count_failure, host_access_count_failure,
             process_count_failure, rollup_failure, refresh_failure, harness_failure,
-            process_failure, host_access_failure, devices_failure, otlp_failure, mcp_failure,
+            process_failure, host_access_failure, *listener_failures, mcp_failure,
             handoff_failure, background_failure,
             pool_failure,
         ),
