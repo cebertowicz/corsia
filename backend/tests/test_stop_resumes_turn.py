@@ -104,12 +104,14 @@ async def _stop_process() -> None:
     await _shut_down()
 
 
-async def _start_again(monkeypatch, boot: str = "next-boot"):
-    """The whole durable startup pass, as a process nothing has told to stop."""
+async def _start_again(monkeypatch, boot: str = "next-boot", *, told_to_stop: bool = False):
+    """The whole durable startup pass, as a new process: one nothing has told to stop, unless asked."""
     import infra.app_loop as app_loop
     from automation.restart_startup import reconcile_startup_continuity
 
     app_loop.capture(asyncio.get_running_loop())
+    if told_to_stop:
+        app_loop.begin_shutdown()
     monkeypatch.setattr("core.turn_core.BOOT_EPOCH", boot)
     recovered, _wakes_for, _ = await reconcile_startup_continuity(logger)
     return recovered
@@ -204,3 +206,21 @@ async def test_a_drained_restart_resumes_nothing_and_runs_the_held_message(
     recovered = await _start_again(monkeypatch)
     assert [[item.message_id for item in batch.items] for batch in recovered.batches] == [["held"]]
     assert (recovered.settlements, _wakes()) == ((), 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("told_to_stop", [False, True], ids=["crashed", "told-to-stop"])
+async def test_a_startup_that_ends_early_keeps_the_message_for_the_next_one(
+    thread, drained, monkeypatch, told_to_stop,  # noqa: F811
+):
+    """The signal can land before recovery runs. The message is then as safe as after a crash there."""
+    dead = _send("first", "dead-turn", intent="apply_now").turn_id
+    for boot in ("early-boot", "next-boot"):
+        await _start_again(monkeypatch, boot, told_to_stop=told_to_stop and boot == "early-boot")
+        ((owner, owner_boot),) = _rows("SELECT id,boot_epoch FROM active_turns WHERE status='running'")
+        assert (owner != dead, owner_boot) == (True, boot)
+        assert _rows("SELECT delivery_state,active_turn_id FROM messages WHERE id='first'") == [("queued", owner)]
+        # The interrupted Turn is woken for once, however many startups follow.
+        assert _rows(f"SELECT reason,status FROM restart_wake_registrations WHERE turn_id='{dead}'") == [
+            ("restart_recovery", "woken")]
+        assert _wakes() == (1 if boot == "early-boot" else 2)  # the early startup's own Turn is the second
