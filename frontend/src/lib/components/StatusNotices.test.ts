@@ -530,7 +530,10 @@ describe('StatusNotices', () => {
 		expect(source).toMatch(/\.status-notices\.shown \{ padding: var\(--space-2\) 0; \}/);
 		const header = readFileSync(resolve(__dirname, 'Header.svelte'), 'utf8');
 		const band = header.slice(header.indexOf('.shell-header::before {'));
-		expect(band.slice(0, band.indexOf('}'))).toContain('bottom: calc(-1 * var(--status-notices-height, 0px));');
+		const bandRule = band.slice(0, band.indexOf('}'));
+		expect(bandRule).toContain('bottom: calc(-1 * var(--band-notice));');
+		// The band waits for the view to make room, so it can't hide controls that are still under the notice.
+		expect(bandRule).toContain('--band-notice: min(var(--status-notices-height, 0px), var(--status-reading-height, 0px));');
 	});
 
 	it('announces only the restart state, never the countdown that changes every second', () => {

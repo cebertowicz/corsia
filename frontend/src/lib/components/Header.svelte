@@ -222,13 +222,13 @@
 		box-shadow: var(--glass-rim);
 		-webkit-app-region: drag; app-region: drag;
 	}
-	/* The header band reaches below the active notice by --space-2 (--status-notices-height, StatusNotices.svelte)
-	   and covers the space between the header and the notice. Its fade is half the header height with no notice
-	   and --space-2 below an active notice. */
+	/* The header band reaches --space-2 below the active notice (--status-notices-height), once the view has made room
+	   for it (--status-reading-height): before that it would hide controls. Its fade is half the header height, or --space-2 below a notice. */
 	.shell-header::before {
 		content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
-		bottom: calc(-1 * var(--status-notices-height, 0px));
-		--band-fade: max(var(--space-2), var(--header-height) / 2 - var(--status-notices-height, 0px));
+		--band-notice: min(var(--status-notices-height, 0px), var(--status-reading-height, 0px));
+		bottom: calc(-1 * var(--band-notice));
+		--band-fade: max(var(--space-2), var(--header-height) / 2 - var(--band-notice));
 		background-image: linear-gradient(
 			180deg,
 			var(--header-gradient-top) 0%,
