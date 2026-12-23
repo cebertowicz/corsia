@@ -172,7 +172,7 @@ test.describe('@flow:measurement-placement-p2 @surface:navigation place Measurem
 		// PL-2 fallback: a rail visit has no doorway behind it, so Close lands on
 		// Activity rather than inventing a thread to go back to.
 		await page.getByRole('button', { name: 'Close Measurement', exact: true }).click();
-		await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
+		await expect(page.locator('.shell-header .h-title')).toHaveText('Activity');
 	});
 
 	test('Settings offers no second home for Measurement (PL-7)', async ({ page, request }, testInfo) => {
@@ -321,14 +321,18 @@ test.describe('@flow:measurement-placement-p2 @surface:navigation place Measurem
 		await openRail(page);
 		await page.getByRole('button', { name: /Jump to/ }).click();
 		await page.locator('.palette .res').filter({ hasText: project.name }).first().click();
-		await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
+		await expect(page.locator('.shell-header .h-title')).toHaveText('Activity');
 		// The rail closed itself when its destination was chosen.
 		railDismissed(page);
-		await page.getByRole('button', { name: 'Measures', exact: true }).click();
+		// #3223 removed the Measures button; Measurement stays in the sidebar.
+		await openRail(page);
+		await page.getByRole('link', { name: 'Measurement', exact: true }).click();
+		// The rail closed itself when its destination was chosen.
+		railDismissed(page);
 		await expect(page.getByRole('button', { name: `Showing: ${project.name}`, exact: true })).toBeVisible();
 		await expect(page.locator('.agent-chip')).toHaveCount(0);
 		await page.getByRole('button', { name: 'Close Measurement', exact: true }).click();
-		await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
+		await expect(page.locator('.shell-header .h-title')).toHaveText('Activity');
 
 		// PL-2 fallback: entering from the rail invents no thread to go back to,
 		// and a doorway opened after it still returns to its own lane.
@@ -377,7 +381,7 @@ test.describe('@flow:measurement-placement-p2 @surface:navigation place Measurem
 		// A rail visit recorded no doorway, so Close falls back to Activity instead of
 		// inventing a thread to go back to (PL-2).
 		await page.getByRole('button', { name: 'Close Measurement', exact: true }).click();
-		await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
+		await expect(page.locator('.shell-header .h-title')).toHaveText('Activity');
 	});
 	test('a signed-in reader who pastes a measurement link lands on that scope, including an agent', async ({ page, request }, testInfo) => {
 		// Desktop only: whether the scope survives the app taking the address over is
