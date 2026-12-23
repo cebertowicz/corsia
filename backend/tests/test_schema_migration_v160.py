@@ -1,11 +1,8 @@
 """Schema 159 -> 160: rename persisted untrusted worker confinement."""
 
 import json
-import sqlite3
 
-from infra.database import initialize_schema
-from infra.database_migrations import MIGRATIONS, migrate_to_current
-from infra.migration_159_to_160_untrusted_confinement import migrate_159_to_160
+from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
 from tests.v041_database import assert_upgrade_matches_fresh, v041_database
 

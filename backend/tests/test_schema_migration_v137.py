@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import sqlite3
 
-from infra.migration_136_to_137_event_intake import migrate_136_to_137
 from tests.v041_database import assert_upgrade_matches_fresh, fresh_database, upgraded_v041
 import pytest
 

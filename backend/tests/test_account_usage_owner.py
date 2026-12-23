@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
-import sqlite3
 from types import SimpleNamespace
 from typing import Any
 
@@ -392,49 +391,6 @@ PAST = "2026-09-30T00:00:00+00:00"
 
 def _usage(**verdicts) -> dict:
     return {"vendor_verdicts": verdicts}
-
-
-def test_migration_moves_exact_r1_usage_once_without_guessing_old_spend():
-    from infra.migration_80_to_81_vendor_accounts import migrate_80_to_81
-    db = sqlite3.connect(":memory:")
-    db.executescript("""
-        CREATE TABLE connections(id TEXT PRIMARY KEY, provider TEXT UNIQUE, config TEXT,
-                                 created_at TEXT,updated_at TEXT);
-        CREATE TABLE threads(id TEXT PRIMARY KEY,model TEXT);
-        CREATE TABLE models(id TEXT PRIMARY KEY,litellm_model TEXT,harness TEXT);
-        CREATE TABLE active_turns(id TEXT PRIMARY KEY);
-        CREATE TABLE llm_usage(id TEXT PRIMARY KEY);
-        INSERT INTO active_turns VALUES ('old-turn');
-        INSERT INTO llm_usage VALUES ('old-spend');
-        INSERT INTO threads VALUES ('legacy','claude-code/opus');
-        INSERT INTO models VALUES ('claude-code/opus','claude-code/opus','claude-code');
-        INSERT INTO models VALUES ('shadow','claude-code/opus','native');
-        INSERT INTO threads VALUES ('unique-alias','alias-one');
-        INSERT INTO models VALUES ('catalog-one','alias-one','claude-code');
-        INSERT INTO threads VALUES ('ambiguous-alias','alias-two');
-        INSERT INTO models VALUES ('catalog-two','alias-two','claude-code');
-        INSERT INTO models VALUES ('catalog-three','alias-two','claude-code');
-        INSERT INTO threads VALUES ('unknown','future-model');
-    """)
-    usage = {"version": 1, "windows": {"five": {"used_percent": 19}}, "facts": {"plan": "max"},
-             "vendor_verdicts": {"null": {"state": "limited"}, "opus": {"state": "allowed"}},
-             "last_check": {"outcome": "unknown", "error": "timeout"}}
-    config = {"binary": "/bin/test", "usage": usage}
-    db.execute("INSERT INTO connections VALUES ('c','claude-code',?,'t0','t0')", (json.dumps(config),))
-    db.execute("INSERT INTO connections VALUES ('g','github','{}','t0','t0')")
-    migrate_80_to_81(db)
-    account_id, raw = db.execute("SELECT id,usage_json FROM vendor_accounts").fetchone()
-    assert json.loads(raw) == usage
-    assert json.loads(db.execute("SELECT config FROM connections WHERE id='c'").fetchone()[0]) == {"binary": "/bin/test"}
-    assert db.execute("SELECT account_id FROM thread_vendor_accounts WHERE thread_id='legacy'").fetchone()[0] == account_id
-    assert db.execute("SELECT account_id FROM thread_vendor_accounts WHERE thread_id='unique-alias'").fetchone()[0] == account_id
-    assert db.execute("SELECT COUNT(*) FROM thread_vendor_accounts WHERE thread_id IN ('ambiguous-alias','unknown')").fetchone()[0] == 0
-    assert db.execute("SELECT model FROM threads WHERE id='legacy'").fetchone()[0] == "claude-code/opus"
-    assert db.execute("SELECT vendor_account_id FROM active_turns").fetchone()[0] is None
-    assert db.execute("SELECT vendor_account_id FROM llm_usage").fetchone()[0] is None
-    migrate_80_to_81(db)
-    assert db.execute("SELECT COUNT(*) FROM vendor_accounts").fetchone()[0] == 1
-    assert db.execute("SELECT id,usage_json FROM vendor_accounts").fetchone() == (account_id, raw)
 
 
 @pytest.mark.parametrize("provider", ["claude-code", "codex"])

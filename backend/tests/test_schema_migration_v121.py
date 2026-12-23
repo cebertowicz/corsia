@@ -8,9 +8,6 @@ from contextlib import closing
 import pytest
 
 from infra.database import initialize_schema
-from infra.database_migrations import MIGRATIONS, migrate_to_current
-from infra.migration_120_to_121_action_drafts import migrate_120_to_121
-from infra.schema import SCHEMA_VERSION
 from tests.v041_database import assert_upgrade_matches_fresh, fresh_database, upgraded_v041
 
 

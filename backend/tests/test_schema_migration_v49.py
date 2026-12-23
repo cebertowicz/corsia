@@ -2,28 +2,14 @@
 
 from __future__ import annotations
 
-from tests.schema_rewind import rewind_to_v88_policy
 
 from contextlib import closing
 import sqlite3
 
-from infra.database import initialize_schema
 from infra.database_migrations import migrate_to_current
-from infra.migration_48_to_49_pane_view_one_mark import migrate_48_to_49
 from infra.schema import SCHEMA_VERSION
 from tests.v041_database import v041_database
 
-# The table as schema 48 left it.
-_V48_TABLE = """
-    CREATE TABLE plan_pane_views (
-        user_id TEXT NOT NULL,
-        thread_id TEXT NOT NULL REFERENCES threads(id),
-        seen_through TEXT NOT NULL,
-        folded_through TEXT NOT NULL CHECK (folded_through <= seen_through),
-        updated_at TEXT NOT NULL,
-        PRIMARY KEY (user_id, thread_id)
-    )
-"""
 _SEEN = "2026-09-24T10:00:00.000000+00:00"
 
 
@@ -33,13 +19,6 @@ def _columns(db) -> set[str]:
 
 def test_fresh_schema_is_current_version():
     assert SCHEMA_VERSION == 230
-
-
-def test_fresh_schema_has_one_mark_and_the_step_leaves_it_alone():
-    with closing(sqlite3.connect(":memory:")) as db:
-        initialize_schema(db)
-        migrate_48_to_49(db)
-        assert _columns(db) == {"user_id", "thread_id", "seen_through", "updated_at"}
 
 
 def test_an_upgrade_keeps_every_plan_view_with_one_mark(tmp_path):

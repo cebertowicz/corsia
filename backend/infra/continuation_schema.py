@@ -1,7 +1,6 @@
 """Continuation trigger DDL, split out of ``infra.schema``."""
 
-# Shared by fresh installs and migration 139, which made next_run_at nullable:
-# a script only event rules start has no next run (no semicolon in this comment either).
+# next_run_at is nullable: a script only event rules start has no next run.
 AUTOMATION_SCHEDULES_SQL = """
     CREATE TABLE IF NOT EXISTS automation_schedules (
         id TEXT PRIMARY KEY,

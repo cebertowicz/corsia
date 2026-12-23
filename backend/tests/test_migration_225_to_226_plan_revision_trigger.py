@@ -10,21 +10,18 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from pathlib import Path
 
 import pytest
 
 from infra.database import initialize_schema
-from infra.database_migrations import ADDITIVE_STEPS, MIGRATIONS, migrate_to_current
+from infra.database_migrations import ADDITIVE_STEPS, MIGRATIONS
 from infra.migration_225_to_226_plan_revision_trigger import (
     NODE_UPDATE_TRIGGER_226_SQL, migrate_225_to_226,
 )
 from infra.plan_aggregates_schema import NODE_AGGREGATE_INDEXES, NODE_UPDATE_TRIGGER_SQL, TOUCH_INDEXES
 from infra.schema import SCHEMA_VERSION
-from tests.plan_writer_authorizer import _original_connect
 from tests.v041_database import v041_database
 
-_FIXTURES = Path(__file__).parent / "fixtures"
 _TRIGGER = "bump_plan_revision_node_update"
 #: The column list step 105 -> 106 wrote from 2026-10-10 (#293) until #1255 added the intent columns.
 _COLUMNS_AT_106 = (
@@ -122,10 +119,9 @@ def test_the_frozen_trigger_is_the_live_definition() -> None:
     assert NODE_UPDATE_TRIGGER_226_SQL == NODE_UPDATE_TRIGGER_SQL
 
 
-def test_the_indexes_step_106_writes_have_not_changed_since_it_landed() -> None:
-    """Step 105 -> 106 creates these from the live constants with ``IF NOT EXISTS``, which never
-    replaces an older definition. None has changed since 106 landed, so no rebuild is owed; a
-    change to one fails here until a new step rebuilds it from its own frozen copy."""
+def test_the_plan_aggregate_indexes_have_not_changed_since_databases_got_them() -> None:
+    """Every database this build upgrades already has these indexes, and no step rebuilds them.
+    A change to one fails here until a new step rebuilds it from its own frozen copy."""
     assert {name: " ".join(sql.split()) for name, sql in {**NODE_AGGREGATE_INDEXES, **TOUCH_INDEXES}.items()} == {
         "idx_plan_nodes_open": "CREATE INDEX IF NOT EXISTS idx_plan_nodes_open "
         "ON plan_nodes(plan_id, parent_id, order_key) WHERE archived_at IS NULL AND folded = 0",

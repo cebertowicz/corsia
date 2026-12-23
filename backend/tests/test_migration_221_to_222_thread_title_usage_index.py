@@ -5,7 +5,6 @@ from __future__ import annotations
 import sqlite3
 
 from infra.database_migrations import MIGRATIONS
-from infra.migration_146_to_147_measure_breaks import _MIGRATION_INDEXES
 from infra.migration_221_to_222_thread_title_usage_index import _CREATE_INDEX, migrate_221_to_222
 from infra.schema import SCHEMA_VERSION
 from tests.v041_database import v041_database

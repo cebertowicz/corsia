@@ -1,4 +1,4 @@
-"""Schema 135 -> 136: the agent-written rule table and its outcome record, nothing seeded."""
+"""The agent-written rule table and its outcome record match a fresh install after an upgrade."""
 from __future__ import annotations
 
 import sqlite3
@@ -6,34 +6,10 @@ import sqlite3
 import pytest
 
 from events.observe_rules import sync_shipped_rules
-from infra.database import initialize_schema
-from infra.database_migrations import migrate_to_current
 from infra.event_rule_schema import EVENT_RULE_SCHEMA_SQL
-from infra.migration_135_to_136_event_rules import migrate_135_to_136
-from infra.schema import SCHEMA_VERSION
 from tests.v041_database import database_shape, fresh_database, upgraded_v041
 
 _TABLES = ("event_rules", "event_route_decisions")
-_OBJECTS = (
-    "SELECT type,name,sql FROM sqlite_master WHERE tbl_name IN ('event_rules','event_route_decisions') "
-    "ORDER BY name"
-)
-
-
-def _fresh() -> sqlite3.Connection:
-    db = sqlite3.connect(":memory:")
-    db.row_factory = sqlite3.Row
-    initialize_schema(db)
-    return db
-
-
-def _dev_135() -> sqlite3.Connection:
-    db = _fresh()
-    for table in _TABLES:
-        db.execute(f"DROP TABLE {table}")
-    db.execute("PRAGMA user_version=135")
-    db.commit()
-    return db
 
 
 def test_an_upgrade_matches_a_fresh_install_and_seeds_only_shipped_rules():

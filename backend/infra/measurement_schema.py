@@ -50,7 +50,7 @@ MEASUREMENT_INDEXES = (
     """
     CREATE INDEX IF NOT EXISTS idx_measurement_thread_children
         ON threads(parent_thread_id, user_id) WHERE parent_thread_id IS NOT NULL""",
-    # Recorded by the v77 -> v78 migration. Measurement no longer reads it
+    # Measurement no longer reads this one
     # (attention is presence time); dropping it needs its own migration.
     """
     CREATE INDEX IF NOT EXISTS idx_measurement_human_messages_time

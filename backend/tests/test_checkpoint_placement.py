@@ -68,15 +68,6 @@ def test_staged_edits_admit_a_review_and_placement_marks_are_checked(build) -> N
     db.close()
 
 
-def test_migration_40_staging_copy_matches_the_live_schema_while_current() -> None:
-    from infra.continuity_staging import STAGING_SCHEMA_SQL
-    from infra.migration_39_to_40_placement_marks import STAGING_40_DDL
-    from infra.schema import SCHEMA_VERSION
-
-    if SCHEMA_VERSION == 230:
-        assert STAGING_40_DDL == STAGING_SCHEMA_SQL
-
-
 # -- fork review ---------------------------------------------------------------
 
 

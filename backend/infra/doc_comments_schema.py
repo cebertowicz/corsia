@@ -3,11 +3,17 @@
 from infra.doc_feedback_schema import BATCH_DELIVERED_NODE_INDEX_SQL, DOC_FEEDBACK_SCHEMA_SQL, PAGE_CLAIMS_SCHEMA_SQL
 from infra.doc_review_schema import DOC_REVIEW_SCHEMA_SQL
 from infra.suggestion_history_schema import SUGGESTION_HISTORY_SCHEMA_SQL
-from infra.migration_111_to_112_image_regions import REGION_NUMBER_INDEX_SQL
+
+#: One number per region on an image of a document.
+REGION_NUMBER_INDEX_SQL = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_comments_region_number "
+    "ON doc_comments(artifact_id, COALESCE(image_src, ''), region_number) "
+    "WHERE region_number IS NOT NULL"
+)
 
 #: User comments by time: the corrections scan reads its window's pending comments
 #: newest first (``jobs.corrections_scanning``) without reading every comment ever
-#: written. Its own constant so step 127 creates it from this one definition.
+#: written.
 USER_COMMENTS_BY_TIME_INDEX_SQL = """
     CREATE INDEX IF NOT EXISTS idx_doc_comments_user_created
         ON doc_comments(created_at, id) WHERE author_kind='user';

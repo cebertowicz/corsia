@@ -1,28 +1,3 @@
-import json
-import sqlite3
-
-
-def test_coordination_titles_preserve_custom_and_ambiguous_designations():
-    from infra.migration_162_to_163_coordination_titles import migrate_162_to_163
-
-    db = sqlite3.connect(':memory:')
-    db.executescript('''
-        CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, updated_at TEXT);
-        CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, conductor_thread_id TEXT);
-        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
-        INSERT INTO threads VALUES ('ws',' workspace-conductor ','old'), ('alpha','Conductor','old'),
-            ('custom','Custom','old'), ('shared','conductor','old'), ('unusual','workspace-conductor','old');
-        INSERT INTO projects VALUES ('a','Alpha','alpha'), ('b','Beta','custom'),
-            ('c','Gamma','shared'), ('d','Delta','shared'), ('e','Epsilon','unusual');
-    ''')
-    db.execute('INSERT INTO settings VALUES (?, ?)', ('corsia_agent_thread_id', json.dumps({'session_id': 'ws'})))
-    migrate_162_to_163(db)
-    migrate_162_to_163(db)
-    assert db.execute('SELECT id,title,updated_at FROM threads ORDER BY id').fetchall() == [
-        ('alpha', 'Alpha Conductor', 'old'), ('custom', 'Custom', 'old'),
-        ('shared', 'conductor', 'old'), ('unusual', 'workspace-conductor', 'old'), ('ws', 'CORSIA', 'old'),
-    ]
-    assert db.in_transaction
 
 
 def test_an_upgrade_leaves_conversation_titles_as_they_are(tmp_path):

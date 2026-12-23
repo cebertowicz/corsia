@@ -122,30 +122,3 @@ def wake_summary(db, watch) -> str | None:
         "still coming, arm_watch again with a deadline for when you would act; if "
         "it is not, close_node the task or raise a decision."
     )
-
-
-#: The node event that records a deadline given to an armed event wait.
-DEADLINE_GIVEN = "watch_deadline_given"
-
-
-def give_deadline(db, watch_row, *, deadline: str, provenance: str) -> None:
-    """Give one armed event wait a deadline, in place.
-
-    For the schema step that moves event waits armed before every wait had a
-    deadline (W4). The watch keeps its id, artifact and event, so an agent
-    holding the id can still resolve it and the event still ends it. Written
-    under the step's ``migration.*`` provenance, the node event tells no one
-    (``plans.plan_events.from_schema_step``).
-    """
-    from automation import watch_deadline
-
-    watch = watch_deadline.set_deadline(db, str(watch_row["id"]), deadline)
-    if watch is None:
-        return
-    from plans import service
-
-    service._event(
-        db, str(watch_row["plan_node_id"]), DEADLINE_GIVEN, actor_id=None,
-        provenance=provenance,
-        payload={"watch_id": watch.id, "condition": watch.condition},
-    )

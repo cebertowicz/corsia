@@ -28,18 +28,6 @@ def test_workspace_context_settings_ignore_the_legacy_key():
     assert workspace_context_configured_files(db=db) == ["context/current.md"]
 
 
-def test_migration_copies_legacy_setting_and_keeps_the_old_row():
-    from infra.database_migrations import _migrate_43_to_44
-
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
-    db.execute("INSERT INTO settings VALUES ('system_context', '{\"a\": 1}', 't')")
-    _migrate_43_to_44(db)
-    _migrate_43_to_44(db)
-    rows = dict(db.execute("SELECT key, value FROM settings").fetchall())
-    assert rows == {"system_context": '{"a": 1}', "workspace_context": '{"a": 1}'}
-
-
 def test_legacy_snapshot_rows_render_through_the_workspace_origin():
     from core.installed_context import installed_parts, restore_sources
 

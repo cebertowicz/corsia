@@ -3,9 +3,8 @@ import sqlite3
 
 import pytest
 
-from infra.event_rule_schema import EVENT_RULE_SCHEMA_SQL
 from infra.database_migrations import migrate_to_current
-from infra.schema import SCHEMA_SQL, SCHEMA_VERSION
+from infra.schema import SCHEMA_VERSION
 from tests.v041_database import assert_upgrade_matches_fresh, v041_database
 
 

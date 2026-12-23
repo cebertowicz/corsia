@@ -6,8 +6,6 @@ import sqlite3
 
 from core.measurement_token_contract import priceable_usage_predicate
 from infra.database_migrations import MIGRATIONS
-from infra.migration_146_to_147_measure_breaks import _MIGRATION_INDEXES
-from infra.migration_221_to_222_thread_title_usage_index import migrate_221_to_222
 from infra.migration_223_to_224_fork_usage_index import migrate_223_to_224
 from infra.schema import SCHEMA_VERSION
 from tests.v041_database import v041_database

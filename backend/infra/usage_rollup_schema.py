@@ -76,9 +76,8 @@ def invalidate_rollup(db: Any) -> None:
     """Make Measurement read raw until the normal refresh has rebuilt the cache.
 
     Migrations call this in their existing transaction immediately after changing
-    ``llm_usage``. The state table did not exist before schema 100, so historical
-    migrations safely no-op while later ones clear coverage without rebuilding or
-    aggregating inside the migration transaction.
+    ``llm_usage``. It clears coverage without rebuilding or aggregating inside the
+    migration transaction.
     """
     state_table = db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='llm_usage_hourly_state'"

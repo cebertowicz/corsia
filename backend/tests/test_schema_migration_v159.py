@@ -1,10 +1,7 @@
 """Schema 158 -> 159: remove erroneous confinement from roots and parents."""
 
-import sqlite3
 
-from infra.database import initialize_schema
-from infra.database_migrations import MIGRATIONS, migrate_to_current
-from infra.migration_158_to_159_unconfine_main_agents import migrate_158_to_159
+from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
 from tests.v041_database import assert_upgrade_matches_fresh, v041_database
 
@@ -30,10 +27,3 @@ def test_an_upgrade_keeps_a_confined_leaf_and_its_unconfined_parents():
     finally:
         db.close()
     assert_upgrade_matches_fresh("threads")
-
-
-def test_missing_table_or_columns_is_a_noop():
-    with sqlite3.connect(":memory:") as db:
-        migrate_158_to_159(db)
-        db.execute("CREATE TABLE threads (id TEXT)")
-        migrate_158_to_159(db)

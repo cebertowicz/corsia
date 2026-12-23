@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from tests.schema_rewind import rewind_to_v88_policy
 
 import sqlite3
 from contextlib import closing
 
 from infra.database import initialize_schema
-from infra.database_migrations import MIGRATIONS, migrate_to_current
-from infra.migration_72_to_73_doc_edit_feedback import migrate_72_to_73
+from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
 from tests.v041_database import assert_upgrade_matches_fresh, upgraded_v041, v041_database
 

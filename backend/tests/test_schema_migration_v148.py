@@ -5,9 +5,7 @@ import sqlite3
 
 import pytest
 
-from infra.database import initialize_schema
-from infra.database_migrations import MIGRATIONS, MigrationError, migrate_to_current
-from infra.migration_147_to_148_correction_learning import migrate_147_to_148
+from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
 from tests.v041_database import fresh_database, v041_database
 
@@ -22,17 +20,6 @@ def _indexes(db) -> list[str]:
     )
 
 
-def _legacy_db() -> sqlite3.Connection:
-    # Startup migrations receive sqlite's default positional rows.
-    db = sqlite3.connect(":memory:")
-    initialize_schema(db)
-    for name in _INDEXES:
-        db.execute(f"DROP INDEX {name}")
-    db.execute("PRAGMA user_version=147")
-    db.commit()
-    return db
-
-
 def _fact(db, event_name: str, subject: str, key: str) -> None:
     db.execute(
         "INSERT INTO outcome_events (id,dedupe_key,event_name,source,provenance,observed_ts,ts,subject_key,attributes) "
@@ -43,27 +30,6 @@ def _fact(db, event_name: str, subject: str, key: str) -> None:
 
 def test_fresh_schema_has_both_indexes() -> None:
     assert _indexes(fresh_database()) == sorted(_INDEXES)
-
-
-def test_v148_failure_after_the_step_rolls_back_the_indexes_and_version(monkeypatch) -> None:
-    def failing_step(db):
-        migrate_147_to_148(db)
-        raise RuntimeError("synthetic failure after the v148 step")
-
-    monkeypatch.setitem(MIGRATIONS, 147, failing_step)
-    db = _legacy_db()
-    try:
-        _fact(db, "learning_loop.correction_triage", "message:one", "a")
-        db.commit()
-        before = list(db.iterdump())
-        with pytest.raises(MigrationError, match="synthetic failure after the v148 step"):
-            migrate_to_current(db, SCHEMA_VERSION)
-        assert not db.in_transaction
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 147
-        assert list(db.iterdump()) == before
-        assert _indexes(db) == []
-    finally:
-        db.close()
 
 
 def test_an_upgrade_keeps_correction_facts_and_enforces_one_per_subject() -> None:
@@ -84,9 +50,3 @@ def test_an_upgrade_keeps_correction_facts_and_enforces_one_per_subject() -> Non
         assert migrate_to_current(db, SCHEMA_VERSION).migrated is False
     finally:
         db.close()
-
-
-def test_v148_skips_a_database_without_outcome_events() -> None:
-    db = sqlite3.connect(":memory:")
-    migrate_147_to_148(db)
-    assert _indexes(db) == []

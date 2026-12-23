@@ -7,10 +7,7 @@ from contextlib import closing
 
 from doc_feedback_helpers import add_comment, batches, seed_document, seed_thread
 from doceditor import comment_actions, comments, feedback_batch_edits, feedback_batches
-from infra.database import get_db, initialize_schema, write_transaction
-from infra.database_migrations import migrate_to_current
-from infra.schema import SCHEMA_VERSION
-from tests.schema_rewind import rewind_to_v88_policy
+from infra.database import get_db, write_transaction
 from plans import service
 from tests.v041_database import upgraded_v041
 import pytest

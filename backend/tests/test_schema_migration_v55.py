@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import sqlite3
 
-from infra.database_migrations import MIGRATIONS, migrate_to_current
+from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
 from tests.v041_database import v041_database
 

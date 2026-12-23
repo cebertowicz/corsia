@@ -6,8 +6,7 @@ import sqlite3
 from contextlib import closing
 
 from infra.database import initialize_schema
-from infra.database_migrations import MIGRATIONS, migrate_to_current
-from infra.migration_71_to_72_doc_feedback import migrate_71_to_72
+from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
 from tests.v041_database import assert_upgrade_matches_fresh, upgraded_v041
 

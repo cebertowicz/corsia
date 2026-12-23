@@ -206,7 +206,7 @@ def backfill_coordination_scopes(db=None) -> list[tuple[str, str]]:
     account. Installs with no accounts are left untouched: projects cannot
     predate their creator's account.
 
-    Called only from the schema v37→v38 data migration. A deliberate
+    No startup or upgrade path calls this. A deliberate
     ``PUT /api/conductor`` clear (``thread_id: null``) must survive every
     later restart, so no recurring startup pass may treat a missing
     designation as one to heal.

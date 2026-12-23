@@ -4,7 +4,7 @@ Every node stores its own contribution and the sums over its descendants; the pl
 stores the same sums for its top level. ``apply`` is called by the two writers of an
 aggregate input (``service.touch_node`` and the creation path) and re-derives what a
 row change moves, one statement per level up to the root. ``plans.aggregates_rebuild``
-computes the same figures from scratch (the migration backfill and fixtures), and
+computes the same figures from scratch (for fixtures), and
 ``plans.aggregates_recount`` is the independent check both must equal.
 
 Two vectors propagate (design section 4, item 3):

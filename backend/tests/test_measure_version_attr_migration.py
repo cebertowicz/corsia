@@ -1,21 +1,10 @@
 """The measure file migration is additive and rolls back through startup."""
-import sqlite3
 from contextlib import closing
 
 import pytest
 
 from infra.database_migrations import MIGRATIONS, MigrationError, migrate_to_current
 from tests.v041_database import v041_database
-
-
-def old_database():
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE measure_definitions(owner_thread_id TEXT, file_path TEXT, file_sha256 TEXT, synced_at TEXT)")
-    db.execute("CREATE TABLE sentinel(id TEXT PRIMARY KEY)")
-    db.execute("INSERT INTO sentinel VALUES ('preserved')")
-    db.execute("PRAGMA user_version=164")
-    db.commit()
-    return db
 
 
 def test_the_counter_rebuild_keeps_totals_and_admits_the_new_counter():

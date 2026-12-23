@@ -2,14 +2,9 @@
 
 from __future__ import annotations
 
-import sqlite3
 
 from infra.database_migrations import migrate_to_current
-from infra.doc_feedback_schema import DOC_FEEDBACK_SCHEMA_SQL
-from infra.migration_46_to_47_guidance_manifests import _GUIDANCE_47_DDL
 from infra.schema import SCHEMA_VERSION
-from infra.settings_schema import SETTINGS_SCHEMA_SQL
-from keep_migration_fixture import add_registry_tables
 from tests.v041_database import v041_database
 
 

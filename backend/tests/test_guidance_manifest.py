@@ -23,7 +23,6 @@ from core.guidance_manifest import (
     stamp_raw_versions,
 )
 from infra.schema import SCHEMA_SQL
-from tests.schema_rewind import rewind_to_v88_policy
 from tests.v041_database import assert_upgrade_matches_fresh, v041_database
 
 HEADER = ManifestHeader("claude-code", "claude-code/sonnet", "claude-sonnet-5", "catalog")

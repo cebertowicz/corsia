@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import sqlite3
 
-from infra.migration_94_to_95_subscription_billing import migrate_94_to_95
 from tests.v041_database import assert_upgrade_matches_fresh, upgraded_v041
 import pytest
 

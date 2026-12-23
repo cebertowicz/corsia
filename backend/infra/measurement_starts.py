@@ -1,7 +1,4 @@
-"""Canonical Measurement live source first-row queries.
-
-The v147 migration keeps its own frozen copies of the historical source queries.
-"""
+"""Canonical Measurement live source first-row queries."""
 
 from __future__ import annotations
 

@@ -9,15 +9,12 @@ import pytest
 
 import infra.outcome_event_attributes as attribute_module
 from infra.database import initialize_schema
-from infra.database_migrations import migrate_to_current
 from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS, MAX_ATTRIBUTES_BYTES
 from infra.outcome_events import (
     count_outcome_event,
     record_outcome_event,
     retract_outcome_event,
 )
-from infra.schema import SCHEMA_VERSION
-from tests.schema_rewind import rewind_to_v88_policy
 from tests.v041_database import assert_upgrade_matches_fresh, fresh_database
 
 EVENT = "test.outcome.recorded"

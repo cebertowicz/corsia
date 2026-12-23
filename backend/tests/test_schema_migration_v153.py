@@ -5,30 +5,11 @@ import sqlite3
 
 import pytest
 
-from infra.database import initialize_schema
-from infra.database_migrations import MIGRATIONS, migrate_to_current
+from infra.database_migrations import migrate_to_current
 from infra.event_rule_schema import EVENT_RULE_SCHEMA_SQL
-from infra.migration_140_to_141_worker_starts import migrate_140_to_141
-from infra.migration_152_to_153_observe_rules import migrate_152_to_153
 from events.observe_rules import sync_shipped_rules
 from infra.schema import SCHEMA_VERSION
-from tests.test_schema_migration_v141 import _V140
 from tests.v041_database import assert_upgrade_matches_fresh, fresh_database, upgraded_v041, v041_database
-
-_OBJECTS = (
-    "SELECT type,name,sql FROM sqlite_master WHERE tbl_name IN ('event_rules','event_route_decisions') "
-    "ORDER BY name"
-)
-
-
-def _v148() -> sqlite3.Connection:
-    """The 148 shape of both tables, with a route rule and its decision, from the 140 fixture."""
-    db = sqlite3.connect(":memory:")
-    db.executescript(_V140)
-    db.execute("BEGIN")
-    migrate_140_to_141(db)
-    db.commit()
-    return db
 
 
 def test_an_upgrade_keeps_route_rules_and_their_decisions():

@@ -1,14 +1,10 @@
 """The startup migration removes stored quotes while preserving plan intent."""
 
-import sqlite3
 from contextlib import closing
 
-from infra.database import initialize_schema
 from infra.database_migrations import MIGRATIONS, migrate_to_current
-from infra.migration_137_to_138_plan_intent import migrate_137_to_138
 from infra.migration_175_to_176_drop_plan_quotes import migrate_175_to_176
 from infra.schema import SCHEMA_VERSION
-from tests.plan_writer_authorizer import raw_plan_seed
 from tests.v041_database import v041_database
 
 

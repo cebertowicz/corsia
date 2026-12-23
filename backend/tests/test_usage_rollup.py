@@ -403,21 +403,6 @@ def test_migrations_touching_usage_have_a_reviewed_rollup_disposition():
     """
     backend = Path(__file__).resolve().parents[1]
     dispositions = {
-        # Before schema 100 the rollup did not exist; invalidate_rollup would no-op.
-        "migration_7_to_8_plans.py": False,
-        "migration_30_to_31_plan_node_cost_indexes.py": False,
-        "migration_46_to_47_guidance_manifests.py": False,
-        "migration_80_to_81_vendor_accounts.py": False,
-        # cost_usd is one of api.usage_rollup.COLUMNS, so the cache becomes stale.
-        "migration_92_to_93_host_access_subscription_costs.py": True,
-        # plan fields are deliberately absent from the rollup grain.
-        "migration_93_to_94_turn_usage_binding_backfill.py": False,
-        # reasoning_effort is not an hourly aggregate dimension or value.
-        "migration_97_to_98_effort_and_limit_history.py": False,
-        # creates the rollup itself; it starts empty and builds from scratch.
-        "migration_99_to_100_usage_rollup.py": False,
-        # adds Measurement-only boundaries and an index; it does not mutate a rollup grain or value.
-        "migration_146_to_147_measure_breaks.py": False,
         # The turn index changes no usage rows or rollup values.
         "migration_193_to_194_llm_usage_turn_index.py": False,
         # Adds the per-node usage groups and their triggers; no ledger row or rollup value changes.

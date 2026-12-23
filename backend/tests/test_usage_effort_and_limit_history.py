@@ -10,7 +10,6 @@ unchanged reading); and the 97 -> 98 migration on an existing database.
 from __future__ import annotations
 
 from contextlib import closing
-import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -19,10 +18,9 @@ from connections import harness_usage
 from core.turn_core import TurnIdentity
 from core.turns_util import usage_call_fields
 from external_harness_usage_helpers import persist_turn
-from infra.database import get_db, initialize_schema
-from infra.database_migrations import MIGRATIONS, migrate_to_current
+from infra.database import get_db
+from infra.database_migrations import migrate_to_current
 from infra.llm_usage import record_llm_usage
-from infra.migration_97_to_98_effort_and_limit_history import migrate_97_to_98
 from infra.schema import SCHEMA_VERSION
 from plans import usage_calls
 from subagents import cc_event_usage, codex_usage_calls
@@ -202,11 +200,6 @@ def test_the_history_index_serves_an_account_window_between_two_times(isolated_d
 
 
 # -- migration ----------------------------------------------------------------
-
-
-def test_the_step_is_registered_at_97() -> None:
-    assert SCHEMA_VERSION == 230
-    assert MIGRATIONS[97] is migrate_97_to_98
 
 
 def test_an_upgrade_keeps_usage_with_and_without_an_effort() -> None:

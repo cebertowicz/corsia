@@ -13,7 +13,6 @@ from doceditor.comment_resolve_rule import PERSON_COMMENT_RESOLVE_RULE
 from infra.database import get_db, write_transaction
 from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
-from tests.schema_rewind import rewind_to_v88_policy
 from plans import lifecycle, service
 from plans.feedback_nodes import USER_FRAMING
 from tests.v041_database import v041_database

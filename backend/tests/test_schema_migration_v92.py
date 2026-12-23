@@ -6,9 +6,6 @@ from contextlib import closing
 
 import pytest
 
-from infra.database_migrations import MIGRATIONS
-from infra.migration_91_to_92_deferred_move_receipt import migrate_91_to_92
-from infra.schema import SCHEMA_VERSION
 from tests.v041_database import fresh_database, upgraded_v041
 
 

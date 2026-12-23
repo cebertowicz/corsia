@@ -13,7 +13,6 @@ from infra.time import utc_now_iso
 
 VENDORS = ("claude-code", "codex")
 # The name the built-in account is seeded with; account_label treats it as "never renamed".
-# migration_80_to_81_vendor_accounts keeps its own literal (a migration must not import moving code).
 DEFAULT_ACCOUNT_NAME = "Default"
 # The only causes a cleanup receipt may carry: fixed names from code, never provider text.
 AUTH_CLEANUP_CAUSES = frozenset({

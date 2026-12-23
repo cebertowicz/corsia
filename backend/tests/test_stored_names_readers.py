@@ -17,8 +17,6 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
-from infra.database_migrations import migrate_to_current
-from infra.schema import SCHEMA_VERSION
 from stored_names_fixtures import dead_letter, installed_metadata, message, registration_event, restart_registration
 from stored_names_fixtures import (
     ARTIFACT_ID,
@@ -31,7 +29,6 @@ from stored_names_fixtures import (
     SCOPE_ID,
     SYSTEM_BODY,
     THREAD_ID,
-    build_store,
     derived,
 )
 

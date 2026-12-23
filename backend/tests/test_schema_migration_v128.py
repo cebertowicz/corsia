@@ -8,20 +8,9 @@ from contextlib import closing
 import pytest
 
 from infra.database import initialize_schema
-from infra.database_migrations import MIGRATIONS, migrate_to_current
-from infra.migration_127_to_128_measure_registry import migrate_127_to_128
+from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
 from tests.v041_database import assert_upgrade_matches_fresh, fresh_database, upgraded_v041, v041_database
-
-_OLD_COUNTERS = """
-    CREATE TABLE outcome_event_counters (
-        counter    TEXT NOT NULL CHECK (counter IN (
-                     'duplicate_ignored', 'attribute_dropped', 'mapping_failed')),
-        event_name TEXT NOT NULL,
-        n          INTEGER NOT NULL DEFAULT 0 CHECK (n >= 0),
-        PRIMARY KEY (counter, event_name)
-    )
-"""
 
 
 def _columns(db: sqlite3.Connection, table: str) -> list[tuple[str, str]]:
@@ -44,29 +33,6 @@ def _fresh() -> sqlite3.Connection:
     return db
 
 
-def _wound_back_to_v127(*, registry_present: bool = False) -> sqlite3.Connection:
-    """A fresh current database wound back to schema 127, with two old counter totals."""
-    db = _fresh()
-    db.execute("DROP TABLE outcome_event_counters")
-    db.execute(_OLD_COUNTERS)
-    db.execute("INSERT INTO outcome_event_counters VALUES ('duplicate_ignored','github.pr.opened',7)")
-    db.execute("INSERT INTO outcome_event_counters VALUES ('attribute_dropped','github.pr.opened',3)")
-    if not registry_present:
-        db.execute("DROP TABLE measure_definitions")
-        db.execute("ALTER TABLE automation_schedules DROP COLUMN last_measures")
-    db.execute("DROP INDEX idx_outcome_events_agent_observed")
-    # Step 127's comments index is part of a 127 database.
-    assert _index_sql(db, "idx_doc_comments_user_created") is not None
-    db.execute("PRAGMA user_version=127")
-    db.commit()
-    return db
-
-
-def test_the_step_is_registered_at_127() -> None:
-    assert SCHEMA_VERSION == 230
-    assert MIGRATIONS[127] is migrate_127_to_128
-
-
 def test_an_upgrade_matches_a_fresh_schema_and_counts_by_agent_day_and_event() -> None:
     assert_upgrade_matches_fresh("outcome_event_counters", "measure_definitions", "automation_schedules")
     with closing(_fresh()) as fresh, closing(upgraded_v041()) as db:
@@ -74,14 +40,6 @@ def test_an_upgrade_matches_a_fresh_schema_and_counts_by_agent_day_and_event() -
         assert _key(db) == _key(fresh) == ["agent_thread_id", "day", "event_name", "counter"]
         for index in ("idx_outcome_events_agent_observed", "idx_measure_definitions_kind_name"):
             assert _index_sql(db, index) == _index_sql(fresh, index) is not None
-
-
-def test_the_step_runs_after_the_startup_schema_pass_and_again() -> None:
-    with closing(_wound_back_to_v127(registry_present=True)) as db:
-        migrate_127_to_128(db)
-        migrate_127_to_128(db)
-        assert {name for name, _ in _columns(db, "outcome_event_counters")} >= {"agent_thread_id", "day"}
-        assert db.execute("SELECT sum(n) FROM outcome_event_counters").fetchone()[0] == 10
 
 
 @pytest.mark.parametrize("build", [fresh_database, upgraded_v041])

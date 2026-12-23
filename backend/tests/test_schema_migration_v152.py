@@ -1,10 +1,7 @@
 """The person-step migration preserves existing updates and schema objects."""
 
-import sqlite3
 
 from infra.database_migrations import migrate_to_current
-from infra.migration_62_to_63_thread_updates import migrate_62_to_63
-from infra.migration_151_to_152_person_step import migrate_151_to_152
 from infra.schema import SCHEMA_VERSION
 from tests.v041_database import v041_database
 
@@ -35,16 +32,3 @@ def test_an_upgrade_keeps_updates_their_trigger_and_every_kind():
         "VALUES ('thread-1','person_step','plan_event','new','node','A step',0,'2026-01-01')"
     )
     assert db.execute("SELECT value FROM audit ORDER BY rowid DESC LIMIT 1").fetchone()[0] == "person_step"
-
-
-def test_rebuild_rolls_back_with_the_startup_transaction():
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE threads(id TEXT PRIMARY KEY)")
-    migrate_62_to_63(db)
-    db.commit()
-    old_schema = db.execute("SELECT sql FROM sqlite_master WHERE name='thread_updates'").fetchone()[0]
-    db.execute("BEGIN IMMEDIATE")
-    migrate_151_to_152(db)
-    db.rollback()
-    assert db.execute("SELECT sql FROM sqlite_master WHERE name='thread_updates'").fetchone()[0] == old_schema
-    assert db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'idx_thread_updates_%'").fetchone()[0] == 3

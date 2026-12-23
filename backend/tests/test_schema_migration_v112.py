@@ -6,39 +6,12 @@ import sqlite3
 
 import pytest
 
-from infra.database_migrations import MIGRATIONS
-from infra.migration_111_to_112_image_regions import REGION_COLUMNS, migrate_111_to_112
-from infra.migration_133_to_134_doc_stranded_suggestions import migrate_133_to_134
-from infra.migration_134_to_135_doc_decision_bulk import migrate_134_to_135
-from infra.migration_149_to_150_doc_insert_after import migrate_149_to_150
-from infra.migration_179_to_180_comment_replies_index import migrate_179_to_180
-from infra.migration_181_to_182_comment_tagged_user import migrate_181_to_182
-from infra.migration_183_to_184_comment_acks import migrate_183_to_184
-from infra.migration_206_to_207_suggestion_history import migrate_206_to_207
-from infra.migration_207_to_208_comment_source_snapshots import migrate_207_to_208
-from infra.schema import SCHEMA_SQL, SCHEMA_VERSION
+from infra.schema import SCHEMA_VERSION
 from tests.v041_database import fresh_database, upgraded_v041, v041_database
-
-_V111_DOC_COMMENTS = """
-    CREATE TABLE doc_comments (
-        id TEXT PRIMARY KEY, artifact_id TEXT NOT NULL, parent_id TEXT, author TEXT NOT NULL,
-        author_kind TEXT NOT NULL DEFAULT 'user', author_thread_id TEXT, body TEXT NOT NULL,
-        anchor_text TEXT, from_off INTEGER, to_off INTEGER, anchor_prefix TEXT, anchor_suffix TEXT,
-        review INTEGER NOT NULL DEFAULT 0, resolved INTEGER NOT NULL DEFAULT 0, acked INTEGER NOT NULL DEFAULT 0,
-        replacement TEXT, decision TEXT, decided_by TEXT, decided_by_thread_id TEXT, decided_at TEXT,
-        decision_event_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-    )
-"""
-_TOKEN_PLAN = "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
 
 
 def _columns(db: sqlite3.Connection) -> list[str]:
     return [row[1] for row in db.execute("PRAGMA table_info(doc_comments)")]
-
-
-def test_registered_as_the_current_step():
-    assert SCHEMA_VERSION == 230
-    assert MIGRATIONS[111] is migrate_111_to_112
 
 
 def test_an_upgraded_text_comment_has_no_region():
@@ -70,12 +43,6 @@ def test_fresh_schema_matches_a_migrated_one():
     index = "idx_doc_comments_region_number"
     assert fresh.execute("SELECT 1 FROM sqlite_master WHERE name=?", (index,)).fetchone()
     assert migrated.execute("SELECT 1 FROM sqlite_master WHERE name=?", (index,)).fetchone()
-
-
-def test_a_database_without_doc_comments_passes():
-    db = sqlite3.connect(":memory:")
-    migrate_111_to_112(db)
-    assert db.execute("SELECT 1 FROM sqlite_master WHERE name='doc_comments'").fetchone() is None
 
 
 def test_an_upgrade_keeps_an_endpoints_agent_use_terms(isolated_db):

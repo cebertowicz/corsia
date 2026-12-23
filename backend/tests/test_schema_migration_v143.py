@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from infra.migration_142_to_143_decision_source_index import migrate_142_to_143
 from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
 from tests.v041_database import assert_upgrade_matches_fresh, v041_database

@@ -15,19 +15,12 @@ from infra.conductor import (
 )
 
 import json
-import re
-import sqlite3
-from contextlib import closing
 
 import pytest
 
 from infra import key_store
 from infra.conductor import set_scope_coordinator
 from infra.database import get_db
-from infra.database_migrations import MIGRATIONS
-from infra.migration_96_to_97_key_store import migrate_96_to_97
-from infra.migration_106_to_107_key_store_credentials import _add_value_ref
-from infra.schema import SCHEMA_VERSION
 from tests.registry_helpers import make_thread
 from tests.v041_database import assert_upgrade_matches_fresh
 from tools.conductor_api_policy import off_limits
@@ -94,11 +87,6 @@ async def test_every_value_route_is_off_limits(conductor, method, path, body):
     result = await CorsiaApiTool().execute(method, path, body=body, _thread_id=conductor)
     assert result.startswith("Error:") and "off-limits" in result, result
     assert key_store.entry_metadata("web-search")["is_set"] is False
-
-
-def test_the_key_store_step_is_registered_at_96_on_the_current_ladder():
-    assert SCHEMA_VERSION == 230
-    assert MIGRATIONS[96] is migrate_96_to_97
 
 
 def test_an_upgraded_database_has_the_fresh_key_tables():

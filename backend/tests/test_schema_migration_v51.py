@@ -8,7 +8,6 @@ from infra.conductor import (
     set_project_conductor, set_scope_coordinator,
 )
 
-from tests.schema_rewind import rewind_to_v88_policy
 
 from contextlib import closing
 import json
@@ -18,7 +17,6 @@ import pytest
 
 from infra.conductor import set_scope_coordinator
 from infra.database import get_db
-from infra.database_migrations import migrate_to_current
 from infra.fresh_threads import create_fresh_thread
 from infra.schema import SCHEMA_SQL, SCHEMA_VERSION
 from tests.plan_writer_authorizer import raw_plan_seed
@@ -28,47 +26,6 @@ from tools.agent_roster_update import AgentRosterEntryTool, AgentRosterUpdateToo
 
 def test_fresh_schema_is_current_version():
     assert SCHEMA_VERSION == 230
-
-
-def test_roster_revision_migration_backfills_existing_threads(tmp_path):
-    path = tmp_path / "roster-revision.db"
-    with closing(sqlite3.connect(path)) as db:
-        db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, updated_at TEXT NOT NULL)")
-        db.execute("INSERT INTO threads VALUES ('thread', 'previous-revision')")
-        db.execute("PRAGMA user_version=50")
-        db.commit()
-
-    with closing(sqlite3.connect(path)) as db:
-        result = migrate_to_current(db, 51)
-        row = db.execute(
-            "SELECT agent_roster_updated_at FROM threads WHERE id='thread'"
-        ).fetchone()
-        assert (result.migrated, result.from_version, result.to_version) == (True, 50, 51)
-        assert row == ("previous-revision",)
-        assert not migrate_to_current(db, 51).migrated
-
-
-def test_fresh_and_migrated_roster_revision_columns_match(tmp_path):
-    with closing(sqlite3.connect(":memory:")) as fresh:
-        fresh.executescript(SCHEMA_SQL)
-        fresh_column = next(
-            row for row in fresh.execute("PRAGMA table_info(threads)")
-            if row[1] == "agent_roster_updated_at"
-        )
-
-    path = tmp_path / "migrated-roster-revision.db"
-    with closing(sqlite3.connect(path)) as legacy:
-        legacy.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, updated_at TEXT NOT NULL)")
-        legacy.execute("PRAGMA user_version=50")
-        legacy.commit()
-    with closing(sqlite3.connect(path)) as migrated:
-        migrate_to_current(migrated, 51)
-        migrated_column = next(
-            row for row in migrated.execute("PRAGMA table_info(threads)")
-            if row[1] == "agent_roster_updated_at"
-        )
-
-    assert migrated_column[1:] == fresh_column[1:]
 
 
 def test_fresh_threads_start_with_a_roster_revision():
