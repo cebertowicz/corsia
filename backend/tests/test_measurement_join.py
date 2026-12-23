@@ -30,6 +30,10 @@ PAGE_IDS = ",".join(["outcomes", "active_hours_per_outcome", "asks_per_outcome",
                      "answered_other_pct", "answered_neither_pct", "first_try_acceptance", "rejections_per_outcome",
                      "fresh_tokens_per_outcome", "estimated_human_hours_per_active_hour"])
 USER = {"id": "steve"}
+# A hang guard, not a latency budget: it ends the wait only when a page panel stops asking for a read it shares.
+# The second panel asked within 2.2 ms, the longest of 120 waits on a Mac, so 30 s leaves a busy CI host
+# four orders of magnitude of room.
+_HANG_GUARD_SECONDS = 30
 
 
 @pytest.fixture(autouse=True)
@@ -283,7 +287,7 @@ async def test_where_to_look_joined_with_the_page_equals_where_to_look_alone(iso
 
         async def held():
             if key[1] in both_asked:
-                await asyncio.wait_for(both_asked[key[1]].wait(), timeout=30)
+                await asyncio.wait_for(both_asked[key[1]].wait(), _HANG_GUARD_SECONDS)
             return await compute()
 
         return await lead(flights, key, held, loop)
@@ -305,6 +309,6 @@ async def test_where_to_look_joined_with_the_page_equals_where_to_look_alone(iso
         series, _, _, _, joined = await asyncio.gather(
             page.measurement_series(ids=PAGE_IDS, **scope), page.measurement_agents(**scope), page.measurement_models(**scope),
             cost_read(project, agent, cost_grain, USER), measurement_where_to_look(ids=PAGE_IDS, **scope))
-        both_asked.clear()  # where-to-look alone is one caller
+        both_asked.clear()  # in an agent scope, where-to-look alone asks for the chain costs once: nothing would release it
         assert joined == alone and series == page_series
         assert runs == dict.fromkeys(reads, 1), (project, agent)
