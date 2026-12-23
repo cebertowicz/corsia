@@ -150,7 +150,8 @@ def socket_dir_for_namespace(
     """Choose a short private socket path for this owner's backend lifetime."""
     owner_seed = instance_key or namespace
     digest = hashlib.sha256(f"{owner_seed}\0{namespace}".encode("utf-8")).hexdigest()[:16]
-    socket_dir = default_socket_root() / f"{digest}-{secrets.token_hex(12)}"
+    # The root's name holds the user id, up to 10 digits; this name stays short enough for the longest one.
+    socket_dir = default_socket_root() / f"{digest}-{secrets.token_hex(8)}"
     if len(str(socket_dir / ("s" * 32 + ".sock"))) > SOCKET_PATH_LIMIT:
         raise ValueError("browser socket directory path is too long")
     return socket_dir

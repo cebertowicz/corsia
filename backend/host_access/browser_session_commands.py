@@ -8,11 +8,11 @@ import os
 from dataclasses import replace
 from functools import partial
 from typing import Any, Sequence
-from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
-from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
+from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
+from host_access.browser_url import _javascript_url
 from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
 from infra.product_events import emit_product_event
 
@@ -80,11 +80,6 @@ def restart_notice(notices: dict[str, str], thread_id: str, notice: str | None) 
     return f"{restart} {notice}" if notice else restart
 
 
-def _javascript_url(value: str) -> bool:
-    try:
-        return urlsplit(value).scheme.lower() == "javascript"
-    except ValueError:
-        return False
 
 
 def _script_config(config: dict) -> bool:
@@ -157,7 +152,7 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
         runtime = await _start_again(owner, runtime, lease_id=lease_id, show_window=show_window, session=session)
     trusted_navigation, open_url = browser_own_open.own_open(
         args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
-    if (saved_sign_in := bool(runtime.record.profile or runtime.record.copy_of)) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
+    if (saved_sign_in := runtime.record.saved_sign_in) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
         upload_dir = browser_upload.staging_dir(owner.socket_dir, thread_id) if args[0] == "upload" else None
         if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2", upload_dir=upload_dir)):
             raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted, launch_scripts=scripted and not pane) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
@@ -221,7 +216,9 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         access = await browser_control.check_page_access(
             thread_id, partial(browser_cdp.page_password_probe, endpoint), browser_own_open.checked_args(args, open_url),
             resolve=partial(browser_dom_write.target_node, command, endpoint), session=runtime.record.session,
-            current_session=partial(owner.session_identity, thread_id), navigation_url=open_url)
+            current_session=partial(owner.session_identity, thread_id), navigation_url=open_url,
+            # The saved-login lookup runs only where the guard would open a password step for this probe.
+            login_ready=partial(browser_login_ready.ready_login, thread_id, runtime, command, endpoint))
         note, filled_field_visit, saved_fill = access.note, access.filled_field_visit, access.saved_fill
         # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
         await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
@@ -234,7 +231,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
             written = await browser_dom_write.counted_shared_action(command, endpoint, args, thread_id,
                                                                     partial(browser_pane_state.agent_acted, thread_id))
             return _noted(written, note)
-        saved_sign_in = bool(runtime.record.profile or runtime.record.copy_of)
+        saved_sign_in = runtime.record.saved_sign_in
         if guarded and args[0] == "fill" and len(args) == 3 and await browser_dom_write.is_dropdown(command, endpoint, args[1]):
             # The native fill clears a dropdown's choice and still reports it filled. With the pane open a fill
             # chooses the option by value or label (browser_dom_write), so this route does the same.
@@ -262,7 +259,8 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if result.timed_out or isinstance(error, str) and "timed out" in error.lower():
             return _noted(browser_cli.WAIT_TIMED_OUT, note)
     if filled_field_visit and args[0] == "snapshot":
-        hidden = browser_field_values.hidden_snapshot(result)
+        hidden = await asyncio.to_thread(  # a long page takes seconds
+            browser_field_values.hidden_snapshot, result, interactive="-i" in args)
         if hidden is None:
             return _noted(browser_control.SAVED_FILL_SNAPSHOT_WITHHELD if saved_fill else browser_control.FILLED_FIELD_SNAPSHOT_WITHHELD, note)
         result = hidden

@@ -77,6 +77,7 @@
 				caption={`Estimated hours of work delivered divided by your engaged hours; source: size-rated accepted outcomes and your time active in CORSIA; higher is better. n is size-rated accepted outcomes per ${chart.unit}.`}
 				minN={20}
 				minNText="fewer than 20 outcomes"
+				missingText={`No active time recorded that ${chart.unit}`}
 				ariaLabel={`Hours of work per hour you spend, ${chart.rangeText}`}
 				tickFormat={(value, decimals) => value.toFixed(decimals)}
 				valueFormat={(value) => value.toFixed(0)}

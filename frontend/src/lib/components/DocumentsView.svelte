@@ -492,9 +492,9 @@
 		opacity: 1;
 	}
 
-	.lib-error { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; padding: 14px; border-radius: var(--radius-sm); color: var(--red); background: color-mix(in srgb, var(--red) 8%, transparent); border: 1px solid color-mix(in srgb, var(--red) 25%, transparent); font-size: var(--text-footnote); }
+	.lib-error { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; padding: 14px; border-radius: var(--radius-sm); color: var(--red-text); background: color-mix(in srgb, var(--red) 8%, transparent); border: 1px solid color-mix(in srgb, var(--red) 25%, transparent); font-size: var(--text-footnote); }
 	.lib-error code { font-size: var(--text-caption); color: var(--text-tertiary); word-break: break-all; }
-	.lib-error button { font-size: var(--text-caption); font-weight: var(--fw-semibold); color: var(--red); background: none; border: 1px solid currentColor; border-radius: var(--radius-xs); padding: 3px 10px; cursor: pointer; }
+	.lib-error button { font-size: var(--text-caption); font-weight: var(--fw-semibold); color: var(--red-text); background: none; border: 1px solid currentColor; border-radius: var(--radius-xs); padding: 3px 10px; cursor: pointer; }
 	.row-skel { height: 38px; border-radius: var(--radius-sm); background: var(--bg-hover); margin: 3px 0; animation: pulse 1.4s ease-in-out infinite; }
 
 	.feed { display: flex; flex-direction: column; gap: 2px; }

@@ -285,8 +285,6 @@ def _authorize_install(db, used, item_ids, now):
             "these item_ids were not offered as new by that read: " + ", ".join(missing)
             + "; install only new item_ids from its skills list"
         )
-    if consent.load_receipt(db, used, INSTALL_OPERATION, texts, {"item_ids": sorted(item_ids)}) is not None:
-        raise consent.ConsentRefused("those skills were already installed from that read")
     return read["tools"]
 
 
@@ -309,7 +307,7 @@ async def _install(thread_id, thread, decision_id, card, item_ids) -> dict[str, 
                                consent_decision_id=decision_id)
     await _in_plan(lambda db: consent.record_receipt(db, used, INSTALL_OPERATION, {
         "items": [{key: row[key] for key in ("item_id", "sha256", "outcome", "reason", "detail") if key in row} for row in results],
-    }, {"item_ids": sorted(item_ids)}))
+    }, {"item_ids": sorted(item_ids), "at": now.isoformat()}))
     for row in results:
         _emit_event(thread_id, "install", outcome=str(row["outcome"]), count=1)
     installed = sum(1 for row in results if row["outcome"] == "installed")

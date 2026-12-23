@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 from infra import analytics_db
 from infra.presence_time import parse
-from infra.product_events import analytics_disabled, emit_product_event
+from infra.product_events import analytics_disabled, record_product_event
 from infra.ui_labels import SETTINGS_CREDENTIALS
 
 log = logging.getLogger(__name__)
@@ -252,7 +252,7 @@ def first_run_pending(conductor_id: str, *, db: sqlite3.Connection) -> bool:
 
 def emit(action: str, **properties: object) -> bool:
     """Emit one onboarding event and report confirmed persistence."""
-    return emit_product_event(CATEGORY, action, properties=dict(properties))
+    return record_product_event(CATEGORY, action, properties=dict(properties))
 
 
 def _already_emitted(action: str) -> bool | None:

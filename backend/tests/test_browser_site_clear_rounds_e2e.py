@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import pytest
 
-from host_access import browser_cdp, browser_session_commands, browser_session_launch, browser_site_clear
+from host_access import browser_cdp, browser_chrome_choice, browser_session_commands, browser_session_launch, browser_site_clear
 from host_access.browser_sessions import BrowserSessionOwner
 from tests import browser_cdp_proxy
 from tests.test_browser_site_clear_e2e import Handler
@@ -101,10 +101,10 @@ async def test_a_site_clear_leaves_no_page_closing_under_an_attaching_agent(monk
 
 def _chrome_behind_proxy(monkeypatch, directory):
     """Give the daemon, which launches Chrome itself on Linux, Chrome behind the race-forcing proxy."""
-    select = browser_session_launch.select_chrome
+    select = browser_chrome_choice.select_chrome
 
     async def behind_proxy(owner, agent_browser):
         chrome, source = await select(owner, agent_browser)
         return browser_cdp_proxy.wrapper_script(directory, chrome), source
 
-    monkeypatch.setattr(browser_session_launch, "select_chrome", behind_proxy)
+    monkeypatch.setattr(browser_chrome_choice, "select_chrome", behind_proxy)

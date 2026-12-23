@@ -7,21 +7,22 @@ The packaged launcher appends the server's stdout and stderr to ``service.log`` 
 - ``startup``, called from ``main`` before the server begins serving, rotates once if the log is
   already at or over the cap and cuts that previous file to its last ``MAX_SERVICE_LOG_BYTES``.
   This is the only whole-file copy, and it runs synchronously at boot, before any request.
-- While running, the loguru stderr sink wrapper in ``infra.log_locals`` calls ``check`` at most
-  every ``CHECK_INTERVAL_SECONDS``: it rotates when the log reaches the cap, or follows another
-  process's rotation by re-pointing this process's descriptors at the new file. A rotation while
+- While running, the thread that writes the log lines (``infra.service_log_writer``) calls
+  ``check`` after each one, and at most every ``CHECK_INTERVAL_SECONDS`` it looks at the file: it
+  rotates when the log reaches the cap, or follows another process's rotation by re-pointing this
+  process's descriptors at the new file. A rotation while
   running is a rename, an open and two ``dup2`` calls, never a copy: the previous file keeps the
   bytes written past the cap since the last check, so it can sit slightly over the cap.
 
 The module acts only when fd 1 or fd 2 is a regular file that is the same file (st_dev, st_ino)
 as the service log; a tty, pipe, test run or dev terminal is a no-op. Only the process that ran
 ``startup`` may rotate, so a child Python that inherited fd 2 never renames the file out from
-under the server. No setting, no new thread, timer, daemon or watcher: between checks a log
-write costs one ``time.monotonic`` read, and rotation reuses the descriptors the launcher gave
+under the server. No setting, timer, daemon or watcher, and no thread of its own: between checks
+a log write costs one ``time.monotonic`` read, and rotation reuses the descriptors the launcher gave
 us. Any ``OSError`` is reported once and rotation stops for this process; nothing here raises
-into a caller. The rotation notice and the failure note go straight to stderr because loguru's
-handlers are not re-entrant inside a sink (loguru raises if a sink calls the logger again), and
-the check runs inside the stderr sink.
+into a caller. The rotation notice and the failure note go straight to stderr: before the writer
+starts and after it stops, the check runs inside loguru's stderr sink (``infra.log_locals``), and
+loguru raises if a sink calls the logger again.
 """
 
 from __future__ import annotations
@@ -71,7 +72,7 @@ class _Rotation:
         self.disabled = False
 
     def check(self) -> None:
-        """Rotate at the cap, or follow a rotation by another process. Called from the sink."""
+        """Rotate at the cap, or follow a rotation by another process. Called after a log write."""
         if self.disabled:
             return
         now = time.monotonic()
@@ -97,7 +98,7 @@ class _Rotation:
         """Rename the log to ``.1`` and re-point fd 1/2 at a fresh file.
 
         ``trim`` cuts an oversized previous file to the cap. Only ``startup`` passes it: a copy
-        of up to the cap must never run inside the sink, on whatever thread is logging.
+        of up to the cap must never hold up log lines while the server runs.
         """
         try:
             sys.stdout.flush()
@@ -163,7 +164,7 @@ class _Rotation:
         """Repeat in the new file what a start block gives an investigator.
 
         Written straight to stderr in the service log's line format (infra.log_format): the
-        check runs inside loguru's stderr sink, and loguru forbids calling the logger from a
+        check can run inside loguru's stderr sink, and loguru forbids calling the logger from a
         sink.
         """
         # getattr: the hook exists only on free-threaded builds, and mypy types sys without it.
@@ -223,7 +224,7 @@ def startup(path: Path, cap: int = MAX_SERVICE_LOG_BYTES) -> _Rotation | None:
 
 
 def check() -> None:
-    """The periodic check the loguru stderr sink runs; one monotonic read when idle."""
+    """The periodic check that follows a log write; one monotonic read when idle."""
     state = _state
     if state is not None:
         state.check()

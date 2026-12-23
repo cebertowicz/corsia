@@ -198,7 +198,8 @@ def _prepare(row: Mapping[str, Any], run_input: Mapping[str, Any], shipped=None)
         raise inputs.StartRefused("refused: this chat has no model. Choose a model for this chat.")
     model_row = catalog_row(model, db=db)
     scope = dispatch_scope({}, project)
-    rows = scoped_status_rows(**scope)
+    # A newer release leaves this chat's own model out of the list; the chat still runs on it.
+    rows = scoped_status_rows(**scope, named=(model_row or {}).get("id"))
     status_row = next((item for item in rows if model in (item.get("id"), item.get("litellm_model"))), None)
     name = (status_row or {}).get("display_name") or (model_row or {}).get("display_name") or model
     cause = locality_refusal(model_row, thread_local_only=bool(owner["local_only"]),

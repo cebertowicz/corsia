@@ -16,7 +16,7 @@ fail() { :; }
 BACKEND_PORT=9999
 source scripts/corsia.d/runtime.sh
 require_port_served_by_this_checkout() { return 0; }
-is_backend_running() { return 1; }
+backend_listener_state() { printf down; }
 backend_pids() { :; }
 resolve_bind_host() { printf '127.0.0.1'; }
 env() { printf 'run %s\\n' "$RUN"; }

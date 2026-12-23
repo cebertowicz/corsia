@@ -41,7 +41,7 @@ it('shows the script, trigger, purpose and request with approve and reject', asy
 	document.body.appendChild(target);
 	const component = mount(HostAccessPendingRequestDrawer, { target, props: {
 		lease, deciding: false, rejectDisabled: false,
-		approveDisabled: !approvalReady(lease), onApprove: approve, onReject: reject, onClose: vi.fn(),
+		approveDisabled: !approvalReady(lease), onApprove: approve, onReject: reject,
 	} });
 	flushSync();
 	expect(target.textContent).toContain('task.py');
@@ -81,7 +81,7 @@ it('shows the empty triggers and cadence for a scheduled script with saved items
 	document.body.appendChild(target);
 	const component = mount(HostAccessPendingRequestDrawer, { target, props: {
 		lease, deciding: false, rejectDisabled: false, approveDisabled: false,
-		onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
+		onApprove: vi.fn(), onReject: vi.fn(),
 	} });
 	flushSync();
 	const sections = [...target.querySelectorAll('.decision-body section')];
@@ -112,7 +112,7 @@ it('says an incomplete script request cannot be approved, and names Deny', async
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
 			lease, deciding: false, rejectDisabled, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
+			onApprove: vi.fn(), onReject: vi.fn(),
 		} });
 		flushSync();
 		expect(target.querySelector('.blocked-line')?.textContent?.trim()).toBe(line);
@@ -146,7 +146,7 @@ it('hides the Purpose label when the purpose is empty, in every state of the scr
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
 			lease, deciding: false, rejectDisabled, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
+			onApprove: vi.fn(), onReject: vi.fn(),
 		} });
 		flushSync();
 		expect(labels(target)).toEqual(shown
@@ -178,7 +178,7 @@ it('lists named saved items after timing and hides the section when there are no
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
 			lease, deciding: false, rejectDisabled: false, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
+			onApprove: vi.fn(), onReject: vi.fn(),
 		} });
 		flushSync();
 		const sections = [...target.querySelectorAll('.decision-body section')];
@@ -211,7 +211,7 @@ it('shows timing when a schedule or rules exist and adds the event suffix', asyn
 		const lease = { ...base, trigger: { cadence_seconds: seconds }, rules: [...rules] };
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
 			lease, deciding: false, rejectDisabled: false, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
+			onApprove: vi.fn(), onReject: vi.fn(),
 		} });
 		flushSync();
 		const section = [...target.querySelectorAll('.decision-body section')].find((s) => s.querySelector('.section-label')?.textContent?.trim() === 'When it runs');
@@ -233,7 +233,7 @@ it('hides timing with no cadence or rules while showing the empty Triggers line'
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
 			lease: { ...base, trigger: { cadence_seconds: seconds } }, deciding: false, rejectDisabled: false, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
+			onApprove: vi.fn(), onReject: vi.fn(),
 		} });
 		flushSync();
 		const sections = [...target.querySelectorAll('.decision-body section')];
@@ -324,7 +324,7 @@ it('lists the rules that can start a script after its saved items; with none, sa
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
 			lease, deciding: false, rejectDisabled: false, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
+			onApprove: vi.fn(), onReject: vi.fn(),
 		} });
 		flushSync();
 		const sections = [...target.querySelectorAll('.decision-body section')];
@@ -416,7 +416,7 @@ it('puts Deny beside Approve as the other drawers do: a secondary button, no red
 		document.body.appendChild(target);
 		const component = mount(HostAccessPendingRequestDrawer, { target, props: {
 			lease, deciding: false, rejectDisabled, approveDisabled: false,
-			onApprove: vi.fn(), onReject: vi.fn(), onClose: vi.fn(),
+			onApprove: vi.fn(), onReject: vi.fn(),
 		} });
 		flushSync();
 		const row = [...target.querySelector('.decision-buttons')!.children];

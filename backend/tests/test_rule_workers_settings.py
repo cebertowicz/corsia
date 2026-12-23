@@ -137,6 +137,28 @@ async def test_a_profile_overrides_only_its_keys_and_runs_the_larger_context_var
 
 
 @pytest.mark.asyncio
+async def test_a_chat_on_a_model_a_release_replaced_still_starts_workers(world, spawned):
+    from automation import worker_runner
+    from connections.harness_model_rows import normalize_claude_models
+    from infra.database import get_db
+    from llm.model_status import get_model_status_rows
+    from test_added_account_catalog import _discover
+    from vendor_account_fixtures import signed_in_default
+
+    usage = {"rawMaxTokens": 200_000, "maxTokens": 200_000}
+    _discover(get_db(), "claude-code", signed_in_default("claude-code"), normalize_claude_models({"models": [
+        {"value": name, "resolvedModel": name, "displayName": name, "contextUsage": usage}
+        for name in ("claude-sonnet-5-6", "claude-sonnet-5-5")
+    ]}, harness_version="2.1.354", timestamp="2026-12-22T00:00:00+00:00"))
+    _owner_model("claude-code/claude-sonnet-5-5")
+    assert "claude-code/claude-sonnet-5-5" not in {row["id"] for row in get_model_status_rows()}
+    await make_rule()
+    await request()
+    assert await worker_runner.drive() == 1
+    assert spawned[0]["model"] == "claude-code/claude-sonnet-5-5"
+
+
+@pytest.mark.asyncio
 async def test_a_window_that_fits_runs_the_model_as_it_is(world, spawned):
     from automation import worker_runner
 

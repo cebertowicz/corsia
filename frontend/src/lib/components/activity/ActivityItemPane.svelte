@@ -34,18 +34,20 @@
 	 * through the call its own surface already uses; the list then re-reads, and the item leaves only when the server
 	 * stops returning it. Every outcome of a press is reported here; nothing here writes the attention queue's state.
 	 */
-	let { item, workspaceKey, phone = false, showBrowser = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, onActed, onKeep, onOpenChat }: {
+	let { item, workspaceKey, phone = false, showBrowser = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, surface = 'activity', onActed, onKeep, onOpenChat }: {
 		item: ActivityQueueItem;
 		workspaceKey: string;
 		phone?: boolean;
 		showBrowser?: boolean;
 		draft?: DecisionDraft;
-		onDraft: (draft: DecisionDraft) => void;
-		onClearDraft: () => void;
+		onDraft: (draft: DecisionDraft, key: string) => void;
+		onClearDraft: (key: string) => void;
 		noLonger?: boolean;
 		stale?: boolean;
 		/** The open document's replies were all read while it stayed open (elsewhere, or by Mark all read). */
 		allRead?: boolean;
+		/** Where this pane is shown, so an act beside a chat (`lane`) is counted apart from one in Activity. */
+		surface?: 'activity' | 'lane';
 		/** Re-read the queue after an act landed. */
 		onActed: () => Promise<void> | void;
 		/** The server let the item go without doing what was pressed: keep it open, with the reason, until the person moves on. */
@@ -70,8 +72,8 @@
 	// (tab strip or phone sheet) returns to the task.
 	const browserShown = $derived(!!browserThread && showBrowser
 		&& ($threadWorkspaces[workspaceKey]?.tabs ?? []).some((tab) => tab.kind === 'browser' && tab.threadId === browserThread));
-	// The open document keeps its original lookup context until the person moves on.
-	const documentThread = untrack(() => item.source.thread_id);
+	// What this pane was opened on, read once: an answer can land after the person moved on, when the prop is another's.
+	const { key: ownKey, source: { thread_id: documentThread } } = untrack(() => item);
 	const who = $derived({ name: item.source.thread_label, id: item.source.thread_id ?? item.key });
 
 	let sending = $state(false);
@@ -88,7 +90,7 @@
 	const rationaleOptionId = $derived(decision?.options.find((option) =>
 		Array.isArray(decision.recommendation) ? decision.recommendation.includes(option.id) : decision.recommendation === option.id,
 	)?.id ?? null);
-	function saveDraft() { onDraft({ selected, picked: [...picked], other }); }
+	function saveDraft() { onDraft({ selected, picked: [...picked], other }, ownKey); }
 	let lookup = $state<DocumentLookup | { status: 'resolving' } | null>(null);
 
 	// A document item opens in Activity's workspace as its only tab; the item it replaces is closed through the
@@ -123,7 +125,7 @@
 			pressed = { outcome: 'failed', text: `Couldn’t ${verb}. Try again.` };
 		}
 		emitProductEvent('activity', 'acted', {
-			kind: item.kind, action, outcome: pressed.outcome, ...(pressed.outcome === 'refused' ? { reason: pressed.reason } : {}),
+			surface, kind: item.kind, action, outcome: pressed.outcome, ...(pressed.outcome === 'refused' ? { reason: pressed.reason } : {}),
 		});
 		try {
 			if (pressed.outcome === 'failed') {
@@ -150,7 +152,7 @@
 				picked: isPickAny(d) ? [...picked] : null,
 				other,
 			}, answerMutation);
-			if (outcome.status === 'ok') onClearDraft();
+			if (outcome.status === 'ok') onClearDraft(ownKey);
 			if (outcome.status === 'ok' || outcome.status === 'gone') answerMutation = null;
 			return answerPressed(outcome);
 		});

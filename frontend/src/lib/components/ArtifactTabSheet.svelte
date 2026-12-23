@@ -13,6 +13,7 @@
 	import { isTabChanged, type ArtifactTab } from '$lib/stores/artifactWorkspace';
 	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 	import { emailTabTitle } from '$lib/emailDraft';
+	import { tabIcon, tabIconKind } from './ArtifactTabStrip.svelte';
 
 	let { tabs, activeKey, onSelect, onClose, onCloseSheet }: {
 		tabs: ArtifactTab[];
@@ -40,14 +41,9 @@
 					data-drawer-autofocus={t.instanceId === activeKey ? '' : undefined}
 					onclick={() => pick(t.instanceId)}
 				>
+					<!-- The strip's own glyph pick. The sheet is not told which documents are images, so they draw as pages here. -->
 					<span class="sheet-ico">
-						{#if t.kind !== 'document'}
-							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z" /></svg>
-						{:else if t.artifactId && $emailDraftHeaders[t.artifactId]}
-							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></svg>
-						{:else}
-							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></svg>
-						{/if}
+						{@render tabIcon(tabIconKind(t, { email: !!(t.artifactId && $emailDraftHeaders[t.artifactId]), image: false }), 16, 1.7, undefined)}
 					</span>
 					<span class="sheet-title">{title}</span>
 					{#if t.status === 'error' || t.status === 'unavailable'}
@@ -91,7 +87,7 @@
 		background: color-mix(in srgb, var(--text-primary) 7%, transparent);
 		border-radius: var(--radius-pill); padding: 2px 8px;
 	}
-	.sheet-tag.err { color: var(--red); background: var(--red-bg); }
+	.sheet-tag.err { color: var(--red-text); background: var(--red-bg); }
 	.sheet-close {
 		flex-shrink: 0; display: flex; align-items: center; justify-content: center;
 		width: 36px; height: 36px; margin-right: 4px; border-radius: var(--radius-xs);

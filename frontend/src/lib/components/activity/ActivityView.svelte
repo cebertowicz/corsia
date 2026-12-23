@@ -92,7 +92,7 @@
 	// The person's moves, sent to the server and read back; setting aside the open item moves on to the next Today item.
 	const placing = createPlacing({
 		queue: () => store.queue, reload: () => store.reload(), openKey: () => openKey,
-		onLeft: (key) => { advance((store.queue?.items ?? []).filter((item) => !isLater(item) && item.key !== key), key); },
+		onLeft: (key) => { advance((store.queue?.items ?? []).filter((item) => item.key !== key), key); },
 	});
 	const todayCount = $derived(store.queue?.count ?? 0);
 	const notes = createNoteActions({ notifications: () => notifications, openKey: () => openKey, actOnOpen: () => acted(paneInstance), reload: () => store.reload() });
@@ -189,7 +189,7 @@
 		openKey = key;
 	}
 
-	/** Keep an approved review's unread document open; otherwise advance within its list. */
+	/** Keep an approved review's unread document open; otherwise advance within its list. A Later item opens only when picked. */
 	function advance(current: readonly ActivityQueueItem[], key: string) {
 		advancing = null;
 		kept = null;
@@ -197,7 +197,7 @@
 		const document = artifact ? store.queue?.notifications.items.find((item) => documentDetailOf(item)?.artifact_id === artifact) : undefined;
 		if (document) { openKey = document.key; return; }
 		const list = lastOpen ? tabOf(lastOpen) : tab;
-		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current);
+		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current.filter((item) => !isLater(item)));
 		if (following) moveTo(following);
 		else { holdOpen = lastOpen?.kind === 'approval'; openKey = null; phoneOpen = false; paneInstance += 1; }
 		void refocus();
@@ -330,8 +330,7 @@
 		{#if openItem}
 			{#key paneInstance}
 				{@const mountedInstance = paneInstance}
-				{@const mountedKey = openItem.key}
-				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(mountedKey)} onDraft={(draft) => decisionDrafts.set(mountedKey, draft)} onClearDraft={() => decisionDrafts.delete(mountedKey)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
+				<ActivityItemPane item={openItem} {workspaceKey} phone={$isMobile} showBrowser={!$isMobile || phoneOpen} draft={decisionDrafts.get(openItem.key)} onDraft={(draft, key) => decisionDrafts.set(key, draft)} onClearDraft={(key) => decisionDrafts.delete(key)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
 			{/key}
 		{:else if !loading && store.status === 'ready'}
 			<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length, tab === 'tasks' ? todayCount : undefined)}</div>

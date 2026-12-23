@@ -269,15 +269,22 @@ def test_import_events_expose_only_counts_and_outcomes(wired, monkeypatch):
     ]
 
 
-def test_installs_from_that_read_for_one_hour_only(wired, monkeypatch):
+def test_installs_from_that_read_for_one_hour_only(wired, monkeypatch, tmp_path):
+    from core.skill_resolution import skill_scope_root
+
     decision_id = _consent(wired)
     item_id = json.loads(asyncio.run(_execute(consent_decision_id=decision_id)))["skills"][0]["item_id"]
     stray = asyncio.run(_execute(consent_decision_id=decision_id, mode="install", item_ids=["nope"]))
     assert "were not offered as new by that read: nope" in stray
     done = json.loads(asyncio.run(_execute(consent_decision_id=decision_id, mode="install", item_ids=[item_id])))
     assert done["installed"] == 1
-    twice = asyncio.run(_execute(consent_decision_id=decision_id, mode="install", item_ids=[item_id]))
-    assert "already installed from that read" in twice
+    skill_md = (skill_scope_root(scope="workspace", workspace=tmp_path / "workspace", db=None)
+                / "skills" / "rfc-writer" / "SKILL.md")
+    before = skill_md.read_bytes()
+    twice = json.loads(asyncio.run(_execute(consent_decision_id=decision_id, mode="install", item_ids=[item_id])))
+    assert twice["installed"] == 0
+    assert twice["results"][0]["outcome"] == "already_here"
+    assert skill_md.read_bytes() == before
     later = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1, minutes=1)
     monkeypatch.setattr(tool_module, "_now", lambda: later)
     expired = asyncio.run(_execute(consent_decision_id=decision_id, mode="install", item_ids=[item_id]))
@@ -297,6 +304,36 @@ def test_a_failed_install_keeps_its_reason_in_the_receipt(wired, monkeypatch):
     assert done["results"] == [failed]
     assert _receipt(wired, tool_module.INSTALL_OPERATION)["items"] == [
         {key: failed[key] for key in ("item_id", "sha256", "outcome", "reason", "detail")}]
+
+
+def test_a_failed_install_can_be_tried_again(wired, tmp_path, monkeypatch):
+    """Every pick failing installs nothing, so the person's retry runs again instead of being refused."""
+    from core.skill_resolution import skill_scope_root
+    from onboarding import agent_import_skills
+
+    decision_id = _consent(wired)
+    item_id = json.loads(asyncio.run(_execute(consent_decision_id=decision_id)))["skills"][0]["item_id"]
+    real_install_skills = agent_import_skills.install_skills
+    failed = {"item_id": item_id, "name": "rfc-writer", "sha256": "a" * 64, "outcome": "failed",
+              "reason": "save_error"}
+    monkeypatch.setattr(agent_import_skills, "install_skills", lambda *_args, **_kwargs: [failed])
+    first = json.loads(asyncio.run(_execute(consent_decision_id=decision_id, mode="install", item_ids=[item_id])))
+    assert first["installed"] == 0
+    monkeypatch.setattr(agent_import_skills, "install_skills", real_install_skills)
+
+    raw = asyncio.run(_execute(consent_decision_id=decision_id, mode="install", item_ids=[item_id]))
+    assert not raw.startswith("❌"), raw
+    again = json.loads(raw)
+    assert again["installed"] == 1
+    assert again["results"][0]["outcome"] == "installed"
+    skills = skill_scope_root(scope="workspace", workspace=tmp_path / "workspace", db=None) / "skills"
+    assert (skills / "rfc-writer" / "SKILL.md").is_file()
+    rows = wired.execute(
+        "SELECT result_json FROM plan_mutation_receipts WHERE operation=?",
+        (tool_module.INSTALL_OPERATION,)).fetchall()
+    assert len(rows) == 2
+    outcomes = sorted(json.loads(row["result_json"])["items"][0]["outcome"] for row in rows)
+    assert outcomes == ["failed", "installed"]
 
 
 def test_install_needs_a_finished_read(wired):

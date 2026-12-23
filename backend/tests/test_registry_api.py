@@ -91,7 +91,6 @@ def _archive_thread(thread_id: str) -> None:
         db.close()
 
 
-@pytest.mark.integration
 def test_get_artifact_by_id_checks_access_and_lifecycle(integration_client):
     from infra.database import get_db
     from registry import models
@@ -124,7 +123,6 @@ def test_get_artifact_by_id_checks_access_and_lifecycle(integration_client):
     assert response.json()["artifact"]["path"] == "/workspace/.worktrees/example/doc.md"
 
 
-@pytest.mark.integration
 class TestRegisterAndResolve:
     def test_register_then_resolve_roundtrip(self, integration_client):
         sid = _mk_thread()
@@ -318,7 +316,6 @@ class TestRegisterAndResolve:
         assert r.status_code == 400
 
 
-@pytest.mark.integration
 class TestProjectArtifacts:
     def _project(self, client) -> dict:
         r = client.post(f"/api/projects?token={_TOKEN}",
@@ -445,7 +442,6 @@ class TestProjectArtifacts:
         assert r.json()["artifact"]["path"] == url
 
 
-@pytest.mark.integration
 class TestArtifactRetention:
     def test_register_rejects_subscriber_durable_promotion(self, integration_client):
         owner = _mk_thread()
@@ -472,7 +468,6 @@ class TestArtifactRetention:
         )
 
 
-@pytest.mark.integration
 class TestArtifactDisplayAndReconcile:
     def test_display_hide_and_unhide_change_surfacing_only(self, integration_client):
         sid = _mk_thread()
@@ -1244,7 +1239,6 @@ def _rehome_pr(client, ext: str, *, new_owner: str, actor: str, authority, reaso
     )
 
 
-@pytest.mark.integration
 class TestArtifactOwnershipTransfer:
     """A2.5 explicit re-home / release authority + projection (HTTP surface)."""
 

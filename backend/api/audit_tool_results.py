@@ -83,7 +83,7 @@ _ROWS_SQL = (
     f"CASE WHEN {_READABLE} THEN CASE WHEN json_type(messages.metadata,'$.is_error')='true' "
     "THEN 1 ELSE 0 END ELSE 0 END AS failed "
     "FROM threads t INDEXED BY idx_threads_user "
-    "CROSS JOIN messages INDEXED BY idx_messages_session ON messages.thread_id=t.id "
+    "CROSS JOIN messages INDEXED BY idx_messages_thread ON messages.thread_id=t.id "
     "WHERE t.user_id=:user_id AND messages.role='tool' AND " + _WINDOW
 )
 

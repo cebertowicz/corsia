@@ -8,6 +8,8 @@ import pytest
 
 from infra.project_repo_policy import RepoPolicy
 from tools import shell_guard
+from tools import shell_worktree_guard
+from tools import repo_sandbox_profile
 
 
 def _git_repo(path: Path) -> Path:
@@ -105,7 +107,7 @@ def test_verified_worktree_git_grant_is_independent_of_working_dir(
     outside = tmp_path / "outside"
     outside.mkdir()
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [_policy(repo)],
     )
@@ -213,7 +215,7 @@ def test_repo_without_verified_worktree_gets_no_ordinary_git_grant(
     outside = tmp_path / "outside"
     outside.mkdir()
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [_policy(repo)],
     )
@@ -248,7 +250,7 @@ def test_nonreciprocal_worktree_gets_no_ordinary_git_grant(
             encoding="utf-8",
         )
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [_policy(repo)],
     )
@@ -282,7 +284,7 @@ def test_unenforceable_policy_gets_no_ordinary_git_grant(
     repo = _git_repo(tmp_path / "repo")
     _linked_worktree(repo)
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [_policy(repo, **policy_kwargs)],
     )
@@ -336,13 +338,13 @@ def test_verified_worktree_git_effects_are_cwd_independent_and_controls_stay_den
     outside = tmp_path / "outside"
     outside.mkdir()
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [_policy(repo)],
     )
     # The cwd grant must not cover the sibling repo: its write access must
     # come from the verified-worktree profile, not Safehouse --add-dirs.
-    monkeypatch.setattr(shell_guard, "get_allowed_dirs_rw", lambda: [outside])
+    monkeypatch.setattr(shell_worktree_guard, "get_allowed_dirs_rw", lambda: [outside])
     monkeypatch.setattr(shell_guard, "get_sandbox_add_dirs_rw", lambda _thread_id, policies=None: [outside])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_ro", lambda policies=None: [])
 

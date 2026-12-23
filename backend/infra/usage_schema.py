@@ -67,7 +67,7 @@ USAGE_SCHEMA_SQL = """
         )
     );
     """ + LLM_USAGE_TURN_INDEX + """;
-    CREATE INDEX IF NOT EXISTS idx_llm_usage_session
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_thread
         ON llm_usage(thread_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_llm_usage_commitment
         ON llm_usage(plan_commitment_id, created_at);

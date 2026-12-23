@@ -120,6 +120,7 @@ require_owned_service_definition() {{ :; }}
 require_loaded_service_owns_port() {{ :; }}
 service_is_loaded() {{ return 0; }}
 is_backend_running() {{ return 0; }}
+backend_listener_state() {{ printf healthy; }}
 app_mode_hold_update_lock() {{ :; }}
 drain_and_wait() {{ :; }}
 bootout_service_and_wait() {{ return 1; }}

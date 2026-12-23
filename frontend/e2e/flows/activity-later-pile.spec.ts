@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { test, expect } from '../support/test';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { createSession, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
+import { createThread, openAppPastLanding, TEST_TOKEN } from '../support/corsia';
 
 // What is real: the disposable mock backend, the plan service that raises the person's tasks (one dated ahead by its
 // asker), the Activity read, the set-aside menu's writes to /api/attention/places, and the reload that reads them back.
@@ -76,7 +76,7 @@ test('a task set aside, dated and brought back stays where it was put across a r
 	test.skip(process.env.CORSIA_E2E_MOCK !== '1' || info.project.name !== 'chromium-desktop');
 	test.setTimeout(180_000);
 	await page.setViewportSize({ width: 1440, height: 900 });
-	const thread = await createSession(request, 'Errands');
+	const thread = await createThread(request, 'Errands');
 	await raiseTasks(thread);
 	await openAppPastLanding(page);
 	await openActivity(page);

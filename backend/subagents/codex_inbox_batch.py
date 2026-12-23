@@ -135,7 +135,7 @@ async def deliver_live_inbox_batch(
 
     from llm.locality import LOCALITY_REFUSALS
     from llm.resolution import resolve_thread_target
-    from subagents.codex_runtime import settle_dead_live_generation_if_observed
+    from subagents.codex_turn_settlement import settle_dead_live_generation_if_observed
 
     dead_live = False
     async with _LIVE.lock(thread_id):

@@ -15,7 +15,6 @@ def _unique_name(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
-@pytest.mark.integration
 class TestProjectDetailFreshDB:
 
     def test_detail_returns_200_without_v1_task_or_notes_fields(self, integration_client):
@@ -67,7 +66,6 @@ class TestProjectDetailFreshDB:
         assert again.status_code == 409, again.text
 
 
-@pytest.mark.integration
 class TestNullPlanningRoot:
 
     def test_detail_returns_200_when_legacy_conversion_clears_path(self, integration_client):
@@ -121,7 +119,6 @@ class TestNullPlanningRoot:
         assert detail.json()["path"] == str(legacy)
 
 
-@pytest.mark.integration
 class TestProjectCreateInit:
 
     def test_create_persists_accent_color(self, integration_client):
@@ -357,7 +354,6 @@ class TestProjectCreateInit:
         assert badp.status_code == 400, badp.text
 
 
-@pytest.mark.integration
 class TestProjectArchiveLifecycle:
 
     def test_archive_hides_from_active_then_restore_brings_back(self, integration_client):

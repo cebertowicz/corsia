@@ -173,7 +173,7 @@ def test_resident_bytes_is_kept_only_when_oMLX_gives_a_positive_number():
     assert local_model.from_recommendation({**row, "resident_bytes": 42}).view()["resident_bytes"] == 42
 
 
-def test_recommendation_rows_below_32k_are_unusable_and_the_window_caps_at_256k():
+def test_recommendation_rows_below_32k_are_unusable_and_a_large_window_is_kept():
     rows = [
         {"repo_id": "org/short-oQ4e", "download_bytes": 10, "max_context": 32_767},
         {"repo_id": "org/broken", "download_bytes": True, "max_context": 65_536},
@@ -181,7 +181,8 @@ def test_recommendation_rows_below_32k_are_unusable_and_the_window_caps_at_256k(
         {"repo_id": "org/Long-Model-oQ4e-mtp", "download_bytes": 10, "max_context": 1_048_576},
     ]
     usable = [model for row in rows if (model := local_model.from_recommendation(row)) is not None]
-    assert usable == [LocalModel("org/Long-Model-oQ4e-mtp", 10, 262_144)]
+    assert usable == [LocalModel("org/Long-Model-oQ4e-mtp", 10, 1_048_576)]
+    assert local_model.from_recommendation(local_model.to_record(usable[0])) == usable[0]
 
 
 def _no_row_reaches_32k(monkeypatch):

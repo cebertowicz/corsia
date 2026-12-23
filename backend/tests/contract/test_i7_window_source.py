@@ -30,10 +30,6 @@ pytestmark = pytest.mark.contract
 MODEL_ID = "i7-omlx-window"
 STALE_WINDOW = 1_048_576
 REAL_WINDOW = 503_808
-# Nothing is saved for this row, so both incident windows now count against the
-# CORSIA checkpoint default; a below-default move keeps the freshness pin visible.
-MOVED_WINDOW = 200_000
-DEFAULT_WINDOW = 262_144
 
 # The one module allowed to read a model's stored window; everything else
 # derives from it. Discovery writers populate it, so they are the source.
@@ -187,23 +183,16 @@ def test_fit_math_uses_the_window_the_catalog_now_holds(isolated_db):
             db.close()
 
     before = _window()
-    assert before == DEFAULT_WINDOW, (
-        f"fit math reported {before} for a row with nothing saved; the "
-        f"provider's {STALE_WINDOW} counts against the CORSIA default."
+    assert before == STALE_WINDOW, (
+        f"fit math reported {before} for a local row with nothing saved; it "
+        f"counts against the provider's own {STALE_WINDOW}."
     )
     _discover_provider_window(REAL_WINDOW)
     after = _window()
-    assert after == DEFAULT_WINDOW, (
+    assert after == REAL_WINDOW, (
         "fit math served a stale window after the provider window moved "
         f"({before} -> {REAL_WINDOW}); it still computed against {after}. A "
         "window is a runtime fact, never a cached one."
-    )
-    # The default must not become the cache it replaces: the first move below it
-    # reaches the very next computation.
-    _discover_provider_window(MOVED_WINDOW)
-    assert _window() == MOVED_WINDOW, (
-        f"fit math kept {DEFAULT_WINDOW} after the catalog moved below it to "
-        f"{MOVED_WINDOW}; the default froze the window it is meant to cap."
     )
 
 
@@ -284,9 +273,7 @@ def test_pressure_trigger_uses_the_current_window_not_the_recorded_one(isolated_
             checkpoint_admissible=True,
         ))
 
-    # Nothing is saved, so the current window is the CORSIA default — still not
-    # the 1,048,576 the last turn's receipt recorded.
-    assert current_window == DEFAULT_WINDOW
+    assert current_window == REAL_WINDOW
     assert decision(current_window) is BoundaryDecision.WAIT
     assert decision(STALE_WINDOW) is BoundaryDecision.PROCEED
 
@@ -320,9 +307,7 @@ def test_widget_preview_uses_the_current_window_not_the_recorded_one(isolated_db
         db.close()
     assert measured is not None, "the seeded thread must expose a measured proof"
     assert measured["context_usage"]["model_context_window"] == STALE_WINDOW
-    # Nothing is saved, so the live projection counts against the CORSIA
-    # default; either way it is not the window the recorded receipt names.
-    assert preview["model_context_window"] == DEFAULT_WINDOW, (
+    assert preview["model_context_window"] == REAL_WINDOW, (
         f"the next-turn preview kept {preview['model_context_window']} after "
         f"the provider window moved to {REAL_WINDOW}; a terminal receipt is "
         "historical and cannot own the widget projection"

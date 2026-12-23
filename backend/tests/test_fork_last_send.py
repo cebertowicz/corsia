@@ -427,6 +427,44 @@ def test_a_codex_opening_send_is_copied_however_much_history_the_save_carried(co
     assert source.prefix == CODEX_SAVED
 
 
+def test_a_row_a_large_codex_file_does_not_have_yet_is_passed_over(codex, monkeypatch):
+    """In a file longer than the read back, a missing newest row looks the same as one further back."""
+    from llm import codex_rollout_boundary
+
+    step = _codex_step("call-2", "done-2", "out-2", "receipt")
+    monkeypatch.setattr(codex_rollout_boundary, "_ROLLOUT_TAIL_SCAN_BYTES", len(step + CODEX_END) + 400)
+    codex.history.rows[:] = [*CODEX_ROWS, _row(5, "row-o", "assistant", "", calls=("exec-2",)),
+                             _row(6, "row-2", "tool", "", call_id="exec-2", step="row-o"),
+                             _row(7, "next-row", "user", "hello")]
+    codex.rollout.write_bytes(CODEX_EARLIER + step + CODEX_END)
+
+    source = _copy("codex")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == CODEX_EARLIER + step
+
+
+def test_rows_further_back_than_the_read_give_no_copy_and_stay_unread(codex, monkeypatch):
+    from llm import codex_rollout_boundary
+
+    reads = []
+    reverse = codex_rollout_boundary._reverse_records
+
+    def counted(stream, tail_bytes=None):
+        reads.append(tail_bytes)
+        return reverse(stream, tail_bytes)
+
+    monkeypatch.setattr(codex_rollout_boundary, "_ROLLOUT_TAIL_SCAN_BYTES", len(CODEX_END))
+    monkeypatch.setattr(codex_rollout_boundary, "_reverse_records", counted)
+    codex.history.rows[:] = CODEX_ROWS
+    codex.rollout.write_bytes(CODEX_EARLIER + CODEX_END)
+
+    assert _copy("codex") == "boundary_outside_tail:user,opening_send_answered"
+    *rows, opening = reads
+    assert rows == [len(CODEX_END)] * 3  # The step's result, the answer and the message: only the tail each time.
+    assert opening is None  # Stops at the newest receipt.
+
+
 # ---- Native: the loop holds what it sent ----
 
 def _response(*, tools: bool, content: str):
@@ -961,3 +999,69 @@ def test_a_claude_code_parallel_step_is_copied_whatever_order_its_results_are_wr
     assert not isinstance(source, str), source
     assert source.prefix == b"".join(parts[part] for part in copied)
     assert source.boundary.message_id == ends_on
+
+
+# The same step as Claude Code really sends it: one transcript line per call, all naming one Claude message,
+# and CORSIA saves each line as its own assistant row holding one call. The history lists each row with its
+# own result after it, whatever order they were saved in.
+SP1 = _row(2, "sp1", "assistant", "", calls=("toolu-p1",), provider="msg-ap")
+SP2 = _row(3, "sp2", "assistant", "", calls=("toolu-p2",), provider="msg-ap")
+ST1 = _row(4, "tp1", "tool", "read ok", call_id="toolu-p1", step="sp1")
+ST2 = _row(5, "tp2", "tool", "read ok", call_id="toolu-p2", step="sp2")
+CC_SPLIT = {
+    f"sp{n}": _rollout_bytes(_cc_assistant(
+        "msg-ap", {"type": "tool_use", "id": f"toolu-p{n}", "name": "Read", "input": {}}))
+    for n in (1, 2)
+}
+
+
+@pytest.mark.parametrize(("written", "copied", "ends_on"), [
+    (("u1", "sp1", "sp2", "tp1", "tp2"), ("u1", "sp1", "sp2", "tp1", "tp2"), "tp2"),
+    (("u1", "sp1", "sp2", "tp2", "tp1"), ("u1", "sp1", "sp2", "tp2", "tp1"), "tp2"),
+    (("u1", "sp1", "sp2", "tp2"), ("u1",), "u1"),
+    # A result written before the message's next call: whole once every result is in, passed over until then.
+    (("u1", "sp1", "tp1", "sp2", "tp2"), ("u1", "sp1", "tp1", "sp2", "tp2"), "tp2"),
+    (("u1", "sp1", "tp1", "sp2"), ("u1",), "u1"),
+])
+def test_parallel_calls_saved_as_one_row_each_are_copied_as_the_one_message_they_were(
+        cc, written, copied, ends_on):
+    parts = {**CC, **CC_PARALLEL, **CC_SPLIT}
+    cc.history.rows[:] = [U1, SP1, ST1, SP2, ST2]
+    cc.transcript.write_bytes(b"".join(parts[part] for part in written))
+
+    source = _copy("claude-code")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == b"".join(parts[part] for part in copied)
+    assert source.boundary.message_id == ends_on
+
+
+def test_a_message_with_many_calls_offers_one_cut_however_many_rows_hold_them(history):
+    from core import fork_last_send
+
+    count = fork_last_send.NEWEST_CUTS + 1
+    calls = [_row(2 + n, f"s{n}", "assistant", "", calls=(f"toolu-{n}",), provider="msg-many")
+             for n in range(count)]
+    results = [_row(2 + count + n, f"r{n}", "tool", "ok", call_id=f"toolu-{n}", step=f"s{n}")
+               for n in range(count)]
+
+    listed = [row for pair in zip(calls, results) for row in pair]
+    assert _cuts(history, U1, *listed) == [f"r{count - 1}", "u1"]
+    assert _cuts(history, U1, *(row for row in listed if row is not results[0])) == ["u1"]  # one unanswered
+
+
+def test_a_transcript_corsia_rebuilt_names_each_call_s_row_and_is_still_copied(cc):
+    """After a switch or a cold resume CORSIA writes the file, giving each row its own message id."""
+    rebuilt = CC["u1"] + b"".join(
+        _rollout_bytes(_cc_assistant(
+            f"msg_corsia_{n}", {"type": "tool_use", "id": f"toolu-p{n}", "name": "Read", "input": {}}))
+        + CC_PARALLEL[f"tp{n}"]
+        for n in (1, 2)
+    )
+    cc.history.rows[:] = [U1, SP1, ST1, SP2, ST2]
+    cc.transcript.write_bytes(rebuilt)
+
+    source = _copy("claude-code")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == rebuilt

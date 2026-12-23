@@ -75,7 +75,29 @@ else:
 # The health check before update, restart and stop drains gets the window
 # decided for this fix, shorter than the 60-second drain cap.
 DRAIN_HEALTH_WINDOW_SECONDS=30
-is_backend_running() { curl -sf --max-time "${1:-3}" "http://127.0.0.1:$BACKEND_PORT/api/health" > /dev/null 2>&1; }
+# Every request to this machine's own backend goes direct: a proxy may not reach
+# this loopback, or may answer for a closed port.
+loopback_curl() { curl --noproxy '*' "$@"; }
+
+probe_backend_health() {
+    loopback_curl -sf --max-time "${1:-3}" "http://127.0.0.1:$BACKEND_PORT/api/health" > /dev/null 2>&1
+}
+
+is_backend_running() { probe_backend_health "$@"; }
+
+backend_listener_state() {
+    local rc
+    if probe_backend_health; then
+        printf 'healthy\n'
+    else
+        rc=$?
+        if [ -n "$(backend_pids)" ] || [ "$rc" -eq 28 ]; then
+            printf 'unhealthy\n'
+        else
+            printf 'down\n'
+        fi
+    fi
+}
 
 # A healthy backend must publish readiness within one minute of its last visible
 # progress. Before the port binds, progress is the service's own startup-progress
@@ -274,7 +296,7 @@ cancel_failed_drain() {
         warn "Could not cancel drain mode without its exact operation id"
         return 1
     fi
-    if curl -sf --max-time 5 -X DELETE \
+    if loopback_curl -sf --max-time 5 -X DELETE \
         "${drain_url}&operation_id=${operation_id}" > /dev/null 2>&1
     then
         return 0
@@ -285,7 +307,7 @@ cancel_failed_drain() {
 
 drain_operation_is_confirmed() {
     local drain_url="$1" operation_id="$2" status
-    status="$(curl -sf --max-time 5 \
+    status="$(loopback_curl -sf --max-time 5 \
         "${drain_url}&operation_id=${operation_id}" 2>/dev/null)" || return 1
     printf '%s' "$status" | python3 -c 'import json,sys
 expected = sys.argv[1]
@@ -373,7 +395,7 @@ print(operation_id)
 
 begin_legacy_settings_drain() {
     local drain_url="$1" status operation_id response
-    status="$(curl -sf --max-time 5 "$drain_url" 2>/dev/null)" || return 1
+    status="$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null)" || return 1
     operation_id="$(printf '%s' "$status" | python3 -c 'import json,re,sys
 payload = json.load(sys.stdin)
 if payload.get("active") is not True:
@@ -388,7 +410,7 @@ if (
     raise ValueError("active operation is not the legacy Settings Update handoff")
 print(operation_id)' 2>/dev/null)" || return 1
     [ "$operation_id" != none ] || return 2
-    response="$(curl -sf --max-time 5 -X POST "$drain_url" \
+    response="$(loopback_curl -sf --max-time 5 -X POST "$drain_url" \
         -H "Content-Type: application/json" \
         -d "{\"reason\":\"update\",\"operation_id\":\"$operation_id\"}" \
         2>/dev/null)" || {
@@ -460,7 +482,7 @@ drain_and_wait() {
             warn "Could not acquire this restart operation"
             return 1
         fi
-        if ! start_output=$(curl -sS --max-time 5 \
+        if ! start_output=$(loopback_curl -sS --max-time 5 \
             --write-out $'\n%{http_code}' \
             -X POST "$drain_url" \
             -H "Content-Type: application/json" \
@@ -511,7 +533,7 @@ drain_and_wait() {
         waited=$(( $(runtime_epoch_seconds) - started_at ))
         [ "$waited" -lt "$max_wait" ] || break
         local status
-        if ! status=$(curl -sf --max-time 5 "$drain_url" 2>/dev/null); then
+        if ! status=$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null); then
             warn "Could not read drain status"
             cancel_failed_drain "$drain_url" "$operation_id" || :
             return 1
@@ -599,7 +621,7 @@ print(blocker)' "$operation_id" 2>/dev/null
         esac
         if [ "$active" = "0" ]; then
             local ready_output ready_response ready_http_status
-            if ! ready_output=$(curl -sS --max-time 5 \
+            if ! ready_output=$(loopback_curl -sS --max-time 5 \
                 --write-out $'\n%{http_code}' \
                 -X POST "$ready_url" \
                 -H "Content-Type: application/json" \
@@ -654,7 +676,7 @@ if payload.get("ok") is not True or payload.get("operation_id") != expected:
 
     warn "Drain timed out; enforcing hard cap"
     local hard_cap_response hard_cap_forced
-    if ! hard_cap_response=$(curl -sf --max-time 30 \
+    if ! hard_cap_response=$(loopback_curl -sf --max-time 30 \
         -X POST "$hard_cap_url" \
         -H "Content-Type: application/json" \
         -d "{\"operation_id\":\"$operation_id\"}" 2>/dev/null); then
@@ -745,27 +767,20 @@ require_port_served_by_this_checkout() {
 start_backend() {
     local bind
     require_port_served_by_this_checkout || return 1
-    if is_backend_running; then
+    local listener_state
+    listener_state="$(backend_listener_state)"
+    if [ "$listener_state" = healthy ]; then
         ok "Backend already running on :$BACKEND_PORT"
         return 0
+    elif [ "$listener_state" = unhealthy ]; then
+        if [ -n "$(backend_pids)" ]; then
+            fail "CORSIA is running on :$BACKEND_PORT but not answering. Nothing was started; use corsia restart to replace it."
+        else
+            fail "The health check on :$BACKEND_PORT timed out. Nothing was started; check the process on that port before using corsia restart."
+        fi
+        return 1
     fi
     bind="$(resolve_bind_host)" || return 1
-    local port_wait=0
-    while [ -n "$(backend_pids)" ]; do
-        if [ $port_wait -ge 15 ]; then
-            local STALE_PID=$(backend_pids | head -1)
-            if [ -n "$STALE_PID" ]; then
-                backend_pid_serves_this_checkout "$STALE_PID" || {
-                    fail "Port :$BACKEND_PORT is held by a process from another checkout (PID $STALE_PID); refusing to kill it"
-                    return 1
-                }
-                kill -9 "$STALE_PID" 2>/dev/null && sleep 1
-            fi
-            break
-        fi
-        sleep 1
-        port_wait=$((port_wait + 1))
-    done
     lifecycle_say "  Starting CORSIA backend on :$BACKEND_PORT..."
     mkdir -p "$(dirname "$BACKEND_LOG")" || return 1
     cd "$BACKEND_DIR"
@@ -782,7 +797,7 @@ start_backend() {
 
 read_backend_start_iso() {
     local port="${1:-$BACKEND_PORT}" payload parser
-    if ! payload=$(curl -sf --max-time 5 \
+    if ! payload=$(loopback_curl -sf --max-time 5 \
         "http://127.0.0.1:$port/api/version" 2>/dev/null); then
         return 1
     fi
@@ -808,7 +823,7 @@ prove_backend_replaced() {
 
 print_backend_status() {
     local payload identity revision backend_dirty frontend_dirty checkout_dirty checkout topology pid
-    if ! payload=$(curl -sf --max-time 5 \
+    if ! payload=$(loopback_curl -sf --max-time 5 \
         "http://127.0.0.1:$BACKEND_PORT/api/version" 2>/dev/null); then
         fail "Backend health responded, but build identity could not be read"
         return 1
@@ -851,9 +866,11 @@ print("\t".join((backend_sha, state(backend.get("dirty")),
     fi
     ok "Health: ok"
     lifecycle_say "  Serving on :$BACKEND_PORT"
-    lifecycle_say "  Checkout: $checkout"
+    # An installed app has no checkout, so neither its folder nor its state is reported.
+    is_app_mode || lifecycle_say "  Checkout: $checkout"
     lifecycle_say "  Revision: ${revision:0:12} (backend + frontend)"
-    lifecycle_say "  Dirty state: backend $backend_dirty, frontend $frontend_dirty, checkout $checkout_dirty"
+    is_app_mode \
+        || lifecycle_say "  Dirty state: backend $backend_dirty, frontend $frontend_dirty, checkout $checkout_dirty"
     lifecycle_say "  Process: $topology"
 }
 
@@ -912,6 +929,9 @@ stop_backend() {
             return 1
         fi
         warn "Backend force-killed"
+    elif [ "$(backend_listener_state)" != down ]; then
+        fail "The process on :$BACKEND_PORT could not be found; stop it by hand before restarting."
+        return 1
     else
         warn "Backend not running"
     fi
@@ -921,6 +941,7 @@ stop_backend() {
 # service to its sole owner. Shared by `restart` and the sanctioned `redeploy`.
 bounce_server() {
     local after_teardown="${1:-}" before_start_iso="" drain_attempted=false
+    # Restart must remain available when a stalled backend cannot report identity.
     if is_backend_running; then
         if ! before_start_iso="$(read_backend_start_iso "$BACKEND_PORT")"; then
             fail "Backend is healthy, but its pre-restart identity could not be read"
@@ -1230,7 +1251,9 @@ ensure_current_frontend_release_locked() {
         fail "Frontend startup refused: could not read checkout status"
         return 1
     fi
-    if is_backend_running; then
+    local listener_state
+    listener_state="$(backend_listener_state)"
+    if [ "$listener_state" != down ]; then
         if [ ! -e "$prepared" ] &&
             [ ! -e "$backup" ] &&
             [ ! -e "$absent" ] &&
@@ -1238,7 +1261,11 @@ ensure_current_frontend_release_locked() {
         then
             return 0
         fi
-        fail "Frontend startup refused: another backend is still healthy; active assets and prepared state were preserved"
+        if [ "$listener_state" = healthy ]; then
+            fail "Frontend startup refused: another backend is still healthy; active assets and prepared state were preserved"
+        else
+            fail "Frontend startup refused: another backend is running but not answering health; active assets and prepared state were preserved"
+        fi
         return 1
     fi
 
@@ -1357,7 +1384,7 @@ restart_prepared() {
             require_owned_service_definition || return 1
         fi
         if service_is_loaded; then
-            if is_backend_running || [ -n "$(backend_pids)" ]; then
+            if [ "$(backend_listener_state)" != down ]; then
                 require_loaded_service_owns_port || return 1
             fi
         else

@@ -32,6 +32,7 @@ require_owned_service_definition() {{ :; }}
 service_is_loaded() {{ return 0; }}
 backend_pids() {{ :; }}
 is_backend_running() {{ return 1; }}
+backend_listener_state() {{ printf down; }}
 app_mode_staged_path() {{ printf '%s' "$STAGE_FOR_TEST"; }}
 app_mode_previous_path() {{ printf '%s' "$STAGE_FOR_TEST.previous"; }}
 PYTHON="$PYTHON_FOR_TEST"

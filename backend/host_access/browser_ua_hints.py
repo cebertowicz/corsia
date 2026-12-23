@@ -128,12 +128,14 @@ async def _read_details(cdp: CdpClient) -> dict:
     """The metadata this Chrome would report headed, read from a throwaway page in a throwaway browser context.
 
     The page must be a secure context to have ``navigator.userAgentData``; a CDP-opened about:blank or data: page
-    isn't (opaque origin), chrome://version is (measured on Chrome 152 and 159).
+    isn't (opaque origin), chrome://version is (measured on Chrome 152 and 159). It is opened with Page.navigate, which
+    answers once the page is in place; a tab created straight at an address can be read while it is still blank.
     """
     context = (await cdp.call("Target.createBrowserContext"))["browserContextId"]
     try:
-        target = (await cdp.call("Target.createTarget", url="chrome://version/", browserContextId=context))["targetId"]
+        target = (await cdp.call("Target.createTarget", url="about:blank", browserContextId=context))["targetId"]
         session = (await cdp.call("Target.attachToTarget", targetId=target, flatten=True))["sessionId"]
+        await cdp.call_in(session, "Page.navigate", url="chrome://version/")
         value = (await cdp.call_in(session, "Runtime.evaluate", expression=_BRANDS, returnByValue=True))["result"]["value"]
     finally:
         # Bounded on its own: after a timeout cancels the reads above, the caller's limit no longer covers this call.

@@ -7,6 +7,7 @@
 	import { openActivity } from '$lib/stores/activityOpen';
 	import { createChildExpansion } from './childExpansion.svelte';
 	import { createPaneView } from './paneView.svelte';
+	import { COUNT_SLOT, createDecisionNote } from './decisionNote.svelte';
 	import { foldedOf, hasFolded } from './planFoldLevels';
 	import { doTarget, openStep } from '$lib/personStepChip';
 	import { planQuery } from '$lib/stores/planQuery.svelte';
@@ -19,16 +20,19 @@
 	import type { OperatorArtifactLink, OperatorNode, OperatorNodeAction } from '$lib/api/plans';
 	import type { OperatorKey } from '$lib/stores/planKeys';
 	import { registerNodeFocus } from '$lib/planNodeFocus';
-	import { openPlanAsk } from '$lib/planLeafReturn';
+	import { openPlanAsk, openPlanQueueRow } from '$lib/planLeafReturn';
 
 	let {
 		threadId,
 		onOpenChild = () => {},
 		onOpenLegacyDiscussion = () => {},
+		beforeDecisionOpens = (open) => open(),
 	}: {
 		threadId: string;
 		onOpenChild?: (nodeId: string, threadId: string, title: string, stepId?: string) => void;
 		onOpenLegacyDiscussion?: (artifactId: string, title: string) => void;
+		/** Runs a decision's opening: a surface over the lane (a phone's sheet) steps back first, so it never shows under it. */
+		beforeDecisionOpens?: (open: () => void) => void;
 	} = $props();
 
 	const key: OperatorKey = $derived({ kind: 'thread', id: threadId });
@@ -47,6 +51,21 @@
 			? $visibleQueue.items.filter((item) => item.detail.source?.thread_id === threadId)
 			: [],
 	);
+	/** The threads this plan's own steps hand work to: the rows they raise are this plan's to open. */
+	const childThreadIds = $derived(
+		new Set(
+			(plan?.nodes ?? [])
+				.map((node) => node.child?.thread_id)
+				.filter((id): id is string => !!id),
+		),
+	);
+	/** Every decision this plan's count can stand for: this lane's own rows, then its direct children's. */
+	const countedDecisions = $derived(
+		$visibleQueue.items.filter((item) => {
+			const from = item.detail.source?.thread_id;
+			return from != null && (from === threadId || childThreadIds.has(from));
+		}),
+	);
 	/**
 	 * Every step finished and folded (FW7): the empty state's calm, plus the
 	 * folded count below it. Nothing is left, so the count is suppressed with
@@ -58,7 +77,9 @@
 	let drillRootId = $state<string | null>(null);
 	let userActionBusy = $state(false);
 	let decisionBusy = $state(false);
-	let decisionMessage = $state<string | null>(null);
+	let paneRoot = $state<HTMLElement>();
+	const decisionNote = createDecisionNote(visibleQueue, () => activeDecisionItems, () => paneRoot);
+	const countShown = $derived(decisionCount > decisionNote.slots.length || decisionNote.at(COUNT_SLOT) !== null);
 	const childExpansion = createChildExpansion(() => key);
 	// What the user has seen of this plan here (`paneView`): only work new since then shows, then folds.
 	const paneView = createPaneView({
@@ -149,40 +170,51 @@
 		else if (open) tree?.openDetails(nodeId);
 	}
 
-
 	function openAsk(artifact: OperatorArtifactLink, nodeTitle: string): void {
 		openPlanAsk(threadId, artifact, nodeTitle, () => { void openDecisions(); });
 	}
 
-	function showDecisionOutcome(outcome: DecisionCheck): void {
+	function showDecisionOutcome(outcome: DecisionCheck, slot: string, index: number): void {
 		if (outcome === 'live') return;
-		if (outcome === 'empty') {
-			decisionMessage = 'That decision is closed. Refreshing the plan.';
-			query.retry();
-			return;
-		}
-		decisionMessage = 'The item couldn’t open. Try again.';
+		decisionNote.show(slot, index, outcome === 'empty' ? 'That decision no longer needs you.' : 'The item couldn’t open. Try again.');
+		if (outcome === 'empty') query.retry();
+		void decisionNote.keepFocus(slot);
 	}
 
-	/** A decision is answered in Activity: a row still waiting opens Activity with that decision open. */
+	/** `lane` is the chat pressed in: a read can outlast it, and no decision opens over another chat. */
+	const openRow = (item: AttentionQueueItem, lane: string, from: 'row' | 'count') =>
+		openPlanQueueRow(item, lane, from, (open) => { if (threadId === lane) beforeDecisionOpens(open); });
+
+	/** A decision is answered where it was raised: its own tab in this lane's pane, beside the chat it came from. */
 	async function openDecision(item: AttentionQueueItem): Promise<void> {
 		if (decisionBusy) return;
 		decisionBusy = true;
-		decisionMessage = null;
+		decisionNote.clear();
+		const index = activeDecisionItems.findIndex((row) => row.external_id === item.external_id);
+		const lane = threadId;
 		const outcome = await checkDecision(item.external_id);
 		decisionBusy = false;
-		if (outcome === 'live') openActivity(item.external_id);
-		showDecisionOutcome(outcome);
+		if (outcome === 'live') openRow(item, lane, 'row');
+		showDecisionOutcome(outcome, item.external_id, Math.max(0, index));
 	}
 
 	async function openDecisions(): Promise<void> {
 		if (decisionBusy) return;
 		decisionBusy = true;
-		decisionMessage = null;
+		decisionNote.clear();
+		// The note takes the count's place, or with no count shown, the top row's: the one this press opens.
+		const slot = countShown ? COUNT_SLOT : activeDecisionItems[0]?.external_id ?? COUNT_SLOT;
+		const lane = threadId;
 		const outcome = await checkDecision();
 		decisionBusy = false;
-		if (outcome === 'live') openActivity();
-		showDecisionOutcome(outcome);
+		if (outcome === 'live') {
+			// This plan's own top row, else a direct child's, raised from its work: a decision opens here. A row the
+			// client cannot tie to the plan (a deeper descendant's, say) has no lane here, so Activity opens.
+			const first = activeDecisionItems[0] ?? countedDecisions[0];
+			if (first) openRow(first, lane, 'count');
+			else openActivity();
+		}
+		showDecisionOutcome(outcome, slot, 0);
 	}
 
 	/**
@@ -219,7 +251,7 @@
 	}
 </script>
 
-<div class="thread-plan-pane" tabindex="-1" data-drawer-autofocus>
+<div class="thread-plan-pane" tabindex="-1" data-drawer-autofocus bind:this={paneRoot}>
 	{#if focusNotice && !plan}
 		<p class="decision-message" role="status">{focusNotice}</p>
 	{/if}
@@ -245,23 +277,28 @@
 				{#if !offline}<Button variant="ghost" size="sm" onclick={() => query.retry()}>Retry</Button>{/if}
 			</div>
 		{/if}
-		{#if activeDecisionItems.length > 0}
-			{#each activeDecisionItems as item (item.external_id)}
-				<button class="decision-row" type="button" disabled={decisionBusy} onclick={() => openDecision(item)}>
+		{#each decisionNote.slots as slot (slot.id)}
+			{@const note = decisionNote.at(slot.id)}
+			{#if slot.item}
+				{@const item = slot.item}
+				<button class="decision-row" type="button" data-decision-row={slot.id} disabled={decisionBusy} onclick={() => openDecision(item)}>
 					<span class="decision-mark" aria-hidden="true">!</span>
-					<span class="decision-title">{item.detail.title}</span>
+					{#if note}<span class="decision-title decision-note" role="status">{note}</span>{:else}<span class="decision-title">{item.detail.title}</span>{/if}
 					<span class="decision-open">{decisionBusy ? 'Loading…' : 'Open'}</span>
 				</button>
-			{/each}
-		{/if}
-		{#if decisionCount > activeDecisionItems.length}
-			<button class="decision-indicator" disabled={decisionBusy} onclick={openDecisions}>
-				<b>{decisionCount}</b> {decisionCount === 1 ? 'decision' : 'decisions'}{activeDecisionItems.length > 0 ? ' in all' : ''}
+			{:else}
+				<p class="decision-row decision-gone" role="status" data-decision-row={slot.id} tabindex="-1"><span class="decision-title decision-note">{note}</span></p>
+			{/if}
+		{/each}
+		{#if countShown}
+			<button class="decision-indicator" data-decision-count={threadId} disabled={decisionBusy} onclick={openDecisions}>
+				{#if decisionNote.at(COUNT_SLOT) !== null}
+					<span class="decision-note" role="status">{decisionNote.at(COUNT_SLOT)}</span>
+				{:else}
+					<b>{decisionCount}</b> {decisionCount === 1 ? 'decision' : 'decisions'}{activeDecisionItems.length > 0 ? ' in all' : ''}
+				{/if}
 				<span>{decisionBusy ? 'Loading…' : 'Open'}</span>
 			</button>
-		{/if}
-		{#if decisionMessage}
-			<p class="decision-message" role="status">{decisionMessage}</p>
 		{/if}
 		{#if focusNotice}
 			<p class="decision-message" role="status">{focusNotice}</p>
@@ -323,7 +360,12 @@
 	.decision-mark { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: none; border: 1px solid var(--amber); border-radius: var(--radius-circle); color: var(--amber); font-size: var(--text-caption); font-weight: var(--fw-bold); }
 	.decision-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: var(--text-subhead); font-weight: var(--fw-medium); }
 	.decision-open { flex: none; color: var(--text-tertiary); font-size: var(--text-caption); }
-	.decision-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	.decision-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; } /* inside: the Plan card clips */
+	/* The count button beside it is a full touch target; so is the row. */
+	@media (any-pointer: coarse) { .decision-row { min-height: var(--touch-target); } }
+	.decision-gone { margin: 0; cursor: default; }
+	.decision-note { color: var(--text-tertiary); font-weight: var(--fw-regular); }
+	.decision-indicator .decision-note { font-size: var(--text-footnote); }
 	.decision-indicator {
 		display: flex; align-items: center; min-height: 38px; padding: 6px 8px 6px 4px; border: 0;
 		border-radius: var(--radius-xs); background: transparent; color: var(--amber-text);
@@ -333,7 +375,7 @@
 	@media (any-pointer: coarse) { .decision-indicator { min-height: 44px; } }
 	.decision-indicator b { margin-right: 0.3em; color: var(--amber-text); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 	.decision-indicator span { margin-left: auto; padding: 0 2px 0 var(--space-1); color: var(--text-tertiary); font-size: var(--text-caption); }
-	.decision-indicator:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+	.decision-indicator:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 	.decision-indicator:disabled { cursor: wait; opacity: 0.72; }
 	.decision-message { margin: 0; padding: 0 var(--space-2); color: var(--text-tertiary); font-size: var(--text-caption); }
 	.plan-state {
@@ -341,7 +383,7 @@
 		align-items: center; justify-content: center; gap: var(--space-2);
 		color: var(--text-tertiary); text-align: center;
 	}
-	.plan-state.error { color: var(--red); }
+	.plan-state.error { color: var(--red-text); }
 	.plan-state strong { color: var(--text-primary); font-size: var(--text-footnote); }
 	.plan-state p { margin: 0; font-size: var(--text-caption); }
 	.status-banner {

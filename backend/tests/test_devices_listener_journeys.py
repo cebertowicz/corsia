@@ -18,8 +18,6 @@ from fastapi.testclient import TestClient
 
 from infra.devices_listener import DevicesApp
 
-pytestmark = pytest.mark.integration
-
 _CONTRACT = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "api" / "remoteJourneyCalls.json"
 _JOURNEY_CALLS = json.loads(_CONTRACT.read_text())["calls"]
 _PHONE = ("192.168.1.20", 50000)

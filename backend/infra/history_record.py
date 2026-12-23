@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from core.document_history_paths import is_history_text
 from infra.guidance_cas import stale_result
 from infra.guidance_history_paths import read_regular, write_bytes
 from infra.guidance_messages import REASON_PREFIX, UNRECORDED_REASON
@@ -77,8 +78,10 @@ def record(repo: Path, versions: list[Version], git_dir: Path) -> tuple[list[_Co
 
 
 def sweep(repo: Path, rels: list[str], kind: str) -> list[str]:
-    """Commit outside edits at ``rels`` from disk in one commit by an unknown editor."""
-    return _sweep(repo, {rel: read_regular(repo / rel) for rel in rels}, kind)
+    """Commit outside edits at ``rels`` from disk in one commit by an unknown editor, leaving out any
+    whose bytes are no longer history text. The bytes checked here are the bytes committed."""
+    files = {rel: data for rel in rels if is_history_text(data := read_regular(repo / rel))}
+    return _sweep(repo, files, kind) if files else []
 
 
 def _sweep(repo: Path, files: dict[str, bytes | None], kind: str, known: KnownHead | None = None) -> list[str]:

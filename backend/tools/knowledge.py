@@ -21,15 +21,15 @@ class WriteKnowledgeTool(Tool):
             "The knowledge base is a searchable filesystem store at workspace/memory/kb/.\n"
             "Use this to persist important facts that should survive across conversations.\n\n"
             "USE THIS when you need to:\n"
-            "- Record a fact about Steve, a project, or the system\n"
+            "- Record a fact about the person you work for, a project, or the system\n"
             "- Document a decision (what was decided and why)\n"
             "- Store a preference or style rule\n"
             "- Add an entity (person, tool, project) with structured info\n\n"
             "DO NOT use this for:\n"
             "- Ephemeral in-conversation scratchpad — the KB is durable, "
             "not a turn-scoped whiteboard.\n"
-            "- Mid-conversation handoffs to future sessions — CTX and Documents "
-            "own those future surfaces; the KB is not a handoff queue.\n\n"
+            "- Handoffs to a later turn or another thread — the KB is not a "
+            "handoff queue.\n\n"
             "Categories: facts | entities | decisions | preferences"
         )
 
@@ -54,7 +54,7 @@ class WriteKnowledgeTool(Tool):
                 "tags": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional tags for filtering (e.g. ['steve', 'timezone', 'personal'])",
+                    "description": "Optional tags for filtering (e.g. ['timezone', 'personal'])",
                 },
             },
             "required": ["title", "body", "category"],
@@ -91,7 +91,7 @@ class SearchKnowledgeTool(Tool):
             "Uses keyword search across all entries in workspace/memory/kb/.\n"
             "Use 1-3 precise keywords that would appear in the entry text.\n\n"
             "USE THIS when you need to:\n"
-            "- Look up a fact about Steve, a project, or the system\n"
+            "- Look up a fact about the person you work for, a project, or the system\n"
             "- Find a past decision and its rationale\n"
             "- Check if a preference or rule has been recorded\n"
             "- Find information about a person, tool, or entity\n\n"

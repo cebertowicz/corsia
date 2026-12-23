@@ -197,15 +197,19 @@ async def quiesce_thread_runtimes(
     return {"native_cancelled": native_cancelled, **effects}
 
 
-def emit_context_boundary_changed(
+async def emit_context_boundary_changed(
     thread_id: str,
     *,
     user_id: str | None,
     reason: str,
     effects: dict[str, bool],
 ) -> None:
-    """Emit a context boundary whose runtime effects are already complete."""
-    emit_product_event(
+    """Emit a context boundary whose runtime effects are already complete.
+
+    The analytics store has one connection lock, so the write runs off the event loop.
+    """
+    await asyncio.to_thread(
+        emit_product_event,
         "context",
         "boundary_changed",
         thread_id=thread_id,
@@ -225,7 +229,7 @@ async def post_context_boundary_effects(
         thread_id,
         user_id=user_id,
     )
-    emit_context_boundary_changed(
+    await emit_context_boundary_changed(
         thread_id,
         user_id=user_id,
         reason=reason,

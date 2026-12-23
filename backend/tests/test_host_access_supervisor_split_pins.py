@@ -138,7 +138,6 @@ def _parse(value: str) -> datetime:
     return parsed
 
 
-@pytest.mark.asyncio
 # --- _arm_owner: re-arming with different authority ------------------------
 
 

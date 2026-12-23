@@ -66,8 +66,8 @@ async def _release_and_resume(operation_id, error, target, failure_code, failure
     if threads is None:
         return False
     drain.cancel_drain_projection()
-    resume_threads_detached(threads, drive_thread, restart._RESUME_TASKS)
-    tell_conductor_detached(operation_id, restart._RESUME_TASKS)
+    resume_threads_detached(threads, drive_thread)
+    tell_conductor_detached(operation_id)
     return True
 
 

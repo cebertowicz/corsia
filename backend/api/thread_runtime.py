@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 
 from fastapi import APIRouter, HTTPException
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from core.context_preview import build_next_turn_context_preview
 from infra.execution_class import execution_class
 from infra.context_preview_timing import ContextPreviewTiming
@@ -100,7 +100,7 @@ async def active_turn_state(thread_id: str, token: str = ""):
 
     WS ``subscribe_thread`` is the primary rehydration path; this is fallback.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     db = get_db()
@@ -141,7 +141,7 @@ async def next_turn_context_snapshot(
     model: str | None = None,
 ):
     """Return the selected-harness CTX projection for the next dispatch."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     timing = ContextPreviewTiming(thread_id)

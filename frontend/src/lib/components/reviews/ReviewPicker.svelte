@@ -111,7 +111,7 @@
 	textarea { width: 100%; box-sizing: border-box; resize: none; padding: 6px 8px; font: inherit; color: var(--text-primary); background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 	textarea:focus-visible { outline: 0; border-color: var(--accent); }
 	.hint { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); overflow-wrap: anywhere; }
-	.error { color: var(--red); font-size: var(--text-footnote); overflow-wrap: anywhere; }
+	.error { color: var(--red-text); font-size: var(--text-footnote); overflow-wrap: anywhere; }
 	.error p { margin: 0; }
 	.error ul { margin: 2px 0 0; padding-left: 16px; }
 	.chip.failed { box-shadow: inset 0 0 0 1px var(--red); }
