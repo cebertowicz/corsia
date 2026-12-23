@@ -1849,7 +1849,6 @@ def test_link_outside_home_rejected_at_helper(tmp_path):
         link_repo_into_source(ws, target)
 
 
-@pytest.mark.integration
 class TestRepoEndpoints:
     def _mk_project(self, client) -> str:
         r = client.post(f"/api/projects?token={_TOKEN}", json={"name": _unique_name("repos")})
@@ -2049,7 +2048,6 @@ class TestRepoEndpoints:
         assert r.status_code == 404
 
 
-@pytest.mark.integration
 class TestFsBrowse:
     def test_browse_home_default_and_gate(self, integration_client):
         r = integration_client.get(f"/api/fs/browse?token={_TOKEN}")

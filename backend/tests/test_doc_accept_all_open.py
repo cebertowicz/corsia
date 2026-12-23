@@ -13,8 +13,6 @@ from delegation_docs_fixtures import _OTHER, _OWNER, _mk_thread, _registrable_ro
 from test_doc_suggestions import _own, _row, _suggest, _user_decide
 from test_review_bar_http import _clear, _review
 
-pytestmark = pytest.mark.integration
-
 HEADING, TAIL = "# Design", "A unique tail sentence"
 BODY = "# Design\n\nThe conductor owns the graph.\n\nNothing else repeats here.\nA unique tail sentence anchors here.\n"
 

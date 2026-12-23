@@ -26,8 +26,6 @@ from test_doc_suggestions import (
     _thread_facts,
 )
 
-pytestmark = pytest.mark.integration
-
 ADAPTERS = ("http", "native", "doc-cli")
 CHANGED_MESSAGE = (
     "Couldn’t accept these suggestions because this document changed while they were being accepted. "

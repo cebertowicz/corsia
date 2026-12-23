@@ -6,8 +6,6 @@ import pytest
 
 from delegation_docs_fixtures import DOC_BODY, _OWNER, _mk_thread
 
-pytestmark = pytest.mark.integration
-
 
 @pytest.fixture(autouse=True)
 def registrable_workspace_root(integration_workspace, monkeypatch):

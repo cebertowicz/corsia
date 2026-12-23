@@ -18,8 +18,6 @@ from auth_fixtures import OWNER_TOKEN
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-pytestmark = pytest.mark.integration
-
 _AUTH = "?token=" + OWNER_TOKEN
 
 
