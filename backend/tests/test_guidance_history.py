@@ -177,7 +177,7 @@ def test_context_files_the_loaders_load_are_guidance(history_scope):
         assert classify_guidance_path(guide, workspace=workspace, db=db) == "context, agent scope"
         db.execute("UPDATE threads SET archived_at=CURRENT_TIMESTAMP WHERE id=?", (thread_id,))
         db.commit()
-        from core.context_source_paths import configured_source_paths
+        from core.workspace_facts import configured_source_paths
 
         assert guide not in configured_source_paths(workspace, db)
     finally:

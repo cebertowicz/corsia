@@ -828,7 +828,6 @@ async def test_a_pr_github_cannot_find_is_asked_again_on_a_doubling_wait(gh, wak
     assert asked == [0, 10, 30, 70], "waits of two, four, then eight sweep intervals"
     assert get_setting("pr_quiet:o/r#30") == {
         "unfound": 4, "unfound_until": (T0 + timedelta(minutes=70 + 80)).isoformat(),
-        "unfound_ends": True,
     }
     assert wakes.await_count == 0
 
@@ -976,50 +975,27 @@ async def test_gone_prs_swept_before_the_found_one_still_end_in_that_sweep(
     assert wakes.await_count == 0
 
 
-def _older_wait(number: int, answers: int, until: datetime) -> None:
-    """A row as a build before the end rule left it: a count and a wait, no mark."""
+def _ran_out_wait(number: int, answers: int) -> None:
+    """A row whose not-found wait has run out: due at the next sweep at ``T0``."""
     key = f"pr_quiet:o/r#{number}"
     set_setting(key, {**(get_setting(key) or {}), "unfound": answers,
-                      "unfound_until": until.isoformat()})
+                      "unfound_until": (T0 - timedelta(minutes=1)).isoformat()})
 
 
 @pytest.mark.asyncio
-async def test_an_older_wait_is_due_once_and_ends_a_gone_pr(gh, wakes, parked, monkeypatch):
-    """A wait set before this rule (no ``unfound_ends`` mark) is read at the next
-    sweep, not at its doubled end; its stored count makes this not-found the
-    second in a row, so a gone PR ends then, given a PR in its repository reads."""
-    _webhook()
-    _owner(44)
-    _owner(45)
-    _older_wait(44, 12, T0 + timedelta(days=5))
-    gh.pr(45)  # back on GitHub during its old wait
-    gh.runs(H, run("success"))
-    _received(H)
-    _older_wait(45, 3, T0 + timedelta(days=5))
-
-    await _sweep(gh, T0, monkeypatch)
-    assert "repos/o/r/pulls/44" in gh.reads and "repos/o/r/pulls/45" in gh.reads
-    assert _pr_record(44) == ("closed", [True])
-    assert _pr_record(45) == (None, [False])
-    assert "unfound" not in get_setting("pr_quiet:o/r#45")
-    assert wakes.await_count == 0
-
-
-@pytest.mark.asyncio
-async def test_an_older_wait_with_nothing_found_in_its_repository_waits_again_with_the_mark(
+async def test_a_run_out_wait_with_nothing_found_in_its_repository_waits_again(
     gh, wakes, parked, monkeypatch,
 ):
     _webhook()
     _owner(46)
-    _older_wait(46, 12, T0 + timedelta(days=5))
+    _ran_out_wait(46, 12)
 
     await _sweep(gh, T0, monkeypatch)
-    state = get_setting("pr_quiet:o/r#46")
-    assert (state["unfound"], state["unfound_ends"]) == (13, True)
+    assert get_setting("pr_quiet:o/r#46")["unfound"] == 13
     assert _pr_record(46) == (None, [False])
     gh.reads.clear()
     await _sweep(gh, T0 + timedelta(minutes=10), monkeypatch)
-    assert "repos/o/r/pulls/46" not in gh.reads, "a marked wait is kept"
+    assert "repos/o/r/pulls/46" not in gh.reads, "the new wait is kept"
 
 
 @pytest.mark.asyncio
@@ -1033,7 +1009,7 @@ async def test_not_found_waits_and_ends_are_summarised_at_warning_only_on_change
     _owner(47)
     _owner(48)
     _found(gh, 90)
-    _older_wait(48, 2, T0 + timedelta(days=5))
+    _ran_out_wait(48, 2)
 
     def summaries() -> list[str]:
         return [r.getMessage() for r in caplog.records if r.name == unfound.__name__]
