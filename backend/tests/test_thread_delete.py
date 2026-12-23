@@ -6,7 +6,6 @@ import sqlite3
 import sys
 
 import pytest
-from tests.conftest import _reset_db_pool
 from tests.plan_writer_authorizer import raw_plan_seed
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(__file__))
@@ -17,14 +16,10 @@ from infra.schema import SCHEMA_SQL
 
 
 @pytest.fixture
-def delete_db(tmp_path, monkeypatch):
-    # Redirect ``DB_PATH`` rather than replace ``get_db``: a module first imported
-    # while a replacement is live keeps it after this fixture ends.
-    db_path = tmp_path / "delete.db"
-    from infra import config as config_mod, database
-    monkeypatch.setattr(config_mod, "DB_PATH", db_path)
-    monkeypatch.setattr(database, "DB_PATH", db_path)
-    _reset_db_pool(database)
+def delete_db(tmp_path, monkeypatch, use_database):
+    from infra import database
+
+    use_database(tmp_path / "delete.db")
     conn = database.get_db()
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA_SQL)
@@ -56,9 +51,7 @@ def delete_db(tmp_path, monkeypatch):
     monkeypatch.setattr(threads_mod, "emit_product_event",
                         lambda *a, **kw: None)
 
-    yield conn
-    # ``monkeypatch`` restores ``DB_PATH`` but not the connection opened under it.
-    _reset_db_pool(database)
+    return conn
 
 
 def test_patch_and_delete_thread_routes_register_once():
