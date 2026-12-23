@@ -393,10 +393,11 @@ def test_memoized_readers_run_once_however_many_threads_are_affected(accounts, m
     counted_calls, counted = list(calls), list(reads)
 
     # Six threads share one project, model and binding, so whether they are subjects is judged
-    # once; their own hold evaluations still ask per thread. The wrapped readers are asked 36
-    # times and the memo answers from seven real reads, one of them the model availability
+    # once; their own hold evaluations still ask per thread. The wrapped readers are asked 37
+    # times (once for the vendor of the model the one assignment count groups by) and the memo
+    # answers from seven real reads, one of them the model availability
     # derived from the vendor's stored account rows, and one the account's home check.
-    assert len(counted_calls) == 36, counted_calls
+    assert len(counted_calls) == 37, counted_calls
     assert len(counted) == 7, counted
     assert len(_family(counted_calls, "effective_policy")) == 8, counted_calls
     assert len(_family(counted_calls, "project_exists")) == 7, counted_calls
@@ -406,6 +407,56 @@ def test_memoized_readers_run_once_however_many_threads_are_affected(accounts, m
         assert len(_family(counted, fact)) == 1, (fact, counted)
     # A thread's own facts are its own: nothing thread-specific is ever memoized.
     assert not [key for key in counted_calls if "thread" in key[1]]
+
+
+def test_the_affected_walk_counts_assignments_once_and_picks_the_same_threads(accounts, monkeypatch):
+    """Ranking destinations for many projects reads one assignment count, and changes no answer."""
+    from connections import account_holds, account_spread, harness_usage
+    from connections.account_receipts import capture_receipt
+
+    db, default, second, third = accounts
+    # The bound account is limited and two others can take its threads, so every project ranks them.
+    harness_usage.record_limited(provider="codex", receipt=capture_receipt("codex", account_id=second["id"], db=db),
+                                 reason="usage_limit", resets_at="2099-01-01T00:00:00+00:00",
+                                 source="rate_limit_update")
+    for account in (default, third):
+        harness_usage.record_allowed(provider="codex", source="discovery",
+                                     receipt=capture_receipt("codex", account_id=account["id"], db=db))
+    for account in (default, second, third):
+        _discover(db, "codex", account)
+    projects = [f"project-{index}" for index in range(6)]
+    for project in projects:
+        db.execute("INSERT INTO projects(id,name,path,created_at,updated_at) VALUES (?,?,?,'t','t')",
+                   (project, project, "/tmp/" + project))
+        db.commit()
+        set_legacy_policy(project, "codex", switch_on_limit=True, db=db)
+        _thread(db, f"on-{project}", project=project)
+        _bind(db, f"on-{project}", "codex", second["id"])
+    # The default account carries more threads than the third, so the third is the least assigned.
+    _seed_population(db, default["id"], 3)
+    db.commit()
+
+    counted = []
+    real_counts = account_spread.assignment_counts
+
+    def counting(provider, *, user_id, db):
+        counted.append(user_id)
+        return real_counts(provider, user_id=user_id, db=db)
+
+    monkeypatch.setattr(account_spread, "assignment_counts", counting)
+    moved = [f"on-{project}" for project in projects]
+    assert sorted(account_holds.affected_thread_ids(third["id"], db=db)) == moved
+    assert counted == [None]
+    assert not set(moved) & set(account_holds.affected_thread_ids(default["id"], db=db))
+    assert counted == [None, None]
+
+    # The same walk with every combination counting for itself, as an unshared read would.
+    real_subject = account_holds._is_subject
+    monkeypatch.setattr(account_holds, "_is_subject",
+                        lambda *args, counts, db: real_subject(*args, counts=None, db=db))
+    counted.clear()
+    assert sorted(account_holds.affected_thread_ids(third["id"], db=db)) == moved
+    assert len(counted) == 1 + len(projects)
 
 
 @pytest.mark.parametrize("provider", ["claude-code", "codex"])
@@ -443,7 +494,7 @@ def test_the_same_reads_scale_with_the_population_once_the_scope_is_disabled(acc
     _without_scope(monkeypatch)
     _project(db, second["id"])
 
-    assert len(calls) == len(reads) == 41, (calls, reads)
+    assert len(calls) == len(reads) == 43, (calls, reads)
     assert len(_family(reads, "effective_policy")) == 8, reads
     assert len(_family(reads, "project_exists")) == 7, reads
     assert len(_family(reads, "missing_home_reason")) == 6, reads
