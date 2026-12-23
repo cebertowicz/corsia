@@ -13,6 +13,7 @@ import asyncio
 import inspect
 import re
 import threading
+from collections import Counter
 
 import pytest
 
@@ -265,12 +266,29 @@ async def test_where_to_look_joined_with_the_page_equals_where_to_look_alone(iso
     _seeded(_seed)
     reads = ("series_payload", "agents_payload", "models_read", "cost_read", "ledger_read", "task_chain_costs")
     runs = dict.fromkeys(reads, 0)
-    lead = join._lead
+    lead, share = join._lead, join.joined
+    # Two page panels ask for each of these. A read is shared only while in flight, so it is held until both have
+    # asked: the count then says whether they share it, not how fast this machine ran either of them.
+    asked: Counter[str] = Counter()
+    both_asked: dict[str, asyncio.Event] = {}
+
+    async def asking(key, compute, **how):
+        asked[key[1]] += 1
+        if key[1] in both_asked and asked[key[1]] == 2:
+            both_asked[key[1]].set()
+        return await share(key, compute, **how)
 
     async def counted(flights, key, compute, loop):
         runs[key[1]] += 1  # the read's name: every read that actually ran
-        return await lead(flights, key, compute, loop)
 
+        async def held():
+            if key[1] in both_asked:
+                await asyncio.wait_for(both_asked[key[1]].wait(), timeout=30)
+            return await compute()
+
+        return await lead(flights, key, held, loop)
+
+    monkeypatch.setattr(join, "joined", asking)
     monkeypatch.setattr(join, "_lead", counted)
 
     for project, agent in (("p1", "none"), ("p1", "worse"), ("all", "none")):
@@ -279,11 +297,14 @@ async def test_where_to_look_joined_with_the_page_equals_where_to_look_alone(iso
         page_series = await page.measurement_series(ids=PAGE_IDS, **scope)
         join._flights.clear()
         runs.update(dict.fromkeys(reads, 0))
+        asked.clear()
+        both_asked.update(ledger_read=asyncio.Event(), task_chain_costs=asyncio.Event())
         # The page's Cost and Models panels ask for the one ledger together, and its Agents and Models panels for the
         # one set of task chains' costs: each is read once, not once each.
         cost_grain = page.resolve_grain(grain, "UTC", averaged=True)
         series, _, _, _, joined = await asyncio.gather(
             page.measurement_series(ids=PAGE_IDS, **scope), page.measurement_agents(**scope), page.measurement_models(**scope),
             cost_read(project, agent, cost_grain, USER), measurement_where_to_look(ids=PAGE_IDS, **scope))
+        both_asked.clear()  # where-to-look alone is one caller
         assert joined == alone and series == page_series
         assert runs == dict.fromkeys(reads, 1), (project, agent)
