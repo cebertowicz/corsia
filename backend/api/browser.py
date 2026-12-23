@@ -5,6 +5,7 @@ from fastapi import APIRouter, File, Header, HTTPException, UploadFile
 
 from infra.auth import authenticate_async
 from infra.database import get_db
+from infra.db_async import run_read
 from infra.queries import get_thread_for_user
 from host_access import browser_control, browser_file_chooser, browser_pane
 from host_access.browser_session_state import BrowserSessionError, BrowserSetupError
@@ -13,16 +14,20 @@ from infra.product_events import emit_product_event
 router = APIRouter(prefix="/api/browser", tags=["browser"])
 
 
+def _user_owns_thread(thread_id: str, user_id: str) -> bool:
+    db = get_db()
+    try:
+        return bool(get_thread_for_user(thread_id, user_id, db=db))
+    finally:
+        db.close()
+
+
 async def _owned_thread(thread_id: str, authorization: str = "") -> dict:
     user = await authenticate_async(authorization.removeprefix("Bearer "))
     if not user:
         raise HTTPException(401)
-    db = get_db()
-    try:
-        if not get_thread_for_user(thread_id, user["id"], db=db):
-            raise HTTPException(404)
-    finally:
-        db.close()
+    if not await run_read(_user_owns_thread, thread_id, user["id"]):
+        raise HTTPException(404)
     return user
 
 
