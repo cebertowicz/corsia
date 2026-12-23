@@ -11,11 +11,10 @@ from core.context_source_paths import _entry_path
 @dataclass(frozen=True, slots=True)
 class WorkspaceFacts:
     """The workspace bootloader's shared facts, read once per sweep instead of once per path:
-    the settings row's configured list, the ``context/`` scan it merges, and every configured
-    path resolved the way the loaders resolve it. A path classified against these gets the
+    every configured path, from the settings row's list and the ``context/`` scan it merges,
+    resolved the way the loaders resolve it. A path classified against these gets the
     answer the per-path reads would give."""
 
-    names: tuple[str, ...]
     configured: tuple[Path, ...]
     source_paths: tuple[Path, ...]
 
@@ -26,7 +25,6 @@ def workspace_facts(workspace: Path, db) -> WorkspaceFacts:
 
     names = tuple(workspace_context_bootloader_files(db=db, workspace=workspace))
     return WorkspaceFacts(
-        names=names,
         configured=tuple(workspace_context_path(workspace, name) for name in names),
         source_paths=tuple(configured_source_paths(workspace, db, files=list(names))),
     )

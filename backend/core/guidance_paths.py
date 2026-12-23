@@ -105,7 +105,9 @@ def _new_file_specs(root: Path) -> list[str]:
                 scopes += _subdirs(inner)
     specs = []
     for scope in scopes:
-        prefix = "" if scope == root else f"{glob.escape(scope.relative_to(root).as_posix())}/"
+        # Git reads a backslash in a pattern as an escape; ``glob.escape`` leaves it alone.
+        name = scope.relative_to(root).as_posix().replace("\\", "\\\\")
+        prefix = "" if scope == root else f"{glob.escape(name)}/"
         specs += [f":(glob){prefix}{shape}" for shape in _SHAPES if (scope / shape.split("/")[0]).is_dir()]
     return specs
 

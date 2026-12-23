@@ -549,6 +549,19 @@ def test_a_skills_other_new_files_are_never_checked_one_by_one(history_scope, mo
     assert checked == ["projects/a [draft]/skills/kept/SKILL.md", "skills/bulky/SKILL.md"]
 
 
+@pytest.mark.parametrize("folder", ["north\\south", "north\\south [draft]", "ends in one\\"])
+def test_a_new_skill_under_a_folder_named_with_a_backslash_is_recorded(history_scope, folder):
+    """Git reads a backslash in a pattern as an escape, so the search has to double it to find the folder."""
+    workspace, _ = history_scope
+    outside = workspace / "projects" / folder / "skills" / "kept" / "SKILL.md"
+    outside.parent.mkdir(parents=True)
+    outside.write_text(SKILL_BODY)
+    _save(workspace, _history(workspace, "demo"), "a save\n", reason="a save")
+
+    rel = outside.relative_to(workspace).as_posix()
+    assert _git(["log", "--format=%H", "--", f":(literal){rel}"], cwd=workspace).strip()
+
+
 def test_a_file_that_stops_being_text_while_the_sweep_waits_is_not_recorded(history_scope, monkeypatch):
     from infra import guidance_git
 
