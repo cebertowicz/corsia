@@ -96,8 +96,8 @@ Agents act as your user account, with network access, so they can work without s
 
 - **Sandboxed.** Shell commands run in an open-source sandbox: Agent Safehouse on macOS, bubblewrap on Linux. On a Mac, reaching outside it takes a short-lived lease that a reviewer model checks.
 - **Keys out of reach.** No agent command can open the key store directly.
-- **Only the accounts you connect.** Agents reach your email, calendar or other apps only after you connect them, and are instructed to ask before sending, publishing, deleting or paying for you.
-- **Your workspace stays on your machine,** in plain files and SQLite. What agents send goes to the model provider you chose and the tools you connect. **Local only** keeps a chat or project on local models.
+- **Accounts you connect.** Agents reach your email, calendar or other apps only after you connect them. By default, their shell commands can also use your loaded SSH keys, and a GitHub CLI login stored in a file, without you connecting anything. Agents are instructed to ask before sending, publishing, deleting or paying for you.
+- **Your workspace stays on your machine,** in plain files and SQLite. What agents send goes to the model provider you chose, the tools you connect, and any website or service an agent contacts. **Local only** keeps a chat or project on local models. Its agents can still use the web and the tools you connect.
 
 These are limits and instructions, not guarantees. How each one works, and its known limits: [security documentation](docs/security/README.md).
 
