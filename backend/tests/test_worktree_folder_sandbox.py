@@ -19,6 +19,7 @@ import pytest
 
 from infra.project_repo_policy import RepoPolicy
 from tools import shell_guard
+from tools import shell_worktree_guard
 from tools import repo_sandbox_profile
 from tools import git_command_shape
 from tools.base_git_paths import base_git_control_paths, base_git_identity_paths
@@ -253,7 +254,7 @@ def repository_sandbox(monkeypatch, repo_name, protect_base):
             sandbox.setup_git("commit", "-m", "Initial fixture")
             sandbox.setup_git("worktree", "add", "-b", "own", str(sandbox.own))
             sandbox.setup_git("worktree", "add", "-b", "peer", str(sandbox.peer))
-            monkeypatch.setattr(shell_guard, "list_registered_repo_policies", lambda: [policy])
+            monkeypatch.setattr(shell_worktree_guard, "list_registered_repo_policies", lambda: [policy])
             monkeypatch.setattr(git_command_shape, "list_registered_repo_policies", lambda: [policy])
             monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _: [])
             return sandbox

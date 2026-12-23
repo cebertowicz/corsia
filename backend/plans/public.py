@@ -376,6 +376,8 @@ from plans.workflow_fields import reader_titles
 # Measurement's Workflows section: each ended run's record, and the plan-node cost rollup it reads.
 from plans.run_end import records as run_end_records
 from plans.node_cost_scoped import working_seconds as node_working_seconds
+# Whose a send-back was (the person's, or an agent's own review), and each Request changes the person gave.
+from plans.gate_handoff_record import ChangesRequested, changes_requested, person_sent_back_sql
 # A review step's settle script reports its verdict (Agent Substrate's step-script runner).
 from plans.review_settle_script import (
     bind_settle_run, record_pending_settle, review_version_refusal,

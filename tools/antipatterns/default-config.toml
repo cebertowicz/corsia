@@ -71,8 +71,6 @@ allow_files = [
 # listed for that scope is not flagged, so `startup_recover` calls `get_db` twice
 # under one entry.
 allow_calls = [
-    ["backend/api/browser.py", "attach_files", "_owned_thread"],  # thread ownership
-    ["backend/api/browser.py", "open_url", "_owned_thread"],  # thread ownership
     ["backend/api/connected_apps.py", "approve_server", "_db"],  # audit actor
     ["backend/api/connected_apps.py", "decline_server", "_db"],  # audit actor
     ["backend/api/discovered_models.py", "list_all_models_for_settings", "_settings_inventory"],

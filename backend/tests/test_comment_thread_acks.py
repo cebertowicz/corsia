@@ -11,8 +11,6 @@ import pytest
 from auth_fixtures import OWNER_TOKEN
 from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots, doc  # noqa: F401
 
-pytestmark = pytest.mark.integration
-
 QUOTE = "A unique tail sentence"
 
 
