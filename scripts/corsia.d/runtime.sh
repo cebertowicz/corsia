@@ -1384,6 +1384,7 @@ from infra.data_version import update_check_main
 sys.exit(update_check_main(sys.argv[2]))' "$BACKEND_DIR" "$CORSIA_STATE_DIR" 2>/dev/null)" || status=$?
     [ "$status" -eq 3 ] && [ -n "$reason" ] || return 0
     fail "$reason"
+    lifecycle_say "Let your agents finish what they’re working on first: the restart below can cut it off."
     lifecycle_say "In $(serving_checkout_root), run:"
     lifecycle_say "  scripts/corsia discard-prepared"
     lifecycle_say "  git fetch origin tag v0.5.2 && git checkout v0.5.2"
