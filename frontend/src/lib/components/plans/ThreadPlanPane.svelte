@@ -66,9 +66,6 @@
 			return from != null && (from === threadId || childThreadIds.has(from));
 		}),
 	);
-	/** A step's Open on the decision it waits on: that decision's tab in this chat, never the plan's top one. */
-	const openStepDecision = (externalId: string, stepTitle: string) =>
-		openPlanStepDecision(externalId, threadId, stepTitle, beforeDecisionOpens);
 	/**
 	 * Every step finished and folded (FW7): the empty state's calm, plus the
 	 * folded count below it. Nothing is left, so the count is suppressed with
@@ -154,7 +151,7 @@
 			return;
 		}
 		// A person step opens its document or browser, as its row and its chat chip do.
-		if (openStep(threadId, doTarget(node), node.title, (externalId) => openStepDecision(externalId, node.title))) return;
+		if (openStep(threadId, doTarget(node), node.title, (id) => openPlanStepDecision(id, threadId, node.title, beforeDecisionOpens))) return;
 		const forThread = threadId;
 		drillRootId = null;
 		await tick();
@@ -174,7 +171,7 @@
 	}
 
 	function openAsk(artifact: OperatorArtifactLink, nodeTitle: string): void {
-		openPlanAsk(threadId, artifact, nodeTitle, (externalId) => openStepDecision(externalId, nodeTitle));
+		openPlanAsk(threadId, artifact, nodeTitle, (id) => openPlanStepDecision(id, threadId, nodeTitle, beforeDecisionOpens));
 	}
 
 	function showDecisionOutcome(outcome: DecisionCheck, slot: string, index: number): void {

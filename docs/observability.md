@@ -209,7 +209,8 @@ All six onboarding events are backend-only lifecycle observations. They contain 
 | `activity.dismissed` | A notification is dismissed | frontend |
 | `activity.marked_all_read` | Mark all read succeeds | frontend |
 | `activity.acted` | A press in an item's band (answer, send, don't send, done), in Activity or on a decision opened beside its chat, succeeds, is refused, or fails | frontend |
-| `plan.decision_opened` | A press on a plan's decision row or count opens or focuses that decision beside the chat | frontend |
+| `plan.decision_opened` | A press on a plan's decision row or count opens or focuses that decision's tab beside the chat. A step row's press opens the tab without asking first whether the decision still waits; the tab's own read says (`plan.decision_read_missed`) | frontend |
+| `plan.decision_read_missed` | A decision's tab beside the chat reads its decision and finds it no longer waits on this person, or the read fails | frontend |
 
 ### Documents
 
@@ -348,6 +349,7 @@ Caller-supplied properties merge with defaults. Caller properties win on key col
 | `activity.marked_all_read` | `count` (documents marked read) |
 | `activity.acted` | `kind`; `surface` ∈ `activity \| lane` (`lane`: a decision opened beside its chat); `action` ∈ `answer \| send \| dont_send \| done`; `outcome` ∈ `succeeded \| refused \| failed`; `reason` on refusal: `gone \| changed \| rejected \| unavailable \| forbidden \| signed_out`, or the server's not-sent reason code |
 | `plan.decision_opened` | `from` ∈ `row \| count`; no title, id, key or thread |
+| `plan.decision_read_missed` | `reason` ∈ `gone \| unavailable`; no title, id, key or thread |
 | `navigation.thread_open` | `click_to_first_page_ms`, `click_to_settled_ms` (null when the open never reached it); `outcome` ∈ `settled \| abandoned \| error`; `source` ∈ `sidebar \| link \| history \| other`; `artifacts_awaited` (whether the open waited on an artifact pane's list); `message_count_bucket` ∈ `0 \| 1-50 \| 51-500 \| 500+` (what the open actually loaded). No thread id, title, or content. |
 | `navigation.artifact_open` | `click_to_content_ms` (null on error or abandonment); `outcome` ∈ `settled \| abandoned \| error`; `kind` (artifact type only, e.g. `document`) |
 | `plan_dispatch.*` | `tool` (except `terminal_unknown`); `reason` ∈ `no_turn \| no_selection` (`unrecorded`); `outcome` ∈ `succeeded \| refused \| failed \| unknown` (`settled`, `settle_failed`); `count` (`terminal_unknown`) |

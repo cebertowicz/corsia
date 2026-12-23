@@ -7,6 +7,7 @@
 	import Button from './ui/Button.svelte';
 	import type { ActivityQueueItem } from '$lib/api/activityQueue';
 	import { isPickAny, OTHER_OPTION_ID, readDecision, type AttentionQueueItem, type DecisionDetail, type DecisionRead } from '$lib/api/attentionQueue';
+	import { emitProductEvent } from '$lib/product_events';
 	import { closeArtifactTab } from '$lib/stores/artifactWorkspace';
 	import { reload, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 	import { recordTabDecisionDraft, tabViewState } from '$lib/stores/tabViewState';
@@ -81,7 +82,12 @@
 				result = await readDecision(externalId);
 			} while (readAgain);
 			reading = null;
-			// What held focus may be about to go (the loading line, a decision that closed): focus follows to what replaces it.
+			// A tab opens whether or not its decision still waits, so a read that found none, or failed, is recorded apart.
+			if (result.status !== 'live') emitProductEvent('plan', 'decision_read_missed', { reason: result.status });
+			// A focus move begun with this read (Retry or a press handing focus to the loading line) lands first, however
+			// fast the read was. What then holds focus may be about to go (the loading line, a decision that closed):
+			// focus follows to what replaces it.
+			await tick();
 			const held = !!leaf?.contains(document.activeElement);
 			take(result);
 			await tick();

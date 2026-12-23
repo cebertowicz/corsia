@@ -178,6 +178,8 @@ describe('a decision leaf in its own lane', () => {
 		expect(buttonNamed('Answer')).toBeTruthy();
 		expect(readsById()).toBe(1);
 		expect(reloadQueue).not.toHaveBeenCalled();
+		// A read that shows the decision is not recorded as a miss.
+		expect(emit).not.toHaveBeenCalledWith('plan', 'decision_read_missed', expect.anything());
 	});
 
 	it('says a read failed when the plan opens it and the read fails, and retries by id', async () => {
@@ -189,6 +191,9 @@ describe('a decision leaf in its own lane', () => {
 		await settled();
 		await settled();
 		expect(host.textContent).toContain('This decision couldn’t load. Try again.');
+		// The failed read is recorded apart from a decision that closed, and the read that then succeeds adds nothing.
+		const misses = () => emit.mock.calls.filter(([, action]) => action === 'decision_read_missed');
+		expect(misses()).toEqual([['plan', 'decision_read_missed', { reason: 'unavailable' }]]);
 		shared.failNext = false;
 		shared.byId = decisionRow();
 		buttonNamed('Retry')!.click();
@@ -196,6 +201,7 @@ describe('a decision leaf in its own lane', () => {
 		await settled();
 		expect(buttonNamed('Answer')).toBeTruthy();
 		expect(readsById()).toBe(2);
+		expect(misses()).toHaveLength(1);
 	});
 
 	it('starts no second request for a press on the plan while its read is in flight', async () => {
@@ -344,6 +350,7 @@ describe('a decision leaf in its own lane', () => {
 		await settled();
 
 		expect(host.textContent).toContain('This decision no longer needs you.');
+		expect(emit).toHaveBeenCalledWith('plan', 'decision_read_missed', { reason: 'gone' });
 		expect(buttonNamed('Close tab')).toBeTruthy();
 		buttonNamed('Close tab')!.click();
 		expect(closeTab).toHaveBeenCalledWith(LANE, instanceId);
