@@ -315,7 +315,7 @@ def test_fold_failure_cleans_clone_before_page_copy(tmp_path, ladder, monkeypatc
 
 
 def test_a_clone_backup_skips_the_copy_room_check_and_its_pruning(tmp_path, ladder, monkeypatch):
-    """The copy's room check credits each backup's full size, which a clone does not hold."""
+    """A clone backup must take the clone path: it needs little room and prunes nothing."""
     if not _supports_clone(tmp_path):
         pytest.skip("this file system cannot clone")
     import infra.database_migrations as migrations
