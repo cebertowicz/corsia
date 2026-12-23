@@ -13,7 +13,9 @@ def by_model(isolated_db, monkeypatch):
     from infra.database import get_db
     from infra.time import utc_now
 
-    monkeypatch.setattr(costs, "authenticate", lambda _: {"id": "steve"})
+    async def _auth_stub(_):
+        return {"id": "steve"}
+    monkeypatch.setattr(costs, "authenticate_async", _auth_stub)
     clock = utc_now().date()
     # The Wednesday of the last completed week: inside 12w, never in the partial week.
     at = f"{(clock - timedelta(days=clock.weekday() + 5)).isoformat()}T12:00:00Z"

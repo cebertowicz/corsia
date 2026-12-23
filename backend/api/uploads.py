@@ -17,7 +17,7 @@ from core.workspace_layout import (
     resolve_workspace_root,
 )
 from infra import config
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.config import (
     DOCUMENT_MIME_TYPES,
     MAX_IMAGE_UPLOAD_BYTES,
@@ -149,7 +149,7 @@ async def upload_file(
     thread_id: str | None = None,
 ):
     """Store a thread-bound upload in its durable root and register its local path."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not thread_id:
@@ -227,7 +227,7 @@ async def upload_file(
 @router.get("/uploads/{user_id}/{file_id}/{filename}")
 async def serve_upload(user_id: str, file_id: str, filename: str, token: str | None):
     """Serve a canonical registered upload, with safe legacy fallback."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if user["id"] != user_id:

@@ -104,7 +104,7 @@ class TestConductorRoutes:
 
         import api.conductor as conductor_routes
 
-        def authenticate(token: str) -> dict[str, str] | None:
+        async def authenticate(token: str) -> dict[str, str] | None:
             if token == "tok":
                 return {"id": "steve", "token_kind": "session"}
             if token == "tok2":
@@ -113,7 +113,7 @@ class TestConductorRoutes:
 
         monkeypatch.setattr(conductor_routes, "run_in_db", _inline)
         monkeypatch.setattr(conductor_routes, "run_read", _inline)
-        monkeypatch.setattr(conductor_routes, "authenticate", authenticate)
+        monkeypatch.setattr(conductor_routes, "authenticate_async", authenticate)
         return _inline
 
     @pytest.mark.asyncio
@@ -241,15 +241,15 @@ class TestConductorRoutes:
         async def runtime_truth(*_args, **_kwargs):
             return {}
 
-        authenticate = (
-            lambda t: {"id": "steve", "token_kind": "session"}
-            if t == "tok"
-            else {"id": "leksi"}
-            if t == "tok2"
-            else None
-        )
+        async def authenticate(t):
+            if t == "tok":
+                return {"id": "steve", "token_kind": "session"}
+            if t == "tok2":
+                return {"id": "leksi"}
+            return None
+
         monkeypatch.setattr(queries_mod, "get_db", lambda: conductor_db)
-        monkeypatch.setattr(message_routes, "authenticate", authenticate)
+        monkeypatch.setattr(message_routes, "authenticate_async", authenticate)
         monkeypatch.setattr(message_routes, "run_in_db", inline_db)
         monkeypatch.setattr(message_routes, "run_read", inline_db)
         monkeypatch.setattr(message_routes, "get_db", lambda: conductor_db)
@@ -375,7 +375,7 @@ class TestWorkspaceScopeIsTheCorsiaAgent:
         import infra.corsia_agent as corsia_agent_mod
         import infra.queries as queries_mod
 
-        def authenticate(_credential):
+        async def authenticate(_credential):
             return {"id": "steve", "token_kind": "session"}
 
         async def truth(*_a, **_k):
@@ -383,9 +383,9 @@ class TestWorkspaceScopeIsTheCorsiaAgent:
 
         monkeypatch.setattr(conductor_routes, "run_in_db", _inline)
         monkeypatch.setattr(conductor_routes, "run_read", _inline)
-        monkeypatch.setattr(conductor_routes, "authenticate", authenticate)
+        monkeypatch.setattr(conductor_routes, "authenticate_async", authenticate)
         monkeypatch.setattr(conductor_routes, "read_runtime_truth", truth)
-        monkeypatch.setattr(corsia_agent_routes, "authenticate", authenticate)
+        monkeypatch.setattr(corsia_agent_routes, "authenticate_async", authenticate)
         monkeypatch.setattr(queries_mod, "get_db", lambda: conductor_db)
         monkeypatch.setattr(corsia_agent_mod, "get_db", lambda: conductor_db)
         from infra.context_change_schema import CONTEXT_CHANGE_SCHEMA_SQL

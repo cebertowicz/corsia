@@ -29,7 +29,9 @@ def skill(history_scope, monkeypatch):
         user_id = db.execute('SELECT user_id FROM threads WHERE id=?', (thread_id,)).fetchone()[0]
     finally:
         db.close()
-    monkeypatch.setattr(files, 'authenticate', lambda _token: {'id': user_id})
+    async def _auth_stub(_token):
+        return {'id': user_id}
+    monkeypatch.setattr(files, "authenticate_async", _auth_stub)
     return workspace, thread_id, path, user_id
 
 

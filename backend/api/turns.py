@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.database import get_db
 from infra.db_async import run_in_db
 
@@ -22,7 +22,7 @@ _TURN_SELECT = (
 @router.get("/turns/active")
 async def get_active_turns(token: str):
     """Return currently active (in-flight) turns."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 

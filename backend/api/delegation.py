@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException
 from loguru import logger
 
 from api.locality_refusal import agent_locality_refused_response
-from infra.auth import authenticate, owns_thread
+from infra.auth import authenticate_async, owns_thread
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.delegation import DelegationModelRequired, require_explicit_thread_model
@@ -116,7 +116,7 @@ async def create_thread(token: str, body: dict):
     ``spawned_by`` is kept as its ``parent_thread_id``. ``provider`` is
     informational because the exact model id identifies its provider.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -254,7 +254,7 @@ async def create_thread(token: str, body: dict):
 @router.post("/threads/{thread_id}/send")
 async def send_turn(thread_id: str, token: str, body: dict):
     """Admit one attributed agent message to a task's durable FIFO."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -357,7 +357,7 @@ async def thread_status(thread_id: str, token: str, messages: int = 5):
 
     Query: ``messages`` — how many recent messages to include (default 5).
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 

@@ -58,7 +58,9 @@ def scoped_costs(isolated_db, monkeypatch):
     from api import costs
     from infra.database import get_db
 
-    monkeypatch.setattr(costs, "authenticate", lambda _: {"id": "steve"})
+    async def _auth_stub(_):
+        return {"id": "steve"}
+    monkeypatch.setattr(costs, "authenticate_async", _auth_stub)
     db = get_db()
     try:
         _seed(db)
@@ -258,7 +260,9 @@ async def test_both_timestamp_spellings_cross_the_window_edges_together(isolated
 
     clock = datetime(2026, 9, 30, 12, tzinfo=timezone.utc)
     monkeypatch.setattr(costs, "utc_now", lambda: clock)
-    monkeypatch.setattr(costs, "authenticate", lambda _: {"id": "steve"})
+    async def _auth_stub2(_):
+        return {"id": "steve"}
+    monkeypatch.setattr(costs, "authenticate_async", _auth_stub2)
 
     db = get_db()
     try:
@@ -343,7 +347,9 @@ async def test_days_window_starts_on_its_calendar_day_for_both_timestamp_spellin
 
     clock = datetime(2026, 9, 30, 12, tzinfo=timezone.utc)
     monkeypatch.setattr(costs, "utc_now", lambda: clock)
-    monkeypatch.setattr(costs, "authenticate", lambda _: {"id": "steve"})
+    async def _auth_stub3(_):
+        return {"id": "steve"}
+    monkeypatch.setattr(costs, "authenticate_async", _auth_stub3)
 
     db = get_db()
     try:

@@ -93,7 +93,9 @@ def eval_client(isolated_db, monkeypatch, tmp_path):
         return responses.pop(0)
 
     agent = _Agent(tmp_path)
-    monkeypatch.setattr(endpoint, "authenticate", lambda _token: {"id": "steve"})
+    async def _auth_stub(_token):
+        return {"id": "steve"}
+    monkeypatch.setattr(endpoint, "authenticate_async", _auth_stub)
     monkeypatch.setattr("core.agent.get_agent", AsyncMock(return_value=agent))
     monkeypatch.setattr(router, "_dispatch_openai", dispatch_openai)
     monkeypatch.setattr(turns_steps, "emit_reasoning", AsyncMock())

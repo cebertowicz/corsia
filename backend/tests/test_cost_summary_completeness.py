@@ -9,7 +9,9 @@ async def test_summary_does_not_hide_unknown_rows_or_reprice_history(isolated_db
     from infra.database import get_db
     from infra.time import utc_now_iso
 
-    monkeypatch.setattr(costs, "authenticate", lambda _: {"id": "user"})
+    async def _auth_stub(_):
+        return {"id": "user"}
+    monkeypatch.setattr(costs, "authenticate_async", _auth_stub)
     db = get_db()
     try:
         db.execute(

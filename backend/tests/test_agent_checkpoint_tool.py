@@ -191,7 +191,9 @@ async def test_manual_cold_too_large_is_a_typed_409(
     def too_large(*_args):
         raise ColdFoldInputTooLarge("protected checkpoint input leaves no writer room")
 
-    monkeypatch.setattr(checkpoints, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(checkpoints, "authenticate_async", _auth_stub)
     monkeypatch.setattr(checkpoints, "_owned_active", AsyncMock(return_value=(True, None)))
     monkeypatch.setattr(db_async, "run_in_db", run_inline)
     monkeypatch.setattr(

@@ -18,7 +18,7 @@ from doceditor.comment_actions import SUGGESTION_REASON_MAX_CHARS, CommentAction
 from doceditor.comment_action_errors import decision_only_error, not_active_message
 from doceditor.comments import CommentTargetMoved, CrossArtifactIdError, validate_client_id
 from doceditor.quote_anchor import QuoteResolveError
-from infra.auth import authenticate, may_access_artifact
+from infra.auth import authenticate_async, may_access_artifact
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
@@ -126,7 +126,7 @@ def _validate_create_shape(body: AgentCommentCreate) -> None:
 @router.post("/comments")
 async def create_agent_comment(token: str, body: AgentCommentCreate):
     """Author a doc comment as an agent thread (top / reply / review)."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     _validate_create_shape(body)
@@ -209,7 +209,7 @@ async def agent_feedback_action(action: str, token: str, body: AgentFeedbackActi
         raise HTTPException(404, "Unknown feedback action")
     if bool(body.doc_path) == bool(body.artifact_id):
         raise HTTPException(400, "exactly one of doc_path / artifact_id is required")
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -278,7 +278,7 @@ class AgentCommentPatch(BaseModel):
 async def patch_agent_comment(comment_id: str, token: str, body: AgentCommentPatch):
     """Resolve / ack / edit a comment as an agent thread (mirrors PATCH
     /api/comments/{id})."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not body.as_session_id:

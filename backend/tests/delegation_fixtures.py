@@ -198,9 +198,11 @@ def client(deleg_db, monkeypatch):
     seed_account("u-test", _TOKEN)
     import api.delegation as deleg
     import api.delegation_model as deleg_model
-    _auth_stub = lambda t: {"id": "u-test"} if t == _TOKEN else None
-    monkeypatch.setattr(deleg, "authenticate", _auth_stub)
-    monkeypatch.setattr(deleg_model, "authenticate", _auth_stub)
+    async def _auth_stub(t):
+        return {"id": "u-test"} if t == _TOKEN else None
+
+    monkeypatch.setattr(deleg, "authenticate_async", _auth_stub)
+    monkeypatch.setattr(deleg_model, "authenticate_async", _auth_stub)
     app = FastAPI()
     app.include_router(deleg.router)
     app.include_router(deleg_model.router)

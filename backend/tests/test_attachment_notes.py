@@ -290,7 +290,9 @@ async def test_the_live_note_and_the_replayed_reference_name_the_same_file(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(config, "WORKSPACE", workspace)
-    monkeypatch.setattr(uploads, "authenticate", lambda _token: {"id": "steve"})
+    async def _auth_stub(_token):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub)
     uploaded = await uploads.upload_file(
         None,
         UploadFile(filename="notes.txt", file=io.BytesIO(b"hello"),

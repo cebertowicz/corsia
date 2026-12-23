@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException
 
 from api.files_roots import scope_bases
 from doceditor.document_scope import MAX_TEXT_BYTES, path_write_allowed, revision as _revision, stat_revision
-from infra.auth import authenticate, may_access_artifact
+from infra.auth import authenticate_async, may_access_artifact
 from infra import config
 from infra.database import get_db
 from infra.db_async import run_in_db, run_off_db
@@ -68,7 +68,7 @@ async def revision(
     An image's revision comes from its size and modification time and its bytes are never read;
     a text document's is the sha256 of its bytes, hashed after the database connection is released.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 

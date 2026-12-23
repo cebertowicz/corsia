@@ -130,7 +130,9 @@ def test_open_rejects_foreign_thread(monkeypatch):
 @pytest.mark.asyncio
 async def test_stream_closes_for_foreign_thread(monkeypatch):
     pane = FakePane()
-    monkeypatch.setattr(browser_stream, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(browser_stream, "authenticate_async", _auth_stub)
     monkeypatch.setattr(browser_stream, "_user_owns_thread", lambda *_args: False)
     await browser_stream.browser_stream_endpoint(pane, "foreign-thread")
     assert pane.accepted
@@ -557,7 +559,9 @@ async def test_has_session_reports_only_an_open_browser():
 
 
 def _authenticated_pane(monkeypatch, *, open_browser):
-    monkeypatch.setattr(browser_stream, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub2(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(browser_stream, "authenticate_async", _auth_stub2)
     monkeypatch.setattr(browser_stream, "_user_owns_thread", lambda *_args: True)
     monkeypatch.setattr(browser_pane, "is_open", lambda _thread_id: asyncio.sleep(0, result=open_browser))
     monkeypatch.setattr(browser_pane, "watch_page_metadata", lambda *_args: asyncio.Future())

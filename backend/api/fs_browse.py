@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.config import WORKSPACE
 
 router = APIRouter(prefix="/api/fs", tags=["fs"])
@@ -17,7 +17,7 @@ MAX_ENTRIES = 500
 @router.get("/browse")
 async def browse(token: str, path: str | None = None, files: int = 0, ext: str = ""):
     """List one directory level for the path pickers."""
-    if not authenticate(token):
+    if not await authenticate_async(token):
         raise HTTPException(401)
 
     home = Path.home().resolve()

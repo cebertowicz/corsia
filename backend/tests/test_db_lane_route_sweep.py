@@ -141,8 +141,12 @@ async def _read_routes(monkeypatch) -> None:
     from connections import harness_refresh
     from infra.runtime_truth import read_runtime_truth
 
-    for module in (conductor, corsia_agent, model_account_scope, projects, thread_messages, threads):
-        monkeypatch.setattr(module, "authenticate", lambda _token: _USER)
+    async def _auth(_token):
+        return _USER
+
+    for module in (conductor, corsia_agent, projects, thread_messages, threads):
+        monkeypatch.setattr(module, "authenticate_async", _auth)
+    monkeypatch.setattr(model_account_scope, "authenticate", lambda _token: _USER)
     monkeypatch.setattr(harness_refresh, "schedule_stale_refresh", lambda: None)
     request = SimpleNamespace(query_params={"token": "tok"}, headers={})
 
@@ -191,7 +195,9 @@ async def _bulk_routes(tmp_path, monkeypatch) -> None:
     from api.measurement_recent import measurement_key_figures
     from core.lesson_report_access import report_for_identity
 
-    monkeypatch.setattr(costs, "authenticate", lambda _token: _USER)
+    async def _auth_stub(_token):
+        return _USER
+    monkeypatch.setattr(costs, "authenticate_async", _auth_stub)
     for project, agent in (("all", "none"), ("proj", "root")):
         await costs.cost_summary("tok", project=project, agent=agent)
         await measurement.measurement_index(project=project, agent=agent, user=_USER)

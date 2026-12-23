@@ -680,7 +680,9 @@ async def test_manual_api_and_agent_tool_refuse_with_a_named_reason_and_no_row(
     _seed("t1", SONNET)
     _limit_sonnet()
     request, provider = _pair("t1", "c-manual", SONNET, trigger="manual", turn_id=None)
-    monkeypatch.setattr(checkpoints, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(checkpoints, "authenticate_async", _auth_stub)
     monkeypatch.setattr(checkpoints, "_owned_active", AsyncMock(return_value=(True, None)))
     monkeypatch.setattr(checkpoints, "_prepare_manual", AsyncMock(return_value=(request, provider)))
 

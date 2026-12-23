@@ -68,7 +68,9 @@ def install_warm_endpoint_session(
 ):
     """Install the authenticated session boundary shared by warm tests."""
     session_db = MagicMock() if db is None else db
-    monkeypatch.setattr(api_runtime, "authenticate", lambda _token: {"id": "steve"})
+    async def _auth_stub(_token):
+        return {"id": "steve"}
+    monkeypatch.setattr(api_runtime, "authenticate_async", _auth_stub)
     monkeypatch.setattr(api_runtime, "get_db", lambda: session_db)
     monkeypatch.setattr(
         api_runtime,

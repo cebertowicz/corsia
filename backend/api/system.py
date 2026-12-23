@@ -17,7 +17,7 @@ from api.system_reviewer import (
     reviewer_save_error,
 )
 from infra import bulletins, config
-from infra.auth import authenticate, require_human_user, require_user
+from infra.auth import authenticate_async, require_human_user, require_user
 from infra.cpu_sampler import apply_cpu_profiler, cpu_sampler_running
 from infra.db_async import run_in_db
 from infra.host_cpu import usage_pct as host_cpu_usage_pct
@@ -112,7 +112,7 @@ async def security_alert(user: dict = Depends(require_user)):
 @router.delete("/security/alert")
 async def dismiss_security_alert(token: str):
     """Dismiss the security alert banner."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     alert_path = _security_alert_path()

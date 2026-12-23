@@ -141,6 +141,8 @@ async def test_spend_summary_is_scoped_in_every_breakdown(isolated_db, monkeypat
     from api import costs
 
     _seed()
-    monkeypatch.setattr(costs, "authenticate", lambda _: USER)
+    async def _auth_stub(_):
+        return USER
+    monkeypatch.setattr(costs, "authenticate_async", _auth_stub)
     summary = await costs.cost_summary("t", project="alpha", agent="none", range="26w")
     assert "beta" not in json.dumps({key: summary[key] for key in ("by_model", "by_project", "by_source", "top_threads", "weekly", "totals")}).lower()

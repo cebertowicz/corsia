@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 
 from core.checkpoint_agent_admission import CheckpointNotReady, prepare_external_checkpoint
 from core.checkpoint_types import CheckpointRecord, CheckpointSummary
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.db_async import run_in_db
 
 
@@ -85,7 +85,7 @@ async def _owned_checkpoint(thread_id: str, checkpoint_id: str, user_id: str):
 
 @router.get("/threads/{thread_id}/checkpoints")
 async def get_checkpoints(thread_id: str, token: str = ""):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     owned = await _owned_latest(thread_id, user["id"])
@@ -97,7 +97,7 @@ async def get_checkpoints(thread_id: str, token: str = ""):
 
 @router.post("/threads/{thread_id}/checkpoints")
 async def request_manual_checkpoint(thread_id: str, token: str = ""):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     owned = await _owned_active(thread_id, user["id"])
@@ -131,7 +131,7 @@ async def cancel_exact_checkpoint(
     checkpoint_id: str,
     token: str = "",
 ):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if await _owned_checkpoint(thread_id, checkpoint_id, user["id"]) is None:

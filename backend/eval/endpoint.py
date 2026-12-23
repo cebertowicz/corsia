@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.thread_input_types import FailedInputBatch
 from eval.otel import (
     setup_tracing, get_recorder, current_trace_id_hex,
@@ -247,7 +247,7 @@ async def eval_turn(
     response: Response,
     token: str = "",
 ):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired session")
 

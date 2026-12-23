@@ -476,7 +476,9 @@ async def test_person_settings_route_still_registers_a_refused_repo(
     _append_config(repo, f"[core]\n\tfsmonitor = {PROGRAM}\n")
     assert repo_config_refusal(repo) is not None
 
-    monkeypatch.setattr(project_repos, "authenticate", lambda _token: {"id": "u-test"})
+    async def _auth_stub(_token):
+        return {"id": "u-test"}
+    monkeypatch.setattr(project_repos, "authenticate_async", _auth_stub)
     monkeypatch.setattr(project_repos, "run_in_db", _run_now)
 
     added = await project_repos.add_repo(

@@ -295,14 +295,14 @@ async def test_listener_start_contains_host_key_failure(monkeypatch, caplog):
 async def test_devices_app_authentication_uses_the_db_boundary(monkeypatch):
     calls = []
 
-    async def fake_run_in_db(function, *args):
-        calls.append((function, args))
+    async def fake_authenticate_async(token):
+        calls.append(token)
         return {"token_kind": "session"}
 
-    monkeypatch.setattr(devices_listener, "run_in_db", fake_run_in_db)
+    monkeypatch.setattr(devices_listener, "authenticate_async", fake_authenticate_async)
 
     assert await DevicesApp._has_human_session({"headers": [(b"authorization", b"Bearer token")]})
-    assert calls == [(devices_listener.authenticate, ("token",))]
+    assert calls == ["token"]
 
 
 def test_devices_server_is_pinned_to_the_verified_hypercorn_version():
@@ -326,10 +326,10 @@ _SESSIONS = {
 
 @pytest.fixture
 def token_users(monkeypatch):
-    async def fake_run_in_db(function, *args):
-        return _SESSIONS.get(args[0])
+    async def fake_authenticate_async(token):
+        return _SESSIONS.get(token)
 
-    monkeypatch.setattr(devices_listener, "run_in_db", fake_run_in_db)
+    monkeypatch.setattr(devices_listener, "authenticate_async", fake_authenticate_async)
 
 
 def _stub_app():
@@ -437,8 +437,11 @@ async def test_devices_listener_first_frame_accepts_only_a_person_session(
     from ws import browser_stream, thread_control
 
     monkeypatch.setattr(thread_control, "active_turns_for_owner", lambda _user_id: [])
+    async def _auth(presented):
+        return _SESSIONS.get(presented)
+
     for module in (thread_control, browser_stream):
-        monkeypatch.setattr(module, "authenticate", lambda presented: _SESSIONS.get(presented))
+        monkeypatch.setattr(module, "authenticate_async", _auth)
 
     async def authenticate(socket):
         if endpoint == "chat":
@@ -476,8 +479,11 @@ def devices_sockets(monkeypatch, token_users):
         return False
 
     monkeypatch.setattr(thread_control, "active_turns_for_owner", lambda _user_id: [])
+    async def _auth(presented):
+        return _SESSIONS.get(presented)
+
     for module in (thread_control, browser_stream):
-        monkeypatch.setattr(module, "authenticate", lambda presented: _SESSIONS.get(presented))
+        monkeypatch.setattr(module, "authenticate_async", _auth)
     monkeypatch.setattr(browser_stream, "_user_owns_thread", lambda _thread_id, _user_id: True)
     monkeypatch.setattr(browser_pane, "is_open", pane_closed)
 

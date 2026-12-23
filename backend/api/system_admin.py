@@ -19,7 +19,7 @@ from api.settings_restart import prelaunch_settings_restart
 from api.system_admin_helpers import own_backend_port as _own_backend_port
 from api.system_admin_helpers import restart_log_path as _restart_log_path
 from api.system_admin_helpers import update_status_details
-from infra.auth import authenticate, require_human_user, require_user
+from infra.auth import authenticate, authenticate_async, require_human_user, require_user
 from infra.log_files import nofollow_log_opener
 
 
@@ -79,7 +79,7 @@ async def system_restart(
     mode: str = "restart",
     background: BackgroundTasks = None,
 ):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     require_human_user(user)

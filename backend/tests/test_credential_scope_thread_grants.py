@@ -52,7 +52,9 @@ async def test_child_delete_ends_only_its_approvals_after_commit(isolated_db, tm
     async def quiesce(thread_id, *, user_id):
         return {}
 
-    monkeypatch.setattr(thread_mutations, 'authenticate', lambda token: {'id': 'user'})
+    async def _auth_stub(token):
+        return {'id': 'user'}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
     monkeypatch.setattr(thread_mutations.runtime_boundary, 'quiesce_thread_runtimes', quiesce)
     await thread_mutations.delete_thread('child', 'token')
     assert [(item['thread_id'], item['state']) for item in fills.listed('user')] == [('parent', fills.ACTIVE)]

@@ -20,7 +20,9 @@ async def test_live_deleted_document_refuses_decision(ownership_scope, tmp_path,
     manager, entry, _ = await opened(scope, tmp_path, monkeypatch)
     row = suggestion(scope, entry)
     path = entry.live.path
-    monkeypatch.setattr(doc_comments, 'authenticate', lambda _token: {'id': user_id(scope), 'name': 'user'})
+    async def _auth_stub(_token):
+        return {'id': user_id(scope), 'name': 'user'}
+    monkeypatch.setattr(doc_comments, "authenticate_async", _auth_stub)
     staged = []
     if timing == 'before':
         path.unlink()

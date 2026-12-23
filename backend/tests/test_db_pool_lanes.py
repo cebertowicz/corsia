@@ -249,8 +249,11 @@ async def test_page_reads_succeed_on_the_read_lane(isolated_db, monkeypatch, lan
     from api import projects, thread_messages, threads, vendor_accounts
 
     user = {"id": "steve", "token_kind": "session"}
+    async def _auth(_token):
+        return user
+
     for module in (projects, thread_messages, threads):
-        monkeypatch.setattr(module, "authenticate", lambda _token: user)
+        monkeypatch.setattr(module, "authenticate_async", _auth)
     _seed_thread()
 
     assert "threads" in await threads.list_threads("tok")

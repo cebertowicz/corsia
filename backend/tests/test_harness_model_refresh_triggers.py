@@ -57,7 +57,9 @@ async def test_thread_create_refreshes_unknown_harness_selection_without_rewriti
     import connections.harness_refresh as harness_refresh
 
     calls: list[str | None] = []
-    monkeypatch.setattr(threads, "authenticate", lambda _token: {"id": "u"})
+    async def _auth_stub(_token):
+        return {"id": "u"}
+    monkeypatch.setattr(threads, "authenticate_async", _auth_stub)
 
     async def _refresh(model: str | None):
         calls.append(model)
@@ -85,7 +87,9 @@ async def test_thread_update_refreshes_requested_harness_selection_without_fallb
     import connections.harness_refresh as harness_refresh
 
     calls: list[str | None] = []
-    monkeypatch.setattr(mutations, "authenticate", lambda _token: {"id": "u"})
+    async def _auth_stub(_token):
+        return {"id": "u"}
+    monkeypatch.setattr(mutations, "authenticate_async", _auth_stub)
 
     async def _refresh(model: str | None):
         calls.append(model)
@@ -150,7 +154,9 @@ async def test_thread_update_returns_accepted_for_pending_switch(
     import connections.harness_refresh as harness_refresh
     from infra.model_switch_types import SwitchRequest
 
-    monkeypatch.setattr(mutations, "authenticate", lambda _token: {"id": "u"})
+    async def _auth_stub2(_token):
+        return {"id": "u"}
+    monkeypatch.setattr(mutations, "authenticate_async", _auth_stub2)
     monkeypatch.setattr(mutations, "is_dispatchable_model", lambda _model: True)
 
     async def _refresh(_model: str | None):
@@ -215,7 +221,9 @@ async def test_thread_list_batches_saved_unknown_selectors_without_rewriting(mon
         {"id": "s3", "model": "claude-code/claude-fable-5[1m]"},
     ]
     calls: list[list[str | None]] = []
-    monkeypatch.setattr(threads, "authenticate", lambda _token: {"id": "u"})
+    async def _auth_stub2(_token):
+        return {"id": "u"}
+    monkeypatch.setattr(threads, "authenticate_async", _auth_stub2)
 
     async def _run_in_db(_fn):
         return rows, []

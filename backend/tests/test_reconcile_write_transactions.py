@@ -252,7 +252,9 @@ async def test_actual_reconcile_surfaces_report_only_committed_repairs(
     if surface == "tool":
         result = json.loads(await ArtifactReconcileTool().execute(_thread_id=owner, mode="apply"))
     else:
-        monkeypatch.setattr(registry_pane, "authenticate", lambda token: {"id": "fixture-user"})
+        async def _auth_stub(token):
+            return {"id": "fixture-user"}
+        monkeypatch.setattr(registry_pane, "authenticate_async", _auth_stub)
         app = FastAPI()
         app.include_router(registry_pane.router)
         with TestClient(app) as client:

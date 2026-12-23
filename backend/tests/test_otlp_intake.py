@@ -328,7 +328,9 @@ async def test_deleting_the_thread_deletes_its_measure_keys(world, monkeypatch) 
     async def _quiesce(_thread_id, *, user_id):
         return {}
 
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _credential: {"id": "user-1"})
+    async def _auth_stub(_credential):
+        return {"id": "user-1"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
     monkeypatch.setattr(thread_mutations.runtime_boundary, "quiesce_thread_runtimes", _quiesce)
     client, measure_key, _ = world
     assert (await send(client, measure_key, request_of({"event.name": "qa.rec", "code": "d1", "n": 1}))).status_code == 200

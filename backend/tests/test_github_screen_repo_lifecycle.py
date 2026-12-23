@@ -32,7 +32,9 @@ def test_real_repository_api_changes_reconcile_automatically(isolated_db, tmp_pa
     monkeypatch.setattr(install, "owner_root", lambda owner, project_id, conn: project / ".threads" / owner)
     monkeypatch.setattr(project_repos, "_workspace_dir_for", lambda _: project)
     monkeypatch.setattr(project_repos, "get_db", lambda: db)
-    monkeypatch.setattr(project_repos, "authenticate", lambda _: True)
+    async def _auth_stub(_):
+        return True
+    monkeypatch.setattr(project_repos, "authenticate_async", _auth_stub)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     async def run_now(callback):
         return callback()

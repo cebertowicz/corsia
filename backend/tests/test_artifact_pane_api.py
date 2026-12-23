@@ -37,11 +37,10 @@ def pane_client(monkeypatch):
     """
     from api import registry_pane as registry_api
 
-    monkeypatch.setattr(
-        registry_api,
-        "authenticate",
-        lambda supplied: {"id": "steve"} if supplied == "pane-token" else None,
-    )
+    async def _auth(supplied):
+        return {"id": "steve"} if supplied == "pane-token" else None
+
+    monkeypatch.setattr(registry_api, "authenticate_async", _auth)
     app = FastAPI()
     app.include_router(registry_api.router)
     return TestClient(app)

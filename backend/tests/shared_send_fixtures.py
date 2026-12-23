@@ -84,11 +84,10 @@ def delegation_client(
 ):
     import api.delegation as delegation
 
-    monkeypatch.setattr(
-        delegation,
-        "authenticate",
-        lambda token: {"id": "u-test"} if token == _TOKEN else None,
-    )
+    async def _auth(token):
+        return {"id": "u-test"} if token == _TOKEN else None
+
+    monkeypatch.setattr(delegation, "authenticate_async", _auth)
     monkeypatch.setattr(delegation, "emit_product_event", lambda *a, **k: None)
     app = FastAPI()
     app.include_router(delegation.router)
