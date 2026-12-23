@@ -512,25 +512,27 @@ async def person_saves(owner, thread, top, origin, password, client, headers, ev
 
 
 async def agent_signs_in(owner, thread, db_path, top, origin, client, headers, evidence):
+    """An agent approved before it opens the sign-in page is pointed to the fill, and the person gets no step.
+
+    The approval comes first: a page opened without one is the person's step already, and stays theirs.
+    """
     from auth_fixtures import OWNER_USER
+    from host_access import browser_control, browser_step_lifecycle
     from host_access.decision_capability import INTERACTIVE_UI_HEADER, USER_DECISION_HEADER
     from tests.test_browser_frame_password_real import _until
     from tests.test_browser_login_capture_e2e import page_value
     from tests.test_browser_login_frames_real import _ready
     from tools.browser import BrowserOpenTool
-    from tools.browser_actions import BrowserFillTool
+    from tools.browser_actions import BrowserFillTool, BrowserSnapshotTool
     from tools.registry import ToolRegistry
 
     identity = seed_scripted_turn(db_path, thread, OWNER_USER)
     registry = ToolRegistry()
     registry.register(BrowserOpenTool())
     registry.register(BrowserFillTool())
-    outputs = [await bounded("agent opens browser", scripted_call(registry, thread, identity, "browser_open", {"url": top}, 1))]
-    endpoint = await bounded("get agent page", owner.page_endpoint(thread))
-    await bounded("agent sign-in frame ready", _until(lambda: _ready(endpoint, origin)))
-    await bounded("capture agent sign-in", evidence.frame(endpoint, "Fresh agent opened the cross-site sign-in page"))
+    registry.register(BrowserSnapshotTool())
     login = {"site": origin, "username": USERNAME}
-    outputs.append(await bounded("agent requests fill", scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 2)))
+    outputs = [await bounded("agent requests fill", scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 1))]
     if origin not in outputs[-1] or USERNAME not in outputs[-1]:
         pytest.fail("The fill request did not identify its site and username", pytrace=False)
     pending = await bounded("read fill request", client.get("/api/host-access/leases", params={"root_thread_id": thread},
@@ -540,16 +542,28 @@ async def agent_signs_in(owner, thread, db_path, top, origin, client, headers, e
     assert len(fills) == 1 and fills[0]["state"] == "awaiting_user"
     request = fills[0]
     assert request["site"] == origin and request["username"] == USERNAME
-    await bounded("capture pending fill", evidence.frame(endpoint, "Fill is pending; the approval is on the Activity route"))
     approved = await bounded("approve fill", client.post(f'/api/host-access/leases/fills/{request["id"]}/approve',
                                  json={"revision": request["revision"], "application_hash": request["application_hash"],
                                        "duration_seconds": 600},
                                  headers={**headers, USER_DECISION_HEADER: request["decision_capability"]}))
     assert approved.status_code == 200
-    outputs.append(await bounded("agent fills login", scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 3)))
+    outputs.append(await bounded("agent opens browser", scripted_call(registry, thread, identity, "browser_open", {"url": top}, 2)))
+    endpoint = await bounded("get agent page", owner.page_endpoint(thread))
+    await bounded("agent sign-in frame ready", _until(lambda: _ready(endpoint, origin)))
+    await bounded("capture agent sign-in", evidence.frame(endpoint, "Fresh agent, approved already, opened the cross-site sign-in page"))
+    # Approved, the sign-in page is the agent's to fill: looking at it first names the login and asks the person for nothing.
+    outputs.append(await bounded("agent looks before filling", scripted_call(registry, thread, identity, "browser_snapshot", {}, 3)))
+    if browser_control.PASSWORD_SAVED_LOGIN.format(site=origin, username=USERNAME) not in outputs[-1]:
+        # Name the fixed refusal that came back, never the output itself: a snapshot can show a field's value.
+        fixed = ("PASSWORD_PAGE", "PASSWORD_PAGE_NO_STEP", "PASSWORD_PAGE_UNRECORDED", "PAGE_CHECK_REFUSED")
+        came = [name for name in fixed if getattr(browser_control, name) in outputs[-1]] or "no fixed refusal"
+        pytest.fail(f"The snapshot of an approved login's page did not name the fill; it gave {came}", pytrace=False)
+    assert not browser_step_lifecycle.has_step(thread)
+    outputs.append(await bounded("agent fills login", scripted_call(registry, thread, identity, "browser_fill", {"saved_login": login}, 4)))
     await bounded("agent sign-in result", _until(lambda: frame_signed_in(endpoint, origin)))
     assert await bounded("check top frame", page_value(endpoint, "document.querySelector('#top-field').value")) == ""
     await bounded("capture filled sign-in", evidence.frame(endpoint, "Approved fill submitted the frame and it shows Signed in"))
+    assert not browser_step_lifecycle.has_step(thread)
     return outputs
 
 
