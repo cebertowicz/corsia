@@ -41,7 +41,7 @@ from connections.account_policy import select_account
 from connections.account_receipts import capture_receipt
 from connections.models import upsert_connection
 from connections.provider_policy import effective_policy, set_policy
-from connections.vendor_accounts import add_account, default_account, set_account_state
+from connections.vendor_accounts import add_account, default_account, default_on_first_signin, resolve_account_id, set_account_state
 from infra.database import get_db
 
 thread_id = sys.argv[1]
@@ -55,6 +55,10 @@ try:
        VALUES (?,?,?,?,?,?,?, 'e2e',1,1,128000,0,1,0,8192,?,?)""",
        ('codex/e2e-account-switch','codex','codex','e2e-account-switch','codex/e2e-account-switch',
         'E2E account switch','codex',now,now))
+    if resolve_account_id('codex', db=db) is None:
+        made = add_account('codex', 'Account A', db=db)
+        made = set_account_state(made['id'], 'signed_in', expected_revision=made['revision'], db=db)
+        default_on_first_signin(made, db=db)
     first = default_account('codex', db=db)
     second = add_account('codex', 'Account B', db=db)
     second = set_account_state(second['id'], 'signed_in', expected_revision=second['revision'], db=db)

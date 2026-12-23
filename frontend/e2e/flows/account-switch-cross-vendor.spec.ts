@@ -42,7 +42,7 @@ from connections.account_evidence import mark_discovery
 from connections.account_policy import select_account
 from connections.account_receipts import capture_receipt
 from connections.models import upsert_connection
-from connections.vendor_accounts import add_account, default_account, set_account_state
+from connections.vendor_accounts import add_account, default_account, default_on_first_signin, resolve_account_id, set_account_state
 from infra.database import get_db
 
 thread_id, suffix, bind_claude = sys.argv[1], sys.argv[2], sys.argv[3] == '1'
@@ -58,6 +58,10 @@ try:
            VALUES (?,?,?,?,?,?,?, 'e2e',1,1,128000,0,1,0,8192,?,?)""",
            (model_id, harness, harness, 'e2e-cross-vendor', model_id,
             'E2E cross vendor ' + harness, harness, now, now))
+    if resolve_account_id('codex', db=db) is None:
+        made = add_account('codex', 'Codex Default ' + suffix, db=db)
+        made = set_account_state(made['id'], 'signed_in', expected_revision=made['revision'], db=db)
+        default_on_first_signin(made, db=db)
     codex = default_account('codex', db=db)
     first = add_account('claude-code', 'Claude First ' + suffix, db=db)
     second = add_account('claude-code', 'Claude Second ' + suffix, db=db)

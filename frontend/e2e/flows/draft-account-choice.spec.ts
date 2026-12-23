@@ -22,7 +22,7 @@ from connections.account_evidence import mark_discovery
 from connections.account_receipts import capture_receipt
 from connections import harness_usage
 from connections.models import upsert_connection
-from connections.vendor_accounts import add_account, default_account, set_account_state
+from connections.vendor_accounts import add_account, default_account, default_on_first_signin, resolve_account_id, set_account_state
 from infra.database import get_db
 upsert_connection(type='cli', provider='codex', status='available', config={'binary': '/bin/e2e-codex', 'app_server': True})
 upsert_connection(type='cli', provider='claude-code', status='available', config={'binary': '/bin/e2e-claude'})
@@ -30,6 +30,10 @@ db = get_db()
 now = '2026-10-28T00:00:00+00:00'
 model = 'codex/e2e-draft-account'
 db.execute("""INSERT OR REPLACE INTO models (id,harness,provider,provider_model_id,litellm_model,display_name,backend,source,enabled,available,context_window,supports_vision,supports_tools,supports_reasoning,default_max_tokens,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'e2e',1,1,128000,0,1,0,8192,?,?)""", (model,'codex','codex','e2e-draft-account',model,'E2E Draft Account','codex',now,now))
+if resolve_account_id('codex', db=db) is None:
+    made = add_account('codex', 'Codex Default', db=db)
+    made = set_account_state(made['id'], 'signed_in', expected_revision=made['revision'], db=db)
+    default_on_first_signin(made, db=db)
 a = default_account('codex', db=db)
 b = add_account('codex', 'Draft Picked Account', db=db)
 b = set_account_state(b['id'], 'signed_in', expected_revision=b['revision'], db=db)
@@ -43,6 +47,10 @@ db.commit()
 harness_usage.record_allowed(provider='codex', receipt=capture_receipt('codex', account_id=b['id'], db=db), source='discovery', db=db)
 other_model = 'claude-code/e2e-draft-account'
 db.execute("""INSERT OR REPLACE INTO models (id,harness,provider,provider_model_id,litellm_model,display_name,backend,source,enabled,available,context_window,supports_vision,supports_tools,supports_reasoning,default_max_tokens,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'e2e',1,1,128000,0,1,0,8192,?,?)""", (other_model,'claude-code','claude-code','e2e-draft-account',other_model,'E2E Other Vendor','claude-code',now,now))
+if resolve_account_id('claude-code', db=db) is None:
+    made = add_account('claude-code', 'Claude Code Default', db=db)
+    made = set_account_state(made['id'], 'signed_in', expected_revision=made['revision'], db=db)
+    default_on_first_signin(made, db=db)
 first = default_account('claude-code', db=db)
 other = add_account('claude-code', 'Other Vendor Account', db=db)
 other = set_account_state(other['id'], 'signed_in', expected_revision=other['revision'], db=db)
