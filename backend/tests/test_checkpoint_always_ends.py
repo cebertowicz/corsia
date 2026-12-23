@@ -12,9 +12,14 @@ import pytest
 
 from core import checkpoint_runtime as runtime
 from core import fork_runtime
+from core.checkpoint_resume import InstalledContinuation, ProviderBoundary, maintain_before_provider_call
+from core.checkpoint_wait import CheckpointWaitScope
+from core.checkpoint_warm_request import CheckpointAdmission
 from core.fork_types import ProviderForkResult
 from infra import app_loop, checkpoint_queries, lock_retry
 from infra import checkpoints as store
+from infra.input_writes import dispatch_fenced_batch
+from infra.thread_driver import admit_input
 from tests.test_checkpoint_runtime import _checkpoint, _clean_runtime, _provider, _seed  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults", "isolated_db", "fast_retry")
@@ -257,3 +262,50 @@ async def test_no_attempt_starts_once_shutdown_has_begun(monkeypatch):
     await _start()
 
     assert (launched, _status("cp")) == ([], "running")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["person", "agent"])
+async def test_the_thread_takes_the_next_input_after_a_refused_end(monkeypatch, sender):
+    """The reported wedge: every later turn and send joined a row nothing would end."""
+    _seed("t")
+    _fails_with(monkeypatch, RuntimeError("provider failed"))
+    _refuse(monkeypatch, "fail", ERRORS["lock"]())
+    await _start()
+    await asyncio.wait({fork_runtime.handles["cp"].task}, timeout=10)
+
+    async def invoke(_request, _cancel):
+        return ProviderForkResult("body", None)
+
+    monkeypatch.setattr(runtime, "_invoke", invoke)
+    batch = admit_input(
+        "t", role="user", content="next", intent="apply_now", message_id="next-input",
+        turn_id="next-turn", boot_epoch="boot", admitted_at="t2",
+        metadata={"sender_kind": "agent", "from_thread": "peer"} if sender == "agent" else None,
+    ).batch
+    assert batch is not None
+
+    async def prepare(checkpoint_id, _required):
+        request = replace(_checkpoint("t", checkpoint_id), originating_turn_id="next-turn")
+        return CheckpointAdmission(request, _provider("t", checkpoint_id))
+
+    async def render(_record):
+        return InstalledContinuation(1_000, None)
+
+    async def dispatch(evidence):
+        continuation = await maintain_before_provider_call(ProviderBoundary(
+            thread_id="t", turn=batch.identity, context_window=100_000,
+            canonical_input_tokens=100_001, provider_input_tokens=100_001,
+            minimum_input_tokens=1_000, adopted_checkpoint_id=None,
+            active_checkpoint=checkpoint_queries.active_for_thread("t"),
+            installed_checkpoint=None, prepare_checkpoint=prepare,
+            render_installed=render, wait_scope=CheckpointWaitScope(),
+        ))
+        evidence.mark_accepted()
+        return continuation
+
+    continuation = await asyncio.wait_for(
+        dispatch_fenced_batch(batch, dispatch, attempt_id="attempt", started_at="t3"), 10)
+
+    assert continuation.checkpoint_id != "cp" and _status(continuation.checkpoint_id) == "installed"
+    assert _status("cp") == "failed"
