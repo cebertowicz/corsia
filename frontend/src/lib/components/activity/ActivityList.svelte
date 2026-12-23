@@ -336,7 +336,7 @@
 	.notes .item { padding-right: calc(var(--space-6) + var(--space-2)); }
 	.item.sel { background: var(--accent-wash); }
 	@media (hover: hover) { .item:not(.sel):not(.ghost):hover { background: var(--bg-hover); } }
-	.item:global([data-menu-open]):not(.sel) { background: var(--bg-hover); }
+	.item:global([data-menu-open]):not(.sel):not(.ghost) { background: var(--bg-active); } /* As specific as hover: the pointer is usually on it. */
 	.item:focus-visible, .link:focus-visible, .dismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.itemtop { display: flex; gap: var(--space-2); align-items: baseline; min-width: 0; }
 	.rank {

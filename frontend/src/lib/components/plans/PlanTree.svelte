@@ -371,7 +371,7 @@
 	/* A disclosed title may wrap; all furniture stays on its first line. */
 	.tree-row.details-open, .tree-row.details-open .row-body { align-items: flex-start; }
 	button.row-body { cursor: pointer; }
-	.tree-row[data-menu-open] .row-body { background: var(--bg-hover); }
+	.tree-row[data-menu-open] .row-body { background: var(--bg-active); }
 	/* A folding row's inert copy, laid over the tree while it travels. */
 	.plan-tree :global(.fold-ghost) { z-index: 1; pointer-events: none; box-shadow: var(--shadow-chip); will-change: transform, opacity; }
 	@media (hover: hover) {

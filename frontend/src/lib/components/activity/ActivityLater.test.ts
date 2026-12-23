@@ -395,6 +395,21 @@ describe('A row’s own menu', () => {
 		expect(document.querySelector('[data-menu-open]')).toBeNull();
 	});
 
+	it('hands focus back to the row when Pick a day, opened from its menu, is dismissed', async () => {
+		served = activityFrameItems().map((item) => today(item));
+		render();
+		await settle();
+		const { title } = ofKind('task');
+		await openMenu(title);
+		await choose('pick');
+		const input = document.body.querySelector('#set-aside-day')!;
+		input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await settle();
+		expect(document.activeElement?.matches('[data-activity-row]')).toBe(true);
+		expect(document.activeElement?.textContent).toContain(title);
+		expect(document.querySelector('[data-menu-open]')).toBeNull();
+	});
+
 	it('offers the clock button’s menu no way to finish', async () => {
 		render();
 		await settle();

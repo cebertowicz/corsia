@@ -141,7 +141,7 @@
 {#if picking}
 	<SetAsideDay
 		anchor={anchor ?? button ?? null} onDay={setDay}
-		restoreFocus={() => { (anchor ?? button)?.focus(); }} onClose={() => { picking = false; anchor = null; }}
+		restoreFocus={() => { (anchor ?? button)?.focus(); anchor = null; }} onClose={() => { picking = false; }}
 	/>
 {/if}
 
