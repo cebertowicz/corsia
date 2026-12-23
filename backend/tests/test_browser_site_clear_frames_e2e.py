@@ -167,9 +167,9 @@ async def test_a_clear_closes_every_page_with_a_frame_of_the_site_and_keeps_the_
         [hangs] = await frames_in(browser, closing["hangs"])
         await attached()
         with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(evaluate(browser, hangs, "for (;;) {}"), 1)
-        with pytest.raises(asyncio.TimeoutError):  # and it stays hung
-            await asyncio.wait_for(evaluate(browser, hangs, "1"), 1)
+            await evaluate(browser, hangs, "for (;;) {}")
+        with pytest.raises(asyncio.TimeoutError):  # and it stays hung: no answer in the time every live frame here gets
+            await evaluate(browser, hangs, "1")
 
         await browser_site_clear.clear(endpoint, f"http://127.0.0.1:{port}")
 
