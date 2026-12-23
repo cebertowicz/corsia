@@ -32,8 +32,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - When the disk is too full for an update's safety backup, the update is now refused before it starts and your older safety backups are kept. Before, on a disk where a backup can share space with your data, as on a Mac, CORSIA could count those backups at their full size, delete them, find it had gained almost no room, and still not start. Take over now counts those backups the same way, so it can ask for more free space than before. When older backups do have to be deleted to make room, any that isn't needed for that is kept.
 - When your disk is slow to write, CORSIA no longer freezes while it writes a line of its own log. Before, the whole app waited for that line, sometimes for several seconds. If CORSIA crashes or is force-quit, the last lines from just before that can be missing from the log.
 - While a reply is being written, CORSIA no longer holds up the rest of the app to read the Focus setting. Before, a slow disk at the start of a reply could freeze every open chat until that read finished.
-- A comment card near the bottom of its page or image now grows and moves up as your text wraps. Before, it could stay one line tall and hide the start of what you had typed, then jump when something else on the page changed. A comment you are typing on an image also stays put when a notice appears.
-- Connection, restart and security-audit notices are now compact capsules under the header, in plain words, instead of a full-width coloured bar.
+- Connection, restart and security-audit notices are now compact capsules under the header, in plain words, instead of a full-width coloured bar. A comment you are writing in a card stays put when one comes or goes.
 
 ## v0.5.2 — Set work aside for later, comments answered while agents are busy, and a shared browser that handles sign-in codes and files
 

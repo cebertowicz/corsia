@@ -21,6 +21,7 @@ afterEach(() => {
 	action?.destroy();
 	action = undefined;
 	shell.remove();
+	document.querySelectorAll('[data-popover]').forEach(card => card.remove());
 	vi.useRealTimers();
 });
 
@@ -62,6 +63,16 @@ function scroller(top: number, mark = '') {
 	});
 	shell.append(reader);
 	return reader;
+}
+
+/** A card floats over the page, outside the shell. */
+function floatingCard() {
+	const card = document.createElement('div');
+	const [field, send] = [document.createElement('textarea'), document.createElement('button')];
+	card.setAttribute('data-popover', '');
+	card.append(field, send);
+	document.body.append(card);
+	return { card, field, send };
 }
 
 function mount(layout: Layout = EMPTY) {
@@ -186,23 +197,27 @@ describe('preserveNoticeScroll', () => {
 		touch(reader, 'touchend', 1);
 		expect(inset()).toBe(0);
 		touch(reader, 'touchend');
+		// The tap's click comes after the lift, and must find what the finger was on.
+		expect(inset()).toBe(0);
+		settle();
 		expect(inset()).toBe(70);
 		expect(reader.scrollTop).toBe(310);
 	});
 
-	it('waits for fingers on different elements, and ignores one resting outside the readers', () => {
+	it('waits for fingers on different elements, one outside the readers included', () => {
 		const reader = scroller(240);
-		const [first, second] = [nestedScroller(reader), nestedScroller(reader)];
+		const nested = nestedScroller(reader);
 		const header = document.createElement('header');
 		shell.append(header);
 		const update = mount().update;
 		touch(header, 'touchstart', 1);
-		touch(first, 'touchstart', 1);
-		touch(second, 'touchstart', 1);
+		touch(nested, 'touchstart', 1);
 		update(NOTICE);
-		touch(first, 'touchcancel');
+		touch(nested, 'touchcancel');
+		settle();
 		expect(inset()).toBe(0);
-		touch(second, 'touchend');
+		touch(header, 'touchend');
+		settle();
 		expect(inset()).toBe(70);
 	});
 
@@ -247,21 +262,89 @@ describe('preserveNoticeScroll', () => {
 		mouse(window, 'mousemove', 1);
 		expect(inset()).toBe(0);
 		mouse(window, 'mouseup', 0);
+		settle();
 		expect(inset()).toBe(70);
 		expect(reader.scrollTop).toBe(310);
 	});
 
-	it('ends the hold when the release was missed, and ignores a press outside the readers', () => {
+	it('ends the hold when the release was missed', () => {
 		const reader = scroller(240);
 		const update = mount().update;
 		mouse(reader, 'mousedown', 1);
 		update(NOTICE);
 		expect(inset()).toBe(0);
 		mouse(window, 'mousemove', 0);
+		settle();
 		expect(inset()).toBe(70);
-		mouse(shell, 'mousedown', 1);
-		update(EMPTY);
+	});
+
+	it('leaves the page alone while the person is in a floating card, and makes room once they leave it', () => {
+		const reader = scroller(240);
+		const { card, field, send } = floatingCard();
+		const update = mount().update;
+		field.focus();
+		update(NOTICE);
+		fire(reader, 'scroll');
+		settle();
 		expect(inset()).toBe(0);
+		// Moving on to Send keeps it: the button must still be there when it is pressed.
+		send.focus();
+		settle();
+		expect(inset()).toBe(0);
+		send.blur();
+		settle();
+		expect(inset()).toBe(70);
+		expect(reader.scrollTop).toBe(310);
+		field.focus();
+		update(EMPTY);
+		settle();
+		expect(inset()).toBe(70);
+		update(NOTICE);
+		card.remove();
+		settle();
+		expect(inset()).toBe(70);
+	});
+
+	it('makes room when the card goes with the focus still in it', async () => {
+		scroller(240);
+		const { card, field } = floatingCard();
+		const update = mount().update;
+		field.focus();
+		update(NOTICE);
+		for (const type of ['focusin', 'focusout']) document.addEventListener(type, (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+		card.remove();
+		await Promise.resolve();
+		settle();
+		expect(inset()).toBe(70);
+	});
+
+	it('keeps the target of a press that closes a card in place until the press ends', () => {
+		scroller(240);
+		const { field } = floatingCard();
+		const tab = document.createElement('button');
+		shell.append(tab);
+		const update = mount().update;
+		field.focus();
+		update(NOTICE);
+		tab.focus();
+		mouse(tab, 'mousedown', 1);
+		settle();
+		expect(inset()).toBe(0);
+		mouse(window, 'mouseup', 0);
+		expect(inset()).toBe(0);
+		settle();
+		expect(inset()).toBe(70);
+	});
+
+	it('follows a new view at once, a card open or not', () => {
+		scroller(240);
+		const { field } = floatingCard();
+		const update = mount().update;
+		field.focus();
+		update(NOTICE);
+		expect(inset()).toBe(0);
+		update({ ...NOTICE, view: 'second' });
+		expect(inset()).toBe(70);
 	});
 
 	it('makes room when the finger lifts from an element removed under it', () => {
@@ -275,6 +358,7 @@ describe('preserveNoticeScroll', () => {
 		expect(inset()).toBe(0);
 		// A removed element still gets its own touchend, which no longer reaches the shell.
 		touch(nested, 'touchend');
+		settle();
 		expect(inset()).toBe(70);
 		expect(reader.scrollTop).toBe(310);
 	});

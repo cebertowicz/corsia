@@ -15,8 +15,7 @@ it('keeps its opening side while it grows, then chooses again for a new anchor o
 	try {
 		const surface = () => document.body.querySelector<HTMLElement>('.popover')!;
 		await vi.waitFor(() => expect(surface().style.top).toBe('428px'));
-		// It may grow to all the room there is and then move up. Capped at the room below its top, a card at the foot could never grow.
-		expect(surface().style.maxHeight).toContain(`${window.innerHeight - 16}px`);
+		expect(surface().style.maxHeight).toContain(`${window.innerHeight - 428 - 8}px`);
 		height = 350; window.dispatchEvent(new Event(ANCHOR_MOVED)); flushSync();
 		expect(surface().style.top).toBe(`${window.innerHeight - height - 8}px`);
 		flushSync(() => fixture.setKey('second'));
@@ -66,57 +65,6 @@ it('ignores a scroll that left its anchor in place, and answers one that moved i
 		fixture.setRect(new DOMRect(400, 410, 50, 20)); window.dispatchEvent(new Event('scroll')); flushSync();
 		expect(surface().style.top).toBe('52px');
 	} finally { await unmount(fixture); host.remove(); elsewhere.remove(); width.mockRestore(); tall.mockRestore(); }
-});
-
-it('holds a card that asks for it where it is while it is typed in, until the person scrolls, resizes or leaves the field', async () => {
-	let height = 100;
-	const host = document.createElement('div'); document.body.appendChild(host);
-	const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(200);
-	const tall = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => height);
-	const clock = vi.spyOn(performance, 'now').mockReturnValue(10_000);
-	const fixture = mount(Fixture, { target: host, props: { holdWhileTyping: true } }); flushSync();
-	try {
-		const surface = () => document.body.querySelector<HTMLElement>('.popover')!;
-		const at = () => [surface().style.left, surface().style.top];
-		const move = (x: number, y: number, ...events: Event[]) => {
-			fixture.setRect(new DOMRect(x, y, 50, 20));
-			for (const event of events) window.dispatchEvent(event);
-			flushSync();
-		};
-		await vi.waitFor(() => expect(document.activeElement).toBe(surface().querySelector('textarea')));
-		expect(at()).toEqual(['400px', '428px']);
-		// A notice arrives above and the image refits: the card, and the text in it, stay put, and it still grows in place.
-		move(435, 456, new Event(ANCHOR_MOVED));
-		expect(at()).toEqual(['400px', '428px']);
-		height = 200; window.dispatchEvent(new Event(ANCHOR_MOVED)); flushSync();
-		expect(at()).toEqual(['400px', '428px']);
-		// The person's own scroll, or a new window size, places it by its anchor again.
-		move(300, 300, new Event('wheel'), new Event('scroll'));
-		expect(at()).toEqual(['300px', '328px']);
-		clock.mockReturnValue(20_000);
-		move(320, 310, new Event('resize'));
-		expect(at()).toEqual(['320px', '338px']);
-		// Out of the field, it follows its anchor as any card does.
-		clock.mockReturnValue(30_000);
-		surface().focus();
-		move(340, 330, new Event(ANCHOR_MOVED));
-		expect(at()).toEqual(['340px', '358px']);
-	} finally { await unmount(fixture); host.remove(); width.mockRestore(); tall.mockRestore(); clock.mockRestore(); }
-});
-
-it('follows its anchor while it is typed in, unless it asks to be held', async () => {
-	const host = document.createElement('div'); document.body.appendChild(host);
-	const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(200);
-	const tall = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
-	const fixture = mount(Fixture, { target: host }); flushSync();
-	try {
-		const surface = () => document.body.querySelector<HTMLElement>('.popover')!;
-		await vi.waitFor(() => expect(document.activeElement).toBe(surface().querySelector('textarea')));
-		expect(surface().style.top).toBe('428px');
-		// Someone edits above the text the comment is on, so the text moves down: the card goes with it.
-		fixture.setRect(new DOMRect(400, 420, 50, 20)); window.dispatchEvent(new Event(ANCHOR_MOVED)); flushSync();
-		expect(surface().style.top).toBe('448px');
-	} finally { await unmount(fixture); host.remove(); width.mockRestore(); tall.mockRestore(); }
 });
 
 it('keeps the side a click-opened card chose while it grows, and does not flip above the line', async () => {
@@ -181,11 +129,11 @@ it('repositions and limits the card when the visual viewport changes', async () 
  try {
   const surface = () => document.body.querySelector<HTMLElement>('.popover')!;
   await vi.waitFor(() => expect(surface().style.top).toBe('428px'));
-  expect(surface().style.maxHeight).toContain('684px');
+  expect(surface().style.maxHeight).toContain('264px');
   viewport.height = 400; viewport.offsetTop = 100;
   viewport.dispatchEvent(new Event('scroll')); flushSync();
   expect(surface().style.top).toBe('392px');
-  expect(surface().style.maxHeight).toContain('384px');
+  expect(surface().style.maxHeight).toContain('100px');
  } finally {
   await unmount(fixture); host.remove(); width.mockRestore(); tall.mockRestore();
   if (original) Object.defineProperty(window, 'visualViewport', original);

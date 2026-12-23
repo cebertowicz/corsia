@@ -11,7 +11,7 @@
 	import { tick } from 'svelte';
 	import { portal } from '$lib/actions/portal';
 	import { menuPop } from '$lib/popoverMotion';
-	let { anchor, open, onClose, onClosed = () => {}, restoreFocus, placement = 'right', fill = false, width: cardWidth, onPlace, bounds = null, avoidRect, clearAnchor = false, holdWhileTyping = false, initialFocus, takeFocus = true, surfaceRole = 'dialog', ariaLabel, sideKey, keepOpenOnPointer, covered = false, children }: {
+	let { anchor, open, onClose, onClosed = () => {}, restoreFocus, placement = 'right', fill = false, width: cardWidth, onPlace, bounds = null, avoidRect, clearAnchor = false, initialFocus, takeFocus = true, surfaceRole = 'dialog', ariaLabel, sideKey, keepOpenOnPointer, covered = false, children }: {
 		anchor: Anchor;
 		open: boolean;
 		onClose: () => void;
@@ -30,8 +30,6 @@
 		avoidRect?: () => DOMRect | null;
 		/** Keep a thread's anchor visible while its contents grow. */
 		clearAnchor?: boolean;
-		/** Keep the card where it is while the person types in it, even if its anchor moves. For an anchor that something other than the person's own edit can shift, such as an image that refits. */
-		holdWhileTyping?: boolean;
 		/** A selector for what takes focus on open, when present; otherwise the first focusable element does. */
 		initialFocus?: string;
 		/** False leaves the focus where it is on open, for a card that opens beside text the person is editing. */
@@ -59,9 +57,6 @@
 	let rememberedKey: unknown;
 	let anchorSeen: DOMRect | null | undefined;
 	let lastScrollInput = 0;
-	let lastResize = 0;
-	/** Where the anchor and the rectangle to clear were when the card was last placed by them. */
-	let placedBy: { rect: DOMRect; avoided: DOMRect | null } | null = null;
 	/** The area the surface may occupy: the viewport, or the part of `bounds` inside it. */
 	function region() {
 		const edge = anchorRect(bounds);
@@ -74,7 +69,7 @@
 		};
 	}
 	function position(event?: Event) {
-		let rect = anchorRect(anchor);
+		const rect = anchorRect(anchor);
 		const live = typeof anchor === 'function';
 		if (!surface || covered) return;
 		// A scroll inside the card or in another pane left the anchor where it was, so there is nothing to answer.
@@ -109,16 +104,7 @@
 		const gap = 8;
 		const width = Math.min(naturalWidth, area.right - area.left - 2 * gap);
 		const height = Math.min(naturalHeight, area.bottom - area.top - 2 * gap);
-		// The side holds until the person moves the anchor: growing while they type clamps the surface rather than flipping it away from where they are looking.
-		const key = sideKey ?? anchor;
-		if (key !== rememberedKey || moved) { rememberedKey = key; rememberedSide = null; rememberedPointer = null; placedBy = null; }
-		// A held card stays put when a notice or a refit moves its anchor: only the person's own scroll or a new window size
-		// places it by the anchor again. Any other card follows its anchor, as a comment on text does when an edit above moves the text.
-		if (event?.type === 'resize') lastResize = performance.now();
-		if (!holdWhileTyping || !typing || performance.now() - Math.max(lastScrollInput, lastResize) < 500) placedBy = null;
-		placedBy ??= { rect, avoided: avoidRect?.() ?? null };
-		const avoided = placedBy.avoided;
-		rect = placedBy.rect;
+		const avoided = avoidRect?.();
 		const under = placement === 'bottom-end' || (placement === 'bottom' && rect.left + width > area.right - gap) ? rect.right - width : rect.left;
 		// A card placed below or above its anchor clears the avoided rectangle on that side too.
 		const vertical = placement === 'bottom' || placement === 'bottom-end';
@@ -131,6 +117,9 @@
 			'avoid-below': [under, (avoided?.bottom ?? rect.bottom) + gap],
 			'avoid-above': [under, (avoided?.top ?? rect.top) - height - gap],
 		};
+		// The side holds until the person moves the anchor: growing while they type clamps the surface rather than flipping it away from where they are looking.
+		const key = sideKey ?? anchor;
+		if (key !== rememberedKey || moved) { rememberedKey = key; rememberedSide = null; rememberedPointer = null; }
 		// Clamping an editor whose anchor has scrolled out would cap it at zero height, taking Send with it: leave that surface to the placement below.
 		if (clearAnchor && !(engaged && (rect.bottom < area.top || rect.top > area.bottom)) && (placement === 'pointer' || placement === 'bottom' || placement === 'bottom-end' || (rect.right + gap + width > area.right - gap && rect.left - gap - width < area.left + gap))) {
 			const above = Math.max(0, rect.top - area.top - 2 * gap);
@@ -168,7 +157,7 @@
 			const beside = rememberedPointer.right ? rect.right + reach : rect.left - reach - width;
 			const down = rememberedPointer.below ? rect.bottom + drop : rect.top - drop - height;
 			const top = Math.max(area.top + gap, Math.min(down, area.bottom - height - gap));
-			style = `left: ${Math.max(area.left + gap, Math.min(beside, area.right - width - gap))}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${Math.max(0, area.bottom - area.top - 2 * gap)}px);`;
+			style = `left: ${Math.max(area.left + gap, Math.min(beside, area.right - width - gap))}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${Math.max(0, area.bottom - top - gap)}px);`;
 			if (onPlace) void tick().then(() => requestAnimationFrame(() => { if (surface) onPlace(surface); }));
 			return;
 		}
@@ -197,12 +186,12 @@
 		let [left, top] = spots[rememberedSide];
 		top = Math.max(area.top + gap, Math.min(top, area.bottom - height - gap));
 		left = Math.max(area.left + gap, Math.min(left, area.right - width - gap));
-		style = `left: ${left}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${Math.max(0, area.bottom - area.top - 2 * gap)}px);`;
+		style = `left: ${left}px; top: ${top}px; max-width: ${width}px; max-height: min(70vh, 620px, ${Math.max(0, area.bottom - top - gap)}px);`;
 		// The style lands on the card in the frame after it is set: the owner measures it then.
 		if (onPlace) void tick().then(() => requestAnimationFrame(() => { if (surface) onPlace(surface); }));
 	}
 	$effect(() => {
-		if (!open) { rememberedSide = null; rememberedPointer = null; placedBy = null; return; }
+		if (!open) { rememberedSide = null; rememberedPointer = null; return; }
 		window.addEventListener(ANCHOR_MOVED, position);
 		const viewport = window.visualViewport;
 		viewport?.addEventListener('resize', position);

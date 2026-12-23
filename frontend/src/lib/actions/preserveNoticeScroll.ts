@@ -2,6 +2,8 @@ const SCROLLERS = '[data-reading-scroller], [data-notice-scroll]';
 const INSET = '--status-reading-height';
 const ROOM = 'data-notice-room';
 const SHIFTING = 'data-notice-shifting';
+// A floating card: it is placed by what lies under it, so moving that moves the card and what is being typed in it.
+const CARD = '[data-popover]';
 
 // The view is at rest once no scroll event has come for this long. scrollend can't say so: browsers send none when
 // they move the offset themselves (content above the reader or at the end changes height) or when a scrolling box
@@ -13,7 +15,7 @@ export const SCROLL_SETTLE_MS = 150;
 
 type Layout = { height: number; holdOnShrink: boolean; view: string };
 
-/** Change the inset and offsets together, between gestures. */
+/** Change the inset and offsets together, between gestures and never under a card the person is using. */
 export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 	let applied = wanted.height;
 	// A valued mark identifies content that can be replaced inside a surviving scroller.
@@ -23,9 +25,11 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 	let press: AbortController | undefined;
 	let lastReader: HTMLElement | null = null;
 	let stopWaiting: (() => void) | undefined;
+	let card: AbortController | undefined;
 
 	function apply(viewChanged = false) {
 		if (!viewChanged && (touched.size || press || stopWaiting || applied === wanted.height)) return;
+		if (!viewChanged && inCard()) return waitForCard();
 		const scrollers = Array.from(shell.querySelectorAll<HTMLElement>(SCROLLERS));
 		const readers = scrollers.filter(node => node.clientHeight > 0 && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY));
 		const delta = wanted.height - applied;
@@ -70,6 +74,10 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 		const mark = event.target instanceof Element && event.target.closest<HTMLElement>(SCROLLERS);
 		if (!mark) return;
 		lastReader = mark;
+		waitForQuiet();
+	}
+
+	function waitForQuiet() {
 		stopWaiting?.();
 		const timer = setTimeout(() => {
 			const frame = requestAnimationFrame(() => {
@@ -81,9 +89,29 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 		stopWaiting = () => clearTimeout(timer);
 	}
 
+	const inCard = () => !!document.activeElement?.closest(CARD);
+
+	/** Try again once focus is out of the card. An element removed with the focus in it may send no focus event, so the page is watched too. */
+	function waitForCard() {
+		if (card) return;
+		card = new AbortController();
+		const { signal } = card;
+		const check = () => {
+			if (inCard()) return;
+			card?.abort();
+			card = undefined;
+			waitForQuiet();
+		};
+		const removals = new MutationObserver(check);
+		removals.observe(document.body, { childList: true, subtree: true });
+		signal.addEventListener('abort', () => removals.disconnect());
+		document.addEventListener('focusin', check, { signal });
+		document.addEventListener('focusout', check, { signal });
+	}
+
 	function onTouchStart(event: TouchEvent) {
 		const target = event.target;
-		if (!(target instanceof Element) || !target.closest(SCROLLERS)) return;
+		if (!(target instanceof Element)) return;
 		touched.add(target);
 		// Listen on the element itself: if it leaves the page under the finger, its touchend no longer reaches the shell.
 		target.addEventListener('touchend', onTouchEnd, { passive: true, signal: lifts.signal });
@@ -95,7 +123,7 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 		touched.delete(event.currentTarget);
 		if (touched.size) return;
 		forgetTouches();
-		apply();
+		waitForQuiet();
 	}
 
 	function forgetTouches() {
@@ -104,9 +132,9 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 		touched.clear();
 	}
 
-	// A held scrollbar thumb sends no scroll events while it rests, and moving the offset under it makes the text jump.
-	function onMouseDown(event: MouseEvent) {
-		if (!(event.target instanceof Element) || !event.target.closest(SCROLLERS)) return;
+	// A held scrollbar thumb sends no scroll events while it rests, and moving the offset under it makes the text jump. Any
+	// other press counts too: one that closes a card moves focus first, and its target must still be there on release.
+	function onMouseDown() {
 		press?.abort();
 		press = new AbortController();
 		const until = { capture: true, passive: true, signal: press.signal };
@@ -119,7 +147,7 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 		if (event.buttons) return;
 		press?.abort();
 		press = undefined;
-		apply();
+		waitForQuiet();
 	}
 
 	function resetMovement() {
@@ -127,6 +155,8 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 		stopWaiting = undefined;
 		press?.abort();
 		press = undefined;
+		card?.abort();
+		card = undefined;
 		forgetTouches();
 		lastReader = null;
 	}
