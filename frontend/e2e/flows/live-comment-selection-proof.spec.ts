@@ -208,7 +208,7 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 		} finally { hold?.release(); await pair.close(); }
 	});
 
-	test(`@surface:live-document @comment-proof closing cancels capture, Cancel discards, and document switches never carry a body at ${label}`, async ({ browser, request }, testInfo) => {
+	test(`@surface:live-document @comment-proof closing keeps a pressed post, Cancel discards, and document switches never carry a body at ${label}`, async ({ browser, request }, testInfo) => {
 		test.skip(testInfo.project.name !== project, 'Matching Chromium layout only.');
 		test.setTimeout(120_000);
 		const stamp = `${width}-${theme}-${Date.now()}`, quote = `scope target ${stamp}`, otherQuote = `other target ${stamp}`, body = `Scoped body ${stamp}`;
