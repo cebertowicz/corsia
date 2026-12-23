@@ -160,11 +160,7 @@ def append(
     whatever text a repeat carries: an existing identity returns that input.
     Repeated observations cannot re-send even when their text changes. ``chip``
     replaces the kind's fixed transcript line, to name the object it is about.
-
-    A recipient with no model selected is skipped: its plan offers the work
-    again once it can run. ``keep_for_model`` is for news nothing offers again
-    (a question's withdrawal): the input is kept, held at the FIFO head until a
-    model is chosen, as the question's answer is (``decision_delivery``).
+    ``keep_for_model`` queues news nothing offers again for a recipient with no model, as an answer is kept.
     """
     from automation.continuation.models import StaleContinuation
     from plans import wake_currency
@@ -187,9 +183,7 @@ def append(
             },
             continuation=wake_currency.condition(
                 plan_id=plan_id, kind=kind, subject_id=subject_id, revision=revision,
-                delegated_step_id=delegated_step_id,
-                delegated_worker=delegated_worker,
-                open_node_id=open_node_id,
+                delegated_step_id=delegated_step_id, delegated_worker=delegated_worker, open_node_id=open_node_id,
             ),
             skip_when_model_less=not keep_for_model,
         )
