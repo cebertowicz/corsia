@@ -20,17 +20,22 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def manifest_entries(db: sqlite3.Connection, manifest_id: str | None) -> list[Any]:
+    """The delivered rows one context manifest lists, in order; no manifest is empty."""
+    row = db.execute("SELECT entries_json FROM context_manifests WHERE id=?", (manifest_id,)).fetchone()
+    entries = json.loads(row[0]) if row else []  # the column is CHECK json_valid
+    if not isinstance(entries, list):
+        raise ValueError(f"context manifest {manifest_id} has unreadable entries_json; its loaded files cannot be listed")
+    return entries
+
+
 def manifest_paths(db: sqlite3.Connection, manifest_id: str | None) -> list[str]:
     """Canonical file paths one context manifest delivered; generated rows have none."""
     from infra.config import WORKSPACE
     from tools.filesystem_gate import canonical_target_path
 
-    row = db.execute("SELECT entries_json FROM context_manifests WHERE id=?", (manifest_id,)).fetchone()
-    entries = json.loads(row[0]) if row else []  # the column is CHECK json_valid
-    if not isinstance(entries, list):
-        raise ValueError(f"context manifest {manifest_id} has unreadable entries_json; its loaded files cannot be listed")
     found: list[str] = []
-    for entry in entries:
+    for entry in manifest_entries(db, manifest_id):
         if not isinstance(entry, dict) or entry.get("version_kind") == "generated":
             continue
         path = entry.get("path")
