@@ -45,6 +45,9 @@
   --margin-column: 308px;
   /* The widest an app-wide status notice grows on a wide column. */
   --notice-max-width: 480px;
+  /* Its gap above and below, and its action's height: a small button's 28px with a mouse. Phones and touch screens are below. */
+  --notice-gap: var(--space-1);
+  --notice-action-height: calc(var(--space-7) - var(--space-1));
 
   --ease-snap: cubic-bezier(0.2, 0, 0, 1);
   --ease-material: cubic-bezier(0.4, 0, 0.2, 1);
@@ -65,6 +68,10 @@
   --image-region-ink: #111;
   --image-region-halo: #fff;
   --image-region-edge: #000;
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  :root { --notice-gap: var(--space-2); --notice-action-height: var(--touch-target); }
 }
 
 @supports (animation-timing-function: linear(0, 0.5 50%, 1)) {

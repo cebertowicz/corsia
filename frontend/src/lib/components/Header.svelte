@@ -220,14 +220,14 @@
 		box-shadow: var(--glass-rim);
 		-webkit-app-region: drag; app-region: drag;
 	}
-	/* The header band reaches --space-2 below the active notice (--status-notices-height), once the view has made room
-	   for it (--status-reading-height): before that it would hide controls. Its fade is half the header height, or --space-2 below
+	/* The header band reaches --notice-gap below the active notice (--status-notices-height), once the view has made room
+	   for it (--status-reading-height): before that it would hide controls. Its fade is half the header height, or --notice-gap below
 	   a notice. Over a pane beside the chat or list (.notice-beside::after) it keeps the header's own height. */
 	.shell-header.notice-beside::after, .shell-header::before {
 		content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
 		--band-notice: min(var(--status-notices-height, 0px), var(--status-reading-height, 0px));
 		bottom: calc(-1 * var(--band-notice));
-		--band-fade: max(var(--space-2), var(--header-height) / 2 - var(--band-notice));
+		--band-fade: max(var(--notice-gap), var(--header-height) / 2 - var(--band-notice));
 		background-image: linear-gradient(
 			180deg,
 			var(--header-gradient-top) 0%,
@@ -248,7 +248,7 @@
 	.shell-header.notice-beside::after { left: calc(100% - var(--artifact-header-inset)); --band-notice: 0px; }
 	/* The band ramps to opaque across the top gap, hiding content beside the notice, and starts higher while it grows. */
 	@media (min-width: 769px) {
-		.shell-header.with-notices::before { --band-step: min(var(--header-height), 100% - var(--band-fade)); --band-below: var(--mask-solid); --band-ramp: var(--space-2); }
+		.shell-header.with-notices::before { --band-step: min(var(--header-height), 100% - var(--band-fade)); --band-below: var(--mask-solid); --band-ramp: var(--notice-gap); }
 	}
 	:global(html[data-shell="tauri"]) .shell-header.shell-inset { padding-left: 99px; }
 	.shell-header :global(button) { -webkit-app-region: no-drag; app-region: no-drag; }

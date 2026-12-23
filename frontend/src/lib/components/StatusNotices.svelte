@@ -213,17 +213,17 @@
 		top: var(--header-bottom); left: 0; right: calc(var(--artifact-header-inset, 0px) + var(--pane-overlay-inset, 0px));
 		pointer-events: none;
 	}
-	.status-notices.shown { padding: var(--space-2) 0; }
+	.status-notices.shown { padding: var(--notice-gap) 0; }
 	/* app.css gives everything a 0.01ms transition here, which would measure the strip once without its padding. */
 	@media (prefers-reduced-motion: reduce) { .status-notices { transition: none; } }
 	.notice-stack { display: flex; flex-direction: column; align-items: center; }
 	/* One compact capsule per notice: a floating card on the elevated surface, never a tinted fill. Every capsule is
-	   as tall as an action's tap area plus its inset and border, with or without an action. */
+	   at least as tall as an action (--notice-action-height) plus its inset and border, with or without an action. */
 	.notice {
 		pointer-events: auto;
 		box-sizing: border-box;
 		width: min(var(--notice-max-width), 100% - 2 * var(--space-4));
-		min-height: calc(var(--touch-target) + 2 * var(--space-1) + 2 * var(--hairline));
+		min-height: calc(var(--notice-action-height) + 2 * var(--space-1) + 2 * var(--hairline));
 		display: flex; align-items: center; gap: var(--space-2);
 		padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
 		background: var(--bg-elevated); color: var(--text-primary);
@@ -234,7 +234,7 @@
 	}
 	/* Keep the outgoing capsule visible over the band while the live stack gives up its layout height. */
 	.notice:global(.leaving) {
-		position: absolute; top: var(--space-2); inset-inline: 0; margin-inline: auto;
+		position: absolute; top: var(--notice-gap); inset-inline: 0; margin-inline: auto;
 		pointer-events: none; animation: noticeExit var(--dur-tight) var(--ease-entrance) both;
 	}
 	@keyframes noticeExit { to { opacity: 0; transform: translateY(calc(-1 * var(--space-2))); } }
@@ -257,7 +257,7 @@
 	.notice-path { flex: 0 1 auto; min-width: 0; display: flex; font-family: var(--font-mono); }
 	.notice-action {
 		flex-shrink: 0;
-		min-height: var(--touch-target); padding: 0 var(--space-3);
+		min-height: var(--notice-action-height); padding: 0 var(--space-3);
 		background: none; border: none; border-radius: var(--radius-pill);
 		color: var(--accent-text); font: inherit; font-weight: var(--fw-semibold);
 		cursor: pointer;

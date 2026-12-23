@@ -515,7 +515,7 @@ describe('StatusNotices', () => {
 		expect(rule).toMatch(/background:\s*var\(--bg-elevated\);/);
 		expect(rule).toMatch(/border-radius:\s*var\(--radius-pill\);/);
 		expect(rule).toMatch(/width:\s*min\(var\(--notice-max-width\)/);
-		expect(rule).toMatch(/min-height:\s*calc\(var\(--touch-target\) \+ 2 \* var\(--space-1\) \+ 2 \* var\(--hairline\)\);/);
+		expect(rule).toMatch(/min-height:\s*calc\(var\(--notice-action-height\) \+ 2 \* var\(--space-1\) \+ 2 \* var\(--hairline\)\);/);
 		const line = source.match(/\.notice-text \{([^}]*)\}/)?.[1] ?? '';
 		expect(line).toMatch(/min-width:\s*0;/);
 		expect(line).not.toMatch(/white-space:\s*nowrap|text-overflow:\s*ellipsis/);
@@ -527,7 +527,7 @@ describe('StatusNotices', () => {
 		expect(rule).toMatch(/position:\s*absolute;/);
 		expect(rule).toMatch(/z-index:\s*10;/);
 		expect(rule).toContain('var(--header-bottom)');
-		expect(source).toMatch(/\.status-notices\.shown \{ padding: var\(--space-2\) 0; \}/);
+		expect(source).toMatch(/\.status-notices\.shown \{ padding: var\(--notice-gap\) 0; \}/);
 		const header = readFileSync(resolve(__dirname, 'Header.svelte'), 'utf8');
 		const band = header.slice(header.indexOf('.shell-header::before {'));
 		const bandRule = band.slice(0, band.indexOf('}'));
