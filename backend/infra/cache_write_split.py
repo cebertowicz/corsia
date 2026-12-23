@@ -32,16 +32,33 @@ def nonnegative_count(value: Any) -> int | None:
     return count if count >= 0 else None
 
 
+def _confirmed_split(five: Any, one_hour: Any, total: Any) -> tuple[int, int] | None:
+    """Both counts, only when they are usable and add up to the write total.
+
+    Claude Code's ``result`` record fills in 0 and 0 when the API sent a write
+    total and no breakdown, and adds up only the calls that had one. Neither is
+    the vendor's breakdown of the total beside it, so the split is unknown.
+    """
+    split_5m, split_1h, written = (nonnegative_count(value) for value in (five, one_hour, total))
+    if split_5m is None or split_1h is None or split_5m + split_1h != written:
+        return None
+    return (split_5m, split_1h)
+
+
 def cache_write_split_from(usage: Any) -> tuple[int, int] | None:
     """Read the vendor's 5-minute / 1-hour cache-write counts from a usage block.
 
     The Anthropic usage block may carry ``cache_creation`` as a plain mapping
     (raw stream frames) or as an SDK object (the API key adapters); both are
-    accepted. The split exists only when both counts are present and usable:
-    a reported 0 is a measurement, an absent or unusable count is not, and one
-    number is never derived from the other or from the write total.
+    accepted. The split exists only when both counts are present, usable and
+    add up to the block's own write total: 0 and 0 beside 0 writes is a
+    measurement, an absent or unusable count is not, and one number is never
+    derived from the other or from the total.
     """
-    block = usage.get("cache_creation") if isinstance(usage, Mapping) else getattr(usage, "cache_creation", None)
+    if isinstance(usage, Mapping):
+        block, total = usage.get("cache_creation"), usage.get("cache_creation_input_tokens")
+    else:
+        block, total = getattr(usage, "cache_creation", None), getattr(usage, "cache_creation_input_tokens", None)
     if block is None:
         return None
     if isinstance(block, Mapping):
@@ -49,10 +66,7 @@ def cache_write_split_from(usage: Any) -> tuple[int, int] | None:
     else:
         five = getattr(block, "ephemeral_5m_input_tokens", None)
         one_hour = getattr(block, "ephemeral_1h_input_tokens", None)
-    split_5m, split_1h = nonnegative_count(five), nonnegative_count(one_hour)
-    if split_5m is None or split_1h is None:
-        return None
-    return (split_5m, split_1h)
+    return _confirmed_split(five, one_hour, total)
 
 
 def split_columns(split: tuple[int, int] | None) -> dict[str, int]:
@@ -62,8 +76,8 @@ def split_columns(split: tuple[int, int] | None) -> dict[str, int]:
 
 def split_from_columns(measured: Mapping[str, Any]) -> tuple[int, int] | None:
     """Read back a split ``split_columns`` wrote; every rebuild of a measurement uses this."""
-    five, one_hour = (nonnegative_count(measured.get(field)) for field in CACHE_WRITE_SPLIT_FIELDS)
-    return None if five is None or one_hour is None else (five, one_hour)
+    five, one_hour = (measured.get(field) for field in CACHE_WRITE_SPLIT_FIELDS)
+    return _confirmed_split(five, one_hour, measured.get("cache_creation_tokens"))
 
 
 def add_split(a: TokenUsage, b: TokenUsage) -> tuple[int, int] | None:

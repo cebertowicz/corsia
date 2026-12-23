@@ -58,7 +58,7 @@ USAGE_SCHEMA_SQL = """
         context_manifest_id TEXT,
         reasoning_effort TEXT,
         -- Claude's 5m/1h prompt-cache write split, as the vendor reported it;
-        -- NULL means the vendor reported no split.
+        -- NULL means it reported none that adds up to cache_creation_tokens.
         cache_creation_5m_tokens INTEGER,
         cache_creation_1h_tokens INTEGER,
         CHECK (

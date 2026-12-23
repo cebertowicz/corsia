@@ -22,7 +22,10 @@ from infra.usage_row import PLAN_FIELDS, write_usage_row
 
 class TestCacheWriteSplitFrom:
     def test_both_counts_are_read_from_a_mapping_block(self):
-        usage = {"cache_creation": {"ephemeral_5m_input_tokens": 1200, "ephemeral_1h_input_tokens": 340}}
+        usage = {
+            "cache_creation_input_tokens": 1540,
+            "cache_creation": {"ephemeral_5m_input_tokens": 1200, "ephemeral_1h_input_tokens": 340},
+        }
         assert cache_write_split_from(usage) == (1200, 340)
 
     def test_both_counts_are_read_from_an_sdk_object_block(self):
@@ -31,6 +34,7 @@ class TestCacheWriteSplitFrom:
             ephemeral_1h_input_tokens = 340
 
         class Usage:
+            cache_creation_input_tokens = 1540
             cache_creation = Block()
 
         assert cache_write_split_from(Usage()) == (1200, 340)
@@ -39,18 +43,29 @@ class TestCacheWriteSplitFrom:
         assert cache_write_split_from({"input_tokens": 10}) is None
 
     def test_one_missing_count_is_no_split(self):
-        assert cache_write_split_from({"cache_creation": {"ephemeral_1h_input_tokens": 7}}) is None
-        assert cache_write_split_from({"cache_creation": {"ephemeral_5m_input_tokens": 7}}) is None
+        for field in ("ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"):
+            assert cache_write_split_from(
+                {"cache_creation_input_tokens": 7, "cache_creation": {field: 7}}
+            ) is None
 
     def test_unusable_counts_are_no_split(self):
         for bad in (-1, "12", True, None, 1.5):
-            assert cache_write_split_from(
-                {"cache_creation": {"ephemeral_5m_input_tokens": bad, "ephemeral_1h_input_tokens": 3}}
-            ) is None
+            assert cache_write_split_from({
+                "cache_creation_input_tokens": 3,
+                "cache_creation": {"ephemeral_5m_input_tokens": bad, "ephemeral_1h_input_tokens": 3},
+            }) is None
 
     def test_reported_zeros_are_a_measured_split(self):
-        usage = {"cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}}
+        usage = {
+            "cache_creation_input_tokens": 0,
+            "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0},
+        }
         assert cache_write_split_from(usage) == (0, 0)
+
+    def test_a_split_without_a_usable_total_is_no_split(self):
+        block = {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}
+        assert cache_write_split_from({"cache_creation": block}) is None
+        assert cache_write_split_from({"cache_creation_input_tokens": "0", "cache_creation": block}) is None
 
     def test_non_mapping_block_is_no_split(self):
         assert cache_write_split_from({"cache_creation": "1200"}) is None
@@ -70,18 +85,20 @@ class TestFromAnthropicCarriesTheSplit:
         assert usage.cache_write == 1540
         assert usage.total == 1753
 
-    def test_split_may_disagree_with_the_total_and_is_still_stored(self):
-        # The rule is "store what the vendor reports": a split that does not
-        # add up to cache_creation_input_tokens is stored as reported.
+    @pytest.mark.parametrize(("five", "one_hour"), [(0, 0), (1200, 340)])
+    def test_a_split_that_does_not_add_up_is_unknown_and_the_total_is_kept(self, five, one_hour):
+        # Claude Code's result record says 0/0 when no call had a breakdown,
+        # and a partial sum when only some calls had one.
         usage = from_anthropic({
             "input_tokens": 4,
-            "cache_creation_input_tokens": 9999,
-            "cache_creation": {"ephemeral_5m_input_tokens": 1200, "ephemeral_1h_input_tokens": 340},
+            "cache_creation_input_tokens": 1617,
+            "cache_creation": {"ephemeral_5m_input_tokens": five, "ephemeral_1h_input_tokens": one_hour},
             "output_tokens": 9,
         })
         assert usage is not None
-        assert usage.cache_write_split == (1200, 340)
-        assert usage.cache_write == 9999
+        assert usage.cache_write_split is None
+        assert usage.ledger_row()["cache_creation_tokens"] == 1617
+        assert not set(CACHE_WRITE_SPLIT_FIELDS) & set(usage.ledger_row())
 
     def test_no_block_leaves_no_split(self):
         usage = from_anthropic({"input_tokens": 4, "output_tokens": 9})
@@ -486,6 +503,19 @@ class TestDetachedCallRecordsBothNumbers:
         assert observed.cache_write_split == (1200, 340)
         assert observed.cache_creation_tokens == 1540
 
+    def test_the_result_records_filled_in_zeros_are_not_recorded(self) -> None:
+        from types import SimpleNamespace
+
+        from llm.isolated_contract import _TelemetryAccumulator, _capture_claude_telemetry
+
+        request = SimpleNamespace(_telemetry=_TelemetryAccumulator())
+        target = SimpleNamespace(expected_reported_model="claude-x", transport_model="claude-x")
+        _capture_claude_telemetry(
+            {"usage": dict(_RAW_USAGE, cache_creation=dict.fromkeys(_SPLIT_BLOCK, 0))}, target, request,
+        )
+        assert request._telemetry.cache_write_split is None
+        assert request._telemetry.cache_creation_tokens == 1540
+
     def test_recorded_usage_adds_the_keys_only_when_both_are_known(self) -> None:
         from llm.isolated_contract import IsolatedStructuredTelemetry, recorded_usage
 
@@ -563,12 +593,13 @@ class TestApiKeyAdaptersRecordBothNumbers:
         from infra.database import get_db
         from llm.providers.anthropic_translation import _parse_usage
 
-        for thread_id, block in (
-            ("with-split", SimpleNamespace(**_SPLIT_BLOCK)), ("zero", SimpleNamespace(**dict.fromkeys(_SPLIT_BLOCK, 0))),
-            ("without", None),
+        zeros = SimpleNamespace(**dict.fromkeys(_SPLIT_BLOCK, 0))
+        for thread_id, written, block in (
+            ("with-split", 1540, SimpleNamespace(**_SPLIT_BLOCK)), ("zero", 0, zeros),
+            ("filled-in", 1540, zeros), ("without", 1540, None),
         ):
             _log_llm_usage(thread_id, "claude-haiku-4-5", _parse_usage(SimpleNamespace(
-                input_tokens=4, output_tokens=9, cache_creation_input_tokens=1540,
+                input_tokens=4, output_tokens=9, cache_creation_input_tokens=written,
                 cache_read_input_tokens=200, cache_creation=block,
             )))
         db = get_db()
@@ -580,7 +611,8 @@ class TestApiKeyAdaptersRecordBothNumbers:
         finally:
             db.close()
         assert rows == {
-            "with-split": (1540, 1200, 340), "zero": (1540, 0, 0), "without": (1540, None, None),
+            "with-split": (1540, 1200, 340), "zero": (0, 0, 0),
+            "filled-in": (1540, None, None), "without": (1540, None, None),
         }
 
     def test_a_detached_call_on_an_api_key_keeps_both_numbers(self) -> None:
