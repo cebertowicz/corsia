@@ -140,7 +140,9 @@ def scoped_source(db, thread_id: str, start: HistoryBoundary) -> ScopedSource:
 # The reader's predicate and idx_messages_retention_stub's predicate are the
 # same string (infra/scoped_history_indexes.py), with the marker inside the
 # statement text: bound as a parameter it is a variable in the expression tree,
-# the partial index never matches, and the pass walks the thread instead.
+# the partial index never matches, and the pass walks the thread instead. The
+# pass forces the index by name: on a tie with another thread_id index SQLite
+# goes by the order they were built, which an upgrade can change.
 _RETENTION_STUB = f"(role = 'tool' AND {TOOL_TRIM_CONTENT_SQL})"
 
 
@@ -177,7 +179,8 @@ def scan_before_scope(db, thread_id: str, source: ScopedSource) -> tuple[int, ..
     """
     before = source.rows[0]["seq"]
     stub_seqs = db.execute(
-        f"SELECT json_group_array(seq) FROM (SELECT seq FROM messages WHERE thread_id = ? "
+        "SELECT json_group_array(seq) FROM (SELECT seq FROM messages "
+        "INDEXED BY idx_messages_retention_stub WHERE thread_id = ? "
         f"AND delivery_state = 'delivered' AND seq < ? AND {_RETENTION_STUB} ORDER BY seq)",
         (thread_id, before),
     ).fetchone()[0]
