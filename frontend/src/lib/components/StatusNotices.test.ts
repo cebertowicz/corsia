@@ -534,8 +534,9 @@ describe('StatusNotices', () => {
 		expect(bandRule).toContain('bottom: calc(-1 * var(--band-notice));');
 		// The band waits for the view to make room, so it can't hide controls that are still under the notice.
 		expect(bandRule).toContain('--band-notice: min(var(--status-notices-height, 0px), var(--status-reading-height, 0px));');
-		// Beside a document or item, the notice and its band keep to the chat or list.
-		expect(rule).toContain('right: var(--artifact-header-inset, 0px);');
+		// Beside a document or item, the notice and its band keep to the chat or list. Where the right panel lies over the
+		// column, the notice keeps clear of it too, or Dismiss would be under the panel.
+		expect(rule).toContain('right: calc(var(--artifact-header-inset, 0px) + var(--pane-overlay-inset, 0px));');
 		expect(header).toContain('.shell-header.notice-beside::before { right: var(--artifact-header-inset); }');
 		expect(header).toMatch(/\.notice-beside::after \{[^}]*--band-notice: 0px;/);
 	});

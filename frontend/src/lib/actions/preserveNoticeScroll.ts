@@ -7,6 +7,9 @@ const CLEAR = '[data-notice-clear]';
 // A floating card is placed by what lies under it: moving that moves the card and what is being typed in it. Only a
 // document with the whole view moves under a card. Beside the chat or list it takes no room, and chat text keeps its place.
 const CARD = '[data-popover]';
+// A view with its own controls under the header. The notice would cover them for as long as the card is in use, so the
+// page doesn't wait there.
+const CONTROLS = '[data-notice-controls]';
 
 // The view is at rest once no scroll event has come for this long. scrollend can't say so: browsers send none when
 // they move the offset themselves (content above the reader or at the end changes height) or when a scrolling box
@@ -92,7 +95,7 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 		stopWaiting = () => clearTimeout(timer);
 	}
 
-	const inCard = () => !shell.querySelector(CLEAR) && !!document.activeElement?.closest(CARD);
+	const inCard = () => !shell.querySelector(`${CLEAR}, ${CONTROLS}`) && !!document.activeElement?.closest(CARD);
 
 	/** Try again once focus is out of the card. An element removed with the focus in it may send no focus event, so the page is watched too. */
 	function waitForCard() {

@@ -326,6 +326,19 @@ describe('preserveNoticeScroll', () => {
 		expect(document_.scrollTop).toBe(180);
 	});
 
+	it('makes room at once in a view with its own controls, a card in use or not', () => {
+		scroller(0);
+		const bar = document.createElement('div');
+		bar.setAttribute('data-notice-controls', '');
+		shell.append(bar);
+		const update = mount().update;
+		floatingCard().field.focus();
+		update(NOTICE);
+		expect(inset()).toBe(70);
+		update(EMPTY);
+		expect(inset()).toBe(0);
+	});
+
 	it('makes room when the card goes with the focus still in it', async () => {
 		scroller(240);
 		const { card, field } = floatingCard();

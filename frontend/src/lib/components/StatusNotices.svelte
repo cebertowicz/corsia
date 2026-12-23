@@ -210,7 +210,7 @@
 	   The capsule takes taps. Strip padding supplies the gaps above and below the active capsule. */
 	.status-notices {
 		position: absolute; z-index: 10;
-		top: var(--header-bottom); left: 0; right: var(--artifact-header-inset, 0px);
+		top: var(--header-bottom); left: 0; right: calc(var(--artifact-header-inset, 0px) + var(--pane-overlay-inset, 0px));
 		pointer-events: none;
 	}
 	.status-notices.shown { padding: var(--space-2) 0; }
