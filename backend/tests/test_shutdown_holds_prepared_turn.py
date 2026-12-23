@@ -210,7 +210,7 @@ async def test_an_http_sender_of_that_turn_is_told_its_message_is_queued(
 
 
 @pytest.mark.asyncio
-async def test_a_rule_workers_first_turn_starts_no_process_and_runs_after_the_restart(
+async def test_a_rule_workers_first_turn_starts_no_second_process_and_runs_after_the_restart(
     world, drained, monkeypatch,  # noqa: F811
 ):
     import infra.app_loop as app_loop
@@ -225,14 +225,19 @@ async def test_a_rule_workers_first_turn_starts_no_process_and_runs_after_the_re
     rule = await make_rule()
     await request()
     task = asyncio.create_task(worker_runner._passes())
-    await asyncio.wait_for(reached.wait(), _HANG_GUARD_SECONDS)
+    await asyncio.wait_for(reached.wait(), 60)  # Longer: this wait covers a whole worker spawn.
     worker = starts(rule)[0][3]
+    # The spawn starts the worker's process before its first turn is prepared, and the stop ends it.
+    # Wait until that launch is on record, so the counts below see only what the stop lets through.
+    async with asyncio.timeout(_HANG_GUARD_SECONDS):
+        while not launches.exists() or not launches.read_text().endswith("\n"):
+            await asyncio.sleep(0.01)
 
     await _begin_stop()
     release.set()
     await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), _HANG_GUARD_SECONDS)
     await drain()
-    assert _LIVE.get(worker) is None and not launches.exists()
+    assert _LIVE.get(worker) is None and len(launches.read_text().splitlines()) == 1
     assert starts(rule)[0][:2] == ("started", None)
 
     app_loop.capture(asyncio.get_running_loop())
@@ -248,5 +253,5 @@ async def test_a_rule_workers_first_turn_starts_no_process_and_runs_after_the_re
             break
         await asyncio.sleep(0.05)
     assert starts(rule)[0][:2] == ("returned", None)
-    assert len(launches.read_text().splitlines()) == 1
+    assert len(launches.read_text().splitlines()) == 2
     assert owner_wakes() == []
