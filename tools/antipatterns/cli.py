@@ -40,6 +40,12 @@ def _add_backend_to_path() -> None:
             sys.path.insert(0, backend)
 
 
+def _has_workspace() -> bool:
+    """Whether this machine names a CORSIA workspace; a plain clone has nowhere to record the event."""
+    # os.path.exists answers False, never raises, where a sandbox denies the home folder.
+    return bool(os.environ.get("CORSIA_WORKSPACE")) or os.path.exists(Path.home() / ".corsia" / "config.json")
+
+
 def _emit_invocation_event(
     *,
     mode: str,
@@ -50,11 +56,16 @@ def _emit_invocation_event(
     """Emit ``dev_tool.antipatterns_invoked`` on tool exit."""
     if os.environ.get("CORSIA_ANALYTICS_DISABLE") == "1":
         return
+    if not _has_workspace():
+        return
     _add_backend_to_path()
     try:
         from infra.product_events import emit_product_event  # type: ignore[import-not-found]
-    except Exception as exc:  # noqa: BLE001 - importing it reads CORSIA's config, which raises with no workspace
+    except ImportError as exc:
         _log.debug("product_events not importable; skipping emit: %s", exc)
+        return
+    except Exception as exc:  # noqa: BLE001 - reported, and only the findings decide the exit code
+        _log.warning("dev_tool.antipatterns_invoked not recorded: %s", exc)
         return
     try:
         emit_product_event(

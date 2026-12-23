@@ -126,25 +126,39 @@ def test_real_helper_skips_when_disabled(monkeypatch):
     )
 
 
+def _scan(tmp_path, source, config=None):
+    """Run the real command on one file, as a clone with no CORSIA variables does."""
+    target = tmp_path / "sample.py"
+    target.write_text(source)
+    home = tmp_path / "home"
+    (home / ".corsia").mkdir(parents=True)
+    if config is not None:
+        (home / ".corsia" / "config.json").write_text(config)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CORSIA_")}
+    env |= {"HOME": str(home), "PYTHONPATH": str(Path(ap_cli.__file__).parents[1])}
+    return subprocess.run(
+        [sys.executable, "-m", "antipatterns", "--repo-root", str(tmp_path), "--paths", str(target)],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )
+
+
 @pytest.mark.parametrize(("source", "exit_code"), [
     ("x = 1\n", 0),
     ("try:\n    x = 1\nexcept Exception:\n    pass\n", 1),
 ])
 def test_exit_code_reflects_findings_with_no_workspace(tmp_path, source, exit_code):
-    """The real command, as a clone with no CORSIA workspace runs it (#4169)."""
-    target = tmp_path / "sample.py"
-    target.write_text(source)
-    home = tmp_path / "home"
-    home.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CORSIA_")}
-    env |= {"HOME": str(home), "PYTHONPATH": str(Path(ap_cli.__file__).parents[1])}
-
-    done = subprocess.run(
-        [sys.executable, "-m", "antipatterns", "--repo-root", str(tmp_path), "--paths", str(target)],
-        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False,
-    )
+    """A plain clone has nowhere to record the event, so the command says nothing about it (#4169)."""
+    done = _scan(tmp_path, source)
 
     assert done.returncode == exit_code, done.stderr
+    assert done.stderr == ""
+
+
+def test_a_broken_config_is_reported_and_does_not_fail_a_clean_scan(tmp_path):
+    done = _scan(tmp_path, "x = 1\n", config="{not json")
+
+    assert done.returncode == 0, done.stderr
+    assert "antipatterns_invoked not recorded" in done.stderr and "Failed to read" in done.stderr
     assert "Traceback" not in done.stderr
 
 
