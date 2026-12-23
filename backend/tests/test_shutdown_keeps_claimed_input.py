@@ -99,6 +99,16 @@ def _running_turn() -> str:
         db.close()
 
 
+def _recovery_registrations() -> list[tuple[str, str]]:
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        return [tuple(row) for row in db.execute("SELECT turn_id,reason FROM restart_wake_registrations")]
+    finally:
+        db.close()
+
+
 async def _shut_down() -> None:
     """Forget the loop, stop Native owners and drain, in the order ``lifespan`` does.
 
@@ -115,8 +125,11 @@ async def _shut_down() -> None:
 
 
 def _next_startup():
+    """Recover as a new process does: one that nothing has told to stop."""
+    import infra.app_loop as app_loop
     from infra.thread_recovery import recover_threads
 
+    app_loop.capture(asyncio.get_running_loop())
     return recover_threads(
         boot_epoch="next-boot", recovered_at="t9", successor_id=lambda _thread: "next-turn",
     )
@@ -245,6 +258,34 @@ async def test_a_fenced_claim_with_no_write_is_claimed_by_the_next_startup(
 
 
 @pytest.mark.asyncio
+async def test_a_checkpoint_ending_after_the_stop_began_starts_no_turn(
+    thread, drained, monkeypatch,  # noqa: F811
+):
+    """Its completion wake drives the thread; a Turn claimed then would lose its message (#4622)."""
+    import infra.app_loop as app_loop
+    from core import checkpoint_runtime
+
+    _prepared(monkeypatch, thread, "codex")
+    reached = _hold(monkeypatch, "infra.send_dispatch.dispatch")
+    app_loop.capture(asyncio.get_running_loop())
+    app_loop.begin_shutdown()
+    _queue()
+    await checkpoint_runtime._notify_completion(SimpleNamespace(id="checkpoint", thread_id=THREAD, status="failed"))
+    (wake,) = checkpoint_runtime._wakes
+    writing = asyncio.create_task(reached.wait())
+    await asyncio.wait({wake, writing}, timeout=_HANG_GUARD_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+    writing.cancel()
+
+    assert wake.done() and not reached.is_set()  # no provider write began
+    assert _state() == (("queued", None, False), [])
+    await _shut_down()
+    recovered = _next_startup()
+    assert _state() == (("queued", None, True), ["running"])
+    assert [batch.turn_id for batch in recovered.batches] == ["next-turn"]
+    assert recovered.settlements == ()
+
+
+@pytest.mark.asyncio
 async def test_an_unconfirmed_write_stays_ambiguous_and_is_not_sent_again(
     thread, drained, monkeypatch,  # noqa: F811
 ):
@@ -311,6 +352,9 @@ async def test_a_second_message_claimed_into_a_running_turn_is_claimed_by_the_ne
     assert _inputs() == [("first", "delivered" if first == "accepted" else "ambiguous", "first-turn"),
                          ("second", "queued", "next-turn")]
     assert [settled.successor.turn_id for settled in recovered.settlements] == ["next-turn"]
+    # Claimed once, and only the message that was never written.
+    assert [item.message_id for item in recovered.settlements[0].successor.items] == ["second"]
+    assert recovered.batches == ()
 
 
 def _native(monkeypatch, row: dict) -> AsyncMock:
@@ -359,7 +403,10 @@ async def test_a_native_turn_waiting_to_call_its_model_is_claimed_by_the_next_st
 async def test_a_native_turn_whose_response_started_is_not_sent_again(
     thread, drained, monkeypatch, saved,  # noqa: F811
 ):
-    """Once a response starts the model has the message, even if saving that fact fails."""
+    """Once a response starts the model has the message, even if saving that fact fails.
+
+    Saved, the shutdown leaves the Turn for the next startup to end and wake the agent (#4622).
+    """
     from core import native_turn_runtime
 
     published = _native(monkeypatch, thread)
@@ -384,12 +431,17 @@ async def test_a_native_turn_whose_response_started_is_not_sent_again(
     await asyncio.wait_for(reached.wait(), _HANG_GUARD_SECONDS)
     await _shut_down()
 
-    assert published.await_count == saved  # only a committed terminal is shown
+    published.assert_not_awaited()  # only a committed terminal is shown
+    if saved:
+        assert _state() == (("delivered", "accepted", True), ["running"])
+        turn_id = _running_turn()
     recovered = _next_startup()
     message, turns = _state()
     assert message[:2] == (("delivered", "accepted") if saved else ("ambiguous", "ambiguous"))
-    assert turns == ["cancelled" if saved else "error"]  # one Turn: nothing claimed it again
+    assert turns == ["error"]  # one Turn: nothing claimed it again
     assert recovered.batches == ()
+    if saved:
+        assert _recovery_registrations() == [(turn_id, "restart_recovery")]
 
 
 @pytest.mark.asyncio

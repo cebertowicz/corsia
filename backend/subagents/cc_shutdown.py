@@ -109,6 +109,18 @@ def _record_shutdown_marker(child_id: str, turn_id: str | None) -> str | None:
         return None
 
 
+async def end_open_tool_calls() -> None:
+    """End every live's open tool calls and refuse new ones; ``shutdown_all`` still retires each."""
+    lives = [(child_id, live) for child_id in _LIVE.ids() if (live := _LIVE.get(child_id)) is not None]
+    results = await asyncio.gather(*(
+        prepare_live_close(child_id, live, live.corsia_turn, timeout_s=_CLOSE_LIVE_TIMEOUT_S)
+        for child_id, live in lives
+    ), return_exceptions=True)
+    for (child_id, _live), result in zip(lives, results, strict=True):
+        if isinstance(result, Exception):
+            log.error("cc_runtime: %s kept its open tool calls at shutdown", child_id, exc_info=result)
+
+
 async def shutdown_one_live(child_id: str, live: _Live) -> None:
     """Quiesce and finalize one exact Claude Code live or retain its guard."""
     identity = live.corsia_turn

@@ -209,10 +209,10 @@ def _commit_terminal(
     (``finish_turn`` contains its post-commit failures); quarantine is idempotent.
     """
     try:
-        if quarantine is not None:
-            quarantine_unsettled_writes(turn_id, error=quarantine)
         if (left := left_for_next_startup(turn_id, outcome, error)) is not None:
             return left
+        if quarantine is not None:
+            quarantine_unsettled_writes(turn_id, error=quarantine)
         return persist_turn_settlement(turn_id, outcome, error, ended_at=ended_at,
                                        admission_failure_hook=admission_failure_hook)
     except Exception as refused:
@@ -228,7 +228,8 @@ async def commit_turn_terminal(
 ) -> TerminalSettlement:
     """Commit terminal state without starting work before its owner releases.
 
-    ``quarantine`` first records the Turn's unsettled provider writes ambiguous
+    A Turn a shutdown leaves for the next startup commits nothing. For any other,
+    ``quarantine`` first records its unsettled provider writes ambiguous
     (``finish_turn`` refuses a Turn that owns one). Lock refusals are retried.
     """
     ended_at = ended_at or utc_now_iso()
