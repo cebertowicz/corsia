@@ -2757,6 +2757,138 @@ service_restart
     ]
     assert not [line for line in traced if line.startswith("sleep")]
 
+
+def test_service_restart_restore_runs_when_called_under_set_e(
+    tmp_path: Path,
+) -> None:
+    """A failed forward bootstrap must not end the script before the restore.
+
+    scripts/corsia sets `set -e`; a bare call to service_restart runs its
+    body under errexit, where `wait; status=$?` would exit on the failed
+    bootstrap. The wait's status is captured with `||`, so the restore still
+    runs.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        "set -e\n"
+        + _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    attempts="$(grep -c '^bootstrap ' "$LAUNCHCTL_TRACE")"
+    if [ "$attempts" -eq 1 ]; then
+        printf '%s\\n' 'Bootstrap failed: 64: invalid request' >&2
+        return 64
+    fi
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+service_restart
+""",
+        env={"LAUNCHCTL_TRACE": str(trace)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert Path(f"{trace}.plist").read_text() == "old plist\n"
+    assert trace.read_text().splitlines() == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        f"bootstrap gui/501 {trace}.plist",
+        "health",
+    ]
+
+
+def test_service_restart_preserves_state_when_stale_eviction_cannot_confirm_teardown(
+    tmp_path: Path,
+) -> None:
+    """An unconfirmed teardown during the stale eviction ends the restart.
+
+    The shared wait's status 3 (bootout exit 2 while evicting a stale
+    loaded definition): the hold is preserved and the restart stops, the
+    same as the eviction inside the restart loop did before the wait was
+    shared.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    printf '%s\\n' 'Bootstrap failed: 5: Input/output error' >&2
+    return 5
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+service_is_loaded() { return 0; }
+bootout_service_and_wait() {
+    printf 'bootout %s/%s\\n' "$1" "$2" >> "$LAUNCHCTL_TRACE"
+    [ "$(grep -c '^bootout ' "$LAUNCHCTL_TRACE")" -ge 2 ] && return 2
+    return 0
+}
+preserve_unquiesced_service_state() {
+    printf 'preserve %s %s\\n' "$3" "$4" >> "$LAUNCHCTL_TRACE"
+}
+service_restart
+""",
+        env={"LAUNCHCTL_TRACE": str(trace)},
+    )
+
+    assert result.returncode != 0
+    assert trace.read_text().splitlines() == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        "bootout gui/501/com.corsia.prod",
+        "preserve com.corsia.prod true",
+    ]
+
+
+def test_service_restart_restores_prior_when_stale_eviction_bootout_fails(
+    tmp_path: Path,
+) -> None:
+    """A stale eviction that cannot quiesce falls back to the prior definition.
+
+    The shared wait's status 4: the 'could not quiesce the stale launchd
+    generation' warning, then the restore -- the same as the eviction inside
+    the restart loop did before the wait was shared.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    grep -q '^old plist$' "$SERVICE_PLIST" && return 0
+    printf '%s\\n' 'Bootstrap failed: 5: Input/output error' >&2
+    return 5
+}
+sleep() { printf 'sleep %s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+LOADED_CHECKS=0
+service_is_loaded() {
+    LOADED_CHECKS=$((LOADED_CHECKS + 1))
+    [ "$LOADED_CHECKS" -le 2 ]
+}
+bootout_service_and_wait() {
+    printf 'bootout %s/%s\\n' "$1" "$2" >> "$LAUNCHCTL_TRACE"
+    [ "$(grep -c '^bootout ' "$LAUNCHCTL_TRACE")" -ge 2 ] && return 1
+    return 0
+}
+service_restart
+""",
+        env={"LAUNCHCTL_TRACE": str(trace)},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert Path(f"{trace}.plist").read_text() == "old plist\n"
+    assert not list(tmp_path.glob("launchctl.log.plist.previous.*"))
+    assert trace.read_text().splitlines() == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        "health",
+    ]
+
 @pytest.mark.parametrize("operation", ["service_stop", "service_restart"])
 def test_service_mutation_failure_cancels_a_completed_drain(
     tmp_path: Path,
