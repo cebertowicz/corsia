@@ -20,7 +20,7 @@
 	import type { OperatorArtifactLink, OperatorNode, OperatorNodeAction } from '$lib/api/plans';
 	import type { OperatorKey } from '$lib/stores/planKeys';
 	import { registerNodeFocus } from '$lib/planNodeFocus';
-	import { openPlanAsk, openPlanQueueRow, openPlanStepDecision, raisedIn } from '$lib/planLeafReturn';
+	import { openPlanAsk, openPlanQueueRow, openPlanStepDecision } from '$lib/planLeafReturn';
 
 	let {
 		threadId,
@@ -60,9 +60,15 @@
 		),
 	);
 	/** Every decision this plan's count can stand for: this lane's own rows, then its direct children's. */
-	const countedDecisions = $derived($visibleQueue.items.filter((item) => raisedIn(item, threadId, childThreadIds)));
-	/** A step's Open on the decision it waits on: that decision, here or in Activity, never the plan's top one. */
-	const openStepDecision = (externalId: string) => openPlanStepDecision(externalId, threadId, childThreadIds, openRow, () => threadId);
+	const countedDecisions = $derived(
+		$visibleQueue.items.filter((item) => {
+			const from = item.detail.source?.thread_id;
+			return from != null && (from === threadId || childThreadIds.has(from));
+		}),
+	);
+	/** A step's Open on the decision it waits on: that decision's tab in this chat, never the plan's top one. */
+	const openStepDecision = (externalId: string, stepTitle: string) =>
+		openPlanStepDecision(externalId, threadId, stepTitle, beforeDecisionOpens);
 	/**
 	 * Every step finished and folded (FW7): the empty state's calm, plus the
 	 * folded count below it. Nothing is left, so the count is suppressed with
@@ -148,7 +154,7 @@
 			return;
 		}
 		// A person step opens its document or browser, as its row and its chat chip do.
-		if (openStep(threadId, doTarget(node), node.title, (externalId) => { void openStepDecision(externalId); })) return;
+		if (openStep(threadId, doTarget(node), node.title, (externalId) => openStepDecision(externalId, node.title))) return;
 		const forThread = threadId;
 		drillRootId = null;
 		await tick();
@@ -168,7 +174,7 @@
 	}
 
 	function openAsk(artifact: OperatorArtifactLink, nodeTitle: string): void {
-		openPlanAsk(threadId, artifact, nodeTitle, (externalId) => { void openStepDecision(externalId); });
+		openPlanAsk(threadId, artifact, nodeTitle, (externalId) => openStepDecision(externalId, nodeTitle));
 	}
 
 	function showDecisionOutcome(outcome: DecisionCheck, slot: string, index: number): void {

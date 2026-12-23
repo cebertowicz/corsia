@@ -18,6 +18,7 @@ from infra.database import get_db
 from infra.db_async import run_in_db, run_read
 from parent_review import disposition as D
 from parent_review.profiles import ProfileExecutionError, run_review_profile
+from api.attention_decision import router as decision_router
 from api.attention_notifications import router as notifications_router
 from api.attention_draft_ack import router as draft_ack_router, _acknowledge_draft as _acknowledge_draft
 from api.attention_review_bar import _review_bar
@@ -28,6 +29,7 @@ from registry import artifact_record as AR
 from registry import attention
 
 router = APIRouter(prefix="/api/attention", tags=["attention"])
+router.include_router(decision_router)
 router.include_router(notifications_router)
 router.include_router(draft_ack_router)
 

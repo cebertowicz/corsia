@@ -5,7 +5,7 @@ import { focusPlanNode } from '$lib/planNodeFocus';
 import { requestDecisionOpen } from '$lib/decisionLeafFocus';
 import { emitProductEvent } from '$lib/product_events';
 import { openActivity } from '$lib/stores/activityOpen';
-import { checkDecision, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
+import { visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 import { openArtifactTab, openBrowserPane, openDecisionTab, openLegacyDiscussionArchiveTab, openSubagentConversationTab } from '$lib/stores/artifactWorkspace';
 import type { AttentionQueueItem } from '$lib/api/attentionQueue';
 import type { OperatorArtifactLink } from '$lib/api/plans';
@@ -79,30 +79,21 @@ export function openPlanQueueRow(
 	step(() => openPlanDecisionLeaf(lane, row.external_id, row.detail.title, from));
 }
 
-/** Whether a listed row was raised from this chat's plan: by the chat itself, or by a helper it started (`helpers`). */
-export function raisedIn(row: AttentionQueueItem, lane: string, helpers: Set<string>): boolean {
-	const from = row.detail.source?.thread_id;
-	return from != null && (from === lane || helpers.has(from));
-}
-
 /**
- * A plan step's Open, for the decision that step waits on. It re-reads the list as the decision's own row above
- * the plan does, and opens here (`open`) when the list holds it from this chat or a helper this chat started. Any
- * other decision opens in Activity at it, as every such press did before decisions opened in a lane, unless the
- * person has since left the chat (`currentLane`). The list leaves out decisions that still wait (a paused plan's,
- * say), so this press never says a decision closed and shows no note.
+ * A plan step's Open, for the decision that step waits on: its tab opens in the chat it was pressed in, whichever
+ * plan shown in that chat's pane holds the step. Nothing is read here, and no list is asked whether the decision
+ * still waits: the Needs-you list is ranked, cut to a cap and leaves out a paused plan's decisions, which stay
+ * answerable. The tab reads its own decision and says what it found (`DecisionLeaf`). The list only lends the tab
+ * its name when it holds the decision; otherwise the tab is named as the pressed step is.
  */
-export async function openPlanStepDecision(
+export function openPlanStepDecision(
 	externalId: string,
 	lane: string,
-	helpers: Set<string>,
-	open: (row: AttentionQueueItem, lane: string, from: 'row') => void,
-	currentLane: () => string,
-): Promise<void> {
-	const outcome = await checkDecision(externalId);
-	const row = outcome === 'live' ? get(visibleQueue).items.find((item) => item.external_id === externalId) : undefined;
-	if (row && raisedIn(row, lane, helpers)) open(row, lane, 'row');
-	else if (currentLane() === lane) openActivity(externalId);
+	stepTitle: string,
+	step: (open: () => void) => void,
+): void {
+	const listed = get(visibleQueue).items.find((item) => item.external_id === externalId);
+	step(() => openPlanDecisionLeaf(lane, externalId, listed?.detail.title ?? stepTitle, 'row'));
 }
 
 /** Opens a plan ask in its one canonical surface. */

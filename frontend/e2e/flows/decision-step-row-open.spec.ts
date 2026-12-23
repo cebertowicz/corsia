@@ -81,11 +81,16 @@ test('Open on a decision step row opens that decision @surface:plans', async ({ 
 	const openers = page.getByRole('button', { name: /^Open the review item for Which / });
 	await expect(openers).toHaveCount(2, { timeout: 30_000 });
 	await expect(openers.nth(1)).toHaveAccessibleName(`Open the review item for ${CATERER}`);
+	const reads: string[] = [];
+	page.on('request', (request) => { if (request.url().includes('/api/attention/decisions/')) reads.push(request.url()); });
 
 	await stepOpen(page, CATERER).click();
 
 	await expect(page.getByRole('tab', { name: CATERER, selected: true })).toBeVisible({ timeout: 20_000 });
 	await expect(page.getByRole('heading', { name: CATERER })).toBeFocused();
+	await expect(page.getByRole('button', { name: 'Answer', exact: true })).toBeVisible();
+	// The press read nothing; the tab read its own decision, once.
+	expect(reads).toHaveLength(1);
 	await expect(chatComposer(page)).toBeVisible();
 	await expect(page.getByRole('tab', { name: VENUE })).toHaveCount(0);
 	await expect(page.locator('[data-activity-row]')).toHaveCount(0);
@@ -96,6 +101,39 @@ test('Open on a decision step row opens that decision @surface:plans', async ({ 
 	await expect(page.getByRole('tab', { name: VENUE, selected: true })).toBeVisible({ timeout: 20_000 });
 	await expect(page.getByRole('heading', { name: VENUE })).toBeFocused();
 	await expect(page.locator('[data-activity-row]')).toHaveCount(0);
+
+	await page.getByRole('button', { name: 'Pause', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Resume', exact: true })).toBeVisible();
+	await stepOpen(page, CATERER).click();
+	await expect(page.getByRole('heading', { name: CATERER })).toBeVisible();
+	await shot(page, 'paused-decision-1440');
+	await page.getByLabel('Riverside hall').check();
+	await page.getByRole('button', { name: 'Answer', exact: true }).click();
+	await expect(page.getByRole('region', { name: 'Decision answered' })).toBeVisible();
+	expect(errors).toEqual([]);
+});
+
+test('a step row whose decision cannot be read, or no longer waits, says so in its tab @surface:plans', async ({ page, request }) => {
+	test.setTimeout(180_000);
+	const errors = await laneWithTwoDecisions(page, request);
+	await expect(page.getByRole('button', { name: /^Open the review item for Which / })).toHaveCount(2, { timeout: 30_000 });
+	const read = '**/api/attention/decisions/*';
+
+	await page.route(read, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }));
+	await stepOpen(page, CATERER).click();
+	await expect(page.getByRole('tab', { name: CATERER, selected: true })).toBeVisible({ timeout: 20_000 });
+	await expect(page.getByText('This decision couldn’t load. Try again.')).toBeVisible();
+	await shot(page, 'unreadable-1440');
+	await page.unroute(read);
+	await page.getByRole('button', { name: 'Retry', exact: true }).click();
+	await expect(page.getByRole('heading', { name: CATERER })).toBeVisible();
+
+	await page.route(read, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: 'null' }));
+	await stepOpen(page, VENUE).click();
+	await expect(page.getByRole('tab', { name: VENUE, selected: true })).toBeVisible({ timeout: 20_000 });
+	await expect(page.getByText('This decision no longer needs you.')).toBeVisible();
+	await expect(page.locator('[data-activity-row]')).toHaveCount(0);
+	await shot(page, 'gone-1440');
 	expect(errors).toEqual([]);
 });
 
@@ -114,23 +152,16 @@ test('the same press in a phone’s plan drawer opens that decision @surface:pla
 	await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 20_000 });
 	await expect(page.locator('[data-activity-row]')).toHaveCount(0);
 	await shot(page, 'after-second-row-393');
-	expect(errors).toEqual([]);
-});
-
-test('Open on a step whose decision the list leaves out goes to Activity and calls nothing closed @surface:plans', async ({ page, request }) => {
-	test.setTimeout(180_000);
-	const errors = await laneWithTwoDecisions(page, request);
-	await expect(page.getByRole('button', { name: /^Open the review item for Which / })).toHaveCount(2, { timeout: 30_000 });
-	// A paused plan's decisions still wait, and the list leaves them out.
+	// The decision occupies the phone screen; return to chat to reach its plan.
+	await page.getByRole('button', { name: /^Chat(?: · Needs you)?$/ }).click();
+	await page.getByRole('button', { name: /^Open plan —/ }).click();
 	await page.getByRole('button', { name: 'Pause', exact: true }).click();
 	await expect(page.getByRole('button', { name: 'Resume', exact: true })).toBeVisible();
-
 	await stepOpen(page, CATERER).click();
-
-	// Where every such press went before decisions opened in a lane. No other decision opens, and nothing says it closed.
-	await expect(page.getByRole('region', { name: 'Activity' })).toBeVisible({ timeout: 20_000 });
-	await expect(page.getByRole('tab', { name: /^Which / })).toHaveCount(0);
-	await expect(page.getByText(/no longer needs you|decision is closed/)).toHaveCount(0);
-	await shot(page, 'paused-step-open-1440');
+	await expect(page.getByRole('heading', { name: CATERER })).toBeVisible();
+	await shot(page, 'paused-decision-393');
+	await page.getByLabel('Riverside hall').check();
+	await page.getByRole('button', { name: 'Answer', exact: true }).click();
+	await expect(page.getByRole('region', { name: 'Decision answered' })).toBeVisible();
 	expect(errors).toEqual([]);
 });
