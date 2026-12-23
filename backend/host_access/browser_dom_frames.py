@@ -23,7 +23,9 @@ from host_access.browser_dom_hit import (
 )
 from host_access.browser_session_state import BrowserSessionError
 
-_HOLDS_LIMIT = browser_dom_hit.ELEMENT_LIMIT
+# The live Wikipedia United States article had 21,865 elements in Chrome on 2026-11-24
+# (https://en.wikipedia.org/wiki/United_States). Allow that heavy page with some headroom.
+_HOLDS_LIMIT = 25000
 _HOLDS = """function(box, limit) {
   // Avoid querySelectorAll('*'): it materializes every element before a limit can be applied.
   const near = (rect) => ['x', 'y', 'width', 'height'].every((key) => Math.abs(rect[key] - box[key]) <= 1);

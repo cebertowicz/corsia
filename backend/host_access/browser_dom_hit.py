@@ -14,21 +14,16 @@ from host_access.browser_session_state import BrowserSessionError
 # runs a box command and a hit test, so the wait is longer than reads times interval.
 SETTLE_INTERVAL = 0.05
 SETTLE_READS = 40
-# The live Wikipedia United States article had 21,865 elements in Chrome on 2026-11-24
-# (https://en.wikipedia.org/wiki/United_States). Allow that heavy page with some headroom.
-ELEMENT_LIMIT = 25000
 # The boxes of a target's lines, when its text wraps and none of them holds the middle of its outline. Elements with
 # this outline that aren't nested in one another could each be the target, so they give no lines.
-_LINES = """function(box, limit) {
-  // Avoid querySelectorAll('*'): it materializes every element before a limit can be applied.
+_LINES = """function(box) {
   const near = (rect) => ['x', 'y', 'width', 'height'].every((key) => Math.abs(rect[key] - box[key]) <= 1);
   const roots = [document], outlined = [];
-  let count = 0, chain = [];
+  let chain = [];
   while (roots.length) {
     const walker = document.createTreeWalker(roots.pop(), NodeFilter.SHOW_ELEMENT);
     let element;
     while ((element = walker.nextNode())) {
-      if (++count > limit) return [];
       if (near(element.getBoundingClientRect())) outlined.push(element);
       if (element.shadowRoot !== null) roots.push(element.shadowRoot);
     }
@@ -105,7 +100,7 @@ async def blank_centre_lines(cdp: Session, box: dict, frame_id: str | None = Non
     """
     result = await cdp.call(
         "Runtime.callFunctionOn", executionContextId=await isolated_context(cdp, frame_id), functionDeclaration=_LINES,
-        arguments=[{"value": {key: box[key] for key in ("x", "y", "width", "height")}}, {"value": ELEMENT_LIMIT}],
+        arguments=[{"value": {key: box[key] for key in ("x", "y", "width", "height")}}],
         returnByValue=True, silent=True)
     lines = result.get("result", {}).get("value")
     return lines if isinstance(lines, list) else []
