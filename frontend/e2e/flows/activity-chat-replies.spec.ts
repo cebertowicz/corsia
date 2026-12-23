@@ -47,7 +47,10 @@ for (const width of [1440, 393]) {
     await expect(page.locator('[data-activity-row]').filter({ hasText: 'Document context' })).toBeVisible();
     await expect(page.getByText('Chat question', { exact: false })).toHaveCount(0);
     await page.locator('[data-activity-row]').filter({ hasText: 'Document context' }).click();
-    // The row itself reads 'Document context'; the check that the document opened looks at the document's own region, not the row's text.
+    // The region proves the pane opened (its name is the row's title as soon as a row is picked); the document's
+    // own first heading inside the rendered body proves the document did. The body draws the heading as text in
+    // its 'Document text' region (no heading role in the a11y tree), so the text is read from that region.
     await expect(page.getByRole('region', { name: 'Document context', exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Document text' })).toContainText('Document context');
   });
 }
