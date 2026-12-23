@@ -17,12 +17,22 @@ enable_crash_stack_dumps()
 _OPERATOR_COST_MAP = os.environ.get("LITELLM_LOCAL_MODEL_COST_MAP")
 _COST_MAP_OFFLINE = (_OPERATOR_COST_MAP or "").lower() == "true"
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "true"
-import litellm  # noqa: E402,F401  (reads the setting once, here)
+# DEFER_PYDANTIC_BUILD is read once, here. Left at its default the OpenAI response classes
+# and LiteLLM's, which inherit from them, are built on first use instead, and that is not
+# safe from several threads making their first call together. Building them in this import
+# removes that. As above, CORSIA's own value lasts only for the import.
+_OPERATOR_DEFER_PYDANTIC_BUILD = os.environ.get("DEFER_PYDANTIC_BUILD")
+os.environ["DEFER_PYDANTIC_BUILD"] = "false"
+import litellm  # noqa: E402,F401  (reads these settings once, here)
 
 if _OPERATOR_COST_MAP is None:
     del os.environ["LITELLM_LOCAL_MODEL_COST_MAP"]
 else:
     os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = _OPERATOR_COST_MAP
+if _OPERATOR_DEFER_PYDANTIC_BUILD is None:
+    del os.environ["DEFER_PYDANTIC_BUILD"]
+else:
+    os.environ["DEFER_PYDANTIC_BUILD"] = _OPERATOR_DEFER_PYDANTIC_BUILD
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
