@@ -29,7 +29,7 @@ def test_startup_creates_only_an_empty_database_or_opens_the_exact_version() -> 
         ).fetchone() is not None
         sequence_index = next(
             row for row in fresh.execute("PRAGMA index_list(messages)")
-            if row["name"] == "idx_messages_session_seq"
+            if row["name"] == "idx_messages_thread_seq"
         )
         assert sequence_index["unique"] == 1
 

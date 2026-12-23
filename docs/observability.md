@@ -29,7 +29,8 @@ event) because the two surfaces answer different questions.
 
 - **Backend:** `backend/infra/product_events.py` →
   `emit_product_event(category, action, *, thread_id, user_id, properties)`.
-  A caller that must know whether the event was saved uses
+  It queues the event for one writer thread and returns, so no caller waits
+  for the analytics store. A caller that must know whether the event was saved uses
   `record_product_event`, with the same arguments: it writes before it returns.
 - **Frontend:** `frontend/src/lib/product_events.ts` →
   `emitProductEvent(category, action, properties)`

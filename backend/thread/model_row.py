@@ -222,7 +222,7 @@ def _model_switch_transcript_version(
     prepared token a real compare-and-set.
 
     Each read is bounded by what it asks for: the counts are a range over
-    ``idx_messages_session_seq`` and the stub count a range over
+    ``idx_messages_thread_seq`` and the stub count a range over
     ``idx_messages_retention_stub``, so the cost tracks the thread's rows rather
     than the number of statements (3.08 ms and 540 k VM steps against 26.14 ms
     and 1.88 M for a single whole-thread aggregate, on an 84,506-row thread).

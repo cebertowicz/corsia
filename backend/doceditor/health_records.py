@@ -379,3 +379,10 @@ def posted_chat(thread_id, post_id, result, comment_id=None):
     finally:
         if db is not None:
             db.close()
+
+
+def waiting_draft_file_missing(db, draft):
+    """One event per draft that waits for the person while a file it needs is gone, however often it is seen."""
+    _record(db, "document.waiting_draft.file_missing", str(draft["thread_id"]),
+            {f"document.waiting_draft.file_missing:{draft['id']}":
+             {"draft_id": str(draft["id"]), "kind": str(draft["kind"])}})

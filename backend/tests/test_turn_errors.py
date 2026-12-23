@@ -437,9 +437,9 @@ def test_last_turn_error_queries_seek_their_indexes_without_sorting():
     with closing(_db()) as db:
         placeholders = ",".join("?" for _ in ERROR_TYPES)
         for sql, params, index in (
-            (_LATEST_TURN_SQL, ("t",), "idx_active_turns_session"),
+            (_LATEST_TURN_SQL, ("t",), "idx_active_turns_thread"),
             (_LAST_TURN_ERROR_SQL.format(placeholders=placeholders),
-             ("t", "2000-01-01T00:00:00", *ERROR_TYPES), "idx_messages_session (thread_id=? AND created_at>?)"),
+             ("t", "2000-01-01T00:00:00", *ERROR_TYPES), "idx_messages_thread (thread_id=? AND created_at>?)"),
         ):
             plan = db.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall()
             detail = " ".join(str(row[3]) for row in plan)

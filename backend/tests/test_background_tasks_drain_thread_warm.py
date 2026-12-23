@@ -11,14 +11,8 @@ from typing import Any
 
 import pytest
 
-from infra.background_tasks import background_tasks, drain, remaining
-from tests.background_tasks_helpers import drained  # noqa: F401  (fixtures)
-
-
-def _tracked(name: str) -> list[asyncio.Task]:
-    """The keeper's tasks of this exact name on this test's loop."""
-    loop = asyncio.get_running_loop()
-    return [task for task in background_tasks.copy() if task.get_name() == name and task.get_loop() is loop]
+from infra.background_tasks import drain, remaining
+from tests.background_tasks_helpers import _tracked, drained  # noqa: F401  (fixtures)
 
 
 @pytest.mark.asyncio
