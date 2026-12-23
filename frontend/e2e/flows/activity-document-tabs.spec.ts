@@ -131,7 +131,7 @@ test('coming back to an item in Activity shows its tab among many', async ({ pag
 	await expect(openTab, 'the open document’s tab is whole in the strip').toBeInViewport({ ratio: 0.99 });
 });
 
-/** In a short row the other tabs give their room before the open one does. */
+/** In a short row the other tabs give their room before the open one does, but never vanish while the row has room for both. */
 test('the open file keeps its name among many tabs', async ({ page, request }, info) => {
 	test.skip(info.project.name === 'chromium-mobile', 'a phone names the open document instead of showing a strip');
 	test.setTimeout(120_000);
@@ -174,12 +174,25 @@ test('the open file keeps its name among many tabs', async ({ page, request }, i
 		await expect(close, 'with its close').toBeInViewport({ ratio: 0.99 });
 		return (await openTab.boundingBox())!.width;
 	};
+	const row = () => openTab.evaluate((tab) => {
+		const strip = tab.parentElement!.getBoundingClientRect();
+		const shown = [...tab.parentElement!.children].filter((other) => other !== tab).map((other) => {
+			const box = other.getBoundingClientRect();
+			return Math.min(box.right, strip.right) - Math.max(box.left, strip.left);
+		});
+		const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+		return { width: strip.width, readable: 7.5 * rem, beside: Math.max(0, ...shown), peek: 3 * rem };
+	});
 	for (const viewport of [1440, 1280, 1024, 900]) {
 		await page.setViewportSize({ width: viewport, height: 900 });
 		const byItself = await width('Review the sign', alone.name);
 		const amongMany = await width('Review the plan', shared.name);
 		await page.screenshot({ path: path.join(process.env.ACTIVITY_OUT ?? info.outputDir, `names-${viewport}.png`), animations: 'disabled' });
-		expect.soft(amongMany, `at ${viewport}, the open file has the room it has by itself`).toBeGreaterThanOrEqual(byItself - 4);
+		const strip = await row();
+		expect.soft(amongMany, `at ${viewport}, the open file's name is as readable as by itself, or readable enough`).toBeGreaterThanOrEqual(Math.min(byItself, strip.readable) - 4);
+		if (strip.width >= strip.readable + strip.peek) {
+			expect.soft(strip.beside, `at ${viewport}, part of the next tab shows beside it`).toBeGreaterThanOrEqual(strip.peek - 4);
+		}
 	}
 
 	// An image publishes no tools of its own, so its row is shorter than a document's in the same window.

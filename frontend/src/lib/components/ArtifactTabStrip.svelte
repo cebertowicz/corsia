@@ -91,10 +91,13 @@
 
 	/** The strip is drawn, and laid out again, with the open tab already in view; only a later pick or focus is scrolled to. */
 	let placed = false;
+	/** How the last reveal moved, so a correction to it moves the same way. */
+	let glided = false;
 
 	function revealTab(instanceId: string, move = true) {
 		const smooth = move && placed && !reducedMotion();
 		placed = true;
+		glided = smooth;
 		revealed = instanceId;
 		const tab = Array.from(stripEl?.querySelectorAll<HTMLElement>('.tab') ?? [])
 			.find((element) => element.dataset.tabId === instanceId);
@@ -111,18 +114,21 @@
 		el.scrollBy?.({ left: event.deltaY, behavior: 'auto' });
 	}
 
+	let observer: ResizeObserver | undefined;
 	$effect(() => {
 		const el = stripEl;
 		if (!el) return;
 		refreshScrollEdges();
 		if (typeof ResizeObserver === 'undefined') return;
-		// A strip that changes size lays its names out again, so the open tab is no longer where the last scroll was aimed.
-		const observer = new ResizeObserver(() => {
+		// The strip or a tab changing size moves the open tab from where the last scroll was aimed. A name is cut or widened
+		// after the strip has its size, so the tabs are watched too.
+		const sizes = new ResizeObserver((entries) => {
 			refreshScrollEdges();
-			if (revealed) revealTab(revealed, false);
+			if (revealed) revealTab(revealed, glided && !entries.some((entry) => entry.target === el));
 		});
-		observer.observe(el);
-		return () => observer.disconnect();
+		sizes.observe(el);
+		observer = sizes;
+		return () => { sizes.disconnect(); observer = undefined; };
 	});
 
 	// Saves and load signals replace `tabs` in place; only an opened or closed tab
@@ -133,6 +139,7 @@
 		void tabIds;
 		const active = activeKey;
 		void tick().then(() => {
+			for (const tab of stripEl?.children ?? []) observer?.observe(tab);
 			if (active) revealTab(active);
 			else refreshScrollEdges();
 		});
@@ -151,6 +158,8 @@
 </script>
 
 <div class="strip" data-document-bar-row style:--tab-floor={`${tabFloor}px`}>
+	<!-- The tabs inside own the keyboard; the row only notes that the person pressed or scrolled it. -->
+	<!-- svelte-ignore a11y_interactive_supports_focus -->
 	<div
 		class="tabs"
 		class:start-hidden={startHidden}
@@ -286,9 +295,11 @@
 		/* 3. Only when the bar has nothing left to give does the tab shorten, by its own truncation, and it keeps a whole
 		 * close inside the row: a tab drawn past the row's clip is painted but not clickable, and no inset gives that back. */
 		.tab-wrap { flex-shrink: 1; min-width: 6rem; }
-		/* The open document's own name stays readable: the other tabs give their room first, then scroll. It may fill the row,
-		 * so the edges fade only over a tab's own side padding, never its icon or its close. */
+		/* The open document's own name stays readable: the other tabs give their room first, then scroll. Beside others it
+		 * leaves 3rem of the row, so part of the next tab still shows, down to the 7.5rem a readable name needs. It may fill
+		 * a shorter row, so the edges fade only over a tab's own side padding, never its icon or its close. */
 		.tab-wrap.active { flex-shrink: 0; }
+		.tab-wrap.active:not(:only-child) { max-width: min(260px, 100%, max(7.5rem, 100% - 3rem)); }
 		.tabs { --edge: var(--space-2); scroll-padding-inline: 0; }
 	}
 	.collapse-btn {
