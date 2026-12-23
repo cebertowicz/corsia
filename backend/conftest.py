@@ -368,6 +368,7 @@ def integration_client(integration_workspace):
     import llm.live_cost_map as live_cost_map
     import ws.presence_control as presence_control
     import infra.bulletin_live as bulletin_live
+    import infra.service_log_writer as service_log_writer
     import plans.public as plans
     from main import app
     from fastapi.testclient import TestClient
@@ -425,6 +426,8 @@ def integration_client(integration_workspace):
         # fixtures repeatedly replace the active isolated database.
         suspended.enter_context(patch.object(usage_rollup, "schedule_refresh", lambda: None))
         suspended.enter_context(patch.object(live_cost_map, "_refresh", _skip_startup_network_refreshes))
+        # One log writer per process: the session app must not queue every later test's log lines.
+        suspended.enter_context(patch.object(service_log_writer, "start", lambda: None))
         for module, loop_name in _BACKGROUND_LOOPS:
             suspended.enter_context(
                 patch.object(module, loop_name, _suspend_forever)

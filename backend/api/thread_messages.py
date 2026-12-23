@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from doceditor.reply_attention import chat_reply_items
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.chat_comment_index import attach_comments
 from infra.database import get_db
 from infra.db_async import run_in_db, run_read
@@ -44,7 +44,7 @@ def _attach_page_extras(db, thread_id, user_id, result, thread=None):
 @router.post("/threads/{thread_id}/messages/{message_id}/cancel")
 async def cancel_inbox_message(thread_id: str, message_id: str, token: str = ""):
     """Cancel an unclaimed queued message without deleting the user's thought."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     return await run_inbox_message_action(
@@ -67,7 +67,7 @@ async def retry_inbox_message(
     but the named message is verified: it must exist in this thread and still
     be waiting, so an unknown or already-ended id cannot report success.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     return await retry_thread_delivery_now(thread_id, message_id, user["id"])
@@ -109,7 +109,7 @@ async def get_messages(
     another page. `oldest_id` is the cursor the frontend sends for that page.
     """
     before = before or None  # treat empty string as absent (aligns with page_messages truthiness check)
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     _validate_page_request(limit, before, view, from_id, to_id)
@@ -195,7 +195,7 @@ async def refresh_message_cards(thread_id: str, body: CardRefreshRequest, token:
     spec §3.6) or with 400 (inverted ends) reads empty here rather than ending the
     batch: one stale range must not lose the cards of the messages beside it.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if len(body.message_ids) > _CARD_REFRESH_LIMITS["max_carded"]:
@@ -250,7 +250,7 @@ async def get_tool_result(
     token: str,
 ):
     """Fetch one click-gated tool result from an authorized thread."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 

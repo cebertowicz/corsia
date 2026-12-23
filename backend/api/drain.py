@@ -14,6 +14,7 @@ router = APIRouter(prefix="/api/system", tags=["drain"])
 
 
 def _require_user(token: str) -> dict:
+    # Inline on purpose: a restart's own calls must not wait behind page reads.
     user = authenticate(token)
     if not user:
         raise HTTPException(401)

@@ -124,7 +124,9 @@ async def test_upload_records_detected_media_mime_not_client_declaration(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(config, "WORKSPACE", workspace)
-    monkeypatch.setattr(uploads, "authenticate", lambda _credential: {"id": "steve"})
+    async def _auth_stub(_credential):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub)
 
     result = await uploads.upload_file(
         None,
@@ -157,7 +159,9 @@ async def test_bm_prefixed_text_upload_remains_text(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(config, "WORKSPACE", workspace)
-    monkeypatch.setattr(uploads, "authenticate", lambda _credential: {"id": "steve"})
+    async def _auth_stub2(_credential):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub2)
 
     result = await uploads.upload_file(
         None,
@@ -257,7 +261,9 @@ async def test_admitted_image_uploads_are_reported_as_images(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(config, "WORKSPACE", workspace)
-    monkeypatch.setattr(uploads, "authenticate", lambda _value: {"id": "steve"})
+    async def _auth_stub3(_value):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub3)
 
     result = await uploads.upload_file(
         None,
@@ -326,7 +332,9 @@ async def test_pillow_decodable_uploads_share_delivery_image_identity(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(config, "WORKSPACE", workspace)
-    monkeypatch.setattr(uploads, "authenticate", lambda _value: {"id": "steve"})
+    async def _auth_stub4(_value):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub4)
 
     result = await uploads.upload_file(
         None,
@@ -399,7 +407,9 @@ async def test_heic_photo_above_the_generic_limit_uploads_as_heic(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(config, "WORKSPACE", workspace)
-    monkeypatch.setattr(uploads, "authenticate", lambda _credential: {"id": "steve"})
+    async def _auth_stub5(_credential):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub5)
     header = _ftyp(b"heic")
     size = config.MAX_UPLOAD_BYTES + 1
 

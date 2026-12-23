@@ -23,7 +23,7 @@ from api.setup_requests import LocalDownloadRequest, SetupProgressUpdate, SetupR
 from core.corrections_asset_download import FLIGHT as CLASSIFIER_DOWNLOAD
 from core.corrections_asset_download import public_state as classifier_state
 from infra import accounts, config, setup_progress
-from infra.auth import authenticate, is_person_session, require_user, token_from_request
+from infra.auth import authenticate_async, is_person_session, require_user, token_from_request
 from infra.db_async import run_in_db
 from infra.local_connection import is_direct_loopback
 from infra.settings import usage_sharing_default
@@ -206,7 +206,7 @@ async def setup_progress_update(request: Request, authorization: str | None = He
     signed_in = await run_in_db(accounts.has_users)
     user = None
     if signed_in:
-        user = authenticate(token_from_request(None, authorization))
+        user = await authenticate_async(token_from_request(None, authorization))
         if not user:
             return Response(status_code=401)
     elif not _trusted_json_post(request):
@@ -244,7 +244,7 @@ async def setup_report(request: Request, authorization: str | None = Header(None
     session.
     """
     if await run_in_db(accounts.has_users):
-        if not authenticate(token_from_request(None, authorization)):
+        if not await authenticate_async(token_from_request(None, authorization)):
             return Response(status_code=401)
     elif not _trusted_json_post(request):
         return Response(status_code=403)
@@ -381,7 +381,7 @@ async def first_account(request: Request) -> dict | Response:
 @router.put("/account", response_model=None)
 async def update_account(request: Request, authorization: str | None = Header(None)) -> dict | Response:
     """Change the name, email or password the account screen collected, until setup is finished."""
-    user = authenticate(token_from_request(None, authorization))
+    user = await authenticate_async(token_from_request(None, authorization))
     if not user:
         return Response(status_code=401)
     # A new password is a human decision, and the reply hands out a person session: machine credentials never make it.
