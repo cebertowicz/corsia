@@ -323,9 +323,9 @@ export function captureConsoleErrors(page: Page): string[] {
 		// The disposable test token is not a human user, so the lease list (`require_human_user` in
 		// backend/api/host_access.py) answers 403 and HostAccessLeaseControl hides that failure; only the browser logs it.
 		if (msg.text().includes('403 (Forbidden)') && msg.location().url.includes('/api/host-access/leases')) return;
-		// A page reload cuts off the client-timing upload in flight: the network failure is the reload's,
-		// not an app error, and only this exact message is set aside (post_failed:<status> still fails a test).
-		if (msg.text().startsWith('[client timing] post_failed:network')) return;
+		// A page reload cuts off the client-timing upload in flight, and the browser reports that as "Failed to fetch".
+		// Only that whole message is set aside; it reads the same when the server can't be reached without a reload.
+		if (/^\[client timing\] post_failed:network \(\w+\): Failed to fetch$/.test(msg.text())) return;
 		errors.push(msg.text());
 	});
 	page.on('pageerror', (err) => {

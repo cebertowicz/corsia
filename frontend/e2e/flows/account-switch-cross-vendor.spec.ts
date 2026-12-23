@@ -38,11 +38,10 @@ function seedCodexThread(threadId: string, suffix: string, bindClaude: boolean):
 	return JSON.parse(runFixture(`
 import json
 import sys
-from connections.account_evidence import mark_discovery
 from connections.account_policy import select_account
-from connections.account_receipts import capture_receipt
 from connections.models import upsert_connection
-from connections.vendor_accounts import add_account, default_account, default_on_first_signin, resolve_account_id, set_account_state
+from connections.vendor_accounts import default_account
+from e2e_mock_harnesses import publish_discovery, sign_in_default, signed_in_account
 from infra.database import get_db
 
 thread_id, suffix, bind_claude = sys.argv[1], sys.argv[2], sys.argv[3] == '1'
@@ -58,36 +57,18 @@ try:
            VALUES (?,?,?,?,?,?,?, 'e2e',1,1,128000,0,1,0,8192,?,?)""",
            (model_id, harness, harness, 'e2e-cross-vendor', model_id,
             'E2E cross vendor ' + harness, harness, now, now))
-    from pathlib import Path
-    from connections.model_cache_stage import ModelCacheStage
-    if resolve_account_id('codex', db=db) is None:
-        made = add_account('codex', 'Codex Default ' + suffix, db=db)
-        (Path(made['source_home']) / 'auth.json').write_text(json.dumps({'auth_mode': 'chatgpt', 'tokens': {'fixture': 'synthetic'}}))
-        made = set_account_state(made['id'], 'signed_in', expected_revision=made['revision'], db=db)
-        default_on_first_signin(made, db=db)
-    if resolve_account_id('claude-code', db=db) is None:
-        # A default Claude account must exist before First and Second sign in, or one of them
-        # becomes the account the next turn resolves to and the picker shows it selected.
-        made = add_account('claude-code', 'Claude Code Default ' + suffix, db=db)
-        made = set_account_state(made['id'], 'signed_in', expected_revision=made['revision'], db=db)
-        default_on_first_signin(made, db=db)
+    rows = {harness: [(harness + '/e2e-cross-vendor', harness, 'e2e-cross-vendor', harness + '/e2e-cross-vendor',
+                       'E2E cross vendor ' + harness, harness, 128000)] for harness in ('codex', 'claude-code')}
+    # A default Claude account must exist before First and Second sign in, or one of them
+    # becomes the account the next turn resolves to and the picker shows it selected.
+    for harness in rows:
+        sign_in_default(harness, rows[harness], db=db)
     codex = default_account('codex', db=db)
-    claude_default = default_account('claude-code', db=db)
-    first = add_account('claude-code', 'Claude First ' + suffix, db=db)
-    second = add_account('claude-code', 'Claude Second ' + suffix, db=db)
-    first = set_account_state(first['id'], 'signed_in', expected_revision=first['revision'], db=db)
-    second = set_account_state(second['id'], 'signed_in', expected_revision=second['revision'], db=db)
-    for account, model_id in ((codex, 'codex/e2e-cross-vendor'), (claude_default, 'claude-code/e2e-cross-vendor'), (first, 'claude-code/e2e-cross-vendor'), (second, 'claude-code/e2e-cross-vendor')):
-        receipt = capture_receipt(account['provider'], account_id=account['id'], db=db)
-        assert receipt is not None
-        cache = None
-        if account['provider'] == 'codex':
-            # The way the fixture harness publishes a Codex discovery: a model cache listing the fixture slugs.
-            runtime = Path(account['runtime_home']); runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
-            fresh = runtime / '.models_cache.fixture.json'
-            fresh.write_text(json.dumps({'models': [{'slug': 'e2e-cross-vendor', 'multi_agent_version': None}]}))
-            cache = ModelCacheStage.prepare(fresh, runtime / 'models_cache.json').promote()
-        assert mark_discovery(account['id'], receipt=receipt, status='ready', models={model_id: {'available': True}}, cache_receipt=cache, db=db)
+    first = signed_in_account('claude-code', 'Claude First ' + suffix, db=db)
+    second = signed_in_account('claude-code', 'Claude Second ' + suffix, db=db)
+    # The defaults may be from an earlier test on this instance, so they list this test's model too.
+    for account in (codex, default_account('claude-code', db=db), first, second):
+        publish_discovery(account, rows[account['provider']], db=db)
     db.execute('UPDATE threads SET model=? WHERE id=?', ('codex/e2e-cross-vendor', thread_id))
     select_account(thread_id, 'codex', account_id=codex['id'], model='codex/e2e-cross-vendor', db=db)
     if bind_claude:
