@@ -68,13 +68,13 @@ it('ignores a scroll that left its anchor in place, and answers one that moved i
 	} finally { await unmount(fixture); host.remove(); elsewhere.remove(); width.mockRestore(); tall.mockRestore(); }
 });
 
-it('holds a card being typed in where it is when something else moves its anchor, until the person scrolls, resizes or leaves the field', async () => {
+it('holds a card that asks for it where it is while it is typed in, until the person scrolls, resizes or leaves the field', async () => {
 	let height = 100;
 	const host = document.createElement('div'); document.body.appendChild(host);
 	const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(200);
 	const tall = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => height);
 	const clock = vi.spyOn(performance, 'now').mockReturnValue(10_000);
-	const fixture = mount(Fixture, { target: host }); flushSync();
+	const fixture = mount(Fixture, { target: host, props: { holdWhileTyping: true } }); flushSync();
 	try {
 		const surface = () => document.body.querySelector<HTMLElement>('.popover')!;
 		const at = () => [surface().style.left, surface().style.top];
@@ -102,6 +102,21 @@ it('holds a card being typed in where it is when something else moves its anchor
 		move(340, 330, new Event(ANCHOR_MOVED));
 		expect(at()).toEqual(['340px', '358px']);
 	} finally { await unmount(fixture); host.remove(); width.mockRestore(); tall.mockRestore(); clock.mockRestore(); }
+});
+
+it('follows its anchor while it is typed in, unless it asks to be held', async () => {
+	const host = document.createElement('div'); document.body.appendChild(host);
+	const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(200);
+	const tall = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
+	const fixture = mount(Fixture, { target: host }); flushSync();
+	try {
+		const surface = () => document.body.querySelector<HTMLElement>('.popover')!;
+		await vi.waitFor(() => expect(document.activeElement).toBe(surface().querySelector('textarea')));
+		expect(surface().style.top).toBe('428px');
+		// Someone edits above the text the comment is on, so the text moves down: the card goes with it.
+		fixture.setRect(new DOMRect(400, 420, 50, 20)); window.dispatchEvent(new Event(ANCHOR_MOVED)); flushSync();
+		expect(surface().style.top).toBe('448px');
+	} finally { await unmount(fixture); host.remove(); width.mockRestore(); tall.mockRestore(); }
 });
 
 it('keeps the side a click-opened card chose while it grows, and does not flip above the line', async () => {

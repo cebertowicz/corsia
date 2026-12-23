@@ -11,7 +11,7 @@
 	import { tick } from 'svelte';
 	import { portal } from '$lib/actions/portal';
 	import { menuPop } from '$lib/popoverMotion';
-	let { anchor, open, onClose, onClosed = () => {}, restoreFocus, placement = 'right', fill = false, width: cardWidth, onPlace, bounds = null, avoidRect, clearAnchor = false, initialFocus, takeFocus = true, surfaceRole = 'dialog', ariaLabel, sideKey, keepOpenOnPointer, covered = false, children }: {
+	let { anchor, open, onClose, onClosed = () => {}, restoreFocus, placement = 'right', fill = false, width: cardWidth, onPlace, bounds = null, avoidRect, clearAnchor = false, holdWhileTyping = false, initialFocus, takeFocus = true, surfaceRole = 'dialog', ariaLabel, sideKey, keepOpenOnPointer, covered = false, children }: {
 		anchor: Anchor;
 		open: boolean;
 		onClose: () => void;
@@ -30,6 +30,8 @@
 		avoidRect?: () => DOMRect | null;
 		/** Keep a thread's anchor visible while its contents grow. */
 		clearAnchor?: boolean;
+		/** Keep the card where it is while the person types in it, even if its anchor moves. For an anchor that something other than the person's own edit can shift, such as an image that refits. */
+		holdWhileTyping?: boolean;
 		/** A selector for what takes focus on open, when present; otherwise the first focusable element does. */
 		initialFocus?: string;
 		/** False leaves the focus where it is on open, for a card that opens beside text the person is editing. */
@@ -110,10 +112,10 @@
 		// The side holds until the person moves the anchor: growing while they type clamps the surface rather than flipping it away from where they are looking.
 		const key = sideKey ?? anchor;
 		if (key !== rememberedKey || moved) { rememberedKey = key; rememberedSide = null; rememberedPointer = null; placedBy = null; }
-		// What the person is typing stays where it is when a notice or a refitted image moves the anchor: only their own scroll or
-		// a new window size places the card by the anchor again. A card that must keep its anchor in view still follows it.
+		// A held card stays put when a notice or a refit moves its anchor: only the person's own scroll or a new window size
+		// places it by the anchor again. Any other card follows its anchor, as a comment on text does when an edit above moves the text.
 		if (event?.type === 'resize') lastResize = performance.now();
-		if (clearAnchor || !typing || performance.now() - Math.max(lastScrollInput, lastResize) < 500) placedBy = null;
+		if (!holdWhileTyping || !typing || performance.now() - Math.max(lastScrollInput, lastResize) < 500) placedBy = null;
 		placedBy ??= { rect, avoided: avoidRect?.() ?? null };
 		const avoided = placedBy.avoided;
 		rect = placedBy.rect;
