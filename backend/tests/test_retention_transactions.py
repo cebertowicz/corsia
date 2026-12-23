@@ -295,7 +295,7 @@ def test_late_missing_retirement_failure_rolls_back_the_whole_batch(tmp_path):
 @pytest.mark.parametrize("operation", ("cc", "missing_cc", "codex"))
 def test_provider_retirement_obeys_caller_rollback(isolated_db, operation):
     from infra.database import get_db, write_transaction
-    from subagents import cc_resume_transition, cc_shutdown, codex_runtime
+    from subagents import cc_resume_transition, cc_shutdown, codex_runtime_retire
     from tests.registry_helpers import make_thread, seed_artifact
 
     db = get_db()
@@ -321,7 +321,7 @@ def test_provider_retirement_obeys_caller_rollback(isolated_db, operation):
                     owner, current["external_id"], db,
                 )
             else:
-                assert codex_runtime._retire_registered_thread_artifacts(owner, db=db)
+                assert codex_runtime_retire._retire_registered_thread_artifacts(owner, db=db)
             assert db.in_transaction
             assert db.execute("SELECT COUNT(*) FROM artifact_identities WHERE state='archived'").fetchone()[0] > 0
             raise RuntimeError("caller rolled back")
@@ -355,7 +355,7 @@ def test_missing_cc_retirement_keeps_a_replaced_registration(isolated_db):
 
 def test_codex_retirement_batch_does_not_commit_a_successful_prefix(isolated_db):
     from infra.database import get_db
-    from subagents import codex_runtime
+    from subagents import codex_runtime_retire
     from tests.registry_helpers import make_thread, seed_artifact
 
     db = get_db()
@@ -368,14 +368,14 @@ def test_codex_retirement_batch_does_not_commit_a_successful_prefix(isolated_db)
                "WHEN new.id='second' BEGIN SELECT RAISE(FAIL, 'second retirement failed'); END")
     db.commit()
     with pytest.raises(sqlite3.IntegrityError, match="second retirement failed"):
-        codex_runtime._retire_registered_thread_artifacts(owner, db=db, keep_thread_id="keep")
+        codex_runtime_retire._retire_registered_thread_artifacts(owner, db=db, keep_thread_id="keep")
     assert not db.in_transaction
     assert dict(db.execute("SELECT id,state FROM artifact_identities")) == {
         "first": "active", "second": "active", "keep": "active",
     }
     db.execute("DROP TRIGGER reject_second")
     db.commit()
-    assert codex_runtime._retire_registered_thread_artifacts(owner, db=db, keep_thread_id="keep")
+    assert codex_runtime_retire._retire_registered_thread_artifacts(owner, db=db, keep_thread_id="keep")
     assert dict(db.execute("SELECT id,state FROM artifact_identities")) == {
         "first": "archived", "second": "archived", "keep": "active",
     }
