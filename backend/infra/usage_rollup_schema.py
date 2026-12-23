@@ -34,7 +34,8 @@ USAGE_ROLLUP_TABLES: dict[str, str] = {
         records INTEGER NOT NULL, prompt_tokens INTEGER, completion_tokens INTEGER,
         cache_creation_tokens INTEGER, cache_read_tokens INTEGER, total_tokens INTEGER,
         fresh_tokens INTEGER, fresh_unknown_records INTEGER,
-        cost_usd REAL, cost_records INTEGER NOT NULL, first_at TEXT NOT NULL
+        cost_usd REAL, cost_records INTEGER NOT NULL, first_at TEXT NOT NULL,
+        cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0
     )""",
     "idx_llm_usage_hourly_hour": """
     CREATE INDEX IF NOT EXISTS idx_llm_usage_hourly_hour ON llm_usage_hourly(hour, thread_id)""",

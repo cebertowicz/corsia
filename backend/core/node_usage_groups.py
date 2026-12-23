@@ -40,13 +40,33 @@ REBUILD_ROWS = 10_000
 
 _KEY = ("plan_node_id", "plan_commitment_id", "turn_id", "model", "context_manifest_id")
 _CLASSES = ("admission", "input_tier", "idle_hours")
-_SUMS = (*TOKEN_BUCKETS, "total_tokens", "total_known", "total_odd")
+#: A part of ``cache_creation_tokens``: the Claude writes kept 1 hour. Never a
+#: disjoint bucket of its own; NULL counts as 0, admitted rows only.
+_ONE_HOUR = "cache_creation_1h_tokens"
+_SUMS = (*TOKEN_BUCKETS, "total_tokens", "total_known", "total_odd", _ONE_HOUR)
 #: ``UPDATE OF`` columns: every ``llm_usage`` column a group's key, class or sums read.
 _WATCHED = (
     "id", "plan_node_id", "plan_commitment_id", "turn_id", "model", "context_manifest_id", "source",
-    "created_at", *TOKEN_BUCKETS, "total_tokens",
+    "created_at", *TOKEN_BUCKETS, "total_tokens", _ONE_HOUR,
 )
 TRIGGERS = ("llm_usage_node_groups_insert", "llm_usage_node_groups_update", "llm_usage_node_groups_delete")
+
+#: The one stored state the short fill runs from, and every other state takes the full
+#: rebuild: the build before the 1-hour cache-write sum was priced. The definition hash
+#: and the three trigger-text digests are the previous build's, byte for byte; a state
+#: that differs in any of them may hold group sums the fill cannot complete.
+_SHORT_FILL_FROM = "06510293b5bdd0a1"
+_SHORT_FILL_TRIGGERS = {
+    "llm_usage_node_groups_insert": "f6668804734acf85e72c28836c68091a96b28563a46640239c29f7b7e2eefc98",
+    "llm_usage_node_groups_update": "609a20e7ffa4f52f03cd0eedec1f361b31947e0360fa1f9c2b9b6a3afbba986a",
+    "llm_usage_node_groups_delete": "cecd6cd2b1482e8623c422c80043eb103dcd9533970b2e41097cd74f1bdc4c6f",
+}
+#: This build's definition, which the short fill marks current. A test pins it: if the
+#: classification changes without a new literal, the fill declines and the full rebuild
+#: runs, which is the behavior before the fill existed.
+_SHORT_FILL_TO = "f041078e62abc97f"
+#: Ledger rows before this date hold no 1-hour count, so their groups' 0 is already right.
+_SPLIT_SINCE = "2026-12-23"
 
 
 def _classes(alias: str) -> tuple[str, str, str]:
@@ -70,6 +90,7 @@ def _row_sums(alias: str, admission: str | None = None) -> tuple[str, ...]:
         f"(CASE WHEN typeof({total})='integer' THEN {total} ELSE 0 END)",
         f"(typeof({total})='integer')",
         f"({total} IS NOT NULL AND typeof({total})<>'integer')",
+        f"(CASE WHEN ({admission})='ok' THEN COALESCE({alias}.{_ONE_HOUR},0) ELSE 0 END)",
     )
 
 
@@ -175,6 +196,45 @@ def _adopt(db) -> None:
         )
 
 
+def _short_fill_possible(db, state) -> bool:
+    """Whether the stored state is the one exact state the short fill runs from."""
+    if state is None or not state[2] or state[0] != _SHORT_FILL_FROM or definition() != _SHORT_FILL_TO:
+        return False
+    installed = {name: hashlib.sha256(sql.encode()).hexdigest() for name, sql in _installed(db).items()}
+    return installed == _SHORT_FILL_TRIGGERS
+
+
+def _short_fill(db) -> bool:
+    """Carry the 1-hour sum over in one transaction: replace the triggers, fill the count
+    for the groups whose rows since ``_SPLIT_SINCE`` hold one, and mark the state current.
+    A failure anywhere rolls all of it back, and the next start repeats it.
+    """
+    from infra.database import write_transaction
+
+    with write_transaction(db, scope="node_usage_short_fill"):
+        state = db.execute("SELECT definition,rebuilt_below,complete FROM llm_usage_node_state WHERE id=1").fetchone()
+        if not _short_fill_possible(db, state):
+            return False
+        for name in TRIGGERS:
+            db.execute(f"DROP TRIGGER IF EXISTS {name}")
+        for sql in trigger_sql().values():
+            db.execute(sql)
+        # The dated scan is forced onto the created_at index: it reads only the rows
+        # that can carry a 1-hour count, instead of the whole ledger.
+        db.execute(
+            "UPDATE llm_usage_node_groups AS g SET cache_creation_1h_tokens=s.cache_creation_1h_tokens FROM ("
+            + _grouped_select(f"u.created_at>=? AND u.{_ONE_HOUR}>0").replace(
+                "FROM llm_usage u", "FROM llm_usage u INDEXED BY idx_llm_usage_created_at")
+            + ") s WHERE " + " AND ".join(f"g.{name}=s.{name}" for name in (_KEY[0], "group_key", *_CLASSES)),
+            (_SPLIT_SINCE,),
+        )
+        db.execute(
+            "UPDATE llm_usage_node_state SET definition=?,rebuilt_below='',complete=1 WHERE id=1",
+            (definition(),),
+        )
+    return True
+
+
 def _next_bound(db, low: str) -> str | None:
     """The exclusive upper node id of the batch starting at ``low``; None when it runs to the end."""
     row = db.execute(
@@ -220,13 +280,18 @@ def ensure(db) -> dict[str, Any]:
     """Make the triggers and stored groups current before the server serves.
 
     Runs from ``init_db`` right after the schema migrations, never inside a request.
-    When the definition or the installed triggers differ from this build's, the
-    triggers are replaced and every node is rebuilt from the ledger, a ``REBUILD_ROWS``
-    range per transaction; a start that stops part way resumes from ``rebuilt_below``.
+    The one stored state ``_short_fill_possible`` names takes the short fill; when the
+    definition or the installed triggers differ from this build's, the triggers are
+    replaced and every node is rebuilt from the ledger, a ``REBUILD_ROWS`` range per
+    transaction; a start that stops part way resumes from ``rebuilt_below``.
     Readers read the ledger until the rebuild completes (``ready``).
     """
     started = time.perf_counter()
     state = db.execute("SELECT definition,rebuilt_below,complete FROM llm_usage_node_state WHERE id=1").fetchone()
+    if _short_fill_possible(db, state):
+        if _short_fill(db):
+            return {"rebuilt": False, "reason": "short_filled"}
+        state = db.execute("SELECT definition,rebuilt_below,complete FROM llm_usage_node_state WHERE id=1").fetchone()
     if _installed(db) != trigger_sql() or state is None or state[0] != definition():
         _adopt(db)
         state = (definition(), "", 0)
@@ -273,7 +338,8 @@ def recount(db, node_ids: list[str] | None = None) -> list[dict[str, Any]]:
         row = dict(row)
         ok = row["admission"] == "ok"
         expected[tuple(row[name] for name in key)] = {
-            "records": row["records"], **{bucket: (row[bucket] if ok else 0) for bucket in TOKEN_BUCKETS},
+            "records": row["records"],
+            **{bucket: (row[bucket] if ok else 0) for bucket in (*TOKEN_BUCKETS, _ONE_HOUR)},
         }
     totals = db.execute(
         f"""SELECT {','.join(f'u.{name}' for name in _KEY)},

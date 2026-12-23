@@ -119,7 +119,9 @@ def _usage_rows(db, params: dict[str, Any]) -> list[dict[str, Any]]:
           SUM(CASE WHEN u.admission='ok' THEN u.prompt_tokens ELSE 0 END) AS prompt_tokens,
           SUM(CASE WHEN u.admission='ok' THEN u.completion_tokens ELSE 0 END) AS completion_tokens,
           SUM(CASE WHEN u.admission='ok' THEN u.cache_creation_tokens ELSE 0 END) AS cache_creation_tokens,
-          SUM(CASE WHEN u.admission='ok' THEN u.cache_read_tokens ELSE 0 END) AS cache_read_tokens
+          SUM(CASE WHEN u.admission='ok' THEN u.cache_read_tokens ELSE 0 END) AS cache_read_tokens,
+          SUM(CASE WHEN u.admission='ok' THEN COALESCE(u.cache_creation_1h_tokens,0) ELSE 0 END)
+            AS cache_creation_1h_tokens
         FROM {usage_source(PREPARED_SCOPE, bounded['grain'])} u {identity_join('u')}
         WHERE {bounded['grain'].bucket('u.hour')} IS NOT NULL
         GROUP BY period, {IDENTITY_GROUP}, u.admission, u.input_tier, u.idle_hours

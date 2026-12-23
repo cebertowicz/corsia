@@ -104,6 +104,7 @@ Source: `backend/infra/usage_rollup_schema.py`.
 | `cost_usd` | REAL | No | No | — | — |
 | `cost_records` | INTEGER | No | Yes | — | — |
 | `first_at` | TEXT | No | Yes | — | — |
+| `cache_creation_1h_tokens` | INTEGER | No | Yes | 0 | — |
 
 Indexes: `idx_llm_usage_hourly_hour` (hour, thread_id).
 
@@ -154,6 +155,7 @@ Source: `backend/infra/node_usage_schema.py`.
 | `total_known` | INTEGER | No | Yes | — | — |
 | `total_odd` | INTEGER | No | Yes | — | — |
 | `last_at` | TEXT | No | Yes | — | — |
+| `cache_creation_1h_tokens` | INTEGER | No | Yes | 0 | — |
 
 Indexes: `idx_llm_usage_node_groups_commitment` (plan_commitment_id), `sqlite_autoindex_llm_usage_node_groups_1` (plan_node_id, group_key, admission, input_tier, idle_hours, unique).
 

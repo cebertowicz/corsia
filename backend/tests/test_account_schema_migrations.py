@@ -986,6 +986,8 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 230 -> 231 adds the cache-write split columns.
         from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
         migrate_230_to_231(db)
+        from infra.migration_231_to_232_one_hour_writes import migrate_231_to_232
+        migrate_231_to_232(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
@@ -1137,6 +1139,8 @@ def test_a_blank_canonical_precursor_starts_up_as_every_fresh_81_table_once(tmp_
         initialize_schema(fresh)
         assert fresh.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert _whole_database_shape(db) == _whole_database_shape(fresh)
+        for table in ("llm_usage_hourly", "llm_usage_node_groups"):
+            assert list(db.execute(f"PRAGMA table_info({table})")) == list(fresh.execute(f"PRAGMA table_info({table})"))
         assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         _accounts_adopted(db)
