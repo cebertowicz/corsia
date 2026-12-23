@@ -159,7 +159,7 @@ def test_a_restart_refuses_old_data_before_it_drains_or_stops(tmp_path, command,
     assert result.stdout.count("FAIL: This data is from before CORSIA") == 1, result.stdout + result.stderr
     lines = result.stdout.splitlines()
     assert "Do this now: install CORSIA" in lines[0]
-    # v0.5.2 can't record its restart in data below version 114, so there it doesn't wait for running work.
+    # v0.5.3 can't record its restart in data below version 114, so there it doesn't wait for running work.
     assert lines[1] == "Let your agents finish what they’re working on first: the restart below can cut it off."
     assert lines[2] == f"In {tmp_path / 'checkout'}, run:"
     assert not trace.exists()

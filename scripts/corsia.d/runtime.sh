@@ -1387,7 +1387,7 @@ sys.exit(update_check_main(sys.argv[2]))' "$BACKEND_DIR" "$CORSIA_STATE_DIR" 2>/
     lifecycle_say "Let your agents finish what they’re working on first: the restart below can cut it off."
     lifecycle_say "In $(serving_checkout_root), run:"
     lifecycle_say "  scripts/corsia discard-prepared"
-    lifecycle_say "  git fetch origin tag v0.5.2 && git checkout v0.5.2"
+    lifecycle_say "  git fetch origin tag v0.5.3 && git checkout v0.5.3"
     lifecycle_say "  scripts/corsia restart"
     # What that release prints when its rebuild outlasts its one-minute wait, without and with a service.
     lifecycle_say "The first start rebuilds the app and can take a few minutes. If it says CORSIA “didn’t finish starting” or “stopped making progress”, that isn’t a failure: keep waiting."

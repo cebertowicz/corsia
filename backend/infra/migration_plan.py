@@ -7,7 +7,7 @@
 #: release's page; a terminal prints its address.
 DATA_TOO_OLD = "This data is from before CORSIA 0.4.1, and this version can’t upgrade it."
 DATA_UNCHANGED = "Your data wasn’t changed."
-UPGRADING_RELEASE = {"version": "0.5.2", "url": "https://github.com/cebertowicz/corsia/releases/tag/v0.5.2"}
+UPGRADING_RELEASE = {"version": "0.5.3", "url": "https://github.com/cebertowicz/corsia/releases/tag/v0.5.3"}
 TERMINAL_NEXT_STEP = (
     f"Install CORSIA {UPGRADING_RELEASE['version']} from {UPGRADING_RELEASE['url']}, start it once, then update."
 )
