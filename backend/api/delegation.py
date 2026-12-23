@@ -7,7 +7,6 @@ from infra.time import utc_now_iso
 from functools import partial
 
 from fastapi import APIRouter, HTTPException
-from loguru import logger
 
 from api.locality_refusal import agent_locality_refused_response
 from infra.auth import authenticate_async, owns_thread
@@ -153,12 +152,6 @@ async def create_thread(token: str, body: dict):
     if thread_kind == "subagent":
         if not spawned_by and from_thread_id:
             spawned_by = from_thread_id
-        elif spawned_by and from_thread_id and spawned_by != from_thread_id:
-            logger.warning(
-                "delegation create_thread: spawned_by={} and from_thread_id={} "
-                "both present but differ — spawned_by wins; from_thread_id ignored",
-                spawned_by, from_thread_id,
-            )
         if not spawned_by:
             raise HTTPException(
                 422,

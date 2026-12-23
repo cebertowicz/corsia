@@ -22,12 +22,16 @@ from contextlib import closing
 import pytest
 
 from api.audit_tool_results import read_tool_results
+from core.installed_context import INSTALLED_SOURCES, _superseded_sources_drop_sql
+from history.scoped_source import ScopedSource, scan_before_scope
 from infra.audit_plan_activity import _activity_daily
 from infra.database_migrations import migrate_to_current
 from infra.migration_229_to_230_thread_names import migrate_229_to_230
 from infra.schema import SCHEMA_SQL, SCHEMA_VERSION
+from infra.tool_retention_marker import TOOL_TRIM_MARKER
 from jobs.machinery_cost import TOOL_ROWS_SQL
 from tests.test_migration_224_to_225_declared_indexes import _canonical_78
+from thread.model_row import _model_switch_transcript_version
 
 THREAD = "idx_llm_usage_thread"
 SESSION = "idx_llm_usage_session"
@@ -287,6 +291,49 @@ def test_messages_a_canonical_database_upgraded_to_head_has_the_same_indexes_as_
     with closing(_canonical_78()) as db, closing(_fresh()) as fresh:
         migrate_to_current(db, SCHEMA_VERSION)
         assert _indexes_on(db, "messages") == _indexes_on(fresh, "messages")
+
+
+def test_messages_the_installed_sources_drop_seeks_its_partial_index_after_the_upgrade() -> None:
+    """The step rebuilds three indexes, which puts them ahead of the partial one in SQLite's order.
+
+    The drop runs inside the write lock, so losing the partial index reads the whole chat there.
+    """
+    db, _ = _messages_at_229()
+    migrate_229_to_230(db)
+
+    order = [row[1] for row in db.execute("PRAGMA index_list(messages)")]
+    assert order.index("idx_messages_thread_seq") < order.index("idx_messages_installed_boundaries")
+    plan = db.execute(
+        "EXPLAIN QUERY PLAN " + _superseded_sources_drop_sql(),
+        (f'$."{INSTALLED_SOURCES}"', "t-1", "m-1"),
+    ).fetchall()
+    assert [row[3] for row in plan] == [
+        "SEARCH messages USING INDEX idx_messages_installed_boundaries (thread_id=?)"
+    ]
+
+
+def test_messages_the_retention_stub_reads_seek_their_partial_index_after_the_upgrade() -> None:
+    """The same tie, for the reads a checkpoint install and a model switch run under the write lock."""
+    db, _ = _messages_at_229()
+    db.row_factory = sqlite3.Row
+    migrate_229_to_230(db)
+
+    scope = ScopedSource(
+        rows=({"seq": 2, "role": "checkpoint"},), predecessor=None, starts_bound_turn=True,
+    )
+    statements: list[str] = []
+    db.set_trace_callback(statements.append)
+    try:
+        assert scan_before_scope(db, "t-1", scope) == ()
+        assert _model_switch_transcript_version(db, "t-1") == (3, 2, 2, 0)
+    finally:
+        db.set_trace_callback(None)
+    # Taken from the reads as they ran, so a change to either cannot leave this on stale text.
+    stub_reads = [sql for sql in statements if TOOL_TRIM_MARKER in sql]
+    assert len(stub_reads) == 2
+    for sql in stub_reads:
+        detail = " ".join(str(row[3]) for row in db.execute("EXPLAIN QUERY PLAN " + sql))
+        assert "USING INDEX idx_messages_retention_stub (thread_id=?" in detail, detail
 
 
 def test_messages_the_reads_that_force_an_index_refuse_the_old_name_and_seek_the_new_one() -> None:

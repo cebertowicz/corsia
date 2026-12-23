@@ -11,6 +11,9 @@ from core.checkpoint_fork_kind import CHECKPOINT_KIND
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
 
+# Only tells "finishes" from "never finishes": a busy machine must not reach this limit.
+_HANG_LIMIT_SECONDS = 30
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["persistence", "projection", "step_done"])
@@ -294,7 +297,7 @@ async def test_codex_completed_failure_reaches_exact_terminal_owner(
     session._reader = asyncio.create_task(session._read_loop())
     proc.send(tool_call())
     try:
-        await asyncio.wait_for(asyncio.shield(session._reader), 2)
+        await asyncio.wait_for(asyncio.shield(session._reader), _HANG_LIMIT_SECONDS)
         assert proc.returncode is not None and not proc.writes
         assert tool.calls == 1
         turn = db.execute("SELECT status,error FROM active_turns WHERE id=?", (identity.turn_id,)).fetchone()
@@ -387,11 +390,11 @@ async def test_managed_codex_typed_failure_refuses_queued_second_effect(
             await asyncio.sleep(0)
         assert len(session._tool_requests.tasks) == 2
         session._tool_requests.lock.release()
-        await asyncio.wait_for(session._dynamic_tool_requests_idle.wait(), 1)
+        await asyncio.wait_for(session._dynamic_tool_requests_idle.wait(), _HANG_LIMIT_SECONDS)
         assert tool.calls == 1
         assert not session._dynamic_tool_admission_open
         proc.stdout.feed_eof()
-        await asyncio.wait_for(asyncio.shield(session._reader), 2)
+        await asyncio.wait_for(asyncio.shield(session._reader), _HANG_LIMIT_SECONDS)
         assert [row[0] for row in db.execute(
             "SELECT content FROM messages WHERE role='tool'"
         )] == ["first exact Codex result"]
