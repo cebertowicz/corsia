@@ -40,7 +40,6 @@
 		phone?: boolean;
 		showBrowser?: boolean;
 		draft?: DecisionDraft;
-		/** Both name the item whose draft it is: an answer can land after the person moved on. */
 		onDraft: (draft: DecisionDraft, key: string) => void;
 		onClearDraft: (key: string) => void;
 		noLonger?: boolean;
@@ -73,8 +72,8 @@
 	// (tab strip or phone sheet) returns to the task.
 	const browserShown = $derived(!!browserThread && showBrowser
 		&& ($threadWorkspaces[workspaceKey]?.tabs ?? []).some((tab) => tab.kind === 'browser' && tab.threadId === browserThread));
-	// The open document keeps its original lookup context until the person moves on.
-	const documentThread = untrack(() => item.source.thread_id);
+	// What this pane was opened on, read once: an answer can land after the person moved on, when the prop is another's.
+	const { key: ownKey, source: { thread_id: documentThread } } = untrack(() => item);
 	const who = $derived({ name: item.source.thread_label, id: item.source.thread_id ?? item.key });
 
 	let sending = $state(false);
@@ -83,8 +82,6 @@
 	/** The decision answer's retry key: kept across Try again so a retry can't answer twice. */
 	let answerMutation: string | null = null;
 
-	/** The item this pane was opened on, read once: after the person moves on, the prop is another's. */
-	const ownKey = untrack(() => item.key);
 	// Decision draft: nothing is chosen until the person chooses, even where an agent recommends an option.
 	let selected = $state<string | null>(untrack(() => draft?.selected ?? null));
 	let picked = $state<string[]>(untrack(() => [...(draft?.picked ?? [])]));

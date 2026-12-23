@@ -34,11 +34,14 @@ for (const width of [1440, 393]) {
 			await route.fulfill({ json: { status: 'success', decision: {} } });
 		});
 		const open = async (title: string) => {
-			const back = page.locator('main').getByRole('button', { name: /^Your tasks/ });
-			const row = page.locator('[data-activity-row]').filter({ hasText: title });
-			if (width === 393 && !(await row.isVisible())) await back.click();
-			await row.click();
+			await page.locator('[data-activity-row]').filter({ hasText: title }).click();
 			await expect(page.getByRole('heading', { name: title })).toBeVisible();
+		};
+
+		// A phone shows one item at a time: the header's button leads back to the list.
+		const openNext = async (title: string) => {
+			if (width === 393) await page.locator('main').getByRole('button', { name: /^Your tasks/ }).click();
+			await open(title);
 		};
 
 		await openAppPastLanding(page);
@@ -48,7 +51,7 @@ for (const width of [1440, 393]) {
 		await page.getByRole('radio', { name: /First step/ }).check();
 		await page.getByRole('button', { name: 'Answer', exact: true }).click();
 
-		await open(second.title);
+		await openNext(second.title);
 		await page.getByRole('radio', { name: 'Something else' }).check();
 		await page.getByRole('textbox', { name: 'Your answer' }).fill('Two crews of twelve');
 		const answered = page.waitForResponse((response) => response.url().includes('/late-first/answer'));
@@ -56,8 +59,8 @@ for (const width of [1440, 393]) {
 		await answered;
 		await expect(page.locator('[data-activity-row]').filter({ hasText: first.title })).toHaveCount(0);
 
-		await open(third.title);
-		await open(second.title);
+		await openNext(third.title);
+		await openNext(second.title);
 		await page.screenshot({ path: testInfo.outputPath(`late-answer-${width}.png`), animations: 'disabled' });
 		await expect(page.getByRole('radio', { name: 'Something else' })).toBeChecked();
 		await expect(page.getByRole('textbox', { name: 'Your answer' })).toHaveValue('Two crews of twelve');
