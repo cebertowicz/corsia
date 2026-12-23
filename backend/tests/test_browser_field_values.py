@@ -1,0 +1,250 @@
+"""hide_field_values on the lines agent-browser 0.31.2 prints: what it hides, and what it leaves for the agent."""
+import json
+import logging
+import re
+
+import pytest
+
+from host_access.browser_cli import CommandResult
+from host_access.browser_field_values import hidden_snapshot, hide_field_values
+
+# Every field here holds Typed1, except where a line says otherwise.
+_LAYOUT_TABLE = """\
+- LayoutTable
+  - LayoutTableRow
+    - LayoutTableCell "Email"
+    - LayoutTableCell "Typed1"
+      - textbox [ref=e3]: Typed1
+        - StaticText "Typed1"
+- button "Sign in" [ref=e4]"""
+_DATA_TABLE = """\
+- table
+  - row
+    - rowheader "User name" [ref=e1]
+    - cell "Typed1" [ref=e2]
+      - textbox [required, ref=e3]: Typed1
+        - StaticText "Typed1\""""
+_DATA_TABLE_SHORT = """\
+- rowheader "User name" [ref=e1]
+- cell "Typed1" [ref=e2]
+  - textbox [required, ref=e3]: Typed1"""
+_CHECKBOX = """\
+- LabelText
+  - checkbox "Send Typed1 copies" [checked=false, ref=e1]
+  - StaticText "Send "
+  - textbox [ref=e2]: Typed1
+    - StaticText "Typed1"
+  - StaticText " copies\""""
+_CHECKBOX_SHORT = """\
+- checkbox "Send Typed1 copies" [checked=false, ref=e1]
+- textbox [ref=e2]: Typed1"""
+
+
+@pytest.mark.parametrize("snapshot, expected", [
+    (_LAYOUT_TABLE, """\
+- LayoutTable
+  - LayoutTableRow
+    - LayoutTableCell "Email"
+    - LayoutTableCell [name hidden]
+      - textbox [ref=e3]: [value hidden]
+- button "Sign in" [ref=e4]"""),
+    (_DATA_TABLE, """\
+- table
+  - row
+    - rowheader "User name" [ref=e1]
+    - cell [name hidden] [ref=e2]
+      - textbox [required, ref=e3]: [value hidden]"""),
+    (_DATA_TABLE_SHORT, """\
+- rowheader "User name" [ref=e1]
+- cell [name hidden] [ref=e2]
+  - textbox [required, ref=e3]: [value hidden]"""),
+    (_CHECKBOX, """\
+- LabelText
+  - checkbox [name hidden] [checked=false, ref=e1]
+  - StaticText "Send "
+  - textbox [ref=e2]: [value hidden]
+  - StaticText " copies\""""),
+    (_CHECKBOX_SHORT, """\
+- checkbox [name hidden] [checked=false, ref=e1]
+- textbox [ref=e2]: [value hidden]"""),
+], ids=["layout-table", "data-table", "data-table-i", "checkbox", "checkbox-i"])
+def test_a_name_that_repeats_a_fields_value_is_hidden_and_its_role_ref_and_state_stay(snapshot, expected):
+    assert hide_field_values(snapshot) == expected
+
+
+@pytest.mark.parametrize("snapshot, expected", [
+    # The field's own name, from a page that names it after its value.
+    ('- textbox "Self Typed1" [ref=e3]: Typed1', '- textbox [name hidden] [ref=e3]: [value hidden]'),
+    # The name and the value are the same, so only the text beneath shows what was typed.
+    ('- textbox "Typed1" [ref=e2]\n  - StaticText "Typed1"', '- textbox [name hidden] [ref=e2]'),
+    # A label around two fields: the first field's name holds the second one's value.
+    ('- textbox "Two and Typed2 fields" [ref=e1]: Typed1\n- textbox [ref=e2]: Typed2',
+     '- textbox [name hidden] [ref=e1]: [value hidden]\n- textbox [ref=e2]: [value hidden]'),
+    # Before the field and inside a longer word.
+    ('- link "myTyped1x" [ref=e1]\n- searchbox [ref=e2]: Typed1', '- link [name hidden] [ref=e1]\n- searchbox [ref=e2]: [value hidden]'),
+])
+def test_a_repeat_is_hidden_wherever_it_stands(snapshot, expected):
+    assert hide_field_values(snapshot) == expected
+
+
+@pytest.mark.parametrize("name, value", [
+    ("two spaces", "two  spaces "),
+    ("two spaces", "two\u00a0spaces"),
+    ("wide é", "w\u200bide é"),
+    ('a "quoted" one', 'a "quoted" one'),
+    ("back\\slash", "back\\slash"),
+    ("tab here", "tab\there"),
+])
+def test_a_repeat_is_found_through_spaces_quotes_and_backslashes(name, value):
+    snapshot = f'- cell {json.dumps(name, ensure_ascii=False)} [ref=e1]\n  - textbox [ref=e2]: {value}'
+    assert hide_field_values(snapshot) == "- cell [name hidden] [ref=e1]\n  - textbox [ref=e2]: [value hidden]"
+
+
+def test_a_value_is_compared_with_names_only():
+    snapshot = ('- heading "Welcome" [level=1, ref=e1]\n- checkbox "Agree" [checked=true, ref=e2]\n'
+                '- textbox "A" [ref=e3]: 1\n- textbox "B" [ref=e4]: true\n- textbox "C" [ref=e5]: e2\n- textbox "D" [ref=e6]: checkbox')
+    assert hide_field_values(snapshot) == (
+        '- heading "Welcome" [level=1, ref=e1]\n- checkbox "Agree" [checked=true, ref=e2]\n'
+        '- textbox "A" [ref=e3]: [value hidden]\n- textbox "B" [ref=e4]: [value hidden]\n'
+        '- textbox "C" [ref=e5]: [value hidden]\n- textbox "D" [ref=e6]: [value hidden]')
+
+
+def test_an_empty_or_blank_field_hides_no_name():
+    snapshot = '- textbox "Email" [ref=e1]\n- textbox "Name" [ref=e2]:    \n  - StaticText "   "\n- button "Sign up now" [ref=e3]'
+    assert hide_field_values(snapshot) == '- textbox "Email" [ref=e1]\n- textbox "Name" [ref=e2]: [value hidden]\n- button "Sign up now" [ref=e3]'
+
+
+@pytest.mark.parametrize("line", [
+    'Typed1', '- button "Typed1 [ref=e1]', '- button Typed1 [ref=e1]', '- button "Go" [ref=e1] Typed1',
+    '- button "bad \\x Typed1" [ref=e1]', 'button "Typed1" [ref=e1]',
+])
+def test_a_line_that_cannot_be_parsed_is_hidden_whole(line):
+    assert hide_field_values(f'- heading "Hi" [ref=e2]\n{line}\n- link "Help" [ref=e3]') == (
+        '- heading "Hi" [ref=e2]\n- [line hidden]\n- link "Help" [ref=e3]')
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("- textbox [ref=e1]: Typed1", "- textbox [ref=e1]: [value hidden]"),
+    ("- searchbox [ref=e1]: Typed1", "- searchbox [ref=e1]: [value hidden]"),
+    ("- combobox \"Pick\" [expanded=false, ref=e1]: Typed1", "- combobox \"Pick\" [expanded=false, ref=e1]: [value hidden]"),
+    ("- spinbutton [ref=e1]: 4711", "- spinbutton [ref=e1]: [value hidden]"),
+    ("- slider \"Volume\" [ref=e1]: 37", "- slider \"Volume\" [ref=e1]: [value hidden]"),
+    ("- Date: 2031-04-05", "- Date [value hidden]"),
+    ("- InputTime \"At\": 13:47", "- InputTime \"At\" [value hidden]"),
+    ("- DateTime: 2031-04-05T13:47", "- DateTime [value hidden]"),
+    ("- ColorWell \"Colour\": #123abc", "- ColorWell \"Colour\" [value hidden]"),
+    ("- progressbar: 3", "- progressbar [value hidden]"),
+    ("- meter: 4", "- meter [value hidden]"),
+    ("- generic [ref=e1] editable [contenteditable]: Typed1", "- generic [ref=e1] editable [contenteditable]: [value hidden]"),
+    ("- generic [ref=e1] clickable [cursor:pointer, onclick, contenteditable]: Typed1",
+     "- generic [ref=e1] clickable [cursor:pointer, onclick, contenteditable]: [value hidden]"),
+])
+def test_every_lines_value_is_hidden(line, expected):
+    assert hide_field_values(line) == expected
+
+
+@pytest.mark.parametrize("field, name", [
+    ("- textbox [ref=e2]: Typed1", "Typed1"),
+    ("- searchbox [ref=e2]: Typed1", "Typed1"),
+    ("- combobox [ref=e2]: Typed1", "Typed1"),
+    ("- textbox \"x\" [ref=e2]\n  - StaticText \"Typed1\"", "Typed1"),
+    ("- spinbutton [ref=e2]: 4711", "4711"),
+    # A number field's line prints the number at a lower precision than the name, or written another way.
+    ("- spinbutton [ref=e2]: 4111111020347392", "4111111111111111"),
+    ("- spinbutton [ref=e2]: 19.989999771118164", "19.99"),
+    ("- spinbutton [ref=e2]: 1000", "1e3"),
+    ("- spinbutton [ref=e2]: 7", "007"),
+    ("- slider [ref=e2]: 0.30000001192092896", "0.3"),
+    ("- generic [ref=e2] editable [contenteditable]: Typed1", "Typed1"),
+    ("- generic [ref=e2] editable [contenteditable]\n  - paragraph\n    - StaticText \"Typed1\"", "Typed1"),
+    ("- generic [ref=e2] focusable [tabindex]: One Typed1\n  - StaticText \"Typed1\"", "Typed1"),
+    ("- textbox [ref=e2]: One\nTyped1", "Typed1"),
+])
+def test_what_each_kind_of_field_holds_is_hidden_in_other_names(field, name):
+    assert hide_field_values(f'- cell "{name}" [ref=e1]\n{field}').startswith("- cell [name hidden] [ref=e1]\n")
+
+
+def test_an_editable_area_keeps_the_elements_inside_it():
+    snapshot = ('- generic [ref=e1] editable [contenteditable]: Dear Typed1\n  - StaticText "Dear "\n  - link "Typed1" [ref=e2]\n'
+                '    - StaticText "Typed1"\n- button "Send" [ref=e3]')
+    assert hide_field_values(snapshot) == (
+        '- generic [ref=e1] editable [contenteditable]: [value hidden]\n  - StaticText [name hidden]\n  - link [name hidden] [ref=e2]\n'
+        '    - StaticText [name hidden]\n- button "Send" [ref=e3]')
+
+
+_CODE_BOXES = '- cell "3 1 4 1 5 9" [ref=e1]\n' + "\n".join(
+    f'  - textbox [ref=e{ref}]: {digit}\n    - StaticText "{digit}"' for ref, digit in enumerate("314159", 2))
+
+
+@pytest.mark.parametrize("snapshot", [_CODE_BOXES, re.sub(r"\n +- StaticText .*", "", _CODE_BOXES)], ids=["plain", "i"])
+def test_a_cell_of_one_digit_code_boxes_shows_no_digit(snapshot):
+    assert hide_field_values(snapshot) == "- cell [name hidden] [ref=e1]\n" + "\n".join(
+        f"  - textbox [ref=e{ref}]: [value hidden]" for ref in range(2, 8))
+
+
+_ORDINARY_NAMES = '\n- button "Add address" [ref=e9]\n- button "Comments" [ref=e10]\n- button "Step 3 of 5" [ref=e11]'
+_EMPTY_DATE = """\
+- Date "Born"
+  - generic
+    - spinbutton "Month Born" [ref=e1]: 0
+      - StaticText "mm"
+    - StaticText "/"
+    - spinbutton "Day Born" [ref=e2]: 0
+      - StaticText "dd"
+    - StaticText "/"
+    - spinbutton "Year Born" [ref=e3]: 0
+      - StaticText "yyyy"
+  - button "Show date picker" [ref=e4]
+- progressbar: 3
+- meter: 5"""
+_EMPTY_DATE_SHORT = """\
+- spinbutton "Month Born" [ref=e1]: 0
+- spinbutton "Day Born" [ref=e2]: 0
+- spinbutton "Year Born" [ref=e3]: 0
+- button "Show date picker" [ref=e4]
+- progressbar: 3
+- meter: 5"""
+
+
+@pytest.mark.parametrize("snapshot", [_EMPTY_DATE, _EMPTY_DATE_SHORT], ids=["plain", "i"])
+def test_an_empty_date_and_a_progress_bar_hide_no_name(snapshot):
+    hidden = hide_field_values(snapshot + _ORDINARY_NAMES + '\n- button "10 items" [ref=e12]')
+    assert hidden.endswith(_ORDINARY_NAMES + '\n- button "10 items" [ref=e12]')
+    for name in ("Month Born", "Day Born", "Year Born", "Show date picker"):
+        assert f'"{name}"' in hidden
+
+
+@pytest.mark.parametrize("role, value, parts", [
+    ("Date", "2031-04-05", (("Month", "4", "04"), ("Day", "5", "05"), ("Year", "2031", "2031"))),
+    ("InputTime", "13:47", (("Hours", "1", "01"), ("Minutes", "47", "47"), ("AM/PM", "2", "PM"))),
+    ("DateTime", "2031-04", (("Month", "4", "April"), ("Year", "2031", "2031"))),
+])
+def test_no_part_of_a_filled_date_or_time_is_readable_and_other_names_stay(role, value, parts):
+    lines = [f"- {role}: {value}", "  - generic"]
+    for ref, (name, number, text) in enumerate(parts, 1):
+        lines += [f'    - spinbutton "{name}" [ref=e{ref}]: {number}', f'      - StaticText "{text}"']
+    hidden = hide_field_values("\n".join([*lines, '- button "Level 4 of 2" [ref=e9]']))
+    assert hidden == "\n".join([f"- {role} [value hidden]", "  - generic", *(
+        f'    - spinbutton "{name}" [ref=e{ref}]: [value hidden]' for ref, (name, _, _) in enumerate(parts, 1)
+    ), '- button "Level 4 of 2" [ref=e9]'])
+
+
+def test_typed_lines_shaped_like_snapshot_lines_are_hidden():
+    snapshot = ('- LayoutTableCell "- milk - button \\"Typed1\\" [ref=e1]"\n  - textbox [ref=e2]:   - milk\n- button "Typed1" [ref=e1]\n\n'
+                '    - generic\n      - StaticText "  - milk"\n      - LineBreak "\\n"\n      - StaticText "- button \\"Typed1\\" [ref=e1]"\n'
+                '- link "Help" [ref=e3]')
+    assert hide_field_values(snapshot) == (
+        '- LayoutTableCell [name hidden]\n  - textbox [ref=e2]: [value hidden]\n- link "Help" [ref=e3]')
+
+
+@pytest.mark.parametrize("snapshot", ["(empty page)", "(no interactive elements)"])
+def test_a_page_with_nothing_to_show_says_so(snapshot):
+    assert hide_field_values(snapshot) == snapshot
+
+
+def test_neither_a_log_nor_an_error_carries_a_value(caplog):
+    caplog.set_level(logging.DEBUG)
+    for snapshot in (_LAYOUT_TABLE, _DATA_TABLE, _CHECKBOX, 'Typed1', '- button "\\x Typed1"', '- spinbutton [ref=e1]: 1e999'):
+        result = hidden_snapshot(CommandResult(0, json.dumps({"success": True, "data": {"snapshot": snapshot}}), "Typed1"))
+        assert "Typed1" not in result.stdout + result.stderr
+    assert "Typed1" not in caplog.text
