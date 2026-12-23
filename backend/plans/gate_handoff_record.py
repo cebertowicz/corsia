@@ -137,7 +137,7 @@ def person_sent_back_sql(rejection: str) -> str:
 
 @dataclass(frozen=True)
 class ChangesRequested:
-    """One Request changes the person gave: on which node, with which comments, and whether a rejection recorded it."""
+    """One ask the person's Request changes cleared: its node, the comments left, whether a rejection recorded it."""
 
     event_id: str
     node_id: str
@@ -146,7 +146,10 @@ class ChangesRequested:
 
 
 def changes_requested(db, node_ids: Iterable[str]) -> list[ChangesRequested]:
-    """Each Request changes on any of ``node_ids``, oldest first, in one statement over those nodes' events.
+    """Each ask on ``node_ids`` that a Request changes cleared, oldest first, in one statement over those nodes' events.
+
+    One per cleared hold, which is one per answer: ``plans.one_open_ask`` keeps a document to one open ask.
+    Asks left open together before that rule would each return one for a single answer.
 
     A rejection of the same node records the latest one before it, so a reader that counts the person's
     send-backs (``person_sent_back_sql``) has already counted that one. A review the platform settled (no
