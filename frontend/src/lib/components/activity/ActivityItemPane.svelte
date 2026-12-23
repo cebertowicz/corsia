@@ -237,8 +237,7 @@
 				<Button size="sm" variant="ghost" loading={sending && acting === 'wont_do'} disabled={sending || settled || offline} onclick={() => void wontDo()}><span class="close-label" data-widest={RETRY}><span>{labelFor('wont_do', 'Won’t do')}</span></span></Button>
 				<Button size="sm" variant="primary" loading={sending && acting === 'done'} disabled={sending || settled || offline} onclick={() => void markTaskDone()}><span class="close-label" data-widest={RETRY}><span>{labelFor('done', 'Done')}</span></span></Button>
 			</div>
-			{@render failureLine()}
-			{#if offline}<p class="act-failure-row offline-notice" role="status">Closing this task is paused until this reconnects.</p>{/if}
+			{@render failureLine()}{#if offline}<p class="act-failure-row offline-notice" role="status">Closing this task is paused until this reconnects.</p>{/if}
 		{/snippet}
 	</ReviewBarShell>
 {/snippet}
