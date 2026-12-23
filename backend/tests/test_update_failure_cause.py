@@ -198,6 +198,7 @@ def test_update_precheck_credits_prunable_backups(tmp_path, monkeypatch):
     from infra import database, database_migrations
 
     monkeypatch.setattr(database_migrations, "can_clone_beside", lambda _source: False)
+    monkeypatch.setattr(database_migrations, "bytes_freed_by_deleting", lambda path: path.stat().st_size)
 
     source = tmp_path / "corsia.db"
     source.write_bytes(b"database")

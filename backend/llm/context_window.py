@@ -4,10 +4,10 @@ Discovery writers populate ``models.context_window``. Operators may override a
 Native window in ``model_profiles.context_window`` or cap a Claude Code/Codex
 window there; every runtime consumer resolves through this module. When nothing
 is saved for a row, the effective window is the provider's own capped by
-``DEFAULT_CHECKPOINT_WINDOW`` — a resolver rule, never a stored value. A window
-is a runtime fact: it is read freshly on every resolution, never cached for
-process lifetime, and a provider overflow rejection re-enters discovery here
-instead of becoming a user-facing sentence.
+``DEFAULT_CHECKPOINT_WINDOW`` (a resolver rule, never a stored value), except on a
+local oMLX row, which only memory limits. A window is a runtime fact: it is read
+freshly on every resolution, never cached for process lifetime, and a provider
+overflow rejection re-enters discovery here instead of becoming a user-facing sentence.
 """
 
 from __future__ import annotations
@@ -17,6 +17,8 @@ import sqlite3
 from typing import Any, Callable, Mapping, NamedTuple
 
 from loguru import logger
+
+from llm.memory_fit import split_omlx_selector
 
 # The window CORSIA checkpoints against when nothing is saved for the row. It
 # is a resolver rule only: nothing writes it to ``model_profiles``, and a saved
@@ -232,8 +234,8 @@ def resolve_window_facts(row: Mapping[str, Any], *, db=None) -> WindowFacts:
     the person's saved window is the only fact and is used as saved. An external harness keeps its own
     conversation, so its real occupancy is bounded by ``discovered`` and NOT by
     a CORSIA cap — which is why both numbers have to travel together. With
-    nothing saved, every harness takes ``DEFAULT_CHECKPOINT_WINDOW`` as its
-    ceiling instead, except a selector that names a bigger window by name.
+    nothing saved, ``DEFAULT_CHECKPOINT_WINDOW`` is the ceiling, except for a
+    selector that names a bigger window and a local oMLX row (``cap_to_memory_fit``).
     """
     data = dict(row)
     harness = str(data.get("harness") or "native")
@@ -357,7 +359,7 @@ def _facts_with_override(
         return WindowFacts(None, None, "provider")
     if harness in {"claude-code", "codex"} and override:
         return WindowFacts(min(discovered, override), discovered, "saved")
-    if _names_extended_window(data):
+    if _names_extended_window(data) or split_omlx_selector(data.get("litellm_model")):
         return WindowFacts(discovered, discovered, "provider")
     if discovered > DEFAULT_CHECKPOINT_WINDOW:
         return WindowFacts(DEFAULT_CHECKPOINT_WINDOW, discovered, "default")
