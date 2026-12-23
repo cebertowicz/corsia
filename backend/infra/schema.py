@@ -44,7 +44,7 @@ from infra.thread_updates_schema import THREAD_UPDATES_SCHEMA_SQL
 from infra.usage_schema import USAGE_SCHEMA_SQL
 from infra.webhook_delivery_schema import WEBHOOK_DELIVERY_SCHEMA_SQL
 from infra.write_hold_indexes import WRITE_HOLD_INDEX_SQL
-SCHEMA_VERSION = 230
+SCHEMA_VERSION = 231
 SCHEMA_SQL = f"""
     {SETTINGS_SCHEMA_SQL}
     {BULLETIN_SCHEMA_SQL}
@@ -436,7 +436,7 @@ SCHEMA_SQL = f"""
         ON artifact_registration_events(affected_thread_id, created_at DESC);
 
     -- Idempotent receipts for artifact_reconcile apply: one row per
-    -- (artifact, identity version, owner session) action so a replayed apply
+    -- (artifact, identity version, owner thread) action so a replayed apply
     -- never double-mutates lifecycle.
     CREATE TABLE IF NOT EXISTS artifact_reconcile_receipts (
         id TEXT PRIMARY KEY,

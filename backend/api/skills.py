@@ -16,7 +16,7 @@ from core.skills_registry import (
 from core.skill_validation import skill_template, validate_skill_dir_name
 from infra.system_package import SYSTEM_VERSION
 from infra import config
-from infra.auth import authenticate, owns_thread
+from infra.auth import authenticate_async, owns_thread
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.queries import get_thread_project_id
@@ -89,7 +89,7 @@ async def list_skills(
     thread_id: str | None = None,
 ):
     """Return skill inventory physically present in one scope."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     try:
@@ -142,7 +142,7 @@ async def list_skills(
 @router.post("")
 async def create_skill(token: str, body: CreateSkillBody):
     """Create a standards-compatible ``skills/<name>/SKILL.md`` document."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 

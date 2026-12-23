@@ -15,8 +15,6 @@ import pytest
 
 from delegation_docs_fixtures import _OWNER, _mk_thread, _post
 
-pytestmark = pytest.mark.integration
-
 _AUTH = "?token=" + _OWNER
 _BODY = "# Released\n\nA unique tail sentence anchors here.\n"
 

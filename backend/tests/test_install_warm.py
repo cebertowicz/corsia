@@ -177,7 +177,7 @@ async def test_route_refuses_a_model_that_is_not_omlx(monkeypatch):
         availability_reason=None, display_name="Sonnet", supports_reasoning=False,
     )
     monkeypatch.setattr(api_runtime, "resolve_thread_target", lambda *_a, **_k: cloud)
-    response = await api_runtime.warm_session_cache("t", token="x", model="claude-code/sonnet")
+    response = await api_runtime.warm_thread_cache("t", token="x", model="claude-code/sonnet")
     assert response == {
         "ok": False, "message": "Not a warmable available Native oMLX network model",
     }
@@ -187,9 +187,10 @@ def test_the_install_service_token_reaches_the_accounts_own_conductor(fresh_inst
     """The CLI's token is a service token for the oldest account; it owns the conductor."""
     from api import thread_cache_warm as api_runtime
     from infra import accounts
+    from infra.auth import authenticate
 
     token, _ = accounts.issue_token("newcomer", kind="service", label="lifecycle")
-    user = api_runtime.authenticate(token)
+    user = authenticate(token)
     assert user["id"] == "newcomer"
     loaded = api_runtime._load_warm_target(fresh_install, user["id"], None)
     # Reaches the model check (nothing bound yet), not a 404 for the thread.
@@ -463,7 +464,7 @@ async def test_wait_true_answers_when_the_warm_finishes(monkeypatch):
         return {"ok": True}
 
     route = _wait_route(monkeypatch, _warm)
-    request = asyncio.create_task(route.warm_session_cache("sess-1", token="", wait=True))
+    request = asyncio.create_task(route.warm_thread_cache("sess-1", token="", wait=True))
     await asyncio.sleep(0.05)
     assert not request.done()
     release.set()
@@ -476,7 +477,7 @@ async def test_wait_true_reports_a_failed_warm(monkeypatch):
         return {"ok": False, "message": "model not loaded: model-1"}
 
     route = _wait_route(monkeypatch, _warm)
-    assert await route.warm_session_cache("sess-1", token="", wait=True) == {
+    assert await route.warm_thread_cache("sess-1", token="", wait=True) == {
         "ok": False, "message": "model not loaded: model-1",
     }
 
@@ -487,7 +488,7 @@ async def test_wait_true_reports_a_warm_that_raises(monkeypatch):
         raise RuntimeError("provider exploded")
 
     route = _wait_route(monkeypatch, _warm)
-    assert await route.warm_session_cache("sess-1", token="", wait=True) == {
+    assert await route.warm_thread_cache("sess-1", token="", wait=True) == {
         "ok": False, "message": "provider exploded",
     }
 
@@ -503,7 +504,7 @@ async def test_a_cancelled_wait_leaves_the_warm_running_and_registered(monkeypat
         return {"ok": True}
 
     route = _wait_route(monkeypatch, _warm)
-    request = asyncio.create_task(route.warm_session_cache("sess-1", token="", wait=True))
+    request = asyncio.create_task(route.warm_thread_cache("sess-1", token="", wait=True))
     async with asyncio.timeout(5):  # registration time depends on host load; wait for the fact
         while "sess-1" not in state._active_warm_tasks:
             await asyncio.sleep(0.01)
@@ -540,10 +541,10 @@ async def test_wait_true_joins_an_identical_warm_already_in_flight(monkeypatch):
 
     monkeypatch.setattr(thread_warm, "await_warm_outcome", _outcome)
     route = _wait_route(monkeypatch, _warm)
-    first = await route.warm_session_cache("sess-1", token="")
+    first = await route.warm_thread_cache("sess-1", token="")
     assert first["message"] == "Warm request submitted"
     task = state._active_warm_tasks["sess-1"]
-    joined = asyncio.create_task(route.warm_session_cache("sess-1", token="", wait=True))
+    joined = asyncio.create_task(route.warm_thread_cache("sess-1", token="", wait=True))
     # Release only once the joined request waits on the warm: a fixed sleep
     # let a slow runner finish the first warm before the join reached it.
     await asyncio.wait_for(waiting.wait(), 5)
@@ -576,7 +577,7 @@ async def test_only_a_progress_warm_probes_and_broadcasts_while_it_runs(monkeypa
     monkeypatch.setattr(thread_warm, "WARM_PROGRESS_PROBE_SECONDS", 0.01)
 
     # An ordinary warm: the one admission probe, then no probe loop or broadcast.
-    ordinary = asyncio.create_task(route.warm_session_cache("sess-1", token="", wait=True))
+    ordinary = asyncio.create_task(route.warm_thread_cache("sess-1", token="", wait=True))
     async with asyncio.timeout(5):
         while "sess-1" not in state._active_warm_tasks:
             await asyncio.sleep(0.01)
@@ -589,7 +590,7 @@ async def test_only_a_progress_warm_probes_and_broadcasts_while_it_runs(monkeypa
     # Setup's warm under the same conditions keeps probing and publishing.
     release.clear()
     provider.probe_cache.reset_mock()
-    setup = asyncio.create_task(route.warm_session_cache("sess-1", token="", wait=True, progress=True))
+    setup = asyncio.create_task(route.warm_thread_cache("sess-1", token="", wait=True, progress=True))
     async with asyncio.timeout(5):
         while provider.probe_cache.await_count < 3:
             await asyncio.sleep(0.01)

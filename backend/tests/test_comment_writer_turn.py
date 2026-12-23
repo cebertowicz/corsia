@@ -8,8 +8,6 @@ import pytest
 
 from delegation_docs_fixtures import _OWNER, _comment_by_thread_a, _mk_thread, _patch, _post, _registrable_roots, doc
 
-pytestmark = pytest.mark.integration
-
 
 @pytest.fixture(autouse=True)
 def _fresh_turns():

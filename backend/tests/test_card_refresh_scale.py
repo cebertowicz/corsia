@@ -35,7 +35,6 @@ import sqlite3
 import threading
 from pathlib import Path
 
-import pytest
 from auth_fixtures import OWNER_TOKEN
 
 _AUTH = {"token": OWNER_TOKEN}
@@ -159,7 +158,6 @@ def _post_refresh(client, thread: str, message_ids: list[str], turn_range: dict 
         'message_ids': message_ids, 'turn_range': turn_range})
 
 
-@pytest.mark.integration
 def test_refresh_statement_budget(integration_client, monkeypatch):
     """One request authorizes once, and one more range costs a fixed number of statements."""
     client = integration_client

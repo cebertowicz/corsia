@@ -36,7 +36,9 @@ def test_thread_started_emits_on_create(mock_posthog, monkeypatch):
     async def _fake_create_visible_fresh_thread(**kwargs):
         return fake_thread
 
-    monkeypatch.setattr(threads_mod, "authenticate", lambda token: fake_user)
+    async def _auth_stub(token):
+        return fake_user
+    monkeypatch.setattr(threads_mod, "authenticate_async", _auth_stub)
     monkeypatch.setattr(
         threads_mod,
         "create_visible_fresh_thread",
@@ -178,7 +180,9 @@ def test_attachment_added_emits_on_upload(mock_posthog, monkeypatch, tmp_path):
     from fastapi import UploadFile
     import io
 
-    monkeypatch.setattr(uploads, "authenticate", lambda token: {"id": "steve"})
+    async def _auth_stub(token):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub)
     monkeypatch.setattr(uploads, "_thread_upload_root", lambda thread_id, user_id: tmp_path)
     monkeypatch.setattr(uploads.registry_service, "register_upload", lambda *args, **kwargs: None)
 

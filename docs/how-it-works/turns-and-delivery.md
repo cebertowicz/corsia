@@ -79,6 +79,9 @@ Recovery is a single pass at boot, not a periodic repair loop (`backend/infra/th
 - A queued input whose provider write started but whose outcome was never recorded for the interrupted turn is marked **ambiguous**. It is not replayed, because replaying could repeat a side effect.
 - An input the interrupted turn claimed but never started writing goes back to the queue at its original place.
 - Recovery attempts to start a new turn for threads with unclaimed queued inputs; normal admission and hold rules still apply.
+- The thread also gets one input telling the agent to continue the interrupted work, unless the turn's own provider write was ambiguous or the turn was itself such a continuation (`backend/automation/restart_wakes.py`).
+- An orderly stop does not wait for an open Claude Code tool call. On the stop signal, CORSIA holds new turns (except a usage-limit probe already under way), so queued inputs wait for the next boot, and ends each open call together with the Claude Code process that made it (`backend/app_stop_signals.py`, `backend/subagents/cc_shutdown.py`).
+- An orderly stop ends an interrupted turn as cancelled, with two exceptions it leaves for the next boot to recover as after a crash: a turn holding an input that was never written, and a turn whose open tool call the stop signal ended, unless one of its inputs is ambiguous (`backend/infra/shutdown_claims.py`). A turn a person stopped still ends as cancelled.
 
 ### Liveness
 
@@ -86,7 +89,7 @@ Actionable plan work can receive a liveness wake with backoff; a wake delivered 
 
 ## What can go wrong
 
-- **A crash mid-turn loses the turn's in-progress work.** What was already written to the conversation and to files stays. The turn is not continued. The thread's next turn starts from its stored history.
+- **A crash or a stop of CORSIA mid-turn loses the turn's in-progress work.** What was already written to the conversation and to files stays. The turn itself is not continued. The thread's next turn starts from its stored history.
 - **Ambiguous writes are not retried.** CORSIA prefers not repeating a provider write over risking a duplicate. A write marked ambiguous will not be sent again, and may not have arrived once.
 - **`apply_now` is not immediate or guaranteed within the running turn.** A long tool call delays a safe boundary; input that cannot fit can remain queued for later.
 - **One turn per thread.** A burst of inputs to one thread is serialized. Use a worker thread for parallel work.

@@ -15,7 +15,6 @@ one of those boundaries up to and including the durable terminal commit.
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -182,7 +181,7 @@ async def _drive(route: str, thread_id: str, live) -> None:
             thread_id, live, live.session, 1, "codex exited", _silent,
         )
     elif route == "interrupted_turn":
-        await codex_runtime._finish_interrupted_turn(
+        await codex_turn_settlement._finish_interrupted_turn(
             thread_id, live, "stop_requested", _silent,
         )
     elif route == "rejected_input":
@@ -203,16 +202,6 @@ async def _drive(route: str, thread_id: str, live) -> None:
         await codex_runtime.mark_dead(thread_id)
     elif route == "shutdown_all":
         await codex_runtime.shutdown_all()
-    elif route == "hard_preempt":
-        await codex_runtime._hard_preempt_live_turn(
-            thread_id,
-            live,
-            successor_turn_id=f"turn-replacement-{thread_id}",
-            text="replacement",
-            project_id=None,
-            model="gpt-5-codex",
-            held_lock=codex_runtime._LIVE.lock(thread_id),
-        )
     else:  # pragma: no cover - a new route must be added to this test
         raise AssertionError(route)
 
@@ -232,7 +221,6 @@ _ROUTES_WITHOUT_TOOL_DEBT = (
     "retire",
     "mark_dead",
     "shutdown_all",
-    "hard_preempt",
 )
 
 
@@ -244,7 +232,7 @@ async def test_codex_turn_is_owned_until_its_terminal_commits(
     isolated_db, monkeypatch, owner_probe, route,
 ) -> None:
     """No Codex terminal route makes its own Turn look ownerless."""
-    from subagents import codex_runtime
+    from subagents import codex_runtime_retire
 
     _reset_runtime()
     thread_id = f"codex-owned-{route}"
@@ -252,10 +240,7 @@ async def test_codex_turn_is_owned_until_its_terminal_commits(
     if route == "stop":
         session._request_terminate = lambda: session.calls.append("provider_kill")
     monkeypatch.setattr(
-        codex_runtime, "_spawn_turn", AsyncMock(return_value=None),
-    )
-    monkeypatch.setattr(
-        codex_runtime,
+        codex_runtime_retire,
         "_retire_registered_thread_artifacts",
         lambda *_a, **_k: False,
     )

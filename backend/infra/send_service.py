@@ -205,7 +205,6 @@ async def _deliver_admission(
     target: ExecutionTarget | None,
     user: dict | None,
     ws: Any | None,
-    dispatch_content: str | None,
     after_persist_before_dispatch: Callable | None,
     text: str,
     metadata: dict | None,
@@ -266,7 +265,6 @@ async def _deliver_admission(
         target=resolved,
         user=user,
         ws=ws,
-        dispatch_content=dispatch_content,
         after_persist_before_dispatch=after_persist_before_dispatch,
     )
 
@@ -285,7 +283,6 @@ async def send_thread_input(
     idempotency_key: str | None = None,
     input_id: str | None = None,
     native_mode: str,
-    dispatch_content: str | None = None,
     persist_input: bool = True,
     broadcast_input: bool = True,
     touch_thread_on_insert: bool | None = None,
@@ -345,7 +342,6 @@ async def send_thread_input(
         admission, thread_row,
         delivery_intent=delivery_intent,
         target=target, user=user, ws=ws,
-        dispatch_content=dispatch_content,
         after_persist_before_dispatch=after_persist_before_dispatch,
         text=text, metadata=metadata, role=role,
         broadcast_input=broadcast_input,

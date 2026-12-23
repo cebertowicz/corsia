@@ -189,9 +189,10 @@ async def test_auth_ok_active_turns_uses_owner_scoped_generations(monkeypatch):
             {"thread_id": "codex", "turn_id": "turn-codex", "turn_order": 3},
         ],
     )
-    monkeypatch.setattr(
-        thread_control, "authenticate",
-        lambda tok: {"id": "u-1", "name": "u", "profiles": []})
+    async def _auth(tok):
+        return {"id": "u-1", "name": "u", "profiles": []}
+
+    monkeypatch.setattr(thread_control, "authenticate_async", _auth)
 
     class _AuthWS(_FakeWS):
         async def receive_json(self):
@@ -219,11 +220,10 @@ async def test_auth_restoration_exposes_only_owner_active_generations(
 
     _persist_active_generation("thread-A", "user-A", "turn-A")
     _persist_active_generation("thread-B", "user-B", "turn-B")
-    monkeypatch.setattr(
-        thread_control,
-        "authenticate",
-        lambda _tok: {"id": "user-A", "name": "A", "profiles": []},
-    )
+    async def _auth(_tok):
+        return {"id": "user-A", "name": "A", "profiles": []}
+
+    monkeypatch.setattr(thread_control, "authenticate_async", _auth)
 
     class _AuthWS(_FakeWS):
         async def receive_json(self):
@@ -288,11 +288,10 @@ async def test_public_active_turn_fallback_strips_private_identity(
     identity = TurnIdentity("turn-http", 1)
     stb.init("thread-http", identity)
     stb.append_content("thread-http", identity, "partial")
-    monkeypatch.setattr(
-        thread_runtime,
-        "authenticate",
-        lambda _token: {"id": "user-A"},
-    )
+    async def _auth(_token):
+        return {"id": "user-A"}
+
+    monkeypatch.setattr(thread_runtime, "authenticate_async", _auth)
 
     result = await thread_runtime.active_turn_state("thread-http", token="t")
 

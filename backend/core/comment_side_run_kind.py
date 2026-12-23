@@ -70,14 +70,17 @@ def unwrap_side_run_tool(name: str, arguments: dict[str, Any]) -> tuple[str, dic
 async def execute_side_run_tool(
     agent: Any, name: str, arguments: dict[str, Any], cancel_event: Any, request: Any,
 ) -> str:
-    """Run a permitted tool as the agent, refused once the claim is gone or off the page."""
-    from core.comment_side_run_runtime import record_step
+    """Run a permitted tool as the agent, refused once the claim is gone or off the page. One place for
+    all three harnesses: the first non-refused result at or after 25 minutes carries the run's one
+    wrap-up line below it, and a refusal — which never reaches a result here — waits for the next."""
+    from core.comment_side_run_runtime import record_step, owed_wrap_up
     from core.fork_native_tools import await_or_cancel
     from doceditor.side_run_scope import authorize_tool
     from infra.db_async import run_in_db
     from infra.state.context import tool_invocation_context
     from infra.tool_result_errors import is_error_result
     from tools.host_action_admission import without_host_lease
+    from tools.result_sanitizer import carry_result
 
     target, target_arguments = unwrap_side_run_tool(name, arguments)
     try:
@@ -89,15 +92,17 @@ async def execute_side_run_tool(
         name, arguments = target, narrowed
     with tool_invocation_context(None), without_host_lease():
         result = await await_or_cancel(agent.tools.execute(name, arguments), cancel_event)
-    if is_error_result(result):
-        return result
-    if target == "plan_update":  # the scope let through only add_follow_up on the page's task
-        added = _follow_up(result)
-        if added is not None:
-            await record_step(request.fork_id, "add_follow_up", added)
-    elif target in _RECORDED:
-        await record_step(request.fork_id, target, target_arguments)
-    return result
+    if not is_error_result(result):
+        if target == "plan_update":  # the scope let through only add_follow_up on the page's task
+            added = _follow_up(result)
+            if added is not None:
+                await record_step(request.fork_id, "add_follow_up", added)
+        elif target in _RECORDED:
+            await record_step(request.fork_id, target, target_arguments)
+    # The wrap-up is recorded against the raw result above, then carried below it: the run's one turn,
+    # consumed here even where a harness replaces an over-room result with its own finish-now text.
+    wrap_up = owed_wrap_up(request.fork_id)
+    return carry_result(result, f"{result}\n\n{wrap_up}") if wrap_up is not None else result
 
 
 def _follow_up(result: str) -> dict[str, str] | None:

@@ -17,6 +17,7 @@ import anyio
 from fastapi import APIRouter, Header, HTTPException, Request
 from starlette.responses import StreamingResponse
 
+from infra.app_loop import shutting_down
 from infra.db_async import run_in_db
 from infra.local_connection import is_direct_loopback
 from subagents.cc_runtime_state import (
@@ -116,6 +117,7 @@ def _require_tool_execution_admitted(live: _Live) -> None:
     if (
         not getattr(live, "turn_active", False)
         or getattr(live, "interrupt_requested", False)
+        or shutting_down()
     ):
         raise HTTPException(
             409,

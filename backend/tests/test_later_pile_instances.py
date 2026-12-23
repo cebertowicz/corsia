@@ -348,7 +348,11 @@ def test_the_persons_own_clear_defers_and_their_place_route_takes_it_back(db, pe
 
     from registry import attention
 
-    monkeypatch.setattr(api_attention, "authenticate", lambda _token: {"id": "user", "token_kind": token_kind})
+
+    async def signed_in(_token):
+        return {"id": "user", "token_kind": token_kind}
+
+    monkeypatch.setattr(api_attention, "authenticate_async", signed_in)
     # The route's write runs on the test's store; what it passes (by_person included) is the route's own.
     monkeypatch.setattr(attention, "clear_attention", partial(attention.clear_attention, db=db))
 
