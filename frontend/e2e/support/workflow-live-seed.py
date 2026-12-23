@@ -160,11 +160,7 @@ class Seed:
         self.at(stamp)
         self.turn_number += 1
         helper_id = f'{self.thread_id}-helper-{self.turn_number}'
-        db = get_db()
-        try:
-            self.identity = open_turn(db, self.thread_id, helper_id)
-        finally:
-            db.close()
+        self.identity = await self.when_idle(lambda db: open_turn(db, self.thread_id, helper_id))
         # A run starts under the plain phase that holds its piece of work, as an agent's run does. One
         # phase holds every run of this thread, so plan order never ranks one run's work above another's.
         if self.work_phase is None:
