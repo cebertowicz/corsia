@@ -6,8 +6,6 @@ import asyncio
 from collections.abc import Callable, Coroutine, Iterable
 from typing import Any
 
-from loguru import logger
-
 from infra.background_tasks import track_background_task
 
 _RESUME_THREAD = "restart_resumption:resume_thread"
@@ -17,21 +15,15 @@ def resume_threads_detached(
     thread_ids: Iterable[str],
     drive_thread: Callable[[str], Coroutine[Any, Any, object]],
 ) -> None:
-    """Resume continued threads without holding the release caller open."""
+    """Resume continued threads without holding the release caller open.
+
+    The keeper logs a failed resume once, under the task's name.
+    """
     for thread_id in thread_ids:
         task: asyncio.Task[object] = asyncio.create_task(
             drive_thread(thread_id), name=_RESUME_THREAD
         )
         track_background_task(task)
-        task.add_done_callback(_log_resume_failure)
-
-
-def _log_resume_failure(task: asyncio.Task) -> None:
-    if task.cancelled():
-        return
-    failure = task.exception()
-    if failure is not None:
-        logger.opt(exception=failure).error("restart resume failed after abort")
 
 
 def idle_threads_with_held_input(connection, thread_id: str | None = None) -> tuple[str, ...]:
