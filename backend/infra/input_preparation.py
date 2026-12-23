@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 
 from core.message_history import NON_HUMAN_MARKERS
 from core.viewing_context import VIEWING_DOCUMENT_KEY, VIEWING_DOCUMENT_TARGET_KEY
@@ -15,11 +14,6 @@ from infra.document_viewing import (
     resolve_viewing_source, viewing_document_target, viewing_shown_line,
 )
 from infra.thread_driver import admit_input
-
-logger = logging.getLogger(__name__)
-
-# Reports still being written. Holding them here keeps each one alive until it ends.
-_pending_reports: set[asyncio.Future] = set()
 
 
 def _viewing_target(role, metadata):
@@ -59,29 +53,12 @@ def _report(thread_id: str | None, outcome: str) -> None:
 
     Called once the send is admitted, for a note resolved fresh for it: never
     for a retry or duplicate that keeps its stored note, never for a send
-    admission refused, and always off the event loop.
+    admission refused. The send does not wait for the write; shutdown does.
     """
     product_events.emit_product_event(
         "document", "viewing_note", thread_id=thread_id,
         properties={"outcome": outcome, "contract_version": 1},
     )
-
-
-def _report_ended(report: asyncio.Future) -> None:
-    _pending_reports.discard(report)
-    if not report.cancelled() and report.exception() is not None:
-        logger.warning("document.viewing_note was not recorded", exc_info=report.exception())
-
-
-def _report_without_waiting(thread_id: str | None, outcome: str) -> None:
-    """Start the report and return: the send is committed and owes its caller the admission.
-
-    Waiting here would hold every such send on an analytics write, and a caller
-    cancelled during the wait would lose the admission of a row already stored.
-    """
-    report = asyncio.get_running_loop().run_in_executor(None, _report, thread_id, outcome)
-    _pending_reports.add(report)
-    report.add_done_callback(_report_ended)
 
 
 async def admit_prepared_input(thread_id, *, role, message_id, metadata=None, db=None, **kwargs):
@@ -104,5 +81,5 @@ async def admit_prepared_input(thread_id, *, role, message_id, metadata=None, db
     )
     outcome = viewing_document.outcome if viewing_document is not None else None
     if outcome is not None and not admission.accepted.duplicate:
-        _report_without_waiting(thread_id, outcome)
+        _report(thread_id, outcome)
     return admission

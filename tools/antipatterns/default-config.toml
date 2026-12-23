@@ -68,27 +68,21 @@ allow_files = [
 # shrink: moving a call to a worker and deleting its entry is that call's owner's
 # job, and `test_every_baseline_entry_still_matches_a_call` fails a leftover
 # entry. One limit, stated rather than hidden: a second call of a callee already
-# listed for that scope is not flagged, so `replay_held_webhooks` may call
-# `_settle` twice but not a third time under a different name.
+# listed for that scope is not flagged, so `startup_recover` calls `get_db` twice
+# under one entry.
 allow_calls = [
-    ["backend/api/browser.py", "attach_files", "_owned_thread"],  # thread ownership
-    ["backend/api/browser.py", "open_url", "_owned_thread"],  # thread ownership
     ["backend/api/connected_apps.py", "approve_server", "_db"],  # audit actor
     ["backend/api/connected_apps.py", "decline_server", "_db"],  # audit actor
     ["backend/api/discovered_models.py", "list_all_models_for_settings", "_settings_inventory"],
     ["backend/api/settings_restart.py", "_launch_settings_restart", "open"],  # pid file
     ["backend/api/thread_cache_warm.py", "_prove_warm_target", "get_db"],  # admission check
     ["backend/api/thread_cache_warm.py", "_start_warm_owner", "_admission_check"],
-    ["backend/api/thread_cache_warm.py", "warm_session_cache", "_load_warm_target"],
+    ["backend/api/thread_cache_warm.py", "warm_thread_cache", "_load_warm_target"],
     ["backend/api/thread_runtime.py", "active_turn_state", "get_db"],
     ["backend/api/uploads.py", "serve_upload", "_canonical_upload_path"],
     ["backend/api/uploads.py", "upload_file", "_thread_upload_root"],
     ["backend/automation/continuation/recovery.py", "recover_dispatched", "get_db"],
     ["backend/automation/continuation/recovery.py", "startup_recover", "get_db"],
-    ["backend/automation/restart_webhooks.py", "replay_held_webhooks", "_claim"],
-    ["backend/automation/restart_webhooks.py", "replay_held_webhooks", "_dead_letter"],
-    ["backend/automation/restart_webhooks.py", "replay_held_webhooks", "_replay_candidates"],
-    ["backend/automation/restart_webhooks.py", "replay_held_webhooks", "_settle"],
     ["backend/core/attachment_notes.py", "member_notes_async", "member_notes"],
     ["backend/core/fork_cc.py", "_invoke_fork", "_snapshot"],
     ["backend/core/fork_cc.py", "capture_or_refusal", "_registered_identity"],
@@ -109,8 +103,6 @@ allow_calls = [
     ["backend/subagents/cc_spawn.py", "_deliver_initial_task", "get_db"],
     ["backend/subagents/cc_spawn.py", "spawn", "get_db"],
     ["backend/subagents/codex_process.py", "CodexProcessGroup.wait", "self._alive"],  # 20 ms liveness poll
-    ["backend/subagents/codex_runtime.py", "_finish_failed_app_server_spawn", "_retire_registered_thread_artifacts"],
-    ["backend/subagents/codex_runtime.py", "_hard_preempt_live_turn", "_retire_registered_thread_artifacts"],
     ["backend/thread/runtime_boundary.py", "quiesce_exact_turn_owner", "db.execute"],
     ["backend/thread/runtime_boundary.py", "quiesce_exact_turn_owner", "get_db"],
     ["backend/tools/delegation.py", "DelegateCreateThreadTool.execute", "_require_context"],  # both tool methods

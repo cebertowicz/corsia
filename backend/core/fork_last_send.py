@@ -23,6 +23,7 @@ when the agent's history couldn't be read for one) never starts cold: where it w
 from __future__ import annotations
 
 import asyncio
+import inspect
 from dataclasses import replace
 
 from loguru import logger
@@ -85,9 +86,10 @@ def _cuts(thread_id: str) -> list:
     """The newest rows a copy may end on, newest first, each as (HistoryBoundary, DurableBoundaryMessage).
 
     A copy may end on a user row, an answer, or the last result of a step whose every call has its result;
-    never on an assistant step with calls, nor at or after a step with a call still unanswered.
+    never on an assistant step with calls, nor at or after a step with a call still unanswered. The rows of
+    one provider message are one step.
     """
-    from core.fork_capture import warm_boundary
+    from core.fork_capture import provider_messages, warm_boundary
     from history.projection import render_portable_history
     from history.types import HistoryBoundary
     from infra.database import get_db
@@ -101,7 +103,8 @@ def _cuts(thread_id: str) -> list:
     answered = {row.tool_call_id for row in rows if row.role == "tool" and row.tool_call_id}
     open_steps = [row.seq for row in rows if row.role == "assistant" and _call_ids(row) - answered]
     limit = min(open_steps, default=None)
-    last_result = {row.assistant_step_id: row.seq for row in rows if row.role == "tool"}
+    sent_in = provider_messages(rows)
+    last_result = {sent_in.get(row.assistant_step_id): row.seq for row in rows if row.role == "tool"}
     cuts: list[tuple[HistoryBoundary, object]] = []
     for row in reversed(rows):
         if len(cuts) == NEWEST_CUTS:
@@ -109,7 +112,7 @@ def _cuts(thread_id: str) -> list:
         if (limit is not None and row.seq >= limit) or row.role not in {"user", "assistant", "tool"}:
             continue
         if (row.role == "assistant" and _call_ids(row)) or (
-                row.role == "tool" and last_result.get(row.assistant_step_id) != row.seq):
+                row.role == "tool" and last_result.get(sent_in.get(row.assistant_step_id)) != row.seq):
             continue
         boundary = HistoryBoundary(thread_id, projection.history_epoch, row.seq, row.message_id)
         durable = warm_boundary(projection, boundary)
@@ -220,7 +223,9 @@ async def invoke(cold, cancel_event, kind, *, started=lambda mode, case="": None
             if isinstance(request, str):
                 request = _cold(cold, kind, request, started, "cold")
             else:
-                started("warm")
+                result = started("warm")
+                if inspect.isawaitable(result):
+                    await result  # a callback that writes (the side runs' start note) is committed first
             cold_launch = request is cold
             return await invoke_fork(request, cancel_event, kind=kind)
         except WarmForkUnusable as refusal:

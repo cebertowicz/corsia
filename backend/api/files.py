@@ -22,7 +22,7 @@ from doceditor.document_save_errors import MISSING_SAVE_MESSAGE
 from doceditor.document_scope import UI_THREAD
 from doceditor import health_records
 from infra import config
-from infra.auth import authenticate, owns_thread
+from infra.auth import authenticate_async, owns_thread
 from infra.database import get_db
 from infra.db_async import run_in_db, run_off_db
 from registry import service as registry_service
@@ -49,7 +49,7 @@ async def tree(token: str, project_id: str | None = None, nodes: bool = True):
     A chat link only resolves its target against the root paths, so it asks for
     these and the walk, the artifact index and the annotation never run.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -80,7 +80,7 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
 
     ``raw`` serves an image file's bytes with its image Content-Type instead.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -119,7 +119,7 @@ async def content(token: str, path: str, project_id: str | None = None, thread_i
 async def document_history(token: str, path: str, project_id: str | None = None,
                            thread_id: str | None = None, commit: str | None = None):
     """Recorded versions or the text of one version, without changing the workspace."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     from api.files_history import history
@@ -138,7 +138,7 @@ class RestoreBody(BaseModel):
 @router.post("/history/restore")
 async def restore_version(token: str, body: RestoreBody):
     """Record an earlier version as the newest one, if the document is still what the person saw."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     from api.files_history import restore
@@ -198,7 +198,7 @@ async def write_content(token: str, body: WriteBody):
     hash) the write is a plain overwrite, as it always was. Registers the write to the
     thread when one is in scope (register-on-write, registry §0.0 1.4).
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     fields = body.model_dump()
@@ -228,7 +228,7 @@ class RegisterBody(BaseModel):
 @router.post("/register")
 async def register(token: str, body: RegisterBody):
     """Materialize an artifact row for a path (first-comment / explicit pin)."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import json
 import logging
 from typing import Any
 
@@ -65,18 +66,20 @@ class FirstRunBind:
 
 def _vendor_rows(provider: str, *, db, accounts: list[dict] | None = None) -> tuple[list[dict], bool]:
     """Picker rows and whether any stored catalog models exist for this vendor."""
-    from llm.harness_catalog import account_rows, account_rows_from_accounts, harness_base_from_row
+    from llm.harness_catalog import account_rows, account_rows_from_accounts, harness_base_from_row, is_offered
     from llm.model_status import harness_base_row
 
     catalog = db.execute(
-        "SELECT id,litellm_model,enabled FROM models WHERE harness=? ORDER BY litellm_model", (provider,)
+        "SELECT id,litellm_model,enabled,metadata_json FROM models WHERE harness=? ORDER BY litellm_model", (provider,)
     ).fetchall()
-    models = [row['litellm_model'] for row in catalog if row['enabled']]
     stored = {row['id'] for row in catalog}
     projected = (account_rows(db=db, provider=provider) if accounts is None else
                  account_rows_from_accounts([account for account in accounts if account['provider'] == provider]))
+    models = [row['litellm_model'] for row in catalog if is_offered(
+        row['enabled'], json.loads(row['metadata_json'] or '{}'), projected.get(row['litellm_model']))]
     result = [row for row in (harness_base_row(model, db=db) for model in models) if row is not None]
-    result.extend(harness_base_from_row(row, db=db) for model, row in projected.items() if model not in stored)
+    result.extend(harness_base_from_row(row, db=db) for model, row in projected.items()
+                  if model not in stored and row['enabled'])
     return result, bool(catalog)
 
 

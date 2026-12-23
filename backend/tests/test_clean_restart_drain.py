@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.background_tasks_helpers import release_detached_tasks
+
 
 def _active_turn(model: str = "oMLX/qwen") -> tuple[str, str]:
     from infra.database import get_db
@@ -959,7 +961,7 @@ async def test_abort_releases_the_hold_without_awaiting_resumed_turns(
     the CLI's five-second budget, so a cancel that had already committed was
     reported to the operator as 'Could not cancel drain mode'.
     """
-    from automation import restart
+    from automation import restart, restart_resumption
     from infra import thread_execution
 
     _without_projection(monkeypatch)
@@ -995,8 +997,9 @@ async def test_abort_releases_the_hold_without_awaiting_resumed_turns(
     assert aborted is True
     assert not released.is_set()
     released.set()
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = release_detached_tasks()
+    assert restart_resumption._RESUME_THREAD in {task.get_name() for task in release_tasks}
+    await asyncio.gather(*release_tasks)
     assert started_drive.is_set()
 
 
@@ -1058,8 +1061,9 @@ async def test_abort_cancelled_mid_release_still_clears_and_resumes(
         await caller
 
     assert cleared == [True]
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
     assert driven == [thread_id]
     terminal = self_restart.operation_by_id(started["operation_id"])
     assert terminal["status"] == "cancelled"

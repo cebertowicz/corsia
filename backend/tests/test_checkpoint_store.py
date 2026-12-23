@@ -97,7 +97,7 @@ def _install(db, checkpoint_id: str):
 
 
 def test_normal_install_preflights_presence_and_artifact_before_writer(monkeypatch) -> None:
-    from infra import checkpoint_install_preflight, checkpoint_receipts
+    from infra import checkpoint_install_preflight, checkpoint_install_write, checkpoint_receipts
     from infra import checkpoint_snapshots, checkpoints
     from infra.checkpoints import create_running
 
@@ -124,10 +124,16 @@ def test_normal_install_preflights_presence_and_artifact_before_writer(monkeypat
         order.append("artifact")
         return '{"rows":[]}'
 
-    def snapshots(connection, thread_id, *, thread_row, artifact_snapshot_json=None):
+    def snapshots(
+        connection, thread_id, *, thread_row, artifact_snapshot_json=None,
+        plan_status_json=None,
+    ):
         assert connection is db
         assert thread_id == "thread-1"
         assert artifact_snapshot_json == '{"rows":[]}'
+        # The thread has no plan, so the preflight prepared "null", and the
+        # writer keeps it without recomputing.
+        assert plan_status_json == "null"
         order.append("snapshot-consumed")
         return artifact_snapshot_json, "null"
 
@@ -143,7 +149,7 @@ def test_normal_install_preflights_presence_and_artifact_before_writer(monkeypat
     monkeypatch.setattr(checkpoint_snapshots, "capture_checkpoint_snapshots", snapshots)
     monkeypatch.setattr(checkpoints, "write_transaction", writer)
     monkeypatch.setattr(checkpoint_receipts, "publish_install", publish)
-    monkeypatch.setattr(checkpoints, "index_checkpoint_entries", lambda *_: None)
+    monkeypatch.setattr(checkpoint_install_write, "index_checkpoint_entries", lambda *_: None)
     monkeypatch.setattr("infra.input_writes.release_checkpoint_inputs", lambda *_args, **_kwargs: None)
 
     assert checkpoints.install(checkpoint.id, installed_at="t3").status == "installed"

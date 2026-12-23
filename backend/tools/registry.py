@@ -244,8 +244,10 @@ class ToolRegistry(ToolStore):
         # A tool that states its own remedy gets no generic hint on the
         # errors it authors: its schema violations and its refusals name
         # the exact fix, and "try a different approach" contradicts them.
-        # Errors this registry authors below - identity, drain, an
-        # unhandled exception - are not the tool's, and keep the hint.
+        # Errors this registry authors below - identity, an unhandled
+        # exception - are not the tool's, and keep the hint. A failure whose
+        # text doesn't start with "Error" gets none: typing a verdict
+        # doesn't change what the agent reads.
         _hint_suffix = "" if tool.self_describing_errors else _HINT
         try:
             model_params = tool.decode_string_arguments(
@@ -264,7 +266,7 @@ class ToolRegistry(ToolStore):
                 return identity_error + _HINT
             if thread_context is None:
                 return (
-                    "Error: Tool execution session identity is unavailable."
+                    "Error: Tool execution thread identity is unavailable."
                     + _HINT
                 )
             reach_refusal = await mcp_reach_refusal(tool, thread_context)
@@ -284,7 +286,7 @@ class ToolRegistry(ToolStore):
                 tool, name, model_params, execution_params, thread_context,
             )
             if is_error_result(result):
-                return carry_failure(result, result + _hint_suffix)
+                return carry_failure(result, result + (_hint_suffix if result.startswith("Error") else ""))
             set_attrs(_tool_span, {
                 "tool.result_size_chars": len(result) if isinstance(result, str) else 0,
             })
@@ -307,7 +309,7 @@ class ToolRegistry(ToolStore):
         if not isinstance(thread_id, str) or not thread_id:
             return (
                 None,
-                "Error: Tool execution requires an exact current session identity.",
+                "Error: Tool execution requires an exact current thread identity.",
             )
         turn_identity = state._current_turn_identity.get(None)
         if turn_identity is not None and not isinstance(
@@ -360,7 +362,7 @@ class ToolRegistry(ToolStore):
         if not context or not context.get("user_id"):
             return (
                 None,
-                "Error: Tool execution session identity is unavailable.",
+                "Error: Tool execution thread identity is unavailable.",
             )
         if not turn_is_active:
             return (

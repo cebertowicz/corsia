@@ -32,6 +32,30 @@ def warnings_logged():
     logger.remove(sink)
 
 
+def _tracked(name: str) -> list[asyncio.Task]:
+    """The keeper's tasks of this exact name on this test's loop."""
+    loop = asyncio.get_running_loop()
+    return [task for task in background_tasks.copy() if task.get_name() == name and task.get_loop() is loop]
+
+
+def release_detached_tasks() -> list[asyncio.Task]:
+    """The release-detached tasks the keeper holds for this loop.
+
+    A release hands the resumed threads and the failed-update notice to the
+    keeper, so the readers of the old shared set wait on both names. Each name
+    comes from its production constant; the keeper is process-wide, so the
+    name and the loop are what make the reading this test's own.
+    """
+    from automation.restart_resumption import _RESUME_THREAD
+    from automation.update_failure_notice import _FAILED_UPDATE_NOTICE
+
+    loop = asyncio.get_running_loop()
+    return [
+        task for task in background_tasks.copy()
+        if task.get_name() in {_RESUME_THREAD, _FAILED_UPDATE_NOTICE} and task.get_loop() is loop
+    ]
+
+
 def webhook_dispatch_tasks() -> list[asyncio.Task]:
     """The GitHub webhook dispatch tasks the keeper holds for this loop.
 

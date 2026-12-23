@@ -273,24 +273,15 @@ def _stage_trial(
 def _check_publishable(
     db: sqlite3.Connection, thread_id: str, entry: dict[str, Any], decision: Decision
 ) -> None:
-    """Refuse now what the worker would settle ``unplaced/p3-verbatim`` later.
-
-    The worker runs the same screen before filing; refused here, the author
-    rephrases in the same call instead of the lesson silently going nowhere.
-    """
+    """Refuse now what the worker would not publish, so the author can change it."""
     from core.placement_outcomes import entry_text
-    from core.placement_proposal import p3_problem, thread_user_names
+    from core.placement_proposal import unpublishable
 
-    names = thread_user_names(db, thread_id)
-    source = entry_text(entry)
-    for part, text in (("text", decision.text), ("rationale", decision.rationale)):
-        problem = p3_problem(text, source, names)
-        if problem:
-            raise InvalidDecision(
-                f"a proposal is published, and its {part} may not name a person "
-                f"or copy the lesson: {problem}. Rephrase it as an impersonal "
-                "rule and call again"
-            )
+    problem = unpublishable(
+        db, thread_id, entry_text(entry), text=decision.text, rationale=decision.rationale,
+    )
+    if problem:
+        raise InvalidDecision(problem)
 
 
 def load(answer: dict[str, Any]) -> tuple[Decision, Room | None]:

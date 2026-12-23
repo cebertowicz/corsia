@@ -379,7 +379,9 @@ async def test_deleting_a_delegated_child_drives_the_parent_it_woke(
     from api import thread_mutations
 
     delegated(lineage)
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
     monkeypatch.setattr(
         thread_mutations.runtime_boundary, "quiesce_thread_runtimes", AsyncMock(),
     )

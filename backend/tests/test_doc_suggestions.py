@@ -18,8 +18,6 @@ from delegation_docs_fixtures import (
     doc,
 )
 
-pytestmark = pytest.mark.integration
-
 QUOTE = "A unique tail sentence"
 
 

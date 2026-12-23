@@ -12,7 +12,7 @@ forces a SCHEMA_VERSION bump and an external converter run against every
 existing database. Rename it to ``maintenance_runs`` at the next deliberate
 schema version bump, not as a side effect of this removal.
 That record is the ONLY throttle on the retention sweep, which is heavyweight
-and destructive (shutil.rmtree over working/ dirs, per-session DB writes) and
+and destructive (shutil.rmtree over working/ dirs, per-thread DB writes) and
 has no internal rate limit of its own. Removing or bypassing the day gate turns
 the sweep into an every-CHECK_INTERVAL recursive delete — see the once-per-day
 tests in tests/test_nightly_terminal_state.py before changing this.

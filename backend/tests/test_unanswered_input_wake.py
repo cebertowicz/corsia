@@ -364,11 +364,12 @@ async def _exit(kind: str, db, *, error: str, identity):
         return live, await cc_runtime_lifecycle.finish_process_exit(
             _THREAD, live, 1, error, lambda *_a: None, None, defer_drive=True)
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     live = codex_runtime._LiveCodex(
         codex_thread_id="codex-thread", session=None, parent_thread_id=None, name="codex")
     live.corsia_turn = identity
-    return live, await codex_runtime._finish_process_exit(
+    return live, await codex_turn_settlement._finish_process_exit(
         _THREAD, live, 1, error, lambda *_a: None, None, defer_drive=True)
 
 
@@ -422,9 +423,10 @@ async def test_a_process_exit_whose_publishing_fails_still_records_the_turn_end(
         monkeypatch.setattr(cc_process_exit, "_publish_process_exit", publish_down_async)
     else:
         from subagents import codex_runtime
+        from subagents import codex_turn_settlement
         from subagents.codex_runtime_terminal import CommittedTerminalFailure as Failure
 
-        monkeypatch.setattr(codex_runtime, "_surface_exit_error", publish_down)
+        monkeypatch.setattr(codex_turn_settlement, "_surface_exit_error", publish_down)
     identity = _take_in(db)
 
     with pytest.raises(Failure) as failure:

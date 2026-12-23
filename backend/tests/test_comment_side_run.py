@@ -28,6 +28,12 @@ def _request(fork_id: str, working_dir: str = "/workspace") -> SimpleNamespace:
     return SimpleNamespace(fork_id=fork_id, thread_id="owner", working_dir=working_dir)
 
 
+def _create_call(named: str) -> str:
+    """What a side run is told about doc_comment_create: a reply names no page, a new comment does."""
+    return ("To reply, send parent_id (the comment ID) and body. Omit doc_path and artifact_id. "
+            f"For a new comment, name the page with {named}.")
+
+
 def _doc(fork_id: str) -> str:
     from doceditor.side_run_scope import page_of
 
@@ -323,7 +329,7 @@ def test_the_page_s_name_or_path_passed_as_its_artifact_id_is_told_how_to_name_i
     assert str(refused.value) == 'Name this page in the call: doc_path "shared/release-notes.md".'
     with pytest.raises(PermissionError) as refused:
         authorize_tool(request, "doc_comment_create", {"artifact_id": wrong, "body": "x"})
-    assert str(refused.value) == 'Name this page in the call: doc_path "shared/release-notes.md".'
+    assert str(refused.value) == _create_call('doc_path "shared/release-notes.md"')
     with pytest.raises(PermissionError) as refused:
         authorize_tool(request, "doc_comment_create", {"artifact_id": elsewhere, "body": "x"})
     assert str(refused.value) == (f"This side run can change only {_doc(fork_id)} (shared/release-notes.md) and its "
@@ -345,9 +351,10 @@ def test_a_page_with_no_stored_path_is_named_by_its_artifact_id(isolated_db, sta
         db.close()
     with pytest.raises(PermissionError) as refused:
         authorize_tool(_request(fork_id), "doc_comment_create", {"body": "x"})
-    assert str(refused.value) == f'Name this page in the call: artifact_id "{artifact_id}".'
-    # The instruction names the page the same way the refusal does.
-    assert f'its comments. Comment tools name it as artifact_id "{artifact_id}". The one plan' in instruction
+    named = f'artifact_id "{artifact_id}"'
+    assert str(refused.value) == _create_call(named)
+    # The instruction names the page the same way the refusal does, for listing and for a new comment.
+    assert f"its comments. doc_comments_list names it as {named}. {_create_call(named)} The one plan" in instruction
 
 
 def test_every_call_is_refused_once_the_claim_is_gone(isolated_db, started):
@@ -511,13 +518,14 @@ def test_the_instruction_and_the_scope_refusal_name_the_page_by_the_path_its_too
     finally:
         db.close()
     doc = _doc(fork_id)
+    named = 'doc_path "shared/release-notes.md"'
     assert working_dir == str(config.WORKSPACE)
     assert instruction.startswith(
         "You are a side run of yourself: the same agent, copied from where you were, to work only on "
         f"{doc} (shared/release-notes.md). Your main run carries on with what it was doing; don't continue that "
         "work here. You can use your tools to find an answer: look things up, run shell commands, ask other "
-        "agents. You can change only this page and its comments. Comment tools name "
-        'it as doc_path "shared/release-notes.md". The one plan change ')
+        "agents. You can change only this page and its comments. doc_comments_list names "
+        f"it as {named}. {_create_call(named)} The one plan change ")
     # The path it is given is the one its page writes are checked against.
     authorize_tool(_request(fork_id, working_dir), "edit_file", {"path": "shared/release-notes.md"})
     with pytest.raises(PermissionError) as refused:

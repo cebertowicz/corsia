@@ -444,7 +444,7 @@ def test_affected_account_threads_filter_provider_subjects_through_canonical_che
     db.commit()
     checked = []
 
-    def canonical(provider, *, thread_id, project, account_id, model, db, binding):
+    def canonical(provider, *, thread_id, project, account_id, model, db, binding, counts):
         checked.append((provider, thread_id, project, model, binding and binding["account_id"]))
         # Given the binding row, the canonical selector reads nothing else of the thread.
         return (binding["account_id"], None)

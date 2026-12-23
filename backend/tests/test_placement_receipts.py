@@ -219,7 +219,9 @@ def test_place_proposed_queues_the_answer_for_the_worker(placing) -> None:
     )
 
     assert queued == (
-        f"Entry {entry} queued; CORSIA files the proposal and marks it proposed."
+        f"Entry {entry} queued; CORSIA files the proposal and marks it proposed. "
+        "If it can't be filed, for example because the project's GitHub repository "
+        "isn't private, the entry stays with you."
     )
     assert ours.startswith("Error: verdict proposed is for a project or everywhere")
     db = _connect(str(path))
@@ -265,7 +267,9 @@ def test_a_proposal_naming_someone_is_refused_while_it_can_be_rephrased(
         "or copy the lesson: it names Claude."
     )
     assert rephrased == (
-        f"Entry {entry} queued; CORSIA files the proposal and marks it proposed."
+        f"Entry {entry} queued; CORSIA files the proposal and marks it proposed. "
+        "If it can't be filed, for example because the project's GitHub repository "
+        "isn't private, the entry stays with you."
     )
 
 

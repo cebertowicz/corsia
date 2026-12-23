@@ -711,6 +711,36 @@ def test_with_a_copy_the_fork_launches_it_and_never_its_cold_request(monkeypatch
     assert replace(request, warm_source=None) == cold
 
 
+def test_the_warm_launch_awaits_the_started_callback_before_the_fork_runs(monkeypatch):
+    """A 'warm' started callback that returns an awaitable is awaited before the fork launches, so its
+    write is committed before the launch; the cold sites stay sync (their callback returns None)."""
+    from core import fork_last_send, fork_runtime
+
+    cold = _Request("fork-1", THREAD, _target("claude-code"), "Answer the comments on Design.")
+    order = []
+
+    async def last_send(thread_id, *, target, binary):
+        return SimpleNamespace(name="copy")
+
+    async def invoke(request, _cancel, *, kind):
+        order.append("fork")
+        return "done"
+
+    def started(mode, case=""):
+        if mode == "warm":
+            async def note():
+                order.append("note")
+            return note()
+        return None
+
+    monkeypatch.setattr(fork_last_send, "last_send", last_send)
+    monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
+    result = asyncio.run(fork_last_send.invoke(cold, asyncio.Event(), _kind("side_run"), started=started))
+
+    assert result == "done"
+    assert order == ["note", "fork"]  # the awaited note completed before the fork launched
+
+
 @pytest.mark.parametrize("kind_name", FORK_KINDS)
 def test_no_exact_copy_keeps_the_cold_start_and_names_the_case(monkeypatch, kind_name, caplog):
     from loguru import logger
@@ -999,3 +1029,69 @@ def test_a_claude_code_parallel_step_is_copied_whatever_order_its_results_are_wr
     assert not isinstance(source, str), source
     assert source.prefix == b"".join(parts[part] for part in copied)
     assert source.boundary.message_id == ends_on
+
+
+# The same step as Claude Code really sends it: one transcript line per call, all naming one Claude message,
+# and CORSIA saves each line as its own assistant row holding one call. The history lists each row with its
+# own result after it, whatever order they were saved in.
+SP1 = _row(2, "sp1", "assistant", "", calls=("toolu-p1",), provider="msg-ap")
+SP2 = _row(3, "sp2", "assistant", "", calls=("toolu-p2",), provider="msg-ap")
+ST1 = _row(4, "tp1", "tool", "read ok", call_id="toolu-p1", step="sp1")
+ST2 = _row(5, "tp2", "tool", "read ok", call_id="toolu-p2", step="sp2")
+CC_SPLIT = {
+    f"sp{n}": _rollout_bytes(_cc_assistant(
+        "msg-ap", {"type": "tool_use", "id": f"toolu-p{n}", "name": "Read", "input": {}}))
+    for n in (1, 2)
+}
+
+
+@pytest.mark.parametrize(("written", "copied", "ends_on"), [
+    (("u1", "sp1", "sp2", "tp1", "tp2"), ("u1", "sp1", "sp2", "tp1", "tp2"), "tp2"),
+    (("u1", "sp1", "sp2", "tp2", "tp1"), ("u1", "sp1", "sp2", "tp2", "tp1"), "tp2"),
+    (("u1", "sp1", "sp2", "tp2"), ("u1",), "u1"),
+    # A result written before the message's next call: whole once every result is in, passed over until then.
+    (("u1", "sp1", "tp1", "sp2", "tp2"), ("u1", "sp1", "tp1", "sp2", "tp2"), "tp2"),
+    (("u1", "sp1", "tp1", "sp2"), ("u1",), "u1"),
+])
+def test_parallel_calls_saved_as_one_row_each_are_copied_as_the_one_message_they_were(
+        cc, written, copied, ends_on):
+    parts = {**CC, **CC_PARALLEL, **CC_SPLIT}
+    cc.history.rows[:] = [U1, SP1, ST1, SP2, ST2]
+    cc.transcript.write_bytes(b"".join(parts[part] for part in written))
+
+    source = _copy("claude-code")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == b"".join(parts[part] for part in copied)
+    assert source.boundary.message_id == ends_on
+
+
+def test_a_message_with_many_calls_offers_one_cut_however_many_rows_hold_them(history):
+    from core import fork_last_send
+
+    count = fork_last_send.NEWEST_CUTS + 1
+    calls = [_row(2 + n, f"s{n}", "assistant", "", calls=(f"toolu-{n}",), provider="msg-many")
+             for n in range(count)]
+    results = [_row(2 + count + n, f"r{n}", "tool", "ok", call_id=f"toolu-{n}", step=f"s{n}")
+               for n in range(count)]
+
+    listed = [row for pair in zip(calls, results) for row in pair]
+    assert _cuts(history, U1, *listed) == [f"r{count - 1}", "u1"]
+    assert _cuts(history, U1, *(row for row in listed if row is not results[0])) == ["u1"]  # one unanswered
+
+
+def test_a_transcript_corsia_rebuilt_names_each_call_s_row_and_is_still_copied(cc):
+    """After a switch or a cold resume CORSIA writes the file, giving each row its own message id."""
+    rebuilt = CC["u1"] + b"".join(
+        _rollout_bytes(_cc_assistant(
+            f"msg_corsia_{n}", {"type": "tool_use", "id": f"toolu-p{n}", "name": "Read", "input": {}}))
+        + CC_PARALLEL[f"tp{n}"]
+        for n in (1, 2)
+    )
+    cc.history.rows[:] = [U1, SP1, ST1, SP2, ST2]
+    cc.transcript.write_bytes(rebuilt)
+
+    source = _copy("claude-code")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == rebuilt

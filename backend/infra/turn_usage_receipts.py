@@ -14,6 +14,7 @@ from infra.database import get_db, write_transaction
 from infra.llm_usage_events import emit_llm_usage_recorded
 
 
+from infra.cache_write_split import split_columns, split_from_columns
 from infra.usage_row import MEASURED_FIELDS, PLAN_FIELDS, write_usage_row
 
 # One pass can recover a full maximum-length Native Turn (200 provider calls)
@@ -43,8 +44,16 @@ class UsageProjection:
 
 
 def _normalized_measurement(measured: Mapping[str, Any]) -> dict[str, Any]:
-    """Keep canonical nullable provider fields without inventing zeros."""
-    return {field: measured.get(field) for field in MEASURED_FIELDS}
+    """Keep canonical nullable provider fields without inventing zeros.
+
+    The cache-write split rides along when the caller reported it and is
+    absent otherwise: a receipt stored before the split existed must still
+    match the same call re-measured with the split.
+    """
+    return {
+        **{field: measured.get(field) for field in MEASURED_FIELDS},
+        **split_columns(split_from_columns(measured)),
+    }
 
 
 def _receipt_id(turn_id: str, usage_key: str) -> str:
@@ -86,10 +95,17 @@ def _receipt_payload(
 
 
 def _same_receipt_truth(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
-    """Compare paid account truth and measurements, excluding observation time."""
+    """Compare paid account truth and measurements, excluding observation time.
+
+    ``measured`` is compared over ``MEASURED_FIELDS`` only: the cache-write
+    split is a breakdown a receipt may not have reported, so its absence in a
+    stored receipt is not a different measurement.
+    """
     fields = ("thread_id", "turn_id", "usage_key", "model", "ttft_ms", "source", "vendor_account_id")
-    return all(left.get(field) == right.get(field) for field in fields) and (
-        left.get("measured") == right.get("measured")
+    left_measured = left.get("measured") or {}
+    right_measured = right.get("measured") or {}
+    return all(left.get(field) == right.get(field) for field in fields) and all(
+        left_measured.get(field) == right_measured.get(field) for field in MEASURED_FIELDS
     )
 
 

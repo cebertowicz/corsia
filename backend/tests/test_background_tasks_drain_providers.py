@@ -2,33 +2,17 @@
 
 Each test starts the work through the entry point production uses, holds its body
 open, and requires the drain to find and cancel it. The
-``api/provider_sources.py`` recheck and the network discovery names are deferred
-to #4406; the recheck can drive a turn inside its own task.
+``api/provider_sources.py`` recheck and the network discovery tasks are not
+covered here.
 """
 
 import asyncio
 
 import pytest
-from test_local_model_load import SERVER, SERVER_KEY, Seat, _target
+from test_local_model_load import SERVER, SERVER_KEY, _target, seat  # noqa: F401  (fixtures)
 
-from infra.background_tasks import background_tasks, drain, remaining
-from tests.background_tasks_helpers import _HANG_GUARD_SECONDS, drained  # noqa: F401  (fixtures)
-
-
-def _tracked(name: str) -> list[asyncio.Task]:
-    """The keeper's tasks of this exact name on this test's loop."""
-    loop = asyncio.get_running_loop()
-    return [task for task in background_tasks.copy() if task.get_name() == name and task.get_loop() is loop]
-
-
-@pytest.fixture
-def seat(monkeypatch, tmp_path):
-    """One oMLX seat on a disposable database, with the load module's holders replaced."""
-    from llm import local_model_load
-
-    monkeypatch.setattr(local_model_load, "_SEAT_LOCKS", {})
-    monkeypatch.setattr(local_model_load, "_LOADS", {})
-    return Seat(monkeypatch, tmp_path)
+from infra.background_tasks import drain, remaining
+from tests.background_tasks_helpers import _HANG_GUARD_SECONDS, _tracked, drained  # noqa: F401  (fixtures)
 
 
 @pytest.fixture

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import io
 import mmap
 import os
 
@@ -77,5 +78,22 @@ def test_a_cold_read_moves_at_least_one_counter(tmp_path):
     now = proc_rusage.snapshot()
     assert touched == size // _PAGE_BYTES
     assert now[0] > before[0] or now[1] > before[1]
+    assert proc_rusage.disk_read_bytes() >= now[1]
     # The same window, rendered: the field pair appears whenever the platform answers.
     assert proc_rusage.format_window(before).startswith(" proc_pageins=")
+
+
+def test_linux_answers_the_disk_reads_from_proc(monkeypatch):
+    text = "rchar: 9\nwchar: 8\nread_bytes: 12288\nwrite_bytes: 4096\n"
+    monkeypatch.setattr(proc_rusage, "_READ", None)
+    monkeypatch.setattr(proc_rusage, "open", lambda path, **_kw: io.StringIO(text), raising=False)
+    assert proc_rusage.disk_read_bytes() == 12288
+
+
+def test_a_system_without_the_counter_answers_none(monkeypatch):
+    def refuse(path, **_kw):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(proc_rusage, "_READ", None)
+    monkeypatch.setattr(proc_rusage, "open", refuse, raising=False)
+    assert proc_rusage.disk_read_bytes() is None

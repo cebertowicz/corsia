@@ -13,7 +13,7 @@ def test_concurrent_emit_and_close_preserves_events(tmp_path, monkeypatch):
 
     def write(worker):
         start.wait()
-        return [product_events.emit_product_event("concurrency", str(worker)) for _ in range(10)]
+        return [product_events.record_product_event("concurrency", str(worker)) for _ in range(10)]
 
     def close_repeatedly():
         start.wait()

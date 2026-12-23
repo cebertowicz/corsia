@@ -699,7 +699,6 @@ def test_project_context_dir_supersedes_same_named_root_file(tmp_path, monkeypat
     )
 
 
-@pytest.mark.integration
 class TestBootloaderPatch:
     def _mk(self, client) -> tuple[str, str]:
         r = client.post(f"/api/projects?token={_TOKEN}", json={"name": _unique_name("boot")})

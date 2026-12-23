@@ -44,7 +44,7 @@ from infra.thread_updates_schema import THREAD_UPDATES_SCHEMA_SQL
 from infra.usage_schema import USAGE_SCHEMA_SQL
 from infra.webhook_delivery_schema import WEBHOOK_DELIVERY_SCHEMA_SQL
 from infra.write_hold_indexes import WRITE_HOLD_INDEX_SQL
-SCHEMA_VERSION = 229
+SCHEMA_VERSION = 231
 SCHEMA_SQL = f"""
     {SETTINGS_SCHEMA_SQL}
     {BULLETIN_SCHEMA_SQL}
@@ -132,8 +132,8 @@ SCHEMA_SQL = f"""
     {LESSON_PLACEMENT_CHECK_SCHEMA_SQL}
     {PROVIDER_AVAILABILITY_TABLE_SQL};
     {MODEL_PROFILES_SCHEMA_SQL}
-        CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(thread_id, created_at);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_session_seq
+        CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_thread_seq
         ON messages(thread_id, seq);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_input_order
         ON messages(thread_id, input_order) WHERE input_order IS NOT NULL;
@@ -200,7 +200,7 @@ SCHEMA_SQL = f"""
         )
     );
     CREATE INDEX IF NOT EXISTS idx_active_turns_status ON active_turns(status);
-    CREATE INDEX IF NOT EXISTS idx_active_turns_session ON active_turns(thread_id);
+    CREATE INDEX IF NOT EXISTS idx_active_turns_thread ON active_turns(thread_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_active_turns_one_active
         ON active_turns(thread_id)
         WHERE status IN ('running','waiting_retry');
@@ -436,7 +436,7 @@ SCHEMA_SQL = f"""
         ON artifact_registration_events(affected_thread_id, created_at DESC);
 
     -- Idempotent receipts for artifact_reconcile apply: one row per
-    -- (artifact, identity version, owner session) action so a replayed apply
+    -- (artifact, identity version, owner thread) action so a replayed apply
     -- never double-mutates lifecycle.
     CREATE TABLE IF NOT EXISTS artifact_reconcile_receipts (
         id TEXT PRIMARY KEY,
@@ -449,7 +449,7 @@ SCHEMA_SQL = f"""
         created_at TEXT NOT NULL,
         UNIQUE(artifact_id, identity_version, thread_id)
     );
-    CREATE INDEX IF NOT EXISTS idx_artifact_reconcile_receipts_session
+    CREATE INDEX IF NOT EXISTS idx_artifact_reconcile_receipts_thread
         ON artifact_reconcile_receipts(thread_id, created_at DESC);
 
     {ARTIFACT_RELOCATION_SCHEMA_SQL}

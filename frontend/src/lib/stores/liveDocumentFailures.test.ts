@@ -86,4 +86,22 @@ describe('versioned live failures', () => {
 		await expect(saving).rejects.toThrow("Live updates couldn't be shared for this document.");
 		expect(session.fileError).not.toContain('private fixture');
 	});
+
+	it('shows a file gone outside CORSIA on the bar, keeps the text, and clears it once the file is back', () => {
+		const { session, send } = owner();
+		admit(session, 'manager', [{ kind: 'file_gone', clears_through: 0 }]);
+		session.text.insert(0, 'words on screen');
+		const gone = 'This document was deleted or moved outside CORSIA. Your text stays here until you close it.';
+		send({ type: 'doc_error', kind: 'file_gone', blocking: true, failure_generation: 1766200000000000, message: gone });
+		expect(session.blockingFailures.map(row => row.kind)).toEqual(['file_gone']);
+		expect(session.failureLines).toEqual([gone]);
+		expect(session.text.toString()).toBe('words on screen');
+		send({ type: 'doc_cleared', kind: 'file_gone', clears_through: 1766200000000000 });
+		expect(session.blockingFailures).toEqual([]);
+		expect(session.failureLines).toEqual([]);
+		// A viewer opening while the file is gone is told by the open's blocking list.
+		session.admitFailures({ type: 'doc_opened', live: true, artifact_id: session.artifactId, store_id: session.storeId,
+			setup_incarnation: 'manager', blocking: [{ kind: 'file_gone', failure_generation: 1766200000000001, message: gone }] } as DocumentFrame);
+		expect(session.failureLines).toEqual([gone]);
+	});
 });

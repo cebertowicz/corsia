@@ -3,7 +3,7 @@
 Each test sends the body an agent actually sent. Where the intent is
 unambiguous the call now succeeds; otherwise the one error states the valid
 shape exactly once and carries no generic retry hint, because plan tools
-author their own remedy. Other tools keep the hint.
+author their own remedy. Other tools keep the hint on text that starts with "Error".
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import pytest
 from infra.database import get_db
 from infra.db_fts import _init_messages_fts
 from infra.input_admission import accept_thread_input
+from infra.tool_result_errors import ToolResultText, reported_failure
 from plans import admission, service
 from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
@@ -195,4 +196,19 @@ async def test_other_tools_keep_the_generic_hint(isolated_db):
     assert probe.self_describing_errors is False
     assert result == "Error: probe refused" + ERROR_HINT
     assert invalid.endswith(ERROR_HINT)
+    db.close()
+
+
+@pytest.mark.parametrize(("text", "hint"), [("Probe refused", ""), ("Error: probe refused", ERROR_HINT)])
+@pytest.mark.asyncio
+async def test_a_typed_failure_gets_the_hint_only_when_its_text_starts_with_error(isolated_db, text, hint):
+    thread_id = mk_thread("shape-typed-failure")
+    db = get_db()
+    identity = open_turn(db, thread_id)
+    probe = ProbeTool("typed_probe", result=ToolResultText(text, failed=True))
+
+    result = await execute_as(registry_of(probe), identity, thread_id, "typed_probe")
+
+    assert result == text + hint
+    assert reported_failure(result) is True
     db.close()

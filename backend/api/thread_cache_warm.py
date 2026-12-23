@@ -10,7 +10,7 @@ from api.thread_cache_warm_probe import (
     probe_progress,
     warm_transport_identity,
 )
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
@@ -144,7 +144,7 @@ async def _build_warm_prefix(
         # Rehearse the greeting selection will persist, without publishing it or choosing a model.
         messages.append({"role": "assistant", "content": pending_opening})
     logger.info(
-        f"warm_session_cache: built {len(messages)} prefix messages "
+        f"warm_thread_cache: built {len(messages)} prefix messages "
         f"(history={prefix_info['history_messages']}, "
         f"history_tokens={prefix_info['history_tokens']}, "
         f"trimmed={prefix_info['was_trimmed']}, "
@@ -360,7 +360,7 @@ async def _start_warm_owner(
 
 
 @router.post("/threads/{thread_id}/warm")
-async def warm_session_cache(
+async def warm_thread_cache(
     thread_id: str,
     token: str = "",
     model: str | None = None,
@@ -371,7 +371,7 @@ async def warm_session_cache(
 
     Only setup asks for ``progress``, which publishes live block counts.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     loaded = _load_warm_target(thread_id, user["id"], model)

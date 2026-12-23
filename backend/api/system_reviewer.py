@@ -57,7 +57,7 @@ def reviewer_row(model_id: object) -> dict | None:
     from llm.model_status import get_model_status_rows
 
     return next(
-        (row for row in get_model_status_rows() if row.get("id") == model_id),
+        (row for row in get_model_status_rows(named=str(model_id)) if row.get("id") == model_id),
         None,
     )
 

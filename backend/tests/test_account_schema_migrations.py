@@ -376,6 +376,17 @@ def test_full_startup_78_to_current_parity_once_and_r1_usage_survives(tmp_path):
         fresh.execute("DROP INDEX idx_llm_usage_turn")
         # Nor at 226 -> 227, which adds the covering usage index the per-task read now uses.
         fresh.execute("DROP INDEX idx_llm_usage_node_usage")
+        # Nor the usage index 229 -> 230 renamed: this database still carries it as
+        # idx_llm_usage_session, a fresh one as idx_llm_usage_thread, over the same columns.
+        db.execute("DROP INDEX idx_llm_usage_session")
+        fresh.execute("DROP INDEX idx_llm_usage_thread")
+        # Nor the active-turns index the same step renamed: this database still carries it as
+        # idx_active_turns_session, a fresh one as idx_active_turns_thread, on thread_id.
+        db.execute("DROP INDEX idx_active_turns_session")
+        fresh.execute("DROP INDEX idx_active_turns_thread")
+        # Nor the cache-write split columns step 230 adds after this ladder end.
+        fresh.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_5m_tokens")
+        fresh.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_1h_tokens")
         billing_objects = {
             "vendor_account_billing_revisions",
             "vendor_account_billing_facts",
@@ -969,6 +980,12 @@ def test_genuine_deployed80_upgrades_to_fresh83_once_and_keeps_every_row(tmp_pat
         # 228 -> 229 adds ask places and the person's time zone, and moves set-aside reviews.
         from infra.migration_ask_places import migrate_ask_places
         migrate_ask_places(db)
+        # 229 -> 230 renames the stored session-named indexes.
+        from infra.migration_229_to_230_thread_names import migrate_229_to_230
+        migrate_229_to_230(db)
+        # 230 -> 231 adds the cache-write split columns.
+        from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
+        migrate_230_to_231(db)
         db.commit()
         with closing(sqlite3.connect(":memory:")) as fresh:
             initialize_schema(fresh)
@@ -1102,7 +1119,7 @@ def test_the_ladder_keeps_stored_names_at_78_and_the_account_steps_after_it() ->
     from infra.migration_82_to_83_account_rollover import migrate_82_to_83
     from infra.migration_166_to_167_uniform_signin import migrate_166_to_167
 
-    assert SCHEMA_VERSION == 229
+    assert SCHEMA_VERSION == 231
     assert MIGRATIONS[_LADDER_END] is migrate_166_to_167
     assert (MIGRATIONS[78], MIGRATIONS[79], MIGRATIONS[80], MIGRATIONS[81]) == (migrate_78_to_79, migrate_79_to_80, migrate_80_to_81, migrate_81_to_82)
     assert MIGRATIONS[82] is migrate_82_to_83

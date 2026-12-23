@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from fastapi import APIRouter, HTTPException
 
 from connections import fact_memo
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.database import get_db
 from infra.db_async import run_bulk
 from infra.time import utc_now
@@ -238,7 +238,7 @@ def _cost_totals(db, scope: _UsageScope):
 @router.get("/summary")
 async def cost_summary(token: str, project: str = "all", agent: str = "none", range: str = "12w", days: int | None = None):
     """Get scoped Spending aggregates for Measurement or provider day windows."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
