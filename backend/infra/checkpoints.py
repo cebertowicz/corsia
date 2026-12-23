@@ -17,10 +17,9 @@ from infra.checkpoint_admission import (
     advances_or_switch_refreshes,
     installed_winner,
 )
-from infra.checkpoint_entry_index import index_checkpoint_entries
 from infra.checkpoint_install_validation import cold_install_refusal
 from infra.database import write_transaction
-from infra.continuity_staging import freeze_continuity, merge_staged_edits
+from infra.continuity_staging import freeze_continuity
 
 
 class CheckpointConflictKind(str, Enum):
@@ -278,9 +277,8 @@ def _install_prepared(
     give_back_if_plan_moved: bool,
 ) -> CheckpointRecord | None:
     """Prepare and write one install; None, with nothing written, when the plan moved."""
-    from infra.checkpoint_install_preflight import (
-        finish_preflight, prepare_install_preflight,
-    )
+    from infra.checkpoint_install_preflight import prepare_install_preflight
+    from infra.checkpoint_install_write import write_install
 
     preflight, preflight_error = prepare_install_preflight(
         checkpoint_id, installed_at, db, _required_record)
@@ -309,48 +307,12 @@ def _install_prepared(
         if eligible:
             if preflight_error is not None:
                 raise preflight_error
-            # Freeze pane rows and plan status beside continuity (#1602).
-            from infra.checkpoint_snapshots import (
-                capture_checkpoint_snapshots, plan_status_moved,
-            )
-
-            plan_status_json = preflight[2] if preflight else None
-            if preflight and plan_status_json is not None and plan_status_moved(
-                connection, record.thread_id, preflight[3],
+            if not write_install(
+                connection, record, thread_row=thread_row,
+                through_at=str(boundary["created_at"]), installed_at=installed_at,
+                preflight=preflight, give_back_if_plan_moved=give_back_if_plan_moved,
             ):
-                if give_back_if_plan_moved:
-                    return None
-                plan_status_json = None
-            continuity_snapshot_json = merge_staged_edits(connection, checkpoint_id)
-
-            artifact_snapshot_json, plan_status_snapshot_json = (
-                capture_checkpoint_snapshots(
-                    connection, record.thread_id, thread_row=thread_row,
-                    artifact_snapshot_json=(preflight[1] if preflight else None),
-                    plan_status_json=plan_status_json,
-                )
-            )
-            connection.execute(
-                "UPDATE checkpoints SET status='installed',"
-                "continuity_snapshot_json=?,artifact_snapshot_json=?,"
-                "plan_status_snapshot_json=?,through_at=?,installed_at=?,ended_at=? "
-                "WHERE id=? AND status='captured'",
-                (
-                    continuity_snapshot_json, artifact_snapshot_json,
-                    plan_status_snapshot_json, str(boundary["created_at"]),
-                    installed_at, installed_at,
-                    checkpoint_id,
-                ),
-            )
-            index_checkpoint_entries(connection, checkpoint_id)
-            finish_preflight(
-                preflight, record, thread_row, installed_at, connection,
-            )
-            from infra.input_writes import release_checkpoint_inputs
-
-            release_checkpoint_inputs(
-                connection, str(thread_row["model"] or ""), thread_id=record.thread_id,
-            )
+                return None
         else:
             overtaken_error = refusal or "checkpoint boundary was overtaken"
             if record.error:
