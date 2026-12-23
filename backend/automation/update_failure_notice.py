@@ -11,6 +11,7 @@ from infra.background_tasks import track_background_task
 
 _CLASSIFIER_FAILURE_NOTICE = "update_failure_notice:classifier_failure_notice"
 _CLASSIFIER_LOAD_CRASH_NOTICE = "update_failure_notice:classifier_load_crash_notice"
+_RELAY_STUCK_NOTICE = "update_failure_notice:relay_stuck_notice"
 _FAILED_UPDATE_NOTICE = "update_failure_notice:failed_update_notice"
 _SCHEDULE_LAPSE_NOTICE = "update_failure_notice:schedule_lapse_notice"
 
@@ -168,7 +169,6 @@ def tell_corrections_classifier_failure_detached(
         name=_CLASSIFIER_FAILURE_NOTICE,
     )
     track_background_task(task)
-    task.add_done_callback(_log_notice_failure)
 
 
 def tell_corrections_classifier_load_crash_detached(
@@ -180,7 +180,20 @@ def tell_corrections_classifier_load_crash_detached(
         name=_CLASSIFIER_LOAD_CRASH_NOTICE,
     )
     track_background_task(task)
-    task.add_done_callback(_log_notice_failure)
+
+
+def tell_relay_stuck_detached(owner_id: str, summary: str, *, delivery_id: str) -> None:
+    """Tell the CORSIA agent that the relay connection needs someone, without holding the connection's task.
+
+    Detached because the agent's own answer may be to change that connection, which cancels its task.
+    """
+    track_background_task(asyncio.create_task(
+        _tell_conductor_about_owner_notice(
+            owner_id, summary, event_type="system.relay_connection_stuck", delivery_id=delivery_id,
+            notice_name="relay connection",
+        ),
+        name=_RELAY_STUCK_NOTICE,
+    ))
 
 
 def tell_conductor_detached(operation_id: str) -> None:
@@ -189,7 +202,6 @@ def tell_conductor_detached(operation_id: str) -> None:
         tell_conductor_about_failed_update(operation_id), name=_FAILED_UPDATE_NOTICE
     )
     track_background_task(task)
-    task.add_done_callback(_log_notice_failure)
 
 
 def tell_scheduled_lapse_detached(
@@ -204,9 +216,3 @@ def tell_scheduled_lapse_detached(
         name=_SCHEDULE_LAPSE_NOTICE,
     )
     track_background_task(task)
-    task.add_done_callback(_log_notice_failure)
-
-
-def _log_notice_failure(task: asyncio.Task) -> None:
-    if not task.cancelled() and task.exception() is not None:
-        logger.opt(exception=task.exception()).error("update failure conductor notice failed")

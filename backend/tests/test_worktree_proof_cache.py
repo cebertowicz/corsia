@@ -229,20 +229,21 @@ def test_listing_error_fails_closed_with_no_git_grant(tmp_path, monkeypatch, war
 
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import repo_sandbox_profile
     from tools.sandbox_config import repo_has_verified_worktree
 
     repo = (tmp_path / "repo").resolve()
     first, _ = linked(repo, "one")
     linked(repo, "two")
     policy = RepoPolicy("project", "repo", repo, "main", True)
-    monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _: [])
+    monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _: [])
 
     def profile():
         return shell_guard.pinned_repo_sandbox_profile(
             "printf probe", str(first), policies=[policy], grant_policies=[policy],
         )
 
-    grant = shell_guard._git_dir_grant(repo)
+    grant = repo_sandbox_profile._git_dir_grant(repo)
     if warm:
         assert grant in profile()  # leaves a cached proof for "one"
     real_iterdir = Path.iterdir

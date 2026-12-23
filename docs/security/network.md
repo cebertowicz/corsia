@@ -40,6 +40,8 @@ Outbound network access is **not limited**. Agent shells, the `web_fetch` tool, 
 
 On Linux the sandbox has no network namespace, so the same is true there.
 
+CORSIA itself can hold one connection open to a measurement relay, only if one was set up through its API. Measurements for one agent come in over that connection, and it opens no port (`backend/infra/relay_client.py`). See [Data and privacy](data-and-privacy.md) for what it sends.
+
 This is the main reason an agent that has been tricked is dangerous: anything it can read, it can send. See [Untrusted content](untrusted-content.md) and [Known limits](limits.md).
 
 ## Check it yourself
