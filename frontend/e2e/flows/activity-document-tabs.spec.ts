@@ -62,6 +62,7 @@ test('a document opened from Activity uses its chat’s tabs', async ({ page, re
 	else {
 		await expect(page.locator('.pane-col').getByRole('tab')).toHaveCount(2);
 		await expect(page.locator('.pane-col').getByRole('tab', { selected: true }), 'the new tab is scrolled fully into the strip').toBeInViewport({ ratio: 0.99 });
+		await expect(page.locator('.pane-col .tab-wrap.active .tab-close'), 'with its close').toBeInViewport({ ratio: 0.99 });
 	}
 	await frame('2-link-pressed');
 

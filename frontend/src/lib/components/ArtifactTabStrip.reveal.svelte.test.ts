@@ -43,6 +43,8 @@ describe('ArtifactTabStrip reveal', () => {
 		flushSync();
 		await tick();
 		expect(scrollIntoView).toHaveBeenCalledOnce();
+		const revealed = scrollIntoView.mock.contexts[0] as HTMLElement;
+		expect(revealed.querySelector('[aria-label="Close b.md"]'), 'its close is revealed with it').not.toBeNull();
 
 		scrollIntoView.mockClear();
 		props.tabs = props.tabs.map((t) => (t.instanceId === 'b' ? { ...t, loadedRevision: 'r2', latestRevision: 'r2' } : t));

@@ -90,7 +90,8 @@
 	function revealTab(instanceId: string) {
 		const tab = Array.from(stripEl?.querySelectorAll<HTMLElement>('.tab') ?? [])
 			.find((element) => element.dataset.tabId === instanceId);
-		tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+		// The whole pill, so its close comes into view with its name.
+		tab?.closest('.tab-wrap')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
 		requestAnimationFrame(refreshScrollEdges);
 	}
 
@@ -210,6 +211,7 @@
 	.tabs {
 		display: flex; align-items: stretch; flex: 1; min-width: min(var(--tab-floor), 100%);
 		overflow-x: auto; scrollbar-width: none;
+		scroll-padding-inline: var(--space-4); /* a revealed tab stops clear of the edge fades below */
 		gap: 2px;
 	}
 	.tabs::-webkit-scrollbar { display: none; }
