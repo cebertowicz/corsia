@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -163,12 +164,14 @@ _COUNT_TO_200K = (
 )
 
 
-def test_a_commit_with_unchanged_files_never_beats_and_joins_on_error(tmp_path, monkeypatch):
-    """An idle commit cannot be made to look healthy by the observer's timer."""
+@pytest.mark.parametrize(("phase", "bytes_per_look"), [("starting", 0), ("recovering", 4096)])
+def test_a_commit_with_unchanged_files_never_beats_and_joins_on_error(tmp_path, monkeypatch, phase, bytes_per_look):
+    """Neither the observer's timer nor, once other startup work runs, that work's reads make it look healthy."""
     conn = sqlite3.connect(tmp_path / "corsia.db")
     conn.execute("CREATE TABLE kept (x)")
     conn.commit()
     startup_progress.begin(tmp_path / "runtime")
+    startup_progress.mark(phase)
     before = read(tmp_path / "runtime")["seq"]
     checked = threading.Event()
     calls = []
@@ -182,8 +185,9 @@ def test_a_commit_with_unchanged_files_never_beats_and_joins_on_error(tmp_path, 
         return result
 
     monkeypatch.setattr(startup_progress, "_file_stamp", stamp)
-    # The counter is the whole test process's, so hold it still: this case is an idle commit.
-    monkeypatch.setattr(startup_progress.proc_rusage, "disk_read_bytes", lambda: 4096)
+    # The real counter is the whole test process's, so each case sets what it answers.
+    reads = itertools.count(4096, bytes_per_look)
+    monkeypatch.setattr(startup_progress.proc_rusage, "disk_read_bytes", lambda: next(reads))
     monkeypatch.setattr(startup_progress, "FILE_ACTIVITY_SECONDS", 0.001)
     monkeypatch.setattr(startup_progress, "HEARTBEAT_SECONDS", 0.0)
     try:

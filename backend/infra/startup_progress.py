@@ -34,11 +34,10 @@ startup step doing database work keeps ``seq`` moving, in every phase. Some
 database work makes no VM callbacks: checkpoint I/O, and any single operation
 that walks a whole b-tree, such as ``DROP INDEX``. During startup transactions
 and post-commit checkpoints a scoped observer therefore also beats when the
-database or WAL changed on disk, or when this process read from the disk. It
-counts reads and not writes because each beat writes this file. It never beats
-while neither moves, and is joined when the observed work exits. Deleting an old
-backup beats as its blocks are freed. Work that does none of this between two
-marks does not beat.
+database or WAL changed on disk or, before ``recovering``, when this process
+read from the disk. It counts reads and not writes because each beat writes this
+file. It never beats while neither moves, and is joined when the observed work
+exits. Work that does none of this between two marks does not beat.
 
 Writes are no-ops until ``begin`` and after ``finish`` or ``fail``, so code
 shared with tools and tests (``migrate_to_current``) publishes nothing outside
@@ -134,12 +133,15 @@ def database_io(conn: sqlite3.Connection) -> Iterator[None]:
 
     That is a write to this connection's database or WAL, or a disk read by this
     process: never a timer alone, and never log writes. The read counter is the
-    whole process's, but nothing else in it reads much before the port binds.
+    whole process's, so it counts only until ``recovering``: from there startup runs
+    other work beside this, whose reads would make a stuck transaction look alive.
     No SQLite calls run in the observer, which is joined as soon as the work exits.
     """
-    if _state is None:
+    state = _state
+    if state is None:
         yield
         return
+    reads_are_ours = state["phase"] != "recovering"
     source = next((Path(filename) for _, name, filename in conn.execute("PRAGMA database_list")
                    if name == "main" and filename), None)
     if source is None:
@@ -149,7 +151,8 @@ def database_io(conn: sqlite3.Connection) -> Iterator[None]:
     stopped, ready = threading.Event(), threading.Event()
 
     def work_done() -> tuple[object, ...]:
-        return proc_rusage.disk_read_bytes(), *(_file_stamp(file) for file in files)
+        read = proc_rusage.disk_read_bytes() if reads_are_ours else None
+        return read, *(_file_stamp(file) for file in files)
 
     def observe() -> None:
         try:
