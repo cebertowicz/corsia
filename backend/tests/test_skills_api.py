@@ -3,10 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import uuid
 
-import pytest
 from auth_fixtures import OWNER_TOKEN, OTHER_TOKEN
-
-pytestmark = pytest.mark.integration
 
 _TOKEN = OWNER_TOKEN
 _OTHER_TOKEN = OTHER_TOKEN

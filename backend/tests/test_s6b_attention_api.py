@@ -25,8 +25,6 @@ from auth_fixtures import OWNER_TOKEN, OTHER_TOKEN
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-pytestmark = pytest.mark.integration
-
 _TOKEN = OWNER_TOKEN
 _GOOD = {"requested_action": "approve budget", "evidence": "Q3", "confidence": "high",
          "urgency": "high", "attention_state": "raised"}

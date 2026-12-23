@@ -11,6 +11,7 @@ from infra.send_types import SendRejected
 from infra.thread_inputs import thread_admission_state
 from llm.resolution import ModelUnavailableError, resolve_execution_target
 from plans.public import (
+    collect_wake_recipients,
     create_feedback_node,
     feedback_item_counts,
     load_feedback_items,
@@ -199,10 +200,12 @@ def deliver_claimed(db, batch: Any) -> DeliveryResult:
 
     health_records.received(db, created.node_id, recipient, items)
     # The page's one claim decides which run hears it now; nothing else notes the delivery.
-    page_claims.route(db, recipient, created.node_id, batch, items,
-                      selected=created.created and recipient in created.selected_threads)
+    woken = list(created.selected_threads)
+    with collect_wake_recipients(db, woken):
+        page_claims.route(db, recipient, created.node_id, batch, items,
+                          selected=created.created and recipient in created.selected_threads)
     return DeliveryResult(
         outcome="node",
         node_id=created.node_id,
-        woken_threads=created.selected_threads,
+        woken_threads=tuple(woken),
     )
