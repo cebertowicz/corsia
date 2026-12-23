@@ -6,6 +6,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from core.skill_sidecar import SIDECAR_FILE
 from core.skill_validation import declares_sidecar, instruction_section, parse_frontmatter
 from core.skill_validation import is_skill_file
@@ -15,6 +17,7 @@ from infra.database import get_db
 from infra.db_async import run_in_db, run_off_db
 from infra.guidance_git import GitFault, file_version, workspace_repository
 from infra.guidance_history_paths import LOCAL_EDIT_MARK
+from infra.guidance_states import history_is_off
 from infra.system_package import system_package_dir
 from plans.public import PlanInputError
 from tools.add_needs_workflow import validate as validate_add_needs_workflow
@@ -263,11 +266,14 @@ def _editable_workflow_version(path) -> str | None:
 
     A skill whose frontmatter points at its ``corsia.yaml`` carries both files' versions,
     so a step edit changes it; a stray ``corsia.yaml`` nothing points at does not. Any Git
-    fault records null (never a clean SHA), through the guidance runner.
+    fault records null (never a clean SHA), through the guidance runner, and logs its cause:
+    the null alone doesn't say why.
     """
 
-    repo, _why = workspace_repository(Path(config.WORKSPACE))
+    repo, why = workspace_repository(Path(config.WORKSPACE))
     if repo is None:
+        if not history_is_off(why):
+            logger.warning("workflow version unavailable for {}: {}", path, why)
         return None
     sidecar = Path(path).parent / SIDECAR_FILE
     try:
@@ -275,7 +281,8 @@ def _editable_workflow_version(path) -> str | None:
         if version is None or not _points_at_sidecar(Path(path), sidecar):
             return version
         sidecar_version = file_version(repo, sidecar)
-    except (GitFault, ValueError):
+    except (GitFault, ValueError) as exc:
+        logger.warning("workflow version unavailable for {}: {}", path, exc)
         return None
     return None if sidecar_version is None else f"{version}+{sidecar_version}"
 

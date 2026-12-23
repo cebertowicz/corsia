@@ -6,8 +6,9 @@ this module owns only the durable write of that result.
 
 The binding is attribution, never execution authority: nothing reads these
 columns to select, admit or settle work. A Native mid-Turn checkpoint
-continuation rebinds the Turn to its new list, so usage receipts stored after
-it name the list their calls were made under.
+continuation, a Claude Code launch and a Codex cold start each rebind the Turn
+to the list they deliver, so usage receipts stored after it name the list their
+calls were made under.
 """
 
 from __future__ import annotations

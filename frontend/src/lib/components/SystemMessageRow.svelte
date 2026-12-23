@@ -222,7 +222,7 @@
 		border-radius: 0;
 	}
 	.message-content.system-interrupt {
-		color: var(--red);
+		color: var(--red-text);
 		background: rgba(239, 68, 68, 0.08);
 		border: 1px solid rgba(239, 68, 68, 0.2);
 	}
@@ -235,7 +235,7 @@
 		font-size: var(--text-footnote);
 	}
 	.message-content.harness-error {
-		color: var(--red);
+		color: var(--red-text);
 		background: rgba(239, 68, 68, 0.08);
 		border: 1px solid rgba(239, 68, 68, 0.22);
 		text-align: left;

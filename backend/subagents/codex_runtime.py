@@ -272,11 +272,11 @@ async def _spawn_turn(
     payload = await run_in_db(_resolve_spawn_payload,
         thread_id=thread_id, text=text,
         current_input_message_id=current_input_message_id, codex_thread_id=codex_thread_id,
-        catalog_model_id=catalog_model_id,
-        context_window=windows.effective,
+        catalog_model_id=catalog_model_id, transport_model=model,
+        expected_reported_model=expected_reported_model, harness=harness,
+        manifest_turn_id=successor_turn_id, context_window=windows.effective,
         prepared_context=prepared_context,
-        working_dir=working_dir,
-        project_id=project_id,
+        working_dir=working_dir, project_id=project_id,
         db=None,
     )
     return await _spawn_app_server_turn(

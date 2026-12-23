@@ -7,6 +7,7 @@ a refusal or a skip. ``admit_fork`` refuses a limited account again at the claim
 from __future__ import annotations
 
 from core.checkpoint_types import CheckpointProviderForkRequest
+from core.checkpoint_types import CheckpointRecord
 from core.checkpoint_types import CheckpointTargetLimited
 from infra.db_async import run_in_db
 
@@ -30,3 +31,17 @@ async def refuse_limited_target(provider_request: CheckpointProviderForkRequest)
     )
     if held is not None:
         raise CheckpointTargetLimited(held)
+
+
+async def failed_fold_hold(record: CheckpointRecord):
+    """The usage-limit hold on a failed fold's writer, read from the stored verdict only.
+
+    The same predicate as the fold gate (``limited_admission`` on the thread's
+    chosen account), so a fold that failed on a limit holds only once that
+    limit is recorded; an unrecorded one finds nothing and fails visibly.
+    """
+    if record.status != "failed":
+        return None
+    from infra.held_admission import limited_admission
+
+    return await run_in_db(limited_admission, record.thread_id, record.writer_model)
