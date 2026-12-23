@@ -87,7 +87,11 @@
 		return typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 	}
 
+	/** The tab last brought into view, until the person scrolls the strip themselves. */
+	let revealed: string | null = null;
+
 	function revealTab(instanceId: string) {
+		revealed = instanceId;
 		const tab = Array.from(stripEl?.querySelectorAll<HTMLElement>('.tab') ?? [])
 			.find((element) => element.dataset.tabId === instanceId);
 		// The whole pill, so its close comes into view with its name.
@@ -96,6 +100,7 @@
 	}
 
 	function onWheel(event: WheelEvent) {
+		revealed = null;
 		const el = stripEl;
 		if (!el || event.deltaY === 0) return;
 		event.preventDefault();
@@ -107,7 +112,11 @@
 		if (!el) return;
 		refreshScrollEdges();
 		if (typeof ResizeObserver === 'undefined') return;
-		const observer = new ResizeObserver(refreshScrollEdges);
+		// A strip that changes size lays its names out again, so the open tab is no longer where the last scroll was aimed.
+		const observer = new ResizeObserver(() => {
+			refreshScrollEdges();
+			if (revealed) revealTab(revealed);
+		});
 		observer.observe(el);
 		return () => observer.disconnect();
 	});
@@ -147,6 +156,7 @@
 		bind:this={stripEl}
 		onscroll={refreshScrollEdges}
 		onwheel={onWheel}
+		onpointerdown={() => { revealed = null; }}
 	>
 		{#each tabs as t, i (t.instanceId)}
 			{@const key = t.instanceId}

@@ -58,4 +58,36 @@ describe('ArtifactTabStrip reveal', () => {
 		await tick();
 		expect(scrollIntoView).toHaveBeenCalledOnce();
 	});
+
+	it('reveals the open tab again when the strip changes size, until the person scrolls it', async () => {
+		const realObserver = globalThis.ResizeObserver;
+		let resized = () => {};
+		globalThis.ResizeObserver = class {
+			constructor(run: () => void) { resized = run; }
+			observe() {} unobserve() {} disconnect() {}
+		} as unknown as typeof ResizeObserver;
+		try {
+			component = mount(ArtifactTabStrip, {
+				target: host, props: { tabs: [tab('a'), tab('b')], activeKey: 'b', onSelect: () => {}, onClose: () => {} },
+			});
+			flushSync();
+			await tick();
+			scrollIntoView.mockClear();
+
+			resized();
+			expect(scrollIntoView, 'the row was laid out again, so the open tab moved').toHaveBeenCalledOnce();
+			expect((scrollIntoView.mock.contexts[0] as HTMLElement).querySelector('[aria-label="Close b.md"]')).not.toBeNull();
+
+			for (const own of [new WheelEvent('wheel', { deltaY: -40, bubbles: true }), new WheelEvent('wheel', { deltaX: -40, bubbles: true }), new Event('pointerdown', { bubbles: true })]) {
+				resized();
+				scrollIntoView.mockClear();
+				host.querySelector('.tab')!.dispatchEvent(own);
+				resized();
+				expect(scrollIntoView, `${own.type}: their place in the strip is kept`).not.toHaveBeenCalled();
+				host.querySelector<HTMLElement>('[data-tab-id="b"]')!.dispatchEvent(new FocusEvent('focus'));
+			}
+		} finally {
+			globalThis.ResizeObserver = realObserver;
+		}
+	});
 });

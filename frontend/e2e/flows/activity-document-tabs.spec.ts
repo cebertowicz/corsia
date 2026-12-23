@@ -94,3 +94,37 @@ test('a document opened from Activity uses its chat’s tabs', async ({ page, re
 	await expect(page.locator('.cm-content')).toContainText(PASSAGE);
 	await frame('4-in-the-chat');
 });
+
+/** The strip lays its names out again as the pane opens, after its first scroll was already aimed. */
+test('coming back to an item in Activity shows its tab among many', async ({ page, request }, info) => {
+	test.skip(info.project.name === 'chromium-mobile', 'a phone names the open document instead of showing a strip');
+	page.setDefaultTimeout(15_000);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const title = `activity-return-${Date.now()}`;
+	const [many, one] = [await createThread(request, title), await createThread(request, `${title}-other`)];
+	const tabs = [];
+	for (const name of ['route-notes', 'permits-and-insurance', 'crew-leads', 'tool-list', 'budget', 'weather-plan']) {
+		const doc = await createDocument(request, many, `${title}-${name}.md`);
+		tabs.push({ kind: 'document', instanceId: `doc-${name}`, artifactId: doc.artifactId, path: doc.docPath, title: doc.name, threadId: null, loadedRevision: null, latestRevision: null, status: 'ready' });
+	}
+	const plan = await createDocument(request, many, `${title}-plan.md`);
+	const signs = await createDocument(request, one, `${title}-signs.md`);
+	raiseAsk(many, plan.artifactId, 'Review the plan');
+	raiseAsk(one, signs.artifactId, 'Review the signs');
+	await page.addInitScript(([id, open]) => {
+		localStorage.setItem('corsia:artifactWorkspace:v1', JSON.stringify({
+			threads: { [id as string]: { tabs: open, activeTabId: 'doc-route-notes', visible: true, activeSurface: 'artifact' } }, splitWidth: null,
+		}));
+	}, [many, tabs] as const);
+
+	await loginByUrl(page);
+	await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
+	const row = (text: string) => page.locator('[data-activity-row]').filter({ hasText: text });
+	const openTab = page.locator('.pane-col .tab-wrap.active');
+	for (const [text, doc, count] of [['Review the plan', plan, 7], ['Review the signs', signs, 1], ['Review the plan', plan, 7]] as const) {
+		await row(text).click();
+		await expect(openTab).toContainText(doc.name);
+		await expect(page.locator('.pane-col').getByRole('tab')).toHaveCount(count);
+	}
+	await expect(openTab, 'the open document’s tab is whole in the strip').toBeInViewport({ ratio: 0.99 });
+});
