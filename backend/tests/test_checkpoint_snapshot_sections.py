@@ -97,31 +97,36 @@ def _release(thread_id: str, name: str) -> None:
 
 
 def _plan_with_task(task_title: str = "Working task", *, open_leaves: int = 1):
-    """Ensure the thread's plan and return (plan, selected node, extra nodes)."""
-    from plans import admission, service
+    """Ensure the thread's plan and return (plan, selected node, extra nodes).
 
-    db = _db()
+    One plan write, as every caller outside a test makes it: its status is
+    marked owed, then journaled once it commits.
+    """
+    from plans import admission, plan_write, service
+
+    connection = _db()
     try:
-        plan = service.ensure_plan("thread", THREAD, db=db)
-        selected = service.add_node(
-            plan.id, kind="task", title=task_title,
-            acceptance_criteria="Done", db=db,
-        )
-        service.transition_node(selected.id, "active", actor_id=THREAD, db=db)
-        admission.select(
-            selected.id, actor_id=THREAD, provenance="test", db=db, touch=False,
-        )
-        extras = [
-            service.add_node(
-                plan.id, kind="task", title=f"Open {i}",
+        with plan_write.transaction(connection) as db:
+            plan = service.ensure_plan("thread", THREAD, db=db)
+            selected = service.add_node(
+                plan.id, kind="task", title=task_title,
                 acceptance_criteria="Done", db=db,
             )
-            for i in range(open_leaves - 1)
-        ]
-        db.commit()
+            service.transition_node(selected.id, "active", actor_id=THREAD, db=db)
+            admission.select(
+                selected.id, actor_id=THREAD, provenance="test", db=db, touch=False,
+            )
+            extras = [
+                service.add_node(
+                    plan.id, kind="task", title=f"Open {i}",
+                    acceptance_criteria="Done", db=db,
+                )
+                for i in range(open_leaves - 1)
+            ]
+        connection.commit()
         return plan, selected, extras
     finally:
-        db.close()
+        connection.close()
 
 
 def _create_and_capture(checkpoint_id: str = "cp-1") -> None:
@@ -506,37 +511,124 @@ def test_normal_install_computes_plan_status_before_the_writer(snap, monkeypatch
     )
 
 
-def test_plan_write_between_preflight_and_writer_replaces_the_prepared_status(
-    snap, monkeypatch,
-):
-    """A plan write that commits between the two reads wins over the prepared JSON."""
+def _in_the_gap(monkeypatch, change, *, times: int) -> list[bool]:
+    """Run ``change(db)`` after the preflight, before the writer, on the first ``times`` tries.
+
+    Returns the list each projection read appends to: whether the writer was open.
+    """
     from contextlib import contextmanager
 
     import infra.checkpoints as checkpoints_module
+    from plans import status_context
 
-    _plan, selected, _extras = _plan_with_task()
     original_writer = checkpoints_module.write_transaction
+    original_projection = status_context.projection
+    entered: list[bool] = []
+    open_now: list[bool] = []
+    computed_inside: list[bool] = []
 
     @contextmanager
     def writer(db, *, scope):
-        if scope == "checkpoint_install":
-            # A plan write lands after the preflight read and before the writer.
-            # The trigger moves the plan revision, so the stamp check inside
-            # the writer refuses the prepared JSON.
-            db.execute(
-                "UPDATE plan_nodes SET title='Renamed task', updated_at='t9' "
-                "WHERE id=?",
-                (selected.id,),
-            )
-            db.commit()
+        if scope != "checkpoint_install":
+            with original_writer(db, scope=scope) as connection:
+                yield connection
+            return
+        entered.append(True)
+        if len(entered) <= times:
+            change(db)
         with original_writer(db, scope=scope) as connection:
-            yield connection
+            open_now.append(True)
+            try:
+                yield connection
+            finally:
+                open_now.pop()
+
+    def projection(db_, plan_row, *, actor, clock=None):
+        computed_inside.append(bool(open_now))
+        return original_projection(db_, plan_row, actor=actor, clock=clock)
 
     monkeypatch.setattr(checkpoints_module, "write_transaction", writer)
+    monkeypatch.setattr(status_context, "projection", projection)
+    return computed_inside
+
+
+@pytest.mark.parametrize("times, inside", [(1, [False, False]), (2, [False, False, True])])
+def test_plan_write_between_preflight_and_writer_replaces_the_prepared_status(
+    snap, monkeypatch, times, inside,
+):
+    """A changed plan gives the writer back once; a second change is read inside it."""
+    _plan, selected, _extras = _plan_with_task()
+    renames: list[str] = []
+
+    def rename(db):
+        renames.append(f"Renamed {len(renames) + 1}")
+        db.execute(
+            "UPDATE plan_nodes SET title=?, updated_at='t9' WHERE id=?",
+            (renames[-1], selected.id),
+        )
+        db.commit()
+
+    computed_inside = _in_the_gap(monkeypatch, rename, times=times)
     _install_checkpoint()
 
     plan_status = json.loads(_record().plan_status_snapshot_json)
-    assert plan_status["current_task"]["title"] == "Renamed task"
+    assert plan_status["current_task"]["title"] == renames[-1]
+    assert len(renames) == times
+    assert computed_inside == inside
+
+
+@pytest.mark.parametrize("drained", [True, False])
+def test_a_release_that_moves_no_revision_still_replaces_the_prepared_status(
+    snap, monkeypatch, drained,
+):
+    """Only the dirty marker, or the journal row its drain leaves, shows this change."""
+    from plans import admission, plan_write, status_drain
+
+    plan, selected, _extras = _plan_with_task()
+    if not drained:
+        monkeypatch.setattr(status_drain, "schedule", lambda *_args: None)
+    seen: list[tuple] = []
+
+    def plan_row(db):
+        return tuple(db.execute(
+            "SELECT p.revision, p.updated_at, (SELECT COUNT(*) FROM plan_status_dirty) "
+            "FROM plans p WHERE p.id=?", (plan.id,),
+        ).fetchone())
+
+    def release(db):
+        seen.append(plan_row(db))
+        with plan_write.transaction(db) as connection:
+            admission.release(selected.id, "test", db=connection)
+        seen.append(plan_row(db))
+
+    computed_inside = _in_the_gap(monkeypatch, release, times=1)
+    _install_checkpoint()
+
+    (revision, updated_at, owed), after = seen
+    assert owed == 0 and after == (revision, updated_at, 0 if drained else 1)
+    assert json.loads(_record().plan_status_snapshot_json)["current_task"] is None
+    assert True not in computed_inside
+
+
+def test_an_unreadable_stamp_is_logged_and_the_status_is_read_again(snap, monkeypatch, caplog):
+    from infra import checkpoint_snapshots
+
+    _plan_with_task()
+    original = checkpoint_snapshots.plan_status_stamp
+    calls: list[bool] = []
+
+    def refuse_second(connection, thread_id):
+        calls.append(True)
+        if len(calls) == 2:
+            raise sqlite3.OperationalError("stamp unavailable")
+        return original(connection, thread_id)
+
+    monkeypatch.setattr(checkpoint_snapshots, "plan_status_stamp", refuse_second)
+    _install_checkpoint()
+
+    assert len(calls) == 4
+    assert "stamp unreadable" in caplog.text and "stamp unavailable" in caplog.text
+    assert json.loads(_record().plan_status_snapshot_json)["current_task"]["title"] == "Working task"
 
 
 def test_install_inside_an_enclosing_transaction_still_stores_plan_status(snap):
@@ -573,8 +665,8 @@ def test_plan_read_failure_stores_the_marker_and_installs(snap, monkeypatch):
     assert _record().plan_status_snapshot_json == CAPTURE_FAILED_JSON
 
 
-def test_preflight_plan_read_failure_does_not_fail_the_install(snap, monkeypatch):
-    """A refused preflight plan read degrades to the in-writer capture, not a failure."""
+def test_preflight_plan_read_failure_does_not_fail_the_install(snap, monkeypatch, caplog):
+    """A refused preflight plan read degrades to the in-writer capture, logged, not a failure."""
     from plans import status_context
     from plans.errors import PlanError
 
@@ -593,6 +685,7 @@ def test_preflight_plan_read_failure_does_not_fail_the_install(snap, monkeypatch
 
     plan_status = json.loads(_record().plan_status_snapshot_json)
     assert plan_status["current_task"]["title"] == "Working task"
+    assert "plan status not prepared" in caplog.text and "plan read refused" in caplog.text
 
 
 # --- render: pure, paused, off-contract, legacy ------------------------------

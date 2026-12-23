@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Callable
 
 from infra.database import get_db
+
+logger = logging.getLogger(__name__)
 
 
 #: (presence line, artifact snapshot JSON, plan status JSON, plan status stamp).
@@ -54,9 +57,9 @@ def _plan_status_view(
     projection and the stamp it depends on at one committed state. The writer
     keeps the projection only while its own stamp read is unchanged.
 
-    ``(None, None)`` when the plan read fails the way the in-writer capture
-    already degrades on: the writer then computes the status inside and stores
-    its own failure marker, so a preflight read failure can neither fail an
+    ``(None, None)``, logged, when the plan read fails the way the in-writer
+    capture already degrades on: the writer then computes the status inside
+    and stores its own failure marker, so a preflight read failure can neither fail an
     install that succeeds today nor become the preflight error. Any other
     error propagates to the preflight error, replayed only once eligibility
     is confirmed.
@@ -79,6 +82,10 @@ def _plan_status_view(
                 plan_status_stamp(connection, thread_id),
             )
         except _EXPECTED_CAPTURE_FAILURES:
+            logger.warning(
+                "checkpoint plan status not prepared for thread %s; the install builds it"
+                " inside its write", thread_id, exc_info=True,
+            )
             return None, None
     finally:
         connection.execute("ROLLBACK")

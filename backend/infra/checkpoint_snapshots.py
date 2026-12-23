@@ -10,9 +10,9 @@ An already-owned caller transaction captures inside the checkpoint transaction,
 against that transaction's connection, so all three columns freeze at one
 commit. Normal installs and clean caller-provided connections preflight the
 artifact pane and the plan status before their writer begins, then carry those
-bytes into the atomic checkpoint update. The prepared plan status is reused
-inside the writer only while ``plan_status_stamp`` shows the thread's own plan
-unchanged; a change, or no prepared value, computes it inside as before. Both
+bytes into the atomic checkpoint update. The prepared plan status is kept only
+while ``plan_status_stamp`` shows the thread's own plan unchanged
+(``checkpoints.install``). Both
 captures are best-effort by section: the artifact query and the plan projection
 belong to other lanes, and a failure in either must not block the checkpoint's
 own install. A failed section stores
@@ -59,7 +59,7 @@ TRIGGER_MAX_CHARS = 60
 def capture_checkpoint_snapshots(
     connection: sqlite3.Connection, thread_id: str, *, thread_row: sqlite3.Row,
     artifact_snapshot_json: str | None = None,
-    prepared: tuple[str | None, tuple | None] | None = None,
+    plan_status_json: str | None = None,
 ) -> tuple[str, str]:
     """Return the artifact and plan-status snapshot JSON for one install.
 
@@ -71,25 +71,17 @@ def capture_checkpoint_snapshots(
     error) returns ``CAPTURE_FAILED_JSON`` for its column; other errors
     propagate.
 
-    ``prepared`` carries a plan status read before the writer with its
-    ``plan_status_stamp``. It is kept only while a stamp read here is
-    unchanged; a different stamp, a failed stamp read, or no prepared value
-    computes the projection inside the writer, exactly as an install without
-    a preflight does.
+    ``artifact_snapshot_json`` and ``plan_status_json`` are values the caller
+    prepared before its writer and has checked are still current; a missing
+    one is computed here.
     """
     artifact_json = (
         artifact_snapshot_json
         if artifact_snapshot_json is not None
         else capture_artifact_snapshot(connection, thread_id)
     )
-    plan_status_json, plan_stamp = prepared if prepared is not None else (None, None)
-    if plan_status_json is not None and plan_stamp is not None:
-        try:
-            unchanged = plan_status_stamp(connection, thread_id) == plan_stamp
-        except _EXPECTED_CAPTURE_FAILURES:
-            unchanged = False
-        if unchanged:
-            return artifact_json, plan_status_json
+    if plan_status_json is not None:
+        return artifact_json, plan_status_json
     try:
         plan_json = _plan_status_snapshot(
             connection, thread_id, thread_row,
@@ -137,10 +129,14 @@ def plan_status_stamp(connection: sqlite3.Connection, thread_id: str) -> tuple:
     """A cheap fingerprint of the thread's own plan, as its status shows it.
 
     One indexed row for the thread's own plan (``UNIQUE(owner_kind,
-    owner_id)``) beside its dirty marker: ``revision``, which every node,
-    dependency and artifact-link write bumps, the ``updated_at`` that write
-    set, and ``dirty_seq``, which every plan write takes in its own
-    transaction (``plans.status_context.mark_touched``). A caller may keep a
+    owner_id)``): ``revision``, which every node, dependency and artifact-link
+    write bumps, and the ``updated_at`` that write set. Selecting or releasing
+    a task can move neither, so two more follow it: ``dirty_seq``, the marker
+    every plan write leaves in its own transaction
+    (``plans.status_context.mark_touched``), and the seq of the plan's newest
+    journaled status, because the drain that removes that marker journals the
+    new status in the same write when it says anything new
+    (``plans.status_drain``). Neither seq is ever reused. A caller may keep a
     projection it computed earlier only while this tuple is unchanged.
 
     It does not cover what the status says about other threads (a worker's
@@ -148,15 +144,31 @@ def plan_status_stamp(connection: sqlite3.Connection, thread_id: str) -> tuple:
     status shows them as of its own ``as_of``, earlier than the install by the
     wait for the writer.
     """
+    from plans.status_context import CHANGE_KIND
+
     row = connection.execute(
-        """SELECT p.revision, p.updated_at, dirty.dirty_seq
+        """SELECT p.revision, p.updated_at, dirty.dirty_seq,
+                  (SELECT seq FROM context_change_journal
+                   WHERE object_kind='plan' AND object_id=p.id AND change_kind=?
+                   ORDER BY seq DESC LIMIT 1) AS journaled_seq
            FROM plans p LEFT JOIN plan_status_dirty dirty ON dirty.plan_id=p.id
            WHERE p.owner_kind='thread' AND p.owner_id=?""",
-        (thread_id,),
+        (CHANGE_KIND, thread_id),
     ).fetchone()
-    if row is None:
-        return (None,)
-    return (row["revision"], row["updated_at"], row["dirty_seq"])
+    return (None,) if row is None else tuple(row)
+
+
+def plan_status_moved(
+    connection: sqlite3.Connection, thread_id: str, stamp: tuple | None,
+) -> bool:
+    """Whether the thread's own plan changed since ``stamp``; a failed read, logged, says yes."""
+    try:
+        return plan_status_stamp(connection, thread_id) != stamp
+    except _EXPECTED_CAPTURE_FAILURES:
+        log.warning(
+            "checkpoint plan status stamp unreadable for thread %s", thread_id, exc_info=True,
+        )
+        return True
 
 
 def _plan_status_snapshot(
