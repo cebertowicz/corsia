@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 
@@ -173,7 +174,7 @@ class DelegateStopTool(Tool):
             return refusal
         lines: list[str] = []
         step_open = False
-        mid_turn = not_stopped = 0
+        mid_turn = not_stopped = still_running = 0
         for sid in stop:
             archived, held, open_step = await run_in_db(
                 _retire, sid, (reason or "").strip() or None, sid == target and caller != parent)
@@ -185,6 +186,8 @@ class DelegateStopTool(Tool):
                 outcome = (await stop_turn_for_cause(sid, turn_id, plan_limit=False)).outcome
                 mid_turn += 1
                 not_stopped += outcome != "stopped"
+                # Another turn holds the thread; a turn that already ended, or none, left nothing running.
+                still_running += outcome == "stale_active"
                 what = "stopped mid-turn" if outcome == "stopped" else f"could not stop (stop outcome: {outcome})"
             lines.append(f"{sid}: {what}; {held} queued input(s) left held")
         _record_stop(caller, len(stop), mid_turn, not_stopped, len(skipped), caller == parent)
@@ -197,4 +200,4 @@ class DelegateStopTool(Tool):
                     "close it or re-delegate it.")
         elif parent:
             lines.append(f"{parent} (its spawner) was told it was stopped.")
-        return "\n".join(lines)
+        return ToolResultText("\n".join(lines), failed=still_running > 0)

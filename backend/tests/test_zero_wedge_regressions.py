@@ -165,7 +165,9 @@ def test_retry_accepts_vendor_login_stamped_input(isolated_db, monkeypatch, stat
         db.commit()
     finally:
         db.close()
-    monkeypatch.setattr(thread_messages, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(thread_messages, "authenticate_async", _auth_stub)
     app = FastAPI()
     app.include_router(thread_messages.router)
     with TestClient(app) as client:
@@ -205,7 +207,9 @@ def _failed_input_app(monkeypatch):
         db.commit()
     finally:
         db.close()
-    monkeypatch.setattr(thread_messages, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub2(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(thread_messages, "authenticate_async", _auth_stub2)
     app = FastAPI()
     app.include_router(thread_messages.router)
     return app

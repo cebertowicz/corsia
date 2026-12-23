@@ -160,7 +160,6 @@ def test_update_metadata_merge_and_delete(db, tmp_path):
 
 
 
-@pytest.mark.integration
 class TestProjectFilesSyncRegistry:
     def test_directory_context_create_mirrors_into_rows(self, integration_client):
         name = f"breg-{uuid.uuid4().hex[:8]}"

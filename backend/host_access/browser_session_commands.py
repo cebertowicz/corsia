@@ -8,11 +8,11 @@ import os
 from dataclasses import replace
 from functools import partial
 from typing import Any, Sequence
-from urllib.parse import urlsplit
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
-from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
+from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
+from host_access.browser_url import _javascript_url
 from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
 from infra.product_events import emit_product_event
 
@@ -80,11 +80,6 @@ def restart_notice(notices: dict[str, str], thread_id: str, notice: str | None) 
     return f"{restart} {notice}" if notice else restart
 
 
-def _javascript_url(value: str) -> bool:
-    try:
-        return urlsplit(value).scheme.lower() == "javascript"
-    except ValueError:
-        return False
 
 
 def _script_config(config: dict) -> bool:
@@ -221,7 +216,9 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         access = await browser_control.check_page_access(
             thread_id, partial(browser_cdp.page_password_probe, endpoint), browser_own_open.checked_args(args, open_url),
             resolve=partial(browser_dom_write.target_node, command, endpoint), session=runtime.record.session,
-            current_session=partial(owner.session_identity, thread_id), navigation_url=open_url)
+            current_session=partial(owner.session_identity, thread_id), navigation_url=open_url,
+            # The saved-login lookup runs only where the guard would open a password step for this probe.
+            login_ready=partial(browser_login_ready.ready_login, thread_id, runtime, command, endpoint))
         note, filled_field_visit, saved_fill = access.note, access.filled_field_visit, access.saved_fill
         # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
         await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
@@ -262,7 +259,8 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if result.timed_out or isinstance(error, str) and "timed out" in error.lower():
             return _noted(browser_cli.WAIT_TIMED_OUT, note)
     if filled_field_visit and args[0] == "snapshot":
-        hidden = browser_field_values.hidden_snapshot(result)
+        hidden = await asyncio.to_thread(  # a long page takes seconds
+            browser_field_values.hidden_snapshot, result, interactive="-i" in args)
         if hidden is None:
             return _noted(browser_control.SAVED_FILL_SNAPSHOT_WITHHELD if saved_fill else browser_control.FILLED_FIELD_SNAPSHOT_WITHHELD, note)
         result = hidden

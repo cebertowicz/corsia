@@ -3,7 +3,8 @@
 This deliberately does not alter ``resolve_execution_target``: existing pinned
 threads may continue on an operator-hidden harness row. New selection starts on
 a public catalog row whose current status is ready: the row an alias points to,
-or the alias itself when only it is ready (``_row_to_start``).
+or the alias itself when only it is ready (``_row_to_start``). A model a newer
+release took out of the list still starts by name; one a person switched off does not.
 """
 
 from __future__ import annotations
@@ -59,26 +60,33 @@ def _usage_summary(row: dict) -> str:
 
 
 def _ready_alternatives(rows: list[dict]) -> str:
-    """Every row ready on the account its turn would run on; a harness row names no usage, its account does."""
+    """Every row ready on the account its turn would run on; a harness row names no usage, its account does.
+
+    A second name for a listed model (``alias_of``) is left out, so each model is suggested once.
+    """
     from llm.account_catalog import effective_status
 
     ready = [
         row["id"] if "runs_on" in row else f"{row['id']} ({_usage_summary(row)})"
-        for row in rows if effective_status(row)[0] == "ready"
+        for row in rows if effective_status(row)[0] == "ready" and not row.get("alias_of")
     ][:8]
     return "; ".join(ready) if ready else "none"
 
 
-def _scoped_rows(thread_id, project_id, account_id) -> tuple[list[dict] | None, str | None]:
-    """Rows read on the account a scoped dispatch runs on; no scope keeps the workspace Default."""
+def _scoped_rows(thread_id, project_id, account_id, **named) -> tuple[list[dict] | None, str | None]:
+    """Rows read on the account a scoped dispatch runs on; no scope keeps the workspace Default.
+
+    ``named=<id>`` also reads that row, which a newer release left out of the list.
+    """
     from llm.model_status import get_model_status_rows, scoped_status_rows
 
     if thread_id is None and project_id is None and account_id is None:
-        return get_model_status_rows(), None
+        return get_model_status_rows(**named), None
     from connections.vendor_accounts import AccountError
 
     try:
-        return scoped_status_rows(thread_id=thread_id, project_id=project_id, account_id=account_id), None
+        return scoped_status_rows(thread_id=thread_id, project_id=project_id, account_id=account_id,
+                                  **named), None
     except AccountError as exc:
         return None, f"account {account_id!r} cannot be used: {exc}"
 
@@ -157,13 +165,15 @@ def eligible_delegation_row(
 
     from infra.database import get_db
     from llm.account_catalog import effective_status, turn_entry
+    from llm.harness_catalog import off_only_by_default
 
     db = get_db()
     try:
         original, canonical, resolution_error = _canonical_row(requested, db)
     finally:
         db.close()
-    rows, account_error = _scoped_rows(thread_id, project_id, account_id)
+    named = {"named": str(canonical["id"])} if canonical is not None and off_only_by_default(canonical) else {}
+    rows, account_error = _scoped_rows(thread_id, project_id, account_id, **named)
     if rows is None:
         return None, None, account_error
     alternatives = _ready_alternatives(rows)
@@ -177,7 +187,7 @@ def eligible_delegation_row(
             f"({resolution_error}); choose a ready selector: {alternatives}."
         )
     start_id, status_row = _row_to_start(original, canonical, rows)
-    if not bool(original.get("enabled")):
+    if not original.get("enabled") and not off_only_by_default(original):
         return None, None, (
             f"model {requested!r} resolves to {start_id!r} but is hidden and "
             f"cannot be selected; do not retry it. Choose a ready selector: {alternatives}."

@@ -53,8 +53,8 @@ jobs:
     if: ${{ !cancelled() && (needs.relevance.result != 'success' || needs.relevance.outputs.relevant == 'true') }}
     name: Backend unit tests
     runs-on: ubuntu-24.04
-    # 43m test step + 848s cold build + nearly 8m for other setup and reports.
-    timeout-minutes: 65
+    # 62m test step + 848s cold build + nearly 8m for other setup and reports.
+    timeout-minutes: 85
     env:
       # A GitHub-hosted runner is a throwaway VM with no CORSIA install, so
       # the HOME-prefix guard (it protects a shared host's live workspace)
@@ -197,8 +197,8 @@ jobs:
           echo "Backend test state root: $root"
 
       - name: Run backend tests
-        # 41m shard bound + 2m to finish and print bounded logs.
-        timeout-minutes: 43
+        # 60m shard bound + 2m to finish and print bounded logs.
+        timeout-minutes: 62
         run: |
           set -uo pipefail
           # Inventory took 39s in run 47093196308; 120s allows more than 3x headroom.
@@ -217,8 +217,9 @@ jobs:
               export CORSIA_STATE_DIR="$isolated_root/state"
               mkdir -p "$CORSIA_WORKSPACE/.corsia" "$CORSIA_STATE_DIR"
               .venv/bin/python -c "from infra.database import init_db; init_db()"
-              # Slowest observed shard 1263s; 41m is nearly twice that, plus 15s to stop.
-              shard_timeout=(timeout --kill-after=15s 41m)
+              # Stops a hung shard (#4429), not a slow one. Slowest passing shard 2329s in
+              # run 51302362854; 60m is about 1.5 times that, plus 15s to stop.
+              shard_timeout=(timeout --kill-after=15s 60m)
               shard_started=$SECONDS
               set +e
               "${shard_timeout[@]}" .venv/bin/python -X gil=0 -m pytest -c backend/pytest.ini "$@" \

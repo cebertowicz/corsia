@@ -178,6 +178,7 @@ All six onboarding events are backend-only lifecycle observations. They contain 
 |---|---|---|
 | `measure_key.minted` | An agent minted a key an outside tool sends its measures with; no properties beyond the defaults | backend |
 | `otlp_intake.request_accepted` | An outside tool's OTLP/HTTP logs request was accepted; `records` is how many records it held, `rejected` how many were refused | backend |
+| `otlp_intake.relay_batch_taken` | A batch that arrived over the relay connection was stored or refused for good; `records` is how many records it held, `rejected` how many were refused | backend |
 
 ### Project fence
 

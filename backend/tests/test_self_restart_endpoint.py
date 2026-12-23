@@ -129,7 +129,6 @@ def _asgi_response(sent: list[dict]) -> tuple[int, dict]:
     return status, json.loads(body)
 
 
-@pytest.mark.integration
 class TestSelfRestartEndpoint:
 
     def test_drain_get_projects_requested_operation_and_keeps_global_read_scoped(

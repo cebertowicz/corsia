@@ -75,12 +75,11 @@ const RUNTIME_PROVIDED = new Set([
  * This list may only shrink. A new entry means a new silently-dropped
  * declaration and should be fixed instead of appended.
  */
-const KNOWN_UNRESOLVED_BASELINE_COUNT = 5;
+const KNOWN_UNRESOLVED_BASELINE_COUNT = 4;
 const KNOWN_UNRESOLVED = new Set([
 	'lib/components/ThreadAgentPanel.svelte:360 → var(--text-quaternary)',
 	'lib/components/v7/OmlxServerInfoPanel.svelte:138 → var(--surface-2)',
 	'lib/components/v7/OmlxServerInfoPanel.svelte:144 → var(--link)',
-	'lib/components/v7/OmlxServerInfoPanel.svelte:151 → var(--err)',
 	'lib/components/v7/OmlxServerInfoPanel.svelte:191 → var(--surface-2)',
 ]);
 
