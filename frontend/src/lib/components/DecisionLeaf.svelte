@@ -50,15 +50,24 @@
 
 	const waiting = (result: DecisionRead) => (result.status === 'live' ? activityRow(result.row) : null);
 
+	/**
+	 * The tab this instance serves and its decision, read once. One instance serves one tab, and a tab one decision,
+	 * for its whole life; the props are whatever tab is in front, so once the person moves on they are another's, or
+	 * none, while an answer or a read begun here is still out.
+	 */
+	const [lane, tab, decisionId] = untrack(() => [threadId, instanceId, externalId]);
+	/** Set when the tab goes: from then on this instance starts no read, and one that returns does nothing. */
+	let gone = false;
+
 	/** The queue's row for this decision, if it lists one: what the leaf shows while its own read runs. */
 	function queued(): ActivityQueueItem | null {
-		const row = get(visibleQueue).items.find((candidate) => candidate.external_id === externalId);
+		const row = get(visibleQueue).items.find((candidate) => candidate.external_id === decisionId);
 		return row && row.renderer === 'decision' ? activityRow(row) : null;
 	}
 
 	/** Opened by a press on the plan; without one, the tab came back on its own. */
-	const entering = untrack(() => takeDecisionOpen(threadId, externalId));
-	let item = $state<ActivityQueueItem | null>(untrack(() => queued()));
+	const entering = takeDecisionOpen(lane, decisionId);
+	let item = $state<ActivityQueueItem | null>(queued());
 	/** With nothing to show yet the leaf says it is loading; a failed read says so rather than calling the decision gone. */
 	let phase = $state<'reading' | 'failed' | null>(null);
 	let reading: Promise<void> | null = null;
@@ -79,9 +88,11 @@
 			let result: DecisionRead;
 			do {
 				readAgain = false;
-				result = await readDecision(externalId);
-			} while (readAgain);
+				result = await readDecision(decisionId);
+			} while (readAgain && !gone);
 			reading = null;
+			// Nobody is shown what a read finds once its tab is gone, so it is not recorded as a miss either.
+			if (gone) return;
 			// A tab opens whether or not its decision still waits, so a read that found none, or failed, is recorded apart.
 			if (result.status !== 'live') emitProductEvent('plan', 'decision_read_missed', { reason: result.status });
 			// A focus move begun with this read (Retry or a press handing focus to the loading line) lands first, however
@@ -108,8 +119,6 @@
 		await focusHeading();
 		await found;
 	}
-	/** The tab this instance serves, read once: an answer can land after the person moved on, when the props are another's. */
-	const [lane, tab] = untrack(() => [threadId, instanceId]);
 	/** The unsent choice is kept for the tab, so it outlasts this instance: another tab or chat in front, then back. */
 	let draft = $state<DecisionDraft | undefined>(tabViewState(lane, tab)?.decisionDraft);
 	let chosenHere = false;
@@ -146,13 +155,14 @@
 		tightMs = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-tight')) || 120;
 		if (entering) void focusHeading();
 		void read();
+		return () => { gone = true; };
 	});
 
 	// A press on the plan for this decision while its tab is already open moves focus to it and reads the decision
 	// again, joining a read already running. What an answer or a final refusal left here stays (`take`).
 	$effect(() => {
 		const pending = $decisionOpenRequest;
-		if (!pending || !untrack(() => takeDecisionOpen(threadId, externalId))) return;
+		if (!pending || !untrack(() => takeDecisionOpen(lane, decisionId))) return;
 		void focusHeading();
 		void read();
 	});
@@ -177,17 +187,15 @@
 		}
 		// A final refusal keeps what the pane has; its own line reports why. Otherwise the act did not land, so the
 		// decision is read again, after any read still running. The choice was sent, so what that read finds replaces it.
-		if (kept) return;
+		if (kept || gone) return;
 		chosenHere = false;
 		await read(true);
 	}
 
 	async function close(): Promise<void> {
-		// Read before closing: once the tab is gone, the pane that passed these props has nothing left to pass.
-		const decision = externalId;
 		closeArtifactTab(lane, tab);
 		await tick();
-		returnDecisionFocus(lane, decision);
+		returnDecisionFocus(lane, decisionId);
 	}
 </script>
 
@@ -217,7 +225,7 @@
 		     thread, so `onOpenChat` has nothing here to do. -->
 		<ActivityItemPane
 			{item}
-			workspaceKey={`decision:${threadId}:${instanceId}`}
+			workspaceKey={`decision:${lane}:${tab}`}
 			{draft}
 			surface="lane"
 			onDraft={(value) => { chosenHere = true; keepDraft(value); }}

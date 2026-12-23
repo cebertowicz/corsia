@@ -262,6 +262,69 @@ describe('a decision leaf in its own lane', () => {
 		expect(host.textContent).toContain('This decision changed. Showing the latest.');
 	});
 
+	/** Every decision the leaf asked the server for by id, in order. */
+	const asked = () => vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter((url) => url.includes('/api/attention/decisions/'))
+		.map((url) => decodeURIComponent(url.split('/api/attention/decisions/')[1].split(/[?#]/)[0]));
+	/** The leaf with an answer sent and still out; `land` returns it. */
+	async function answerInFlight(props: { threadId: string; instanceId: string; externalId: string }) {
+		answerQueue([decisionRow()]);
+		let land: (outcome: { status: string }) => void = () => {};
+		sendAnswer.mockImplementation(() => new Promise((resolve) => { land = resolve; }));
+		component = mount(DecisionLeaf, { target: host, props });
+		flushSync();
+		await settled();
+		host.querySelector<HTMLInputElement>('input[type="radio"][value="B"]')!.click();
+		await settled();
+		buttonNamed('Answer')!.click();
+		await settled();
+		expect(sendAnswer).toHaveBeenCalledTimes(1);
+		return (outcome: { status: string }) => land(outcome);
+	}
+
+	it('reads its own decision again, never the tab now in front, when an answer that did not land returns after the person moved on', async () => {
+		// The pane passes this instance whatever tab is in front: once the person moves on, another's values, or none.
+		let front: string | undefined = 'decision-venue';
+		const land = await answerInFlight({ threadId: LANE, instanceId: laneWithADocument(), get externalId() { return front as string; } });
+		front = undefined;
+		land({ status: 'stale' });
+		await settled();
+		await settled();
+		await settled();
+		expect(asked()).toEqual(['decision-venue', 'decision-venue']);
+		expect(emit).not.toHaveBeenCalledWith('plan', 'decision_read_missed', expect.anything());
+	});
+
+	it('starts no read and records no miss once its tab is gone, when an answer that did not land returns late', async () => {
+		const land = await answerInFlight({ threadId: LANE, instanceId: laneWithADocument(), externalId: 'decision-venue' });
+		unmount(component!);
+		component = null;
+		// The decision was settled elsewhere meanwhile: a read now would find none.
+		shared.byId = null;
+		land({ status: 'stale' });
+		await settled();
+		await settled();
+		await settled();
+		expect(asked()).toEqual(['decision-venue']);
+		expect(emit).not.toHaveBeenCalledWith('plan', 'decision_read_missed', expect.anything());
+	});
+
+	it('records no miss for a read that returns after its tab is gone: nobody was shown what it found', async () => {
+		const instanceId = laneWithADocument();
+		let land = () => {};
+		shared.gate = new Promise((resolve) => { land = resolve; });
+		shared.byId = null;
+		mountLeaf(instanceId);
+		await settled();
+		expect(asked()).toEqual(['decision-venue']);
+		unmount(component!);
+		component = null;
+		shared.gate = null;
+		land();
+		await settled();
+		await settled();
+		expect(emit).not.toHaveBeenCalledWith('plan', 'decision_read_missed', expect.anything());
+	});
+
 	it('shows what the queue holds at once when its tab comes back, while its own read runs', async () => {
 		const instanceId = laneWithADocument();
 		answerQueue([decisionRow()]);
