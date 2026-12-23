@@ -95,7 +95,7 @@ async def test_transcript_lookups_under_the_write_lock_are_bounded_by_position(d
         assert "seq>?)" in detail, detail
     assert any("idx_messages_meta_turn_seq" in detail for detail in details), details
     assert any(
-        "idx_messages_session_seq (thread_id=? AND seq>?)" in detail for detail in details
+        "idx_messages_thread_seq (thread_id=? AND seq>?)" in detail for detail in details
     ), details
 
 

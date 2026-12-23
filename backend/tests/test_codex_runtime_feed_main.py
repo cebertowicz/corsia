@@ -1230,6 +1230,7 @@ async def test_declined_steer_never_terminates_provider_resume_for_cold_rebuild(
     """
     from core.turn_core import TurnIdentity
     from subagents import codex_runtime
+    from subagents import codex_live_fence
 
     _reset_runtime()
     thread_id = "interrupt-to-cold"
@@ -1284,7 +1285,7 @@ async def test_declined_steer_never_terminates_provider_resume_for_cold_rebuild(
 
     with (
         patch.object(
-            codex_runtime,
+            codex_live_fence,
             "_terminate_exact_live",
             new=AsyncMock(side_effect=terminate),
         ),

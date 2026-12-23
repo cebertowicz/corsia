@@ -185,9 +185,9 @@ async def test_directory_scan_runs_after_read_snapshot_closes(report_target, mon
     scan = lesson_report_access.current_sources
 
     @contextmanager
-    def observed_snapshot():
+    def observed_snapshot(*, cancellation_event=None):
         nonlocal snapshot_closed
-        with report_snapshot() as snapshot:
+        with report_snapshot(cancellation_event=cancellation_event) as snapshot:
             yield snapshot
         # Prove closure on its creating DB worker, not by a cross-thread call.
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
