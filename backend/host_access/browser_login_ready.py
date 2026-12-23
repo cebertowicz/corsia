@@ -94,7 +94,7 @@ async def _ready(thread_id: str, runtime: Any, command: Any, endpoint: str, visi
             site = saved_site(listed)
             if site is None:
                 return None
-            logins = _usable(thread_id, listed)
+            logins = await asyncio.to_thread(_usable, thread_id, listed)
             if len(logins) != 1:
                 return None
             login = logins[0]

@@ -7,6 +7,7 @@ test_browser_saved_login. The lookup reads no password: it answers a site and a 
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from types import SimpleNamespace
 
@@ -91,6 +92,20 @@ async def _lookup(w) -> tuple[str, str] | None:
 @pytest.mark.asyncio
 async def test_the_one_approved_login_on_the_pages_own_site_is_ready(ready):
     assert await _lookup(ready) == (SITE, USER)
+
+
+@pytest.mark.asyncio
+async def test_the_saved_logins_are_read_off_the_event_loop(ready, monkeypatch):
+    """A slow store must not hold up everything else the server is doing."""
+    read, readers = browser_login_ready._usable, []
+
+    def usable(*args):
+        readers.append(threading.get_ident())
+        return read(*args)
+
+    monkeypatch.setattr(browser_login_ready, "_usable", usable)
+    assert await _lookup(ready) == (SITE, USER)
+    assert len(readers) == 1 and readers[0] != threading.get_ident()
 
 
 @pytest.mark.asyncio

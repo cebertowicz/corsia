@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import threading
 from functools import partial
 from types import SimpleNamespace
 
@@ -303,6 +304,41 @@ async def test_a_lookup_whose_own_command_ends_the_session_opens_no_step(ready, 
 
     assert await _check_while(monkeypatch, fails) == browser_control.BROWSER_CLOSED
     assert opened == [] and not lifecycle.has_step(FILL_THREAD)
+
+
+@pytest.mark.asyncio
+async def test_a_close_while_the_check_before_the_lookup_is_deciding_opens_no_step(ready, monkeypatch, opened):
+    """The close arrives before the lookup starts: the first decision still holds the step lock, reading a row."""
+    older = browser_steps.PasswordStep("L0", "example.test", PAGE, session="s1", node_id="older-step")
+    lifecycle._steps[FILL_THREAD] = older
+    lifecycle._sessions[FILL_THREAD] = "s1"
+    reading, read_on, closing = threading.Event(), threading.Event(), []
+
+    def row_state(_node_id):
+        reading.set()
+        assert read_on.wait(5)
+
+    async def interrupted(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(lifecycle, "_step_row_state", row_state)
+    monkeypatch.setattr(lifecycle, "_wake_interrupted", interrupted)
+
+    async def closes_first():
+        assert await asyncio.to_thread(reading.wait, 5)
+        closing.append(asyncio.create_task(commands.end_session(FILL_THREAD, "s1")))
+        while not lifecycle._probe_locks[FILL_THREAD]._waiters:  # until the close is waiting for the step lock
+            await asyncio.sleep(0)
+        read_on.set()
+
+    async def gone(_command_lock):
+        await closing[0]
+        raise BrowserSessionError("the browser is no longer open")
+
+    ordering = asyncio.create_task(closes_first())
+    assert await _check_while(monkeypatch, gone) == browser_control.BROWSER_CLOSED
+    await ordering
+    assert opened == [] and not lifecycle.has_step(FILL_THREAD) and FILL_THREAD not in lifecycle._sessions
 
 
 @pytest.mark.asyncio

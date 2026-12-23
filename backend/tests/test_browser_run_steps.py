@@ -175,14 +175,18 @@ async def test_wait_does_not_retry_browser_session_error(tool, monkeypatch):
     assert len(calls) == 1 and calls[0][0] == "wait"
 
 
+SAVED_LOGIN = browser_control.PASSWORD_SAVED_LOGIN.format(site="https://accounts.example.test", username="alex")
+
+
 @pytest.mark.asyncio
-async def test_raised_guard_refusal_keeps_resume_point(tool, monkeypatch):
+@pytest.mark.parametrize("refusal", [browser_control.PASSWORD_PAGE, SAVED_LOGIN])
+async def test_raised_guard_refusal_keeps_resume_point(tool, monkeypatch, refusal):
     monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
     async def run_browser(*args, **kwargs):
-        raise BrowserSessionError(browser_control.PASSWORD_PAGE)
+        raise BrowserSessionError(refusal)
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
     result = json.loads(await tool.execute("google-setup/console-project", _thread_id="thread"))
-    assert result["message"] == browser_control.PASSWORD_PAGE
+    assert result["message"] == refusal
     assert result["start_at"] == "project-page" and not result["ok"]
 
 
@@ -203,6 +207,8 @@ async def test_off_domain_stop_returns_safe_miss(tool, monkeypatch):
     (["ok", f"Error: {browser_control.PERSON_STEP_DECLINED}"], browser_control.PERSON_STEP_DECLINED, "project-name"),
     (["ok", "Console", f"Error: {browser_control.PERSON_STEP_DECLINED}"], browser_control.PERSON_STEP_DECLINED, "project-name"),
     ([f"Error: {browser_control.PASSWORD_DECLINED}"], browser_control.PASSWORD_DECLINED, "project-page"),
+    ([f"Error: {SAVED_LOGIN}"], SAVED_LOGIN, "project-page"),
+    (["ok", f"Error: {SAVED_LOGIN}"], SAVED_LOGIN, "project-name"),
 ])
 async def test_guard_refusals_keep_message_and_resume_point(tool, monkeypatch, responses, message, start_at):
     result, _calls = await invoke(tool, monkeypatch, responses)
@@ -214,8 +220,8 @@ async def test_guard_refusals_keep_message_and_resume_point(tool, monkeypatch, r
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("start_at,expected", [("project-create", "project-ready"), ("project-ready", None)])
-async def test_post_step_refusal_resumes_after_completed_step(tool, monkeypatch, start_at, expected):
-    message = browser_control.PERSON_STEP
+@pytest.mark.parametrize("message", [browser_control.PERSON_STEP, SAVED_LOGIN])
+async def test_post_step_refusal_resumes_after_completed_step(tool, monkeypatch, start_at, expected, message):
     responses = (["Console", "https://console.cloud.google.com/home"] if start_at == "project-create" else []) + ["ok", f"Error: {message}"]
     result, _calls = await invoke(tool, monkeypatch, responses, start_at=start_at)
     assert result["message"] == message

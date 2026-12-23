@@ -43,10 +43,10 @@ async def step_event(thread_id: str, event: Event, *,
     the lock released: it waits for the browser's own command lock, which a closing browser holds while it
     sends session_ended here. So the second decision reads the state as it is then.
     """
-    if event.name == "session_ended":
-        _lookups.pop(thread_id, None)
     lock = _probe_locks.setdefault(thread_id, asyncio.Lock())
     async with lock:
+        if event.name == "session_ended":  # Under the lock: a check deciding as the browser closed has set its marker by now.
+            _lookups.pop(thread_id, None)
         state = await _step_state(thread_id, event)
         decision = decide(state, event)
         if login_ready is None or event.name != "probe" or decision.open_kind != "password":

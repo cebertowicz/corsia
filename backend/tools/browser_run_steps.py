@@ -21,7 +21,8 @@ from tools.browser_runtime import BrowserOwnerError, _execution_context, _run_ow
 _SAFE_NAME = re.compile(r"[a-z0-9-]+")
 _RETRY_PAUSE_S = 1.0  # between selector waits, so an instant error is not a tight loop of browser launches
 _GUARD_REFUSALS = (browser_control.PASSWORD_PAGE, browser_control.PERSON_STEP,
-                   browser_control.PASSWORD_DECLINED, browser_control.PERSON_STEP_DECLINED)
+                   browser_control.PASSWORD_DECLINED, browser_control.PERSON_STEP_DECLINED,
+                   browser_control.PASSWORD_SAVED_LOGIN.partition("{site}")[0])  # its words before the site it names
 
 
 def _result(**value: object) -> str:
