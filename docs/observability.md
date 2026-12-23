@@ -29,7 +29,8 @@ event) because the two surfaces answer different questions.
 
 - **Backend:** `backend/infra/product_events.py` →
   `emit_product_event(category, action, *, thread_id, user_id, properties)`.
-  A caller that must know whether the event was saved uses
+  It queues the event for one writer thread and returns, so no caller waits
+  for the analytics store. A caller that must know whether the event was saved uses
   `record_product_event`, with the same arguments: it writes before it returns.
 - **Frontend:** `frontend/src/lib/product_events.ts` →
   `emitProductEvent(category, action, properties)`
@@ -177,6 +178,7 @@ All six onboarding events are backend-only lifecycle observations. They contain 
 |---|---|---|
 | `measure_key.minted` | An agent minted a key an outside tool sends its measures with; no properties beyond the defaults | backend |
 | `otlp_intake.request_accepted` | An outside tool's OTLP/HTTP logs request was accepted; `records` is how many records it held, `rejected` how many were refused | backend |
+| `otlp_intake.relay_batch_taken` | A batch that arrived over the relay connection was stored or refused for good; `records` is how many records it held, `rejected` how many were refused | backend |
 
 ### Project fence
 

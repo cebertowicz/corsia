@@ -106,7 +106,7 @@ async def test_stalled_write_cannot_stall_canonical_stop_owner(tmp_path, monkeyp
 def test_native_settlement_budget_is_below_each_canonical_close_budget():
     from subagents.cc_runtime_state import _CLOSE_LIVE_TIMEOUT_S
     from subagents.codex_app_server_reader import PROCESS_EXIT_TIMEOUT_SECONDS
-    from subagents.codex_runtime import _DYNAMIC_TOOL_DRAIN_TIMEOUT_S
+    from subagents.codex_turn_settlement import _DYNAMIC_TOOL_DRAIN_TIMEOUT_S
     budget = getattr(live_lane, "NATIVE_SETTLE_TIMEOUT_S", float("inf"))
     assert 0 < budget < min(_CLOSE_LIVE_TIMEOUT_S, PROCESS_EXIT_TIMEOUT_SECONDS, _DYNAMIC_TOOL_DRAIN_TIMEOUT_S)
 

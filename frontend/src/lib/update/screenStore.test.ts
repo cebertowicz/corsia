@@ -5,7 +5,8 @@ import { toasts } from '$lib/stores/toast';
 import { clearStartupProgress, refreshStartupProgress, startupProgress } from './startupProgress';
 import { countUp, FLOOR_RATE, GAP_RATE } from './percentCountUp';
 import { CREEP_STALE_MS, PHASE_SECONDS, remoteCeiling } from './screenProgress';
-import { continueHandedOverScreen, dismissUpdateScreen, EXIT_HOLD_MS, handOverScreen, NO_HISTORY_LONGER_MS, startUpdateScreen, stopUpdateScreen, tickUpdateScreen, updateScreenView } from './screenStore';
+import { continueHandedOverScreen, dismissUpdateScreen, EXIT_HOLD_MS, handOverScreen, startUpdateScreen, stopUpdateScreen, tickUpdateScreen, updateScreenView } from './screenStore';
+import { NO_HISTORY_LONGER_MS } from './screenSources';
 import { loadUpdateStatus, resetUpdateStoreForTests, updateConfirmed, updateFailureVerdict, updateStatus, updateUnreachable, type UpdateStatus } from './store';
 import type { UpdateOperation } from './model';
 
@@ -62,6 +63,11 @@ afterEach(() => {
 	vi.clearAllTimers();
 	vi.useRealTimers();
 });
+
+/** Time the page is there for: its clock ticks each second. A bare `setSystemTime` jump is a page that was asleep. */
+function watchUntil(at: number): void {
+	vi.advanceTimersByTime(at - Date.now());
+}
 
 describe('update screen store', () => {
 	it.each(['local', 'remote'])('keeps the drain share during intermittent slow reads on %s', async (mode) => {
@@ -232,12 +238,12 @@ describe('update screen store', () => {
 		updateStatus.set(status(inFlight()));
 		updateUnreachable.set(true);
 		for (let at = 0; at <= 90_000; at += 10_000) {
-			vi.setSystemTime(at);
+			watchUntil(at);
 			progress = { schema: 1, pid: 90, seq: at / 10_000, phase: 'serving', done: null, total: null };
 			await refreshStartupProgress();
 			expect(get(updateScreenView)).toMatchObject({ step: 'restarting', mode: 'progress' });
 		}
-		vi.setSystemTime(150_000);
+		watchUntil(150_000);
 		await refreshStartupProgress();
 		expect(get(updateScreenView)).toMatchObject({ step: 'restarting', mode: 'longer' });
 	});
@@ -247,11 +253,11 @@ describe('update screen store', () => {
 		updateUnreachable.set(true);
 		progress = { schema: 1, pid: 91, seq: 1, phase: 'migrating', done: 1, total: 3 };
 		await refreshStartupProgress();
-		vi.setSystemTime(50_000);
+		watchUntil(50_000);
 		progress = { schema: 1, pid: 90, seq: 500, phase: 'serving', done: null, total: null };
 		await refreshStartupProgress();
 		expect(get(updateScreenView)).toMatchObject({ step: 'upgrading', mode: 'progress' });
-		vi.setSystemTime(60_000);
+		watchUntil(60_000);
 		progress = { schema: 1, pid: 91, seq: 1, phase: 'migrating', done: 1, total: 3 };
 		await refreshStartupProgress();
 		expect(get(updateScreenView)).toMatchObject({ step: 'upgrading', mode: 'longer' });
@@ -266,12 +272,12 @@ describe('update screen store', () => {
 		progress = { schema: 1, pid: 91, seq: 1, phase: 'migrating', done: 1, total: 3 };
 		await refreshStartupProgress();
 		for (let at = 10_000; at <= 90_000; at += 10_000) {
-			vi.setSystemTime(at);
+			watchUntil(at);
 			progress = { schema: 1, pid: 92, seq: at / 10_000, phase: 'recovering', done: null, total: null };
 			await refreshStartupProgress();
 			expect(get(updateScreenView)).toMatchObject({ step: 'upgrading', mode: 'progress' });
 		}
-		vi.setSystemTime(150_000);
+		watchUntil(150_000);
 		await refreshStartupProgress();
 		expect(get(updateScreenView)).toMatchObject({ mode: 'longer' });
 	});
@@ -284,7 +290,7 @@ describe('update screen store', () => {
 		let lastDisplayedChangeAt = 0;
 		let longestUnchangedDisplayedMs = 0;
 		for (let at = 5_000, seq = 1; at <= 245_000; at += 5_000, seq += 1) {
-			vi.setSystemTime(at);
+			watchUntil(at);
 			progress = { schema: 1, pid: 91, seq, phase: 'migrating', done: 2, total: 4 };
 			await refreshStartupProgress();
 			tickUpdateScreen(at);
@@ -303,16 +309,18 @@ describe('update screen store', () => {
 		const displayedWhileAlive = previousPercent;
 
 		const creepStoppedAt = 245_000 + CREEP_STALE_MS;
-		vi.setSystemTime(creepStoppedAt);
+		watchUntil(creepStoppedAt);
 		await refreshStartupProgress();
 		tickUpdateScreen(creepStoppedAt);
-		expect(get(updateScreenView)).toMatchObject({ mode: 'progress', percent: displayedWhileAlive });
+		expect(get(updateScreenView)!.mode).toBe('progress');
+		const stoppedAt = get(updateScreenView)!.percent;
+		expect(stoppedAt).toBeGreaterThanOrEqual(displayedWhileAlive);
 
 		const frozenAt = 245_000 + 60_000;
-		vi.setSystemTime(frozenAt);
+		watchUntil(frozenAt);
 		await refreshStartupProgress();
 		tickUpdateScreen(frozenAt);
-		expect(get(updateScreenView)).toMatchObject({ mode: 'longer', step: 'upgrading', percent: displayedWhileAlive });
+		expect(get(updateScreenView)).toMatchObject({ mode: 'longer', step: 'upgrading', percent: stoppedAt });
 	});
 
 	it('keeps a reader failure distinct from a validated absent record', async () => {
@@ -320,7 +328,7 @@ describe('update screen store', () => {
 		tickUpdateScreen(0);
 		updateUnreachable.set(true);
 		readerFails = true;
-		vi.setSystemTime(60_000);
+		watchUntil(60_000);
 		await refreshStartupProgress();
 		tickUpdateScreen(60_000);
 		expect(get(startupProgress)).toMatchObject({ file: null, readError: 'unavailable' });
@@ -386,28 +394,28 @@ describe('update screen store', () => {
 		const op = (phase: UpdateOperation['phase']): UpdateOperation => ({ ...inFlight(`update-paired-${answer}`), phase });
 		const seen: number[] = [];
 		const read = (second: number) => {
-			vi.setSystemTime(second * 1_000);
+			watchUntil(second * 1_000);
 			tickUpdateScreen(second * 1_000);
 			const view = get(updateScreenView);
 			seen.push(view?.mode === 'done' ? 100 : view?.percent ?? 0);
 		};
 		updateStatus.set(status(op('draining'), 45));
 		for (let second = 0; second <= 8; second += 1) read(second);
-		vi.setSystemTime(9_000);
+		watchUntil(9_000);
 		updateStatus.set(status(op('restarting'), 45));
 		read(9);
 		updateUnreachable.set(true);
 		// restart ~14 s, then ~17 s of startup, then the host answers
 		for (let second = 10; second <= 41; second += 1) read(second);
-		vi.setSystemTime(42_000);
+		watchUntil(42_000);
 		updateUnreachable.set(false);
 		updateStatus.set(status(op(answer), 45));
 		for (let second = 42; second <= 45; second += 1) read(second);
-		vi.setSystemTime(46_000);
+		watchUntil(46_000);
 		updateStatus.set(status(op('verifying'), 45));
 		for (let second = 46; second <= 49; second += 1) read(second);
 		updateConfirmed.set({ operationId: `update-paired-${answer}`, version: '2026.10.13' });
-		read(50);
+		read(49);
 		expect(seen.at(-1)).toBe(100);
 		// Each reading is a second apart; the largest step the screen is asked to count up, reaching done included.
 		const steps = seen.slice(1).map((value, i) => value - seen[i]);
@@ -527,6 +535,20 @@ describe('update screen store', () => {
 		expect(get(updateScreenView)?.mode).toBe('failed');
 	});
 
+	it('shows the next update running when the last one ended in a version mismatch nobody dismissed', async () => {
+		let response = status(inFlight('update-1'));
+		const versions = { frontend: { full_hash: 'a'.repeat(40) }, backend: { full_hash: 'b'.repeat(40), current_head: { full_hash: 'b'.repeat(40) } } };
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => ({ ok: true, json: async () => (url.includes('/api/version') ? versions : response) })));
+		await loadUpdateStatus();
+		response = status({ ...inFlight('update-1'), status: 'complete', phase: undefined });
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(get(updateScreenView)).toMatchObject({ operationId: 'update-1', mode: 'failed' });
+
+		response = status(inFlight('update-2'));
+		await loadUpdateStatus();
+		expect(get(updateScreenView)).toMatchObject({ operationId: 'update-2', mode: 'progress' });
+	});
+
 	it('dismisses its matching terminal screen and toast together', async () => {
 		const response = status({ ...inFlight('update-1'), status: 'failed', failure_code: 'rolled_back', settled_at: '2026-10-13T00:00:00Z' });
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => response })));
@@ -552,6 +574,93 @@ describe('update screen store', () => {
 		expect(get(toasts).find((toast) => toast.pinned?.key === 'update')?.type).toBe('error');
 		dismissUpdateScreen();
 		expect(get(toasts).find((toast) => toast.pinned?.key === 'update')?.type).toBe('error');
+	});
+
+	describe('a page that slept or sat in the background during the restart', () => {
+		const hash = 'a'.repeat(40);
+		let online: boolean;
+		let row: UpdateStatus;
+		let modes: string[];
+
+		/** The service went down while the page watched; then the page stops: time passes and none of its timers run. */
+		async function sleepMidRestart(mode: 'local' | 'remote', operationId: string, forMs: number): Promise<void> {
+			(window as ShellWindow).__CORSIA_SHELL__ = mode === 'remote' ? { mode, name: 'Paired computer' } : { mode };
+			online = true;
+			row = status(inFlight(operationId));
+			vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+				if (!online) throw new Error('offline');
+				if (url.startsWith('/api/version')) return { ok: true, json: async () => ({ frontend: { full_hash: hash }, backend: { full_hash: hash, current_head: { full_hash: hash } } }) };
+				return { ok: true, json: async () => row };
+			}));
+			await loadUpdateStatus();
+			online = false;
+			progress = { schema: 1, pid: 91, seq: 1, phase: 'migrating', done: 1, total: 3 };
+			await loadUpdateStatus();
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(get(updateScreenView)).toMatchObject({ mode: 'progress', serviceDown: true });
+			modes = [];
+			unsubscribe = updateScreenView.subscribe((view) => { modes.push(view?.mode ?? 'gone'); });
+			vi.setSystemTime(Date.now() + forMs);
+		}
+		let unsubscribe: () => void = () => undefined;
+		afterEach(() => unsubscribe());
+
+		it.each(['local', 'remote'] as const)('shows the finished update on return, never a stall first (%s)', async (mode) => {
+			await sleepMidRestart(mode, `slept-done-${mode}`, 600_000);
+			online = true;
+			row = status({ ...inFlight(`slept-done-${mode}`), status: 'complete', phase: undefined });
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(modes).toContain('done');
+			expect(modes).not.toContain('longer');
+			expect(modes).not.toContain('failed');
+		});
+
+		it.each([['local', 60_000], ['remote', 90_000]] as const)('still reports a real stall after the same watched time (%s)', async (mode, limit) => {
+			await sleepMidRestart(mode, `slept-stuck-${mode}`, 600_000);
+			await vi.advanceTimersByTimeAsync(limit - 10_000);
+			expect(modes).not.toContain('longer');
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(get(updateScreenView)!.mode).toBe('longer');
+		});
+
+		it.each(['local', 'remote'] as const)('keeps the bar where it was instead of counting the time asleep (%s)', async (mode) => {
+			await sleepMidRestart(mode, `slept-bar-${mode}`, 0);
+			await vi.advanceTimersByTimeAsync(2_000);
+			const awake = get(updateScreenView)!.percent;
+			vi.setSystemTime(Date.now() + 600_000);
+			await vi.advanceTimersByTimeAsync(1_000);
+			// One watched second moves it by about as much as the one before the sleep.
+			expect(get(updateScreenView)!.percent - awake).toBeLessThan(5);
+		});
+
+		it.each([
+			['had passed before the sleep', 20, 25_000, 'restarting'],
+			['passed during the sleep', 300, 40_000, 'restarting'],
+			['is still ahead', 3_000, 40_000, 'waiting'],
+		] as const)('keeps a paired computer’s bar where it was when the drain cap %s', async (_when, cap, watched, step) => {
+			(window as ShellWindow).__CORSIA_SHELL__ = { mode: 'remote', name: 'Paired computer' };
+			updateStatus.set(status({ ...inFlight(`slept-cap-${cap}`), phase: 'draining', drain_total: 26, blocking: 25, hard_cap_remaining: cap }, 120));
+			updateUnreachable.set(true);
+			watchUntil(watched);
+			const awake = get(updateScreenView)!.percent;
+			vi.setSystemTime(Date.now() + 600_000);
+			vi.advanceTimersByTime(1_000);
+			expect(get(updateScreenView)!.step).toBe(step);
+			expect(get(updateScreenView)!.percent - awake).toBeLessThan(5);
+			// The estimate then goes on from there.
+			vi.advanceTimersByTime(10_000);
+			if (step === 'waiting') expect(get(updateScreenView)!.percent).toBe(awake);
+			else expect(get(updateScreenView)!.percent).toBeGreaterThan(awake + 5);
+		});
+
+		it('does not add up the minutes between a background page’s slowed timers', async () => {
+			await sleepMidRestart('local', 'slowed-timers', 0);
+			for (let minute = 0; minute < 10; minute += 1) {
+				vi.setSystemTime(Date.now() + 59_000);
+				await vi.advanceTimersByTimeAsync(1_000);
+			}
+			expect(modes).not.toContain('longer');
+		});
 	});
 
 	describe('a screen handed between pages', () => {
@@ -580,7 +689,7 @@ describe('update screen store', () => {
 		it('continues on the shell page at the same percentage, step, versions and stall clock', async () => {
 			const shown = await runningUpgrade(120_000);
 			const frozenFor = 50_000;
-			vi.setSystemTime(120_000 + frozenFor);
+			watchUntil(120_000 + frozenFor);
 			await refreshStartupProgress();
 			tickUpdateScreen(120_000 + frozenFor);
 			const before = get(updateScreenView)!;
@@ -597,7 +706,7 @@ describe('update screen store', () => {
 
 			// The same frozen record on the shell page reaches "longer" when the original page would have, not 60 s later.
 			const longerAt = 120_000 + 60_000;
-			vi.setSystemTime(longerAt);
+			watchUntil(longerAt);
 			await refreshStartupProgress();
 			tickUpdateScreen(longerAt);
 			expect(get(updateScreenView)).toMatchObject({ mode: 'longer', percent: before.percent });

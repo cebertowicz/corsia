@@ -133,7 +133,7 @@ def _activity_daily(db: sqlite3.Connection, user_id: str, bounds: tuple[str, ...
     days = [dict(row) for row in db.execute(
         f"SELECT substr(a.started_at,1,10) AS day, {_ARCHIVED} AS archived, "
         "count(DISTINCT t.id) AS n FROM threads t INDEXED BY idx_threads_user "
-        "CROSS JOIN active_turns a INDEXED BY idx_active_turns_session ON a.thread_id=t.id "
+        "CROSS JOIN active_turns a INDEXED BY idx_active_turns_thread ON a.thread_id=t.id "
         "WHERE t.user_id=? AND a.started_at>=? AND a.started_at<? "
         "AND julianday(a.started_at)>=julianday(?) AND julianday(a.started_at)<julianday(?) "
         "GROUP BY day,archived ORDER BY day,archived", (user_id, *bounds)

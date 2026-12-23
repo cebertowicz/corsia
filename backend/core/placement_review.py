@@ -23,7 +23,7 @@ from typing import Any
 
 from loguru import logger
 
-from core.placement_decide import GUIDE, destination_texts
+from core.placement_decide import GUIDE, context_file, destination_texts
 
 _HEAD = """[CORSIA saved-entry review]
 Nothing lives in continuity permanently: each entry below is due, so write it
@@ -79,6 +79,9 @@ _HISTORY_CHARS = 240
 #: The kinds that get the earlier-history duplicate check: those a write ends.
 _CHECKED_KINDS = ("lesson", "user_rule")
 
+#: The one bootloader state in which the block drops its copy.
+_LEFT_OUT = "left-out"
+
 
 def _skip(checkpoint_id: str, thread_id: str, reason: str) -> None:
     logger.info(
@@ -93,13 +96,18 @@ def review_block(
     room_tokens: int,
     *,
     db: sqlite3.Connection | None = None,
+    warm: bool = False,
 ) -> str | None:
     """Return the review block for this checkpoint, or None with a logged reason.
 
     ``room_tokens`` is the instruction room left for the whole block. Its fixed
     text and destination files come off it first; entries then fill the rest,
-    oldest first, up to ``REVIEW_BATCH_TOKENS``, and the batch stops at the
-    first entry that does not fit. With no room for even one, nothing is offered.
+    oldest first, up to ``REVIEW_BATCH_TOKENS``. One that does not fit is passed
+    over and keeps its place in the queue. With no room for any, nothing is offered.
+
+    ``warm`` says the fork continues from exactly what the thread was last sent,
+    so it already holds the delivered bootloader; the block may then leave that
+    copy out on the two-record proof ``_bootloader_state`` asks for.
     """
     from core.token_estimation import _text_tokens
     from infra.placement_marks import OUTSTANDING_CAP, REVIEW_BATCH_TOKENS, outstanding_count
@@ -115,26 +123,95 @@ def review_block(
         if due is None:
             return None
         writes = outstanding_count(connection) < OUTSTANDING_CAP
-        fixed = _fixed_text(connection, thread_id, writes)
+        bootloader = _bootloader_state(connection, thread_id, warm=warm)
+        fixed = _fixed_text(
+            connection, thread_id, writes, include_bootloader=bootloader != _LEFT_OUT,
+        )
         budget = min(REVIEW_BATCH_TOKENS, room_tokens - _text_tokens(fixed, None))
-        entries = _fill(connection, thread_id, due, budget)
+        entries, history_cut = _fill(connection, thread_id, due, budget)
     finally:
         if db is None:
             connection.close()
     if not entries:
-        _skip(checkpoint_id, thread_id, "no-room")
+        _skip(checkpoint_id, thread_id, f"no-room bootloader={bootloader}")
         return None
     kinds = Counter(entry["kind"] for entry in entries)
     offered = json.dumps(entries, ensure_ascii=False, sort_keys=True)
     logger.info(
-        "placement.review_batch thread={} checkpoint={} entries={} tokens={} room={} kinds={}",
-        thread_id, checkpoint_id, len(entries), _text_tokens(fixed + offered, None),
-        room_tokens, ",".join(f"{kind}={kinds[kind]}" for kind in sorted(kinds)),
+        "placement.review_batch thread={} checkpoint={} entries={} passed_over={} "
+        "history_cut={} tokens={} room={} kinds={} bootloader={}",
+        thread_id, checkpoint_id, len(entries), len(due) - len(entries), history_cut,
+        _text_tokens(fixed + offered, None), room_tokens,
+        ",".join(f"{kind}={kinds[kind]}" for kind in sorted(kinds)),
+        bootloader,
     )
     return fixed + offered
 
 
-def _fixed_text(connection: sqlite3.Connection, thread_id: str, writes: bool) -> str:
+def _bootloader_state(
+    connection: sqlite3.Connection, thread_id: str, *, warm: bool,
+) -> str:
+    """``left-out`` when the block may drop the bootloader, else why it stays.
+
+    A warm fork continues from exactly what the thread was last sent, so it
+    already holds the delivered bootloader. Either record of that delivery can
+    disagree with the disk alone: a same-harness model switch keeps the live
+    session while a provider-resume send records a fresh manifest and writes no
+    boundary (``core.installed_context``); a cache warm persists a fresh
+    boundary without sending a turn (``api.thread_cache_warm``). So the block
+    leaves the copy out only when BOTH the latest delivery manifest and the
+    retained row for the path in the install boundary hold the file's hash
+    now. A hash in either record means the whole file was delivered: versions
+    are stamped only when the row's text holds all of it
+    (``core.guidance_manifest.raw_version_of``). Cold, a differing hash in
+    either record, a missing record or row, an unreadable version, or no
+    bootloader file each keep it: ``cold``, ``edited``, ``no-record`` or
+    ``none``.
+    """
+    if not warm:
+        return "cold"
+    from core.placement_answer import thread_place
+
+    context = context_file(thread_place(connection, thread_id))
+    if context is None or not context.exists():
+        return "none"
+    from core.correction_learning import manifest_entries
+    from core.guidance_manifest import _sha256_bytes
+    from core.installed_context import read_boundary, restore_sources
+    from core.lesson_delivery import latest_manifest_id
+    from infra.config import WORKSPACE
+    from tools.filesystem_gate import canonical_target_path
+
+    _, stored = read_boundary(thread_id, connection)
+    rows = (stored or {}).get("sources")
+    if not isinstance(rows, list):
+        return "no-record"
+    target = canonical_target_path(str(context), workspace=WORKSPACE)
+    retained = next(
+        (row for row in restore_sources(rows)
+         if isinstance((row.metadata or {}).get("path"), str)
+         and canonical_target_path(row.metadata["path"], workspace=WORKSPACE) == target),
+        None,
+    )
+    version = (retained.raw_version if retained is not None else None) or {}
+    if version.get("status") != "read":
+        return "no-record"
+    digest = _sha256_bytes(context.read_bytes())
+    if version.get("raw_sha256") != digest:
+        return "edited"
+    for entry in manifest_entries(connection, latest_manifest_id(connection, thread_id)):
+        if not isinstance(entry, dict) or entry.get("path") != target:
+            continue
+        if entry.get("version_kind") != "git_blob":
+            return "no-record"
+        return _LEFT_OUT if entry.get("raw_sha256") == digest else "edited"
+    return "no-record"
+
+
+def _fixed_text(
+    connection: sqlite3.Connection, thread_id: str, writes: bool,
+    *, include_bootloader: bool = True,
+) -> str:
     """The review text that does not depend on the entries offered."""
     head = _HEAD + (_WRITE if writes else "") + _THE_REST
     if not writes:
@@ -144,7 +221,7 @@ def _fixed_text(connection: sqlite3.Connection, thread_id: str, writes: bool) ->
     place = thread_place(connection, thread_id)
     where = {
         "thread": {"title": place.title, "persistent_agent": place.agent},
-        "destinations": destination_texts(place),
+        "destinations": destination_texts(place, include_bootloader=include_bootloader),
     }
     return (
         head + _PLACEMENT + GUIDE + "\n\nWhere it can go:\n"
@@ -174,21 +251,29 @@ def _due_entries(
     return due
 
 
+def _own_text(entry: dict[str, Any]) -> dict[str, Any]:
+    """One entry with its kept reason, as offered when a search finds nothing earlier."""
+    from infra.placement_marks import FIELD_KIND
+
+    offer: dict[str, Any] = {
+        "entry_id": int(entry["entry_id"]), "field": entry["field"],
+        "kind": FIELD_KIND[entry["field"]], **entry["body"],
+    }
+    if entry["kept_reason"]:
+        offer["kept_before"] = entry["kept_reason"]
+    if offer["kind"] in _CHECKED_KINDS:
+        offer["earlier_history"] = []
+    return offer
+
+
 def _offer(
     connection: sqlite3.Connection, thread_id: str, entry: dict[str, Any]
 ) -> dict[str, Any]:
     """One entry as the fork sees it, with its kept reason and earlier history."""
     from core.placement_answer import history
-    from infra.placement_marks import FIELD_KIND
 
-    kind = FIELD_KIND[entry["field"]]
-    offer: dict[str, Any] = {
-        "entry_id": int(entry["entry_id"]), "field": entry["field"],
-        "kind": kind, **entry["body"],
-    }
-    if entry["kept_reason"]:
-        offer["kept_before"] = entry["kept_reason"]
-    if kind in _CHECKED_KINDS:
+    offer = _own_text(entry)
+    if offer["kind"] in _CHECKED_KINDS:
         offer["earlier_history"] = [
             {**hit, "statement": str(hit.get("statement") or "")[:_HISTORY_CHARS]}
             for hit in history(connection, thread_id, offer)
@@ -196,25 +281,64 @@ def _offer(
     return offer
 
 
+def _part_tokens(text: str) -> int:
+    """What ``text`` costs as part of a longer text, rounded up.
+
+    The estimate rounds down, so parts counted with it can add up to less than
+    the text they make, and a batch filled to that sum would pass its room.
+    """
+    from core.token_estimation import _text_tokens
+
+    return _text_tokens(text, None) + 1
+
+
+def _offer_tokens(offer: dict[str, Any]) -> int:
+    """What one offer adds to the block, with the separator that follows it."""
+    return _part_tokens(json.dumps(offer, ensure_ascii=False, sort_keys=True) + ", ")
+
+
+def _fit_history(offer: dict[str, Any], left: int) -> dict[str, Any]:
+    """``offer`` with as many earlier hits, best first, as fit in ``left`` tokens.
+
+    When none fit the key is left out, as for a kind that is never searched: an
+    empty list would say that nothing earlier was found.
+    """
+    if _offer_tokens(offer) <= left:
+        return offer
+    own = {key: value for key, value in offer.items() if key != "earlier_history"}
+    hits = offer.get("earlier_history", [])
+    for count in range(len(hits) - 1, 0, -1):
+        cut = {**own, "earlier_history": hits[:count]}
+        if _offer_tokens(cut) <= left:
+            return cut
+    return own
+
+
 def _fill(
     connection: sqlite3.Connection,
     thread_id: str,
     due: list[dict[str, Any]],
     budget_tokens: int,
-) -> list[dict[str, Any]]:
-    """Offers off the front of the queue while they fit; stops at the first that does not."""
-    from core.token_estimation import _text_tokens
+) -> tuple[list[dict[str, Any]], int]:
+    """Every entry that fits, front of the queue first, and how many lost history hits.
 
+    An entry passed over gets no verdict, so it is nearer the front next time and
+    never holds back the ones behind it. Only an entry whose own text fits is
+    searched for earlier history, and it is then always offered, so the batch
+    bounds the searches too: each one costs two full-text queries.
+    """
     entries: list[dict[str, Any]] = []
-    spent = 0
+    history_cut = 0
+    left = budget_tokens
     for entry in due:
-        offer = _offer(connection, thread_id, entry)
-        tokens = _text_tokens(json.dumps(offer, ensure_ascii=False, sort_keys=True), None)
-        if spent + tokens > budget_tokens:
-            break
+        if _offer_tokens(_own_text(entry)) > left:
+            continue
+        found = _offer(connection, thread_id, entry)
+        offer = _fit_history(found, left)
+        history_cut += offer != found
         entries.append(offer)
-        spent += tokens
-    return entries
+        left -= _offer_tokens(offer)
+    return entries, history_cut
 
 
 async def attach_review(request):
@@ -227,7 +351,6 @@ async def attach_review(request):
     error or a block with no room leaves the request as it was.
     """
     from core.checkpoint_room import fork_instruction_room
-    from core.token_estimation import _text_tokens
     from infra.db_async import run_in_db
 
     window = request.target.context_window
@@ -237,9 +360,13 @@ async def attach_review(request):
     try:
         room = fork_instruction_room(
             window, request.max_output_tokens,
-        ) - _text_tokens(request.instruction, None)
+        ) - _part_tokens(request.instruction + "\n\n")
         block = await run_in_db(
             review_block, request.fork_id, request.thread_id, room,
+            # Only a pure warm fork skips the bootloader: a corrected cold
+            # attempt is a new request with its own review block, and a request
+            # carrying both sources stays cold (see _bootloader_state).
+            warm=request.warm_source is not None and request.cold_source is None,
         )
         if block is None:
             return request

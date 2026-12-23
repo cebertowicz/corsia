@@ -77,7 +77,7 @@ def test_the_model_read_uses_the_node_index_without_statistics(db) -> None:  # n
 
     plan = " ".join(str(row[-1]) for row in db.execute("EXPLAIN QUERY PLAN " + MODEL_GROUPS_SQL, {"ids": "[]"}))
     assert "idx_llm_usage_node_usage" in plan
-    assert "idx_llm_usage_session" not in plan
+    assert "idx_llm_usage_thread" not in plan
 
 
 def test_the_model_read_never_fetches_a_usage_row(db) -> None:  # noqa: F811

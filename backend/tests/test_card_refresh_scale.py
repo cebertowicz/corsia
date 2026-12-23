@@ -13,7 +13,7 @@ The thirteen-range count did not move across the volumes the read can meet: with
 thread at 1,033 / 3,524 (production p99) / 100,639 (production's largest parent) /
 1,006,390 rows (10x that), and with the whole database at 2,158,639 messages (the
 2026-10-08 census). Statements are constant because every read is a seek on
-``idx_messages_session_seq`` or on the message id, with the row count bounded by the
+``idx_messages_thread_seq`` or on the message id, with the row count bounded by the
 limits in ``card_refresh_limits.json``.
 
 Rows is the axis that is not constant. A single-message range inspects one row. Only the turn

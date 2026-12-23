@@ -640,7 +640,7 @@ async def _dispatch_on_event(ctx, ev: dict) -> None:
                 )
             # A natural terminal owes its own declared calls their durable
             # results exactly like every destructive one: one settlement.
-            from subagents.codex_runtime import _settle_live_tool_debt
+            from subagents.codex_turn_settlement import _settle_live_tool_debt
 
             await _settle_live_tool_debt(ctx.thread_id, ctx.live, ctx.bcast)
         if kind in {
