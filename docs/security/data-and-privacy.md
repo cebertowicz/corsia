@@ -23,6 +23,7 @@ CORSIA runs on your computer. Data leaves it in the cases below. "Agent's choice
 | GitHub, for the corrections classifier | A one-time download of the pinned classifier files, checked against hashes in the source | First run, and when a new version is pinned | Don't install the classifier |
 | models.dev | An anonymous download of a public model catalog | When CORSIA discovers models on an OpenAI-compatible endpoint you added | Set `CORSIA_MODEL_CATALOG_URL` to empty |
 | Download hosts for setup | Anonymous downloads of pinned runtimes, command-line tools and local models | When you set them up | Don't set them up |
+| A measurement relay, only if one was set up through CORSIA's API; none is built in and no screen offers one | The connection's public key with a signature, and for each batch received, a receipt with the number of records refused. Measurements come in over it; none of yours go out | While connected | Remove the connection (`DELETE /api/relay/connection`) |
 
 **Not sent:**
 
