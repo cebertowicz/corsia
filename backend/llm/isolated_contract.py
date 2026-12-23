@@ -43,6 +43,10 @@ class IsolatedStructuredTelemetry:
     usage_available: bool
     #: The model the catalog target expects to run as, the ledger's fallback identity.
     expected_reported_model: str | None = None
+    #: The vendor's own 5-minute / 1-hour cache-write breakdown, or None when
+    #: the vendor reported none. A breakdown of ``cache_creation_tokens``,
+    #: never added to any total; only the Claude paths report it.
+    cache_write_split: tuple[int, int] | None = None
 
 
 TelemetrySink = Callable[[IsolatedStructuredTelemetry], object]
@@ -54,7 +58,13 @@ _USAGE_FIELDS = ("prompt_tokens", "completion_tokens", "cache_creation_tokens",
 def recorded_usage(telemetry: IsolatedStructuredTelemetry) -> dict[str, int | float | None]:
     """A detached call's tokens in the disjoint ledger contract; Codex's cached subset converts once, in its owner."""
     if telemetry.harness != "codex":
-        return {name: getattr(telemetry, name) for name in _USAGE_FIELDS}
+        usage = {name: getattr(telemetry, name) for name in _USAGE_FIELDS}
+        # The split keys appear only when the vendor reported both counts; a
+        # call without one renders exactly the keys it renders today.
+        if telemetry.cache_write_split is not None:
+            usage["cache_creation_5m_tokens"] = telemetry.cache_write_split[0]
+            usage["cache_creation_1h_tokens"] = telemetry.cache_write_split[1]
+        return usage
     # Capture already applied Codex's default of 0 to an omitted write count,
     # so None here is a count that was reported but unusable: unknown.
     codex_usage = from_codex({
@@ -89,6 +99,7 @@ class _TelemetryAccumulator:
     total_tokens: int | None = None
     cost_usd: float | None = None
     cost_source: Literal["provider_reported", "corsia_pricing"] | None = None
+    cache_write_split: tuple[int, int] | None = None
 
     def snapshot(
         self,
@@ -118,6 +129,7 @@ class _TelemetryAccumulator:
             elapsed_ms=elapsed_ms,
             usage_available=any(value is not None for value in token_usage),
             expected_reported_model=target.expected_reported_model,
+            cache_write_split=self.cache_write_split,
         )
         return normalize_subscription_telemetry(telemetry)
 

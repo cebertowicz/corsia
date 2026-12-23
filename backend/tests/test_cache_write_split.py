@@ -363,3 +363,164 @@ class TestReplayDoesNotConflictWithTheSplit:
             return
         raise AssertionError("a different measurement must still conflict")
 
+
+_SPLIT_BLOCK = {"ephemeral_5m_input_tokens": 1200, "ephemeral_1h_input_tokens": 340}
+_RAW_USAGE = {
+    "input_tokens": 4,
+    "cache_read_input_tokens": 200,
+    "cache_creation_input_tokens": 1540,
+    "cache_creation": dict(_SPLIT_BLOCK),
+}
+
+
+class TestClaudeCodeSessionRecordsBothNumbers:
+    def test_a_raw_stream_usage_block_reaches_the_ledger(isolated_db, monkeypatch) -> None:
+        import subagents.cc_event_usage as cc_event_usage
+        from infra.database import get_db
+        from subagents.cc_runtime_state import _Live
+        from tests.external_harness_usage_helpers import persist_turn
+
+        # The writer stays real; only the pool hand-off runs inline on the
+        # test's own connection.
+        async def inline(fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+        monkeypatch.setattr(cc_event_usage, "run_in_db", inline)
+        persist_turn("cc-thread", "cc-turn")
+        live = _Live(session=None, parent_thread_id=None, name="cc", model="opus")
+        live.provider_reported_model = "opus"
+
+        import asyncio
+
+        asyncio.run(cc_event_usage.record_call_llm_usage(
+            "cc-thread", live, message_id="msg_01",
+            usage=dict(_RAW_USAGE, output_tokens=9), model="claude-opus-4-1",
+        ))
+
+        db = get_db()
+        try:
+            row = db.execute(
+                "SELECT cache_creation_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens"
+                " FROM llm_usage WHERE turn_id IS NULL"
+            ).fetchone()
+        finally:
+            db.close()
+        assert row is not None
+        assert tuple(row)[:3] == (1540, 1200, 340)
+
+
+class TestForkStreamFramesKeepTheNestedBlock:
+    async def test_message_start_delta_stop_frames_reach_the_call_receipt(self) -> None:
+        from core.fork_cc_context import CCForkContext
+        from core.fork_cc_io import _ToolBoundary
+
+        captured = []
+
+        async def on_usage(call_id, model, row):
+            captured.append((call_id, model, row))
+
+        context = CCForkContext(target=None, input_tokens=None)
+        import asyncio
+
+        boundary = _ToolBoundary(None, context, asyncio.Event(), on_usage=on_usage)
+        await boundary.observe({"type": "stream_event", "event": {
+            "type": "message_start",
+            "message": {"id": "msg_01", "model": "claude-x", "usage": dict(_RAW_USAGE)},
+        }})
+        await boundary.observe({"type": "stream_event", "event": {
+            "type": "message_delta", "usage": {"output_tokens": 9},
+        }})
+        await boundary.observe({"type": "stream_event", "event": {"type": "message_stop"}})
+
+        assert len(captured) == 1
+        call_id, model, row = captured[0]
+        assert (call_id, model) == ("msg_01", "claude-x")
+        assert row["cache_creation_5m_tokens"] == 1200
+        assert row["cache_creation_1h_tokens"] == 340
+        assert row["cache_creation_tokens"] == 1540
+
+
+class TestDetachedCallRecordsBothNumbers:
+    def test_the_claude_capture_carries_the_split_into_recorded_usage(self) -> None:
+        from types import SimpleNamespace
+
+        from llm.isolated_contract import _TelemetryAccumulator, recorded_usage
+        from llm.isolated_structured import _capture_claude_telemetry
+
+        request = SimpleNamespace(_telemetry=_TelemetryAccumulator())
+        target = SimpleNamespace(expected_reported_model="claude-x", transport_model="claude-x")
+        _capture_claude_telemetry(
+            {"usage": dict(_RAW_USAGE, output_tokens=9), "total_cost_usd": 0.01},
+            target, request,
+        )
+        observed = request._telemetry
+        assert observed.cache_write_split == (1200, 340)
+        assert observed.cache_creation_tokens == 1540
+
+    def test_recorded_usage_adds_the_keys_only_when_both_are_known(self) -> None:
+        from llm.isolated_contract import IsolatedStructuredTelemetry, recorded_usage
+
+        def telemetry(split):
+            return IsolatedStructuredTelemetry(
+                catalog_id="claude-x", harness="claude-code", transport_model="claude-x",
+                reported_model="claude-x", prompt_tokens=4, completion_tokens=9,
+                cache_creation_tokens=1540, cache_read_tokens=200, total_tokens=1753,
+                cost_usd=None, cost_source=None, elapsed_ms=3, usage_available=True,
+                cache_write_split=split,
+            )
+
+        without = recorded_usage(telemetry(None))
+        assert "cache_creation_5m_tokens" not in without
+        assert without["cache_creation_tokens"] == 1540
+        with_split = recorded_usage(telemetry((1200, 340)))
+        assert with_split["cache_creation_5m_tokens"] == 1200
+        assert with_split["cache_creation_1h_tokens"] == 340
+
+
+class TestApiKeyAdaptersRecordBothNumbers:
+    def test_the_translation_adapter_reads_the_sdk_usage_object(self) -> None:
+        from types import SimpleNamespace
+
+        from llm.providers.anthropic_translation import _parse_usage
+
+        row = _parse_usage(SimpleNamespace(
+            input_tokens=4, output_tokens=9,
+            cache_creation_input_tokens=1540, cache_read_input_tokens=200,
+            cache_creation=SimpleNamespace(
+                ephemeral_5m_input_tokens=1200, ephemeral_1h_input_tokens=340),
+        ))
+        assert row["cache_creation_tokens"] == 1540
+        assert row["cache_creation_5m_tokens"] == 1200
+        assert row["cache_creation_1h_tokens"] == 340
+
+    def test_the_translation_adapter_without_a_block_adds_no_keys(self) -> None:
+        from types import SimpleNamespace
+
+        from llm.providers.anthropic_translation import _parse_usage
+
+        row = _parse_usage(SimpleNamespace(
+            input_tokens=4, output_tokens=9,
+            cache_creation_input_tokens=0, cache_read_input_tokens=0,
+            cache_creation=None,
+        ))
+        assert "cache_creation_5m_tokens" not in row
+
+    def test_the_stream_merge_keeps_a_split_later_events_omit(self) -> None:
+        from types import SimpleNamespace
+
+        from llm.providers.anthropic_streaming import _merge_stream_usage
+
+        start = SimpleNamespace(
+            input_tokens=4, cache_read_input_tokens=200,
+            cache_creation_input_tokens=1540, cache_creation=SimpleNamespace(
+                ephemeral_5m_input_tokens=1200, ephemeral_1h_input_tokens=340),
+        )
+        running = _merge_stream_usage({}, start)
+        assert running["cache_creation_5m_tokens"] == 1200
+        # A later event reports only the output count; the split must survive.
+        delta = SimpleNamespace(output_tokens=9)
+        final = _merge_stream_usage(running, delta)
+        assert final["cache_creation_5m_tokens"] == 1200
+        assert final["cache_creation_1h_tokens"] == 340
+        assert final["completion_tokens"] == 9
+        assert final["cache_creation_tokens"] == 1540

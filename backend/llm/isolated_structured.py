@@ -211,6 +211,10 @@ def _capture_claude_telemetry(
         for source, destination in token_fields.items():
             if source in usage:
                 setattr(observed, destination, _nonnegative_count(usage[source]))
+        # The vendor's own 5m/1h cache-write breakdown, when it reported both.
+        from infra.provider_usage import cache_write_split_from
+
+        observed.cache_write_split = cache_write_split_from(usage)
     cost = _nonnegative_cost(envelope.get("total_cost_usd"))
     if cost is not None:
         observed.cost_usd = cost
