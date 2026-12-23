@@ -93,7 +93,7 @@ from subagents.codex_turn_settlement import (
 )
 from subagents.codex_live_fence import _fence_exact_live, _release_exact_live
 from subagents.codex_runtime_retire import (
-    _mark_dead_locked, _retire_locked, _retire_registered_thread_artifacts,
+    _mark_dead_locked, _retire_locked, _retire_missing_rollout,
     _shutdown_idle_app_owner, _shutdown_live_owner,
 )
 
@@ -351,8 +351,7 @@ async def _finish_failed_app_server_spawn(
         if not live.input_delivery_unproven:
             _release_exact_live(thread_id, live)
         if isinstance(exc, CodexAppServerError) and exc.is_missing_thread_rollout:
-            _CODEX_THREADS.pop(thread_id, None)
-            _retire_registered_thread_artifacts(thread_id, db=db)
+            await _retire_missing_rollout(thread_id, live, db=db)
     if isinstance(terminal, TerminalSettlement):
         raise CommittedTerminalFailure(terminal, exc) from exc
 
