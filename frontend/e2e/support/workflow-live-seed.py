@@ -169,7 +169,7 @@ class Seed:
                                              'acceptance_criteria': 'Every run under it settled'})
             self.work_phase = work['node']['id']
         created = await self.update('add', {'kind': 'phase', 'title': f'Run {ref}', 'acceptance_criteria':
-                                            'Every required step settled', 'workflow_ref': ref, 'size': 'M',
+                                            'Every required step settled', 'workflow_ref': ref, 'size': 'M', 'deliverable': 'The settled run',
                                             'parent_id': self.work_phase})
         phase = created['node']['id']
         first = created['steps'][0]['id']
