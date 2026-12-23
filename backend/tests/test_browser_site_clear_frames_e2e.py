@@ -18,7 +18,6 @@ from host_access.browser_sessions import BrowserSessionOwner
 
 SITE_FRAMES = {
     "/account": "",
-    "/hangs": "setTimeout(() => { for (;;) {} }, 300)",
     "/asks": "addEventListener('beforeunload', event => { event.preventDefault(); event.returnValue = 'stay' })",
     "/to-blob": "location = URL.createObjectURL(new Blob(['<script>mark = localStorage.getItem(\"mark\")</' + 'script>'], {type: 'text/html'}))",
     "/to-blank": "setTimeout(() => { location = 'about:blank' }, 100)",
@@ -36,7 +35,7 @@ class Handler(BaseHTTPRequestHandler):
             body = f"<body style='margin:0;height:300px'><script>{save} mark = localStorage.getItem('mark'); {SITE_FRAMES[path]}</script>"
         elif path == "/middle":
             body = f"<iframe src='{site}/account?in'></iframe>"
-        elif path == "/around":  # /around?account&hangs: one frame of the site for each name
+        elif path == "/around":  # /around?account&asks: one frame of the site for each name
             body = "<input id=typed>" + "".join({
                 "sandboxed": f"<iframe sandbox='allow-scripts' src='{site}/account'></iframe>",
                 "failed": "<iframe src='http://127.0.0.1:1/'></iframe>",
@@ -60,12 +59,18 @@ class Handler(BaseHTTPRequestHandler):
 
 @contextlib.asynccontextmanager
 async def running_browser():
-    """The endpoint of a browser the product launched, with its own settings."""
+    """The endpoint of a browser the product launched, with its own settings, and `attached`: a wait for agent-browser
+    to finish attaching to every tab opened so far.
+
+    Await it before anything here closes a tab, a clear included. Chrome drops the reply to a command still pending on
+    a tab that closes, and agent-browser then answers nothing for about 30 s (#3776), longer than `close_thread` waits.
+    It answers an agent's command only once it has attached, so any harmless one is the wait."""
     name = f"site-clear-frames-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-site-clear-frames", instance_key=uuid4().hex)
     try:
         await owner.run(name, ("open", "about:blank"), session="new")
-        yield await browser_session_commands.browser_endpoint(owner, name)
+        yield (await browser_session_commands.browser_endpoint(owner, name),
+               lambda: owner.run(name, ("get", "url"), session="existing"))
     finally:
         await owner.close_thread(name)
 
@@ -79,11 +84,11 @@ async def site_and_browser():
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        async with running_browser() as endpoint, browser_cdp.CdpClient(endpoint) as browser:
+        async with running_browser() as (endpoint, attached), browser_cdp.CdpClient(endpoint) as browser:
             # A Chrome that has just started can take longer over its first delete than the clear waits for one call.
             first = await attach(browser, (await targets(browser, "page"))[0]["targetId"])
             await browser.call_in(first, "Storage.clearDataForOrigin", origin="http://unused.localhost", storageTypes="all")
-            yield server.server_port, endpoint, browser
+            yield server.server_port, endpoint, browser, attached
     finally:
         server.shutdown()
         server.server_close()
@@ -126,7 +131,7 @@ async def open_page(browser, url, frames):
             break
     else:
         raise AssertionError(f"{url} did not load {frames} frames: {await targets(browser, 'iframe')}")
-    await asyncio.sleep(0.6)  # past the frames' own moves: to a blob: or about:blank address, or into the hang
+    await asyncio.sleep(0.6)  # past the frames' own moves: to a blob: or about:blank address
     await evaluate(browser, page, "document.getElementById('typed').value = 'half typed'")
     return page
 
@@ -147,7 +152,7 @@ async def attach(browser, target):
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_clear_closes_every_page_with_a_frame_of_the_site_and_keeps_the_others():
-    async with site_and_browser() as (port, endpoint, browser):
+    async with site_and_browser() as (port, endpoint, browser, attached):
         around = f"http://localhost:{port}/around"
         # One page for each kind of frame, so each is found by itself. "nested" is two frames: another site's, with
         # the site's inside it.
@@ -158,7 +163,13 @@ async def test_a_clear_closes_every_page_with_a_frame_of_the_site_and_keeps_the_
             assert "yes" in [await evaluate(browser, frame, READ_MARK) for frame in await frames_in(browser, closing[kind])], kind
         unrelated = await open_page(browser, f"{around}?elsewhere", 1)
         # Last: Chrome runs all of a site's frames in one process, so this one hangs those above with it.
-        closing["hangs"] = await open_page(browser, f"{around}?hangs", 1)
+        closing["hangs"] = await open_page(browser, f"{around}?account", 1)
+        [hangs] = await frames_in(browser, closing["hangs"])
+        await attached()
+        with pytest.raises(asyncio.TimeoutError):
+            await evaluate(browser, hangs, "for (;;) {}")
+        with pytest.raises(asyncio.TimeoutError):  # and it stays hung: no answer in the time every live frame here gets
+            await evaluate(browser, hangs, "1")
 
         await browser_site_clear.clear(endpoint, f"http://127.0.0.1:{port}")
 
@@ -174,7 +185,7 @@ async def test_a_clear_closes_every_page_with_a_frame_of_the_site_and_keeps_the_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("where", ["page", "frame"])
 async def test_the_site_asking_before_it_is_left_does_not_hold_up_the_clear(where):
-    async with site_and_browser() as (port, endpoint, browser):
+    async with site_and_browser() as (port, endpoint, browser, attached):
         site = f"http://127.0.0.1:{port}"
         unrelated = await open_page(browser, f"http://localhost:{port}/around?elsewhere", 1)
         if where == "page":
@@ -186,6 +197,7 @@ async def test_the_site_asking_before_it_is_left_does_not_hold_up_the_clear(wher
         # Chrome lets a page ask only once someone has used it.
         await browser.call_in(await attach(browser, asking), "Runtime.evaluate", expression="1", userGesture=True)
         assert await evaluate(browser, asking, "navigator.userActivation.hasBeenActive") is True
+        await attached()
         await browser_site_clear.clear(endpoint, site)
         assert page not in await open_pages(browser)
         assert await typed(browser, unrelated) == "half typed"
@@ -195,7 +207,7 @@ async def test_the_site_asking_before_it_is_left_does_not_hold_up_the_clear(wher
 @pytest.mark.asyncio
 async def test_chromes_words_for_no_saved_data_and_for_one_that_went_away():
     """browser_site_clear compares Chrome's exact text; a Chrome that words it differently fails here first."""
-    async with site_and_browser() as (port, _endpoint, browser):
+    async with site_and_browser() as (port, _endpoint, browser, attached):
         async def words(session, method, **params):
             with pytest.raises(CdpCallError) as refused:
                 await asyncio.wait_for(browser.call_in(session, method, **params), 5)
@@ -205,6 +217,7 @@ async def test_chromes_words_for_no_saved_data_and_for_one_that_went_away():
         for frame in await frames_in(browser, page):
             session = await attach(browser, frame)
             assert await words(session, "Storage.getStorageKeyForFrame", frameId=frame) == browser_site_clear.NO_STORAGE
+        await attached()
         await browser.call("Target.closeTarget", targetId=page)
         await until(lambda: frames_in(browser, page), [])
         staying = await attach(browser, (await targets(browser, "page"))[0]["targetId"])
@@ -217,7 +230,7 @@ async def test_chromes_words_for_no_saved_data_and_for_one_that_went_away():
 @pytest.mark.asyncio
 async def test_a_blank_page_the_site_opened_closes():
     """It has the site's saved data, and no address that says so."""
-    async with site_and_browser() as (port, endpoint, browser):
+    async with site_and_browser() as (port, endpoint, browser, attached):
         site = f"http://127.0.0.1:{port}"
         opener = (await browser.call("Target.createTarget", url=f"{site}/account?in"))["targetId"]
         await until(lambda: evaluate(browser, opener, READ_MARK), "yes")
@@ -227,6 +240,7 @@ async def test_a_blank_page_the_site_opened_closes():
         [popup] = [row for row in await targets(browser, "page") if row["targetId"] not in before]
         assert popup["url"] in ("", "about:blank")
         assert await evaluate(browser, popup["targetId"], READ_MARK) == "yes"
+        await attached()
         await browser_site_clear.clear(endpoint, site)
         assert not {opener, popup["targetId"]} & await open_pages(browser)
 
@@ -235,12 +249,14 @@ async def test_a_blank_page_the_site_opened_closes():
 @pytest.mark.asyncio
 async def test_what_a_frames_host_saved_in_its_own_page_is_deleted():
     """The host has no cookie and isn't the one the clear was asked for; only its frame names it."""
-    async with site_and_browser() as (port, endpoint, browser):
+    async with site_and_browser() as (port, endpoint, browser, attached):
         second = f"http://second.site.localhost:{port}"
         own = (await browser.call("Target.createTarget", url=f"{second}/account?in"))["targetId"]
         await until(lambda: evaluate(browser, own, READ_MARK), "yes")
+        await attached()
         await browser.call("Target.closeTarget", targetId=own)
         page = await open_page(browser, f"http://localhost:{port}/second", 1)
+        await attached()
         await browser_site_clear.clear(endpoint, f"http://site.localhost:{port}")
         assert page not in await open_pages(browser)
         again = (await browser.call("Target.createTarget", url=f"{second}/account"))["targetId"]
