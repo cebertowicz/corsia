@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Literal
 
+from infra.cache_write_split import cache_write_split_from
 from infra.provider_usage import from_codex, unmeasured_ledger_row
+from llm.isolated_failure import nonnegative_cost, nonnegative_count
 from llm.resolution import ExecutionTarget
 
 
@@ -132,6 +134,42 @@ class _TelemetryAccumulator:
             cache_write_split=self.cache_write_split,
         )
         return normalize_subscription_telemetry(telemetry)
+
+
+def _capture_claude_telemetry(
+    envelope: dict[str, Any],
+    target: ExecutionTarget,
+    request: "IsolatedStructuredRequest",
+) -> None:
+    observed = request._telemetry
+    model_usage = envelope.get("modelUsage")
+    if isinstance(model_usage, dict):
+        expected = target.expected_reported_model or target.transport_model
+        if isinstance(model_usage.get(expected), dict):
+            observed.reported_model = expected
+        elif len(model_usage) == 1:
+            sole_model, metadata = next(iter(model_usage.items()))
+            if isinstance(sole_model, str) and isinstance(metadata, dict):
+                observed.reported_model = sole_model
+
+    usage = envelope.get("usage")
+    if isinstance(usage, dict):
+        token_fields = {
+            "input_tokens": "prompt_tokens",
+            "output_tokens": "completion_tokens",
+            "cache_creation_input_tokens": "cache_creation_tokens",
+            "cache_read_input_tokens": "cache_read_tokens",
+            "total_tokens": "total_tokens",
+        }
+        for source, destination in token_fields.items():
+            if source in usage:
+                setattr(observed, destination, nonnegative_count(usage[source]))
+        # The vendor's own 5m/1h cache-write breakdown, when it reported both.
+        observed.cache_write_split = cache_write_split_from(usage)
+    cost = nonnegative_cost(envelope.get("total_cost_usd"))
+    if cost is not None:
+        observed.cost_usd = cost
+        observed.cost_source = "provider_reported"
 
 
 @dataclass(frozen=True, slots=True)

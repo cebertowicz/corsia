@@ -24,6 +24,7 @@ from llm.isolated_contract import (
     IsolatedStructuredRequest,
     TelemetrySink,
     _TelemetryAccumulator,
+    _capture_claude_telemetry,
     prepare_isolated_structured_request,
 )
 from llm.resolution import ExecutionTarget
@@ -181,44 +182,6 @@ def _capture_native_telemetry(
         ):
             observed.cost_usd = cost
             observed.cost_source = "corsia_pricing"
-
-
-def _capture_claude_telemetry(
-    envelope: dict[str, Any],
-    target: ExecutionTarget,
-    request: "IsolatedStructuredRequest",
-) -> None:
-    observed = request._telemetry
-    model_usage = envelope.get("modelUsage")
-    if isinstance(model_usage, dict):
-        expected = target.expected_reported_model or target.transport_model
-        if isinstance(model_usage.get(expected), dict):
-            observed.reported_model = expected
-        elif len(model_usage) == 1:
-            sole_model, metadata = next(iter(model_usage.items()))
-            if isinstance(sole_model, str) and isinstance(metadata, dict):
-                observed.reported_model = sole_model
-
-    usage = envelope.get("usage")
-    if isinstance(usage, dict):
-        token_fields = {
-            "input_tokens": "prompt_tokens",
-            "output_tokens": "completion_tokens",
-            "cache_creation_input_tokens": "cache_creation_tokens",
-            "cache_read_input_tokens": "cache_read_tokens",
-            "total_tokens": "total_tokens",
-        }
-        for source, destination in token_fields.items():
-            if source in usage:
-                setattr(observed, destination, _nonnegative_count(usage[source]))
-        # The vendor's own 5m/1h cache-write breakdown, when it reported both.
-        from infra.provider_usage import cache_write_split_from
-
-        observed.cache_write_split = cache_write_split_from(usage)
-    cost = _nonnegative_cost(envelope.get("total_cost_usd"))
-    if cost is not None:
-        observed.cost_usd = cost
-        observed.cost_source = "provider_reported"
 
 
 def _capture_codex_usage(
