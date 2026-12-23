@@ -1300,6 +1300,39 @@ describe('what a press comes to, reported in Activity', () => {
 		expect(buttonNamed('Try again')).toBeTruthy();
 	});
 
+	// The press is the pane's own, shared by every band: an answer's and a message's retry keep their line as a task's does.
+	it.each([
+		['a decision’s answer', 1, '/api/plans/decisions/decision-docs/answer', 'Answer', 'Couldn’t save your answer. Try again.'],
+		['a held message', 5, '/api/held-replies/held-intel/decline', 'Don’t send', 'Couldn’t decline this message. Try again.'],
+	] as const)('keeps the failed line of %s while its Try again runs, and says a second failure anew', async (_what, row, path, button, line) => {
+		const lands: Array<(response: Response) => void> = [];
+		alsoServe(path, () => new Promise<Response>((resolve) => { lands.push(resolve); }));
+		render();
+		await settle();
+		rows()[row].click();
+		await settle();
+		pane().querySelector<HTMLInputElement>('input[value="wake"]')?.click();
+		await settle();
+		buttonNamed(button)!.click();
+		await settle();
+		lands[0](respond(500, {}));
+		await settle();
+		const said = pane().querySelector('[role="alert"]');
+		expect(said?.textContent).toBe(line);
+
+		buttonNamed('Try again')!.click();
+		await settle();
+		expect(lands).toHaveLength(2);
+		expect(alert()).toBe(line);
+		expect(pane().querySelector('[role="alert"]')?.classList.contains('past')).toBe(true);
+
+		lands[1](respond(500, {}));
+		await settle();
+		expect(alert()).toBe(line);
+		expect(pane().querySelector('[role="alert"]')).not.toBe(said);
+		expect(pane().querySelector('[role="alert"]')?.classList.contains('past')).toBe(false);
+	});
+
 	it('names the action when a press throws', async () => {
 		mutate.mockRejectedValue(new TypeError('Failed to fetch'));
 		render();
