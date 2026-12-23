@@ -12,7 +12,8 @@ every run of the gate at once (``json_each`` over the ids), never one statement 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Iterable
 
 OFFER_EVENT = "gate_handoff_offered"
 _ANSWERED_BY_PERSON = "user.ask_cleared"
@@ -132,6 +133,46 @@ def person_sent_back_sql(rejection: str) -> str:
         WHERE a.node_id={rejection}.node_id AND a.event='hold_cleared' AND a.provenance='{_ANSWERED_BY_PERSON}'
           AND a.created_at<={rejection}.created_at AND json_valid(a.payload_json)
           AND json_extract(a.payload_json,'$.detail.verdict')='{_CHANGES_REQUESTED}') END"""
+
+
+@dataclass(frozen=True)
+class ChangesRequested:
+    """One Request changes the person gave: on which node, with which comments, and whether a rejection recorded it."""
+
+    event_id: str
+    node_id: str
+    comments: frozenset[str]
+    rejected: bool = False
+
+
+def changes_requested(db, node_ids: Iterable[str]) -> list[ChangesRequested]:
+    """Each Request changes on any of ``node_ids``, oldest first, in one statement over those nodes' events.
+
+    A rejection of the same node records the latest one before it, so a reader that counts the person's
+    send-backs (``person_sent_back_sql``) has already counted that one. A review the platform settled (no
+    actor) is the reviewer's own verdict and records none.
+    """
+    asked: list[ChangesRequested] = []
+    latest: dict[str, int] = {}
+    for row in db.execute(
+        "SELECT id,node_id,event,CASE WHEN event='hold_cleared' THEN payload_json END AS answer FROM plan_node_events"
+        " WHERE node_id IN (SELECT value FROM json_each(?))"
+        " AND (event='hold_cleared' AND provenance=? OR event='review_rejected' AND actor_id IS NOT NULL)"
+        " ORDER BY created_at,rowid",
+        (_ids(node_ids), _ANSWERED_BY_PERSON),
+    ):
+        node = row["node_id"]
+        if row["event"] == "review_rejected":
+            if (at := latest.pop(node, None)) is not None:
+                asked[at] = replace(asked[at], rejected=True)
+            continue
+        detail = json.loads(row["answer"] or "{}").get("detail") or {}
+        if detail.get("verdict") == _CHANGES_REQUESTED:
+            left = detail.get("feedback_ids") or {}
+            latest[node] = len(asked)
+            asked.append(ChangesRequested(
+                row["id"], node, frozenset([*left.get("comments", ()), *left.get("suggestions", ())])))
+    return asked
 
 
 def _corrections(db, phases: list[tuple[str, str]]) -> list[tuple[str, str]]:

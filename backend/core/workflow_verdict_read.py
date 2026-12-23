@@ -228,6 +228,9 @@ def read_snapshot(db: sqlite3.Connection, *, now: datetime | None = None,
             fact.source_kind, fact.source_id, fact.source_at or "", fact.counter, fact.is_correction,
             fact.sent_back_by_person,
         ))
+    members: dict[str, list[str]] = defaultdict(list)
+    for node_id in parents:
+        members[workflow_run_of(node_id, parents, root_ids)].append(node_id)
     judged = [node for node in roots if judged_version(node["workflow_version"])]
     judged_ids = {node["id"] for node in judged}
     trees = _subtrees(nodes, root_ids)
@@ -250,7 +253,8 @@ def read_snapshot(db: sqlite3.Connection, *, now: datetime | None = None,
             terminal, state = node_terminal_at(node, times), node["state"]
         by_workflow[node["workflow_ref"]].append(Run(
             node["id"], node["workflow_version"], group, node["created_at"], terminal, state,
-            tuple(sorted(facts.get(node["id"], ()), key=lambda f: (parse_ts(f.source_at), f.source_id)))))
+            tuple(sorted(facts.get(node["id"], ()), key=lambda f: (parse_ts(f.source_at), f.source_id))),
+            node_ids=tuple(members[node["id"]])))
     histories = []
     for ref in sorted(set(by_workflow) | set(excluded)):
         runs = by_workflow.get(ref, [])
