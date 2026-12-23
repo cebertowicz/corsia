@@ -272,8 +272,9 @@ def _steps(db, phase) -> tuple[list[dict[str, Any]], dict[str, Any]]:
 
     by_step: dict[str, list] = {}
     for row in db.execute(
-        "SELECT * FROM plan_nodes WHERE parent_id=? AND workflow_step IS NOT NULL ORDER BY created_at,rowid",
-        (phase["id"],),
+        "SELECT * FROM plan_nodes WHERE plan_id=? AND parent_id=? AND workflow_step IS NOT NULL"
+        " ORDER BY created_at,rowid",
+        (phase["plan_id"], phase["id"]),
     ):
         by_step.setdefault(row["workflow_step"], []).append(row)
     wanted = [phase["id"], *(row["id"] for rows in by_step.values() for row in rows)]

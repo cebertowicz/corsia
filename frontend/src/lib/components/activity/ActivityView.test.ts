@@ -1167,7 +1167,7 @@ describe('what a press comes to, reported in Activity', () => {
 		await settle();
 		expect(alert()).toBe('This task is already finished.');
 		expect(buttonNamed('Try again')).toBeUndefined();
-		expect(emit).toHaveBeenCalledWith('activity', 'acted', { kind: 'task', action: 'done', outcome: 'refused', reason: 'rejected' });
+		expect(emit).toHaveBeenCalledWith('activity', 'acted', { surface: 'activity', kind: 'task', action: 'done', outcome: 'refused', reason: 'rejected' });
 	});
 
 	it('shows a failed Send’s reference and retries the same message', async () => {
@@ -1609,8 +1609,8 @@ describe('product events', () => {
 		expect(events()).toEqual([
 			['activity.opened', { scope: 'project' }],
 			['activity.row_opened', { kind: 'task' }],
-			['activity.acted', { kind: 'task', action: 'done', outcome: 'failed' }],
-			['activity.acted', { kind: 'task', action: 'done', outcome: 'succeeded' }],
+			['activity.acted', { surface: 'activity', kind: 'task', action: 'done', outcome: 'failed' }],
+			['activity.acted', { surface: 'activity', kind: 'task', action: 'done', outcome: 'succeeded' }],
 		]);
 	});
 
@@ -1644,7 +1644,7 @@ describe('product events', () => {
 		await settle();
 		buttonNamed('Send')!.click();
 		await settle();
-		expect(events()).toContainEqual(['activity.acted', { kind: 'message', action: 'send', outcome: 'refused', reason: 'recipient_gone' }]);
+		expect(events()).toContainEqual(['activity.acted', { surface: 'activity', kind: 'message', action: 'send', outcome: 'refused', reason: 'recipient_gone' }]);
 	});
 });
 
@@ -1969,6 +1969,14 @@ describe('Activity on a phone', () => {
 			'\t:global(.activity.phone) .by { min-height: var(--touch-target); padding-block: 0; align-items: center; }',
 		]);
 		expect(listSource).toMatch(/\.link::after \{\n[^}]*height: var\(--touch-target\)/);
+	});
+
+	it('keeps a row’s meta line to one line: only the source name shortens', () => {
+		// jsdom does not lay out, so read the rule and the markup from the source.
+		expect(listSource).toMatch(/\.sub\.indent \{[^}]*display: flex;[^}]*white-space: nowrap;/);
+		expect(listSource).toMatch(/\.sub \.src \{[^}]*overflow: hidden; text-overflow: ellipsis;/);
+		expect(listSource).toMatch(/\.sub \.tail \{ flex: none; white-space: pre; \}/);
+		expect(listSource).toMatch(/<span class="src">\{item\.source\.thread_label\}<\/span><span class="tail">/);
 	});
 
 	it('keeps an opened document’s Done at least 44 px high on a phone, on the bar’s own line', () => {

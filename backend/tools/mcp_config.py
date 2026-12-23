@@ -145,7 +145,8 @@ def http_options(config: dict) -> tuple[dict, BearerFileAuth | None]:
             or sanitize_credential_data(headers) != headers):
         raise MCPConfigError("literal credential headers are refused; store credential headers as app keys")
     auth = BearerFileAuth(config["bearer_file"]) if config.get("bearer_file") else None
-    return {"auth": auth, "headers": headers, "follow_redirects": False,
+    # The SDK follows same-origin redirects itself, whatever follow_redirects says; only a zero limit stops it.
+    return {"auth": auth, "headers": headers, "follow_redirects": False, "max_redirects": 0,
             "timeout": httpx.Timeout(10, read=timeout_seconds(config, "tool_timeout", 30))}, auth
 
 

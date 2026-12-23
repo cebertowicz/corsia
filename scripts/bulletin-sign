@@ -14,7 +14,6 @@ def _load_validator():
     repository = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(repository / "backend"))
     from infra import bulletin_fetch, bulletins
-
     return bulletin_fetch, bulletins
 
 
@@ -44,4 +43,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     raise SystemExit(main())

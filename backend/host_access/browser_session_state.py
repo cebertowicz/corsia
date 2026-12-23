@@ -30,6 +30,8 @@ class BrowserSessionRecord:
     profile: str | None = field(default=None, repr=False)
     # The thread whose open session holds that profile; this session starts from a copy of its sign-in.
     copy_of: str | None = field(default=None, repr=False)
+    # This throwaway browser stands in for the saved profile's, whose Chrome failed its signature check.
+    stand_in: bool = field(default=False, repr=False)
     # The saved profile whose sign-in this session holds, in it or in a copy; a site clear there fences it.
     site_profile: str | None = field(default=None, repr=False)
     profile_notice: str | None = field(default=None, repr=False)
@@ -38,6 +40,11 @@ class BrowserSessionRecord:
     def pid(self) -> int | None:
         """Read the daemon PID from its canonical immutable binding."""
         return self.binding.pid if self.binding is not None else None
+
+    @property
+    def saved_sign_in(self) -> bool:
+        """Whether agents work under a saved sign-in's limits: on the profile, a copy of it, or its stand-in."""
+        return bool(self.profile or self.copy_of or self.stand_in)
 
 
 @dataclass(slots=True)
@@ -59,6 +66,15 @@ class BrowserRuntime:
 
 class BrowserSessionError(RuntimeError):
     """A browser session could not be admitted or safely used."""
+
+
+class CdpCallError(BrowserSessionError):
+    """Chrome refused one command. ``reason`` is its own text, for the caller to compare; it can quote the
+    request's params, so never log or show it."""
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class BrowserSetupError(BrowserSessionError):

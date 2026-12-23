@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -124,3 +125,43 @@ async def test_account_projection_writes_stay_off_the_event_loop(accounts, monke
             adapter=(codex_discovery.discover_codex_models, lambda payload, **kw: [], None),
             db_call=db_call, version_read=version_read, db=db)
     assert homes and not homes[0].exists()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_usage_read_is_logged_and_discovery_goes_on_without_it(accounts, monkeypatch, caplog):
+    from connections import codex_discovery
+    from connections.account_discovery_types import capture_discovery_context
+
+    db, _, custom, _ = accounts
+    _ready(db, custom)
+    context = capture_discovery_context('codex', account_id=custom['id'], db=db)
+    (Path(context.source_home) / 'auth.json').write_text('synthetic-noncredential-fixture')
+
+    class SyntheticSession:
+        def __init__(self, **kwargs):
+            self.home = Path(kwargs['codex_home'])
+        async def start(self):
+            (self.home / 'models_cache.json').write_text(json.dumps({'models': []}))
+        async def list_models(self):
+            return {'data': [{'id': 'Own'}]}
+        async def _request(self, method, args):
+            raise RuntimeError('synthetic usage refusal')
+        def build_env(self):
+            return {}
+        async def close(self, **kwargs):
+            pass
+
+    async def debug(binary, *, env):
+        return {'models': []}
+
+    monkeypatch.setattr(codex_discovery, 'CodexAppServerSession', SyntheticSession)
+    monkeypatch.setattr(codex_discovery, 'discover_codex_debug_models', debug)
+    with caplog.at_level(logging.WARNING, logger=codex_discovery.__name__):
+        staged = await codex_discovery.discover_codex_models('/synthetic/codex', context=context)
+
+    assert staged.usage_report is None
+    assert staged.payload['data'] == [{'id': 'Own'}]
+    assert [r.getMessage() for r in caplog.records if r.name == codex_discovery.__name__] == [
+        f"Codex usage read failed during discovery for account {custom['id']}: RuntimeError('synthetic usage refusal')",
+    ]
+    staged.close()

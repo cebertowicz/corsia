@@ -3,16 +3,20 @@
 A worker cannot write another thread's plan (plans are actor-bound), and the
 project's intake route for candidate work is a GitHub issue under the owning
 lane's label (coordination model, Work intake). The issue carries the lesson
-rewritten as an impersonal rule, never the entry text or the user's words, and
-a marker that makes creation idempotent across restarts.
+rewritten as an impersonal rule, never the entry text, the user's words or a
+thread id, and a marker that makes creation idempotent across restarts.
 
 The issue goes to the repository of the thread's own project, as its project
 repository policy registers it; workspace-wide lessons too. Nothing is filed
 anywhere else: with no registered GitHub repository the lesson stays unplaced.
+Nothing leaves this computer from a Local only thread or project, or from a thread
+that was once in such a project, and nothing is filed in a repository GitHub does
+not report as private (#4444).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -35,7 +39,7 @@ _CELLS = {
 
 @dataclass(frozen=True)
 class ProposalResult:
-    """``outcome`` is ``proposed``, ``deferred``, ``unplaced`` or ``refused``."""
+    """``outcome`` is ``proposed``, ``deferred`` or ``stays``."""
 
     outcome: str
     reason: str
@@ -43,7 +47,36 @@ class ProposalResult:
 
 
 def marker(thread_id: str, entry_id: int, revision: int) -> str:
+    """The local commit trailer naming one placed entry revision; never sent anywhere."""
     return f"Placement: {thread_id}/{entry_id}@{revision}"
+
+
+def issue_marker(thread_id: str, entry_id: int, revision: int) -> str:
+    """The same identity for a published issue, without the thread id in it."""
+    digest = hashlib.sha256(marker(thread_id, entry_id, revision).encode()).hexdigest()
+    return f"Placement: {digest[:32]}"
+
+
+def is_local_only(db: sqlite3.Connection, thread_id: str) -> bool:
+    """Whether the thread, or a project it is or was in, keeps its content on this computer.
+
+    A thread that left a Local only project has a cut (``project_fence``), which
+    is 0 when it left with no messages. The whole thread counts, lessons saved
+    after the move too: an entry records no message number, and checkpoints carry
+    earlier entries forward. A missing thread reads as Local only: nothing is
+    published for an owner whose setting cannot be read.
+    """
+    from llm.locality import locality_cause, project_cloud_models_off
+
+    row = db.execute(
+        "SELECT local_only, project_id, local_only_cut_seq FROM threads WHERE id=?", (thread_id,)
+    ).fetchone()
+    if row is None or row["local_only_cut_seq"] is not None:
+        return True
+    return locality_cause(
+        thread_local_only=bool(row["local_only"]),
+        cloud_off=project_cloud_models_off(row["project_id"], db=db),
+    ) is not None
 
 
 def _tokens(text: str) -> list[str]:
@@ -91,6 +124,36 @@ def p3_problem(text: str, entry_text: str, user_names: list[str]) -> str | None:
     named = names_in(text, entry_text, user_names)
     if named:
         return f"it names {', '.join(sorted(named))}"
+    return None
+
+
+def unpublishable(
+    db: sqlite3.Connection, thread_id: str, entry_text: str, *, text: str, rationale: str,
+) -> str | None:
+    """Why this proposal may not be published, said so its author can act on it.
+
+    The worker runs the same checks before filing; said at the answer, the
+    author rephrases or picks another home in the same call instead of the
+    lesson silently going nowhere. Whether the repository is private needs
+    GitHub, so only the worker checks that.
+    """
+    if is_local_only(db, thread_id):
+        return (
+            "this chat or its project is Local only, or the chat was once in a "
+            "Local only project, and a project or everywhere lesson is proposed "
+            "as a GitHub issue, so it can't be proposed from here. Answer q1 agent "
+            "to write it to this thread's own file (a place call then takes verdict "
+            "written), or leave the entry as it is"
+        )
+    names = thread_user_names(db, thread_id)
+    for part, words in (("text", text), ("rationale", rationale)):
+        problem = p3_problem(words, entry_text, names)
+        if problem:
+            return (
+                f"a proposal is published, and its {part} may not name a person "
+                f"or copy the lesson: {problem}. Rephrase it as an impersonal "
+                "rule and call again"
+            )
     return None
 
 
@@ -242,9 +305,19 @@ def file_issue(
     rule: str,
     rationale: str,
 ) -> ProposalResult:
+    """File the rule once, only in a repository GitHub reports as private.
+
+    The search comes first: an issue that already exists keeps its address even
+    if the repository is no longer private. It sends no lesson text and writes
+    nothing; the rule is sent only after the visibility read passes. A filed
+    lesson stays active and comes round for review again, so finding its issue
+    is the normal second visit, not only a restart.
+    """
     from connections.github_run import run_gh
 
-    mark = marker(thread_id, entry_id, revision)
+    mark = issue_marker(thread_id, entry_id, revision)
+    # One match is expected: the marker names one entry revision, and is only
+    # ever filed when this search finds none.
     found = run_gh([
         "issue", "list", "--repo", repo, "--state", "all", "--limit", "5",
         "--search", f'"{mark}" in:body', "--json", "url,body",
@@ -254,13 +327,19 @@ def file_issue(
     for issue in json.loads(found.stdout or "[]"):
         if mark in str(issue.get("body") or ""):
             return ProposalResult("proposed", "proposed-existing", issue["url"])
+    seen = run_gh(["repo", "view", repo, "--json", "visibility", "--jq", ".visibility"])
+    if seen.returncode != 0:
+        return ProposalResult("deferred", "deferred-github-unavailable")
+    if seen.stdout.strip() != "PRIVATE":
+        return ProposalResult("stays", "repository-not-private")
     destination = _CELLS[(q1, q2)]
     prefix = "[workspace] " if q1 == "everywhere" else ""
     body = (
         f"Proposed rule for `{destination}`:\n\n> {rule}\n\n"
         f"Why this destination: {rationale}\n\n"
-        f"Source: thread `{thread_id}` continuity entry {entry_id}@{revision}. "
-        "Verify its provenance before accepting.\n\n"
+        "Source: a lesson saved on the CORSIA install that filed this issue. The "
+        "chat it came from is left out on purpose, so judge the rule on its own "
+        "before accepting it.\n\n"
         f"{mark}\n"
     )
     created = run_gh(

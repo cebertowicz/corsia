@@ -229,4 +229,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT / "backend"))
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     raise SystemExit(main())

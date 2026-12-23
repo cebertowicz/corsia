@@ -27,7 +27,7 @@ for (const width of [393, 320, 1440]) test(`document comment task is dismissed f
 	await openThread(page, threadId, title);
 	await expect(page.locator('.cm-content')).toContainText(text);
 	const review = await request.get(`/api/attention/${artifactId}/review`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` } });
-	expect((await review.json()).person_step?.comment_attention).toBeTruthy();
+	expect((await review.json()).comment_task?.comment_attention).toBeTruthy();
 	const detailsButton = page.locator('[data-document-details]:visible');
 	await expect(detailsButton.locator('.bar-needs')).toHaveText('1');
 	await page.screenshot({ path: testInfo.outputPath(`task-${width}-rest.png`) });
@@ -39,7 +39,7 @@ for (const width of [393, 320, 1440]) test(`document comment task is dismissed f
 	await details.getByRole('button', { name: 'Dismiss all', exact: true }).click();
 	await expect.poll(async () => {
 		const response = await request.get(`/api/attention/${artifactId}/review`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` } });
-		return (await response.json()).person_step?.comment_attention ?? null;
+		return (await response.json()).comment_task?.comment_attention ?? null;
 	}).toBeNull();
 	await expect(page.locator('[data-ask-card]')).toHaveCount(0);
 	await expect(detailsButton.locator('.bar-needs')).toHaveCount(0);

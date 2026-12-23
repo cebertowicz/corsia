@@ -32,7 +32,28 @@
 		? `Open plan — ${plan.progress.open_above} left`
 		: 'Open plan — all work complete');
 	let open = $state(false);
+	/**
+	 * A decision opened from the sheet waits for the sheet to close: the sheet slides away first, and the decision
+	 * shows after it, never under it. Every other close takes the sheet down at once, as it always has.
+	 */
+	let closing = $state(false);
+	let afterClose: (() => void) | null = null;
 	let openedFor = $state<string | null>(null);
+
+	function closeThenOpen(openDecision: () => void): void {
+		// A sheet the person already closed, while the press was still being read, will report no close: open now.
+		if (!open && !closing) return openDecision();
+		afterClose = openDecision;
+		closing = true;
+		open = false;
+	}
+
+	function sheetClosed(): void {
+		closing = false;
+		const next = afterClose;
+		afterClose = null;
+		next?.();
+	}
 
 	// The menu may not list this thread at all (a hidden subagent's chat, another
 	// scope), so the store reads its row state for this chip; the menu's dot is
@@ -46,10 +67,16 @@
 		if (threadId === openedFor) return;
 		openedFor = threadId;
 		open = false;
+		closing = false;
+		afterClose = null;
 	});
 
 	$effect(() => {
-		if (!$isMobile && open) open = false;
+		if (!$isMobile && (open || closing)) {
+			open = false;
+			// Leaving the phone layout mid-close opens the decision now: there is no sheet left to wait for.
+			if (closing) sheetClosed();
+		}
 	});
 
 	// A plan-node request for this thread opens the drawer even before the plan has loaded:
@@ -79,14 +106,16 @@
 		aria-label={needsYou ? `${chipLabel} · Needs you` : chipLabel}
 		aria-haspopup="dialog"
 		aria-expanded={open}
-		onclick={() => (open = true)}
+		onclick={() => { if (!closing) open = true; }}
 	>
 		<span aria-hidden="true" class="progress-mark"></span>
 		<b>{plan.progress.open > 0 ? `${plan.progress.open_above} left` : '✓'}</b>
 	</button>
 {/if}
-{#if open}
+{#if open || closing}
 	<AdaptiveDrawer
+		{open}
+		onClosed={sheetClosed}
 		ariaLabel={!plan ? 'Plan' : plan.progress.open > 0 ? `Plan — ${plan.progress.open_above} left` : 'Plan — all work complete'}
 		heading="Plan"
 		headingMeta={plan && plan.progress.open > 0 ? `${plan.progress.open_above} left` : null}
@@ -99,6 +128,7 @@
 				{threadId}
 				onOpenChild={openChild}
 				onOpenLegacyDiscussion={openLegacyDiscussion}
+				beforeDecisionOpens={closeThenOpen}
 			/>
 		</div>
 	</AdaptiveDrawer>

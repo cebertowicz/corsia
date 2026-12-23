@@ -1757,6 +1757,7 @@ class TestFailedTurnContextUsage:
 
     def test_runtime_terminal_marker_announcement_failure_propagates(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_settlement
 
         async def fake_run_in_db(fn, *_args, **_kwargs):
             assert fn.__name__ == "insert_terminal_marker"
@@ -1770,7 +1771,7 @@ class TestFailedTurnContextUsage:
             pytest.raises(RuntimeError, match="marker announcement unavailable"),
         ):
             _run(
-                codex_runtime.record_terminal_marker(
+                codex_turn_settlement.record_terminal_marker(
                     "codex-sid",
                     "Codex exited before the terminal event.",
                     {"codex": True, "type": "cc_error"},
@@ -1780,6 +1781,7 @@ class TestFailedTurnContextUsage:
 
     def test_runtime_terminal_marker_reuses_persisted_announcement_timestamp(self):
         from subagents import codex_runtime
+        from subagents import codex_turn_settlement
 
         persisted: dict = {}
         announced: dict = {}
@@ -1794,7 +1796,7 @@ class TestFailedTurnContextUsage:
 
         with patch("subagents.codex_runtime_events.run_in_db", fake_run_in_db):
             _run(
-                codex_runtime.record_terminal_marker(
+                codex_turn_settlement.record_terminal_marker(
                     "codex-sid",
                     "Codex exited before the terminal event.",
                     {"codex": True, "type": "cc_error"},
@@ -1921,18 +1923,19 @@ class TestOutOfBandTerminalContextUsage:
     ):
         from core.turn_core import TurnTerminalResult
         from subagents import codex_runtime
+        from subagents import codex_turn_settlement
 
         live, session = self._live_with_usage()
         bcast = MagicMock()
 
         with patch.object(
-            codex_runtime,
+            codex_turn_settlement,
             "_claim_live_terminal",
             AsyncMock(return_value=TurnTerminalResult.APPLIED),
         ) as claim_terminal:
             if terminal == "process_exit":
                 _run(
-                    codex_runtime._finish_process_exit(
+                    codex_turn_settlement._finish_process_exit(
                         "codex-sid",
                         live,
                         7,
@@ -1951,7 +1954,7 @@ class TestOutOfBandTerminalContextUsage:
                 )
             else:
                 _run(
-                    codex_runtime._finish_rejected_input(
+                    codex_turn_settlement._finish_rejected_input(
                         "codex-sid",
                         live,
                         live.corsia_turn,
@@ -1978,6 +1981,8 @@ class TestOutOfBandTerminalContextUsage:
     def test_process_exit_marker_failure_still_publishes_terminal_usage(self):
         from core.turn_core import TurnTerminalResult
         from subagents import codex_runtime
+        from subagents import codex_runtime_broadcast
+        from subagents import codex_turn_settlement
 
         live, session = self._live_with_usage()
         live.thinking_buf = "unfinished reasoning"
@@ -1986,18 +1991,18 @@ class TestOutOfBandTerminalContextUsage:
 
         with (
             patch.object(
-                codex_runtime,
+                codex_turn_settlement,
                 "_claim_live_terminal",
                 AsyncMock(return_value=TurnTerminalResult.APPLIED),
             ),
             patch.object(
-                codex_runtime,
+                codex_runtime_broadcast,
                 "insert_message",
                 side_effect=RuntimeError("marker insert failed"),
             ),
         ):
             _run(
-                codex_runtime._finish_process_exit(
+                codex_turn_settlement._finish_process_exit(
                     "codex-sid",
                     live,
                     7,
@@ -2021,6 +2026,7 @@ class TestOutOfBandTerminalContextUsage:
     def test_caller_owned_db_is_reused_for_terminal_context_receipt(self):
         from core.turn_core import TurnTerminalResult
         from subagents import codex_runtime
+        from subagents import codex_turn_settlement
 
         live, _session = self._live_with_usage()
         owned_db = object()
@@ -2028,7 +2034,7 @@ class TestOutOfBandTerminalContextUsage:
 
         with (
             patch.object(
-                codex_runtime,
+                codex_turn_settlement,
                 "_claim_live_terminal",
                 AsyncMock(return_value=TurnTerminalResult.APPLIED),
             ),
@@ -2056,17 +2062,18 @@ class TestOutOfBandTerminalContextUsage:
     ):
         from core.turn_core import TurnTerminalResult
         from subagents import codex_runtime
+        from subagents import codex_turn_settlement
 
         live, session = self._live_with_usage()
         casts: list[dict] = []
         with (
             patch.object(
-                codex_runtime,
+                codex_turn_settlement,
                 "_claim_live_terminal",
                 AsyncMock(return_value=TurnTerminalResult.APPLIED),
             ),
             patch.object(
-                codex_runtime,
+                codex_turn_settlement,
                 "record_terminal_marker",
                 AsyncMock(return_value="interrupt-marker"),
             ),
@@ -2096,18 +2103,19 @@ class TestOutOfBandTerminalContextUsage:
     def test_hard_interrupt_marker_carries_corsia_turn_id(self):
         from core.turn_core import TurnTerminalResult
         from subagents import codex_runtime
+        from subagents import codex_turn_settlement
 
         live, _session = self._live_with_usage()
         marker = AsyncMock(return_value="interrupt-marker")
         with (
             patch.object(
-                codex_runtime,
+                codex_turn_settlement,
                 "_claim_live_terminal",
                 AsyncMock(return_value=TurnTerminalResult.APPLIED),
             ),
-            patch.object(codex_runtime, "record_terminal_marker", marker),
+            patch.object(codex_turn_settlement, "record_terminal_marker", marker),
             patch.object(
-                codex_runtime,
+                codex_turn_settlement,
                 "_publish_claimed_terminal",
                 AsyncMock(),
             ),
@@ -2129,6 +2137,7 @@ class TestOutOfBandTerminalContextUsage:
     ):
         from core.turn_core import TurnTerminalResult
         from subagents import codex_runtime
+        from subagents import codex_turn_settlement
 
         live, session = self._live_with_usage()
         live.model = "gpt-5.4"
@@ -2140,7 +2149,7 @@ class TestOutOfBandTerminalContextUsage:
 
         with (
             patch.object(
-                codex_runtime,
+                codex_turn_settlement,
                 "_claim_live_terminal",
                 AsyncMock(return_value=TurnTerminalResult.APPLIED),
             ) as claim_terminal,
@@ -2389,11 +2398,12 @@ class TestShutdownAll:
 class TestSurfaceExitError:
     def test_clean_exit_with_stderr_chatter_is_not_an_error(self):
         from subagents import codex_runtime
+        from subagents import codex_runtime_broadcast
         from core.turn_core import TurnIdentity
 
         bcast = MagicMock()
-        with patch("subagents.codex_runtime.insert_message") as ins:
-            codex_runtime._surface_exit_error(
+        with patch("subagents.codex_runtime_broadcast.insert_message") as ins:
+            codex_runtime_broadcast._surface_exit_error(
                 "sess-ok",
                 0,
                 "Reading additional input from stdin...\n",
@@ -2406,11 +2416,12 @@ class TestSurfaceExitError:
 
     def test_clean_exit_no_stderr_is_not_an_error(self):
         from subagents import codex_runtime
+        from subagents import codex_runtime_broadcast
         from core.turn_core import TurnIdentity
 
         bcast = MagicMock()
-        with patch("subagents.codex_runtime.insert_message") as ins:
-            codex_runtime._surface_exit_error(
+        with patch("subagents.codex_runtime_broadcast.insert_message") as ins:
+            codex_runtime_broadcast._surface_exit_error(
                 "sess-ok2",
                 0,
                 "",
@@ -2422,12 +2433,13 @@ class TestSurfaceExitError:
 
     def test_nonzero_exit_surfaces_error(self):
         from subagents import codex_runtime
+        from subagents import codex_runtime_broadcast
         from core.turn_core import TurnIdentity
 
         _seed_runtime_threads("sess-fail")
         bcast = MagicMock()
-        with patch("subagents.codex_runtime.insert_message", wraps=codex_runtime.insert_message) as ins:
-            codex_runtime._surface_exit_error(
+        with patch("subagents.codex_runtime_broadcast.insert_message", wraps=codex_runtime.insert_message) as ins:
+            codex_runtime_broadcast._surface_exit_error(
                 "sess-fail",
                 1,
                 "fatal: something broke\n",

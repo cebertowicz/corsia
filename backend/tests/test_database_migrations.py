@@ -569,6 +569,59 @@ def test_a_rebuild_with_identical_ddl_still_checks_the_table(tmp_path, ladder):
     assert 'PRAGMA integrity_check("child")' in statements
 
 
+def _integrity_checks(path: Path) -> list[str]:
+    """Migrate ``path`` from 1 to 2 and return the integrity checks it ran."""
+    statements: list[str] = []
+    with closing(sqlite3.connect(path)) as conn:
+        conn.set_trace_callback(statements.append)
+        assert migrate_to_current(conn, 2).migrated
+    return [
+        statement
+        for statement in statements
+        if statement.startswith("PRAGMA integrity_check(")
+    ]
+
+
+@pytest.mark.parametrize(
+    "statements",
+    [
+        ("CREATE INDEX child_parent_idx ON child(parent_id)",),
+        ("DROP INDEX child_id_idx", "CREATE INDEX child_id_idx ON child(id) WHERE id > 5"),
+    ],
+    ids=["new", "redefined"],
+)
+def test_an_index_only_step_does_not_recheck_its_table(tmp_path, ladder, statements):
+    """Re-reading every row against every index took minutes on a large table.
+
+    SQLite builds the index from the table's own rows inside the migration
+    transaction, so the check had nothing of the step's to verify.
+    """
+    def changes_only_indexes(conn: sqlite3.Connection) -> None:
+        for statement in statements:
+            conn.execute(statement)
+
+    ladder[1] = changes_only_indexes
+    path = _database(tmp_path, 1)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE INDEX child_id_idx ON child(id)")
+        conn.commit()
+
+    assert _integrity_checks(path) == []
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+def test_an_altered_table_is_still_checked(tmp_path, ladder):
+    """A step that changes the table itself keeps its check, indexes or not."""
+    def alters_and_indexes(conn: sqlite3.Connection) -> None:
+        conn.execute("ALTER TABLE child ADD COLUMN note TEXT")
+        conn.execute("CREATE INDEX parent_label_idx ON parent(label)")
+
+    ladder[1] = alters_and_indexes
+
+    assert _integrity_checks(_database(tmp_path, 1)) == ['PRAGMA integrity_check("child")']
+
+
 def test_a_successful_migration_applies_every_step_in_order(tmp_path, ladder):
     """Multi-step ladders run in sequence and land on the target version."""
     applied: list[int] = []
@@ -1019,10 +1072,10 @@ def test_a_backup_that_would_not_fit_refuses_before_copying(
 
     message = str(refusal.value)
     assert "not enough free space" in message
-    # Both numbers and recovery targets, so the condition can be cleared without guesswork.
+    # Both numbers and which disk, so the condition can be cleared without guesswork.
     assert "GB free" in message and "GB required" in message
     assert "GB database" in message
-    assert f"Superseded backups in {tmp_path}" in message
+    assert f"Free space on the disk that holds {tmp_path}" in message
     assert _backups(tmp_path) == []
     assert _digest(path) == before
     conn = sqlite3.connect(path)

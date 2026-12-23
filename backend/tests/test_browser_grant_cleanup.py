@@ -10,7 +10,7 @@ from websockets.exceptions import ConnectionClosedError
 from websockets.frames import Close
 
 from host_access import browser_grant_cleanup as cleanup, browser_grant_copy, browser_grant_records as records
-from host_access import browser_session_launch as launch
+from host_access import browser_copy_state, browser_session_launch as launch
 
 
 @pytest.fixture(autouse=True)
@@ -539,7 +539,50 @@ async def test_a_busy_or_closing_holder_leaves_kept_sign_ins_for_the_next_launch
         holder.command_lock.release()
         assert "kept browser sign-ins wait for the next launch (TimeoutError)" in caplog.text
     assert calls == []
-    assert launch._read_cookies(launch.kept_signins_path(profile)) == [SID]
+    assert launch._read_cookies(launch.kept_signins_path(profile)) == [{**SID, browser_copy_state.SEEDED: None}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holder_now", ["one", "newer", None])
+async def test_a_copy_sign_in_never_replaces_one_the_holder_made_after_the_copy_started(tmp_path, monkeypatch, holder_now):
+    """#2860: the copy started from sid=one and signed in again (two). Had the holder signed in again as well
+    (newer), that sign-in is the later one and stays; otherwise the copy's is kept for the holder, as before."""
+    profile = str(tmp_path / "profile")
+    holder = runtime(profile)
+    holder.record.terminal_state = "running"
+    copy = runtime(profile)
+    copy.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="thread", thread_id="copy",
+                                  session="s-copy", terminal_state="resetting")
+    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False)
+    parent = owner(holder)
+    parent._sessions["copy"] = copy
+    started = tmp_path / "copy.json"
+    launch._write_cookies(started, [SID])  # What the copy started from.
+    monkeypatch.setattr(launch.browser_launch, "copy_path", lambda _session: started)
+    jar = {"ws://copy": [{**SID, "value": "two"}], "ws://test": [] if holder_now is None else [{**SID, "value": holder_now}]}
+
+    class Cdp:
+        def __init__(self, endpoint, **_kwargs):
+            self.endpoint = endpoint
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def call(self, method, **params):
+            if method == "Storage.getCookies":
+                return {"cookies": list(jar[self.endpoint])}
+            sent = {launch._cookie_key(cookie): cookie for cookie in params["cookies"]}
+            jar[self.endpoint] = [*(c for c in jar[self.endpoint] if launch._cookie_key(c) not in sent), *sent.values()]
+            return {}
+    monkeypatch.setattr(launch.browser_cdp, "CdpClient", Cdp)
+    monkeypatch.setattr(launch, "resolve_profile", AsyncMock(return_value=(profile, None)))
+    await launch.keep_copy_signins(parent, copy)
+    assert [cookie["value"] for cookie in jar["ws://test"]] == ["newer" if holder_now == "newer" else "two"]
+    assert all(browser_copy_state.SEEDED not in cookie for cookie in jar["ws://test"])
+    assert launch._read_cookies(launch.kept_signins_path(profile)) == []
 
 
 def _fresh(profile):

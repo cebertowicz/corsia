@@ -159,6 +159,24 @@ impl SourceLifecycle {
         command
     }
 
+    /// Put the state backup back: what the restore said, and whether it worked. One that worked
+    /// can still say that it had to copy the whole database.
+    fn run_restore(&self, state: &Path, snapshot: &Path) -> Result<(String, Result<(), String>), String> {
+        let output = self
+            .python(RESTORE_PROGRAM)
+            .arg(&self.bundled.backend)
+            .arg(state)
+            .arg(snapshot)
+            .output()
+            .map_err(|error| format!("could not restore the state backup: {error}"))?;
+        let result = output
+            .status
+            .success()
+            .then_some(())
+            .ok_or_else(|| format!("the state restore exited {}", output.status));
+        Ok((String::from_utf8_lossy(&output.stderr).trim().to_string(), result))
+    }
+
     /// launchd's own account of the source job: `Some(print output)` while it is loaded.
     fn loaded_job(&self) -> Result<Option<String>, String> {
         let output = Command::new(&self.launchctl)
@@ -741,17 +759,11 @@ impl adoption::Lifecycle for SourceLifecycle {
     }
 
     fn restore_backup(&mut self, state: &Path, snapshot: &Path) -> Result<(), String> {
-        let status = self
-            .python(RESTORE_PROGRAM)
-            .arg(&self.bundled.backend)
-            .arg(state)
-            .arg(snapshot)
-            .status()
-            .map_err(|error| format!("could not restore the state backup: {error}"))?;
-        status
-            .success()
-            .then_some(())
-            .ok_or_else(|| format!("the state restore exited {status}"))
+        let (said, result) = self.run_restore(state, snapshot)?;
+        if !said.is_empty() {
+            log::warn!("the state restore said: {said}");
+        }
+        result
     }
 
     /// `corsia start` is a no-op for a job that is already loaded, so this also
@@ -891,6 +903,21 @@ mod tests {
     /// What a current checkout has: the words only in a comment.
     const CURRENT_SERVICE_SH: &str = "# macOS 15 rejects `bootout --wait` as an unrecognized target, so plain bootout\n";
 
+    #[test]
+    fn what_the_restore_says_is_kept_whether_or_not_it_worked() {
+        for (script, said, worked) in [
+            ("echo 'copying pages' >&2; exit 0", "copying pages", true),
+            ("echo 'copying pages' >&2; exit 1", "copying pages", false),
+            ("exit 0", "", true),
+        ] {
+            let home = home("", "", script);
+            let state = home.root.path().join("state");
+            let (heard, result) = home.lifecycle.run_restore(&state, &state.join("backups/adopt-1")).unwrap();
+            assert_eq!(heard, said);
+            assert_eq!(result.is_ok(), worked, "{result:?}");
+        }
+    }
+
     /// A stop that ends as `fail` in scripts/corsia does: a coloured, marked line on stdout.
     fn stop_ending(line: &str) -> String {
         format!("printf '  \\033[0;31m\u{274c} {line}\\033[0m\\n'; exit 1")
@@ -939,9 +966,16 @@ mod tests {
 
     fn quiet(_: Option<u32>) {}
 
-    /// Answers every request on the port with a 200 until the thread is dropped with the process.
-    fn serve_health(port: u16) {
-        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    /// Listens on a port of its own and points the source at it. Binding the port `home` picked
+    /// can fail: a child another test is spawning may still hold the listener that found it free.
+    fn listen_as_source(home: &mut Home) -> TcpListener {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        home.lifecycle.source.port = Some(listener.local_addr().unwrap().port());
+        listener
+    }
+
+    /// Answers every request on the listener with a 200 until the thread is dropped with the process.
+    fn serve_health(listener: TcpListener) {
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
@@ -1188,7 +1222,7 @@ mod tests {
             fs::read_to_string(base.join("stop.cwd")).unwrap().trim(),
             base.join("checkout").to_str().unwrap()
         );
-        serve_health(home.lifecycle.source.port.unwrap());
+        serve_health(listen_as_source(&mut home));
         home.lifecycle.start_old().unwrap();
         assert_eq!(
             fs::read_to_string(base.join("start.env")).unwrap(),
@@ -1391,7 +1425,7 @@ mod tests {
     #[test]
     fn a_stop_that_leaves_the_port_answering_is_not_a_stop() {
         let mut home = home("rm -f LOADED", "exit 0", "exit 0");
-        let _held = TcpListener::bind(("127.0.0.1", home.lifecycle.source.port.unwrap())).unwrap();
+        let _held = listen_as_source(&mut home);
         let error = home
             .lifecycle
             .stop_old(&mut quiet, &mut |_| Ok(()))
@@ -1700,7 +1734,7 @@ mod tests {
             &base.join("checkout/scripts/corsia"),
             "env | grep -v '^\\(PWD\\|SHLVL\\|_\\|OLDPWD\\)=' | sort > \"$HOME/$1.env\"; touch \"$HOME/loaded\"",
         );
-        serve_health(home.lifecycle.source.port.unwrap());
+        serve_health(listen_as_source(&mut home));
         home.lifecycle.restart_existing().unwrap();
         assert_eq!(
             fs::read_to_string(base.join("restart.env")).unwrap(),
@@ -1828,7 +1862,7 @@ mod tests {
             .contains("running again"));
         fs::remove_file(home.root.path().join("loaded")).unwrap();
         home.lifecycle.old_is_down().unwrap();
-        let _held = TcpListener::bind(("127.0.0.1", home.lifecycle.source.port.unwrap())).unwrap();
+        let _held = listen_as_source(&mut home);
         assert!(home.lifecycle.old_is_down().is_err());
     }
 }

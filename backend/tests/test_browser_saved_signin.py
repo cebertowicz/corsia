@@ -169,6 +169,7 @@ async def test_a_missed_copy_starts_the_second_session_signed_out_without_failin
 async def test_unlaunched_holder_yields_the_profile_to_the_next_session(synthetic_browser, chrome154, monkeypatch):
     fake = synthetic_browser
     _saving_state(fake, monkeypatch)
+    await fake.owner._pin_native()
     first = await fake.owner._admit("a", lease_id=None)
     assert first.record.binding is None
     await fake.owner.run("b", ["open", "about:blank"])
@@ -184,6 +185,7 @@ async def test_unlaunched_holder_yields_the_profile_to_the_next_session(syntheti
 async def test_repeated_idle_transfers_redirect_waiting_copies(synthetic_browser, chrome154, monkeypatch):
     fake = synthetic_browser
     _saving_state(fake, monkeypatch)
+    await fake.owner._pin_native()
     first = await fake.owner._admit("a", lease_id=None)
     second = await fake.owner._admit("b", lease_id=None)
     await fake.owner.run("c", ["open", "about:blank"])
