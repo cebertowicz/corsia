@@ -36,6 +36,20 @@ def _local_server_load(rows: list[dict]) -> dict:
     return load
 
 
+def _thread_model(thread_id: str | None) -> str | None:
+    """The model a chat is set to, which its own list keeps after a newer release replaces it."""
+    if thread_id is None:
+        return None
+    from infra.database import get_db
+
+    db = get_db()
+    try:
+        row = db.execute("SELECT model FROM threads WHERE id=?", (thread_id,)).fetchone()
+    finally:
+        db.close()
+    return row["model"] if row else None
+
+
 def model_catalog_projection(active_threads: list[dict], *, thread_id: str | None = None,
                              project_id: str | None = None, account_id: str | None = None) -> dict:
     """Return the exact live model catalog payload exposed by ``GET /api/models``.
@@ -54,7 +68,8 @@ def model_catalog_projection(active_threads: list[dict], *, thread_id: str | Non
     from llm.model_status import get_model_status_rows, scoped_status_rows
 
     scoped = thread_id is not None or project_id is not None or account_id is not None
-    rows = (scoped_status_rows(thread_id=thread_id, project_id=project_id, account_id=account_id)
+    rows = (scoped_status_rows(thread_id=thread_id, project_id=project_id, account_id=account_id,
+                               named=_thread_model(thread_id))
             if scoped else get_model_status_rows())
     return {
         "models": rows,
