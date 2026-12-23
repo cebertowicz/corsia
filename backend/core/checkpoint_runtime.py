@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Coroutine
+from typing import Any, TypeVar
 
+from core.checkpoint_capture import commit_end, failure_text
 from core.checkpoint_capture import read_checkpoint as _read
 from core.checkpoint_cold_fallback import invoke_with_cold_correction
 from core.checkpoint_fold_gate import refuse_limited_target as _refuse_limited_target
@@ -28,14 +29,19 @@ from infra import checkpoint_queries
 from infra import checkpoints as checkpoint_store
 from infra import checkpoint_receipts
 from infra import idle_checkpoints as idle_checkpoint_store
+from infra.app_loop import shutting_down
 from infra.checkpoints import CheckpointConflict
 from infra.db_async import run_in_db
 from infra.time import utc_now_iso
 
 
-from core.fork_runtime import ForkHandle, handles as _tasks
+from core.fork_runtime import ForkHandle, forget, handles as _tasks
 
+_T = TypeVar("_T")
 _wakes: set[asyncio.Task[None]] = set()
+# Attempts whose row is being committed, by checkpoint id: the row can be read
+# before its task is in ``_tasks``.
+_starting: dict[str, asyncio.Task[Any]] = {}
 
 
 async def _invoke(
@@ -139,9 +145,9 @@ async def _execute(
     provider_request: ProviderForkRequest,
     cancel_event: asyncio.Event,
 ) -> CheckpointRecord:
-    # This task owns the attempt and ends its row terminal before it exits.
-    # Only process shutdown after capture, or a failure write that itself
-    # raises, leaves a row for reconcile_startup_checkpoints.
+    # This task owns the attempt and ends its row terminal before it exits: a
+    # refused end write is repeated until it commits. Only process shutdown
+    # leaves a row for reconcile_startup_checkpoints.
     try:
         if cancel_event.is_set():
             raise asyncio.CancelledError
@@ -162,10 +168,9 @@ async def _execute(
             logger.exception("checkpoint capture or install raised: {}", checkpoint_id)
             raise
     except asyncio.CancelledError:
-        await run_in_db(
-            checkpoint_store.cancel,
-            checkpoint_id,
-            ended_at=utc_now_iso(),
+        ended_at = utc_now_iso()
+        await commit_end(
+            checkpoint_id, lambda: checkpoint_store.cancel(checkpoint_id, ended_at=ended_at),
         )
         return await _read(checkpoint_id)
     except Exception as error:
@@ -173,14 +178,6 @@ async def _execute(
     finally:
         record = await _read(checkpoint_id)
         await _notify_completion(record)
-
-
-def _forget(checkpoint_id: str, task: asyncio.Task[CheckpointRecord]) -> None:
-    handle = _tasks.get(checkpoint_id)
-    if handle is not None and handle.task is task:
-        _tasks.pop(checkpoint_id, None)
-    if not task.cancelled():
-        task.exception()
 
 
 def _validate_pair(
@@ -210,8 +207,51 @@ def _launch_checkpoint(
     _tasks[request.id] = ForkHandle(
         task, cancel_event, request.thread_id, kind=CHECKPOINT_KIND, request=provider_request,
     )
-    task.add_done_callback(lambda done: _forget(request.id, done))
+    task.add_done_callback(lambda done: forget(request.id, done))
     _broadcast_changed(request.thread_id)
+
+
+async def _start_attempt(
+    request: CheckpointRequest,
+    provider_request: ProviderForkRequest,
+    admitted: Callable[[_T], bool],
+    operation: Callable[..., _T],
+    *args: Any,
+) -> _T:
+    """Commit an attempt's row and register the task that ends it.
+
+    Run through ``_finish_commit``, so a cancelled requester cannot leave the
+    row without its task. Once shutdown begins no task is started: it might
+    miss the join of live attempts, and reconcile_startup_checkpoints ends the row.
+    """
+    current = asyncio.current_task()
+    assert current is not None
+    _starting[request.id] = current
+    try:
+        result = await run_in_db(operation, *args)
+        if admitted(result) and not shutting_down():
+            _launch_checkpoint(request, provider_request)
+        return result
+    finally:
+        _starting.pop(request.id, None)
+
+
+async def _finish_commit(
+    work: Coroutine[Any, Any, _T],
+) -> tuple[_T, asyncio.CancelledError | None]:
+    """Finish ``work`` even if its requester is cancelled; return that cancellation."""
+    commit = asyncio.create_task(work)
+    cancelled: asyncio.CancelledError | None = None
+    while not commit.done():
+        try:
+            await asyncio.shield(commit)
+        except asyncio.CancelledError as error:
+            cancelled = error
+        except Exception:
+            break
+    if cancelled is not None and not commit.cancelled() and (error := commit.exception()):
+        raise cancelled from error
+    return commit.result(), cancelled
 
 
 async def request_checkpoint(
@@ -227,30 +267,18 @@ async def request_checkpoint(
     _validate_pair(request, provider_request)
     await _refuse_limited_target(provider_request)
     try:
-        record = await run_in_db(checkpoint_store.create_running, request)
+        record, cancelled = await _finish_commit(_start_attempt(
+            request, provider_request, lambda created: created.id == request.id,
+            checkpoint_store.create_running, request,
+        ))
     except CheckpointConflict:
         active = await run_in_db(checkpoint_queries.active_for_thread, request.thread_id)
         if active is not None:
             return active
         raise
-    if record.id == request.id:
-        _launch_checkpoint(request, provider_request)
+    if cancelled is not None:
+        raise cancelled
     return record
-
-
-async def _commit_idle_marker(
-    operation: Callable[..., IdleCheckpointAdmissionResult],
-    *args: Any,
-    **kwargs: Any,
-) -> tuple[IdleCheckpointAdmissionResult, asyncio.CancelledError | None]:
-    commit = asyncio.create_task(run_in_db(operation, *args, **kwargs))
-    cancelled: asyncio.CancelledError | None = None
-    while not commit.done():
-        try:
-            await asyncio.shield(commit)
-        except asyncio.CancelledError as error:
-            cancelled = error
-    return commit.result(), cancelled
 
 
 async def request_idle_checkpoint(turn_id: str, admission):
@@ -269,20 +297,19 @@ async def request_idle_checkpoint(turn_id: str, admission):
         except CheckpointTargetLimited:
             target_limited = True
             request = provider_request = None
-    result, cancelled = await _commit_idle_marker(
-        idle_checkpoint_store.consume_idle_marker,
-        turn_id,
-        request,
-    )
+    consume = idle_checkpoint_store.consume_idle_marker
+    if request is None or provider_request is None:
+        commit = run_in_db(consume, turn_id, None)
+    else:
+        commit = _start_attempt(
+            request, provider_request,
+            lambda idle: idle.disposition is IdleCheckpointDisposition.ADMITTED
+            and idle.record is not None,
+            consume, turn_id, request,
+        )
+    result, cancelled = await _finish_commit(commit)
     if target_limited and result.disposition is IdleCheckpointDisposition.REFUSED:
         result = replace(result, reason=IdleCheckpointReason.TARGET_LIMITED)
-    if (
-        result.disposition is IdleCheckpointDisposition.ADMITTED
-        and result.record is not None
-        and request is not None
-        and provider_request is not None
-    ):
-        _launch_checkpoint(request, provider_request)
     if cancelled is not None:
         raise cancelled
     return result
@@ -294,14 +321,13 @@ async def fail_idle_checkpoint(
     error: BaseException,
 ) -> IdleCheckpointAdmissionResult:
     """Atomically consume an idle marker as a typed failed attempt."""
-    detail = str(error).strip() or type(error).__name__
-    result, cancelled = await _commit_idle_marker(
+    result, cancelled = await _finish_commit(run_in_db(
         idle_checkpoint_store.consume_idle_marker_failure,
         turn_id,
         request,
-        error=detail,
+        error=failure_text(error),
         ended_at=utc_now_iso(),
-    )
+    ))
     if (
         result.disposition is IdleCheckpointDisposition.FAILED
         and result.record is not None
@@ -312,9 +338,17 @@ async def fail_idle_checkpoint(
     return result
 
 
+async def _live_handle(checkpoint_id: str) -> ForkHandle | None:
+    """The attempt's handle, once any commit of its row in progress has registered it."""
+    start = _starting.get(checkpoint_id)
+    if start is not None:
+        await asyncio.wait({start})
+    return _tasks.get(checkpoint_id)
+
+
 async def await_checkpoint(checkpoint_id: str) -> CheckpointRecord:
     """Await live work without transferring cancellation ownership."""
-    handle = _tasks.get(checkpoint_id)
+    handle = await _live_handle(checkpoint_id)
     if handle is not None:
         return await asyncio.shield(handle.task)
     return await _read(checkpoint_id)
@@ -336,7 +370,7 @@ async def failed_fold_hold(record: CheckpointRecord):
 
 async def cancel_checkpoint(checkpoint_id: str) -> CheckpointRecord:
     """Signal only the exact live call and return its durable cancellation."""
-    handle = _tasks.get(checkpoint_id)
+    handle = await _live_handle(checkpoint_id)
     if handle is not None:
         handle.cancel_event.set()
     cancelled = await run_in_db(

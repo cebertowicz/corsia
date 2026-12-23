@@ -10,6 +10,7 @@ thing it repaired, or left out.
 
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
+- A chat no longer fails every new message until you restart CORSIA when the end of a checkpoint can't be saved, for example because the database is busy or the disk is full. CORSIA keeps trying until it is saved, and the chat carries on. Stopping a reply just as its checkpoint starts no longer leaves the chat in that state either.
 - A workflow step settled by a check script (`settle:`) now settles while the lead agent that registered the script is paused. The check waits only while the plan that holds the step is paused, and runs when that plan resumes. Before, pausing the lead agent held every such step, so a finished review of another agent's work wasn't posted until the lead agent resumed.
 - An answer from a Claude model you use through an Anthropic API key can now be as long as the maximum listed for that model in the LiteLLM price list CORSIA uses. Before, CORSIA cut it off at 32,000 tokens, thinking included, even on models that allow more.
 - An Anthropic API key no longer adds models named only "latest", such as Claude Opus Latest, to your model list. They had no context window or price of their own, so they showed as unavailable and a chat couldn't run on them. The numbered models they stand for, such as Claude Opus 5.6, are listed as before.
