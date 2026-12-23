@@ -209,7 +209,8 @@ async def _await_installed(
     *,
     allow_newer_fold: bool = True,
 ) -> ProviderContinuation:
-    from core.checkpoint_runtime import await_checkpoint, failed_fold_hold
+    from core.checkpoint_fold_gate import failed_fold_hold
+    from core.checkpoint_runtime import await_checkpoint
 
     # An attempt this Turn started and is blocked on is part of its work, so
     # Stop ends it; an attempt from anywhere else stays independent (#1921).
