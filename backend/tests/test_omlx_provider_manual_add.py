@@ -149,6 +149,7 @@ async def test_manual_add_discovery_is_kept_and_drained_at_shutdown(monkeypatch)
         if task.get_coro().cr_code is hanging_discovery.__code__
     ]
     assert len(keepers) == 1 and not keepers[0].done()
+    assert keepers[0].get_name() == "network_servers:discover_and_notify:ns-keeper-1"
     await drain()
     assert keepers[0].cancelled()
     assert remaining() == 0
