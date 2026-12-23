@@ -6,6 +6,7 @@ import sqlite3
 import sys
 
 import pytest
+from tests.conftest import _reset_db_pool
 from tests.plan_writer_authorizer import raw_plan_seed
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(__file__))
@@ -15,49 +16,28 @@ if _BACKEND_DIR not in sys.path:
 from infra.schema import SCHEMA_SQL
 
 
-class _NoClose:
-    def __init__(self, c):
-        self._c = c
-
-    def execute(self, *a):
-        return self._c.execute(*a)
-
-    def commit(self):
-        self._c.commit()
-
-    def rollback(self):
-        self._c.rollback()
-
-    def __getattr__(self, name):
-        return getattr(self._c, name)
-
-    def close(self):
-        self._c.rollback()
-
-
 @pytest.fixture
 def delete_db(tmp_path, monkeypatch):
-    conn = sqlite3.connect(str(tmp_path / "delete.db"))
+    # Isolate below ``get_db()`` rather than in front of it: redirecting
+    # ``DB_PATH`` and resetting the pool is what every other fixture in this
+    # tree does, and it holds for every module that reads the path -- including
+    # ones first imported while this fixture is live. Replacing ``get_db`` per
+    # module instead would isolate only the modules named here, and one of them
+    # imported later would keep the replacement after this fixture ended.
+    db_path = tmp_path / "delete.db"
+    from infra import config as config_mod, database
+    monkeypatch.setattr(config_mod, "DB_PATH", db_path)
+    monkeypatch.setattr(database, "DB_PATH", db_path)
+    _reset_db_pool(database)
+    # The pooled thread-local connection *is* this fixture's connection, so
+    # production code opening its own handle sees the same rows.
+    conn = database.get_db()
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA_SQL)
     conn.commit()
-    wrapper = _NoClose(conn)
 
     import api.thread_deletion as deletion_mod
     import api.thread_mutations as threads_mod
-    import infra.database as database
-    from registry import models as registry_models
-    from subagents import cc_runtime, child_thread, codex_runtime
-
-    # These runtime modules retain imported database helpers. Load them before
-    # replacing the canonical writer seam so one fixture cannot leak its closed
-    # connection factory into the next test.
-    _ = cc_runtime, codex_runtime
-    factory = lambda: wrapper  # noqa: E731
-    monkeypatch.setattr(threads_mod, "get_db", factory)
-    monkeypatch.setattr(database, "get_db", factory)
-    monkeypatch.setattr(registry_models, "get_db", factory)
-    monkeypatch.setattr(child_thread, "get_db", factory)
 
     async def _inline(fn, *a, **kw):
         return fn(*a, **kw)
@@ -82,8 +62,14 @@ def delete_db(tmp_path, monkeypatch):
     monkeypatch.setattr(threads_mod, "emit_product_event",
                         lambda *a, **kw: None)
 
-    yield wrapper
-    conn.close()
+    yield conn
+    # Symmetric with the reset at setup: this fixture is what moved the pool, so
+    # it is what puts it back. ``monkeypatch`` restores ``DB_PATH`` but knows
+    # nothing about the connection opened while the redirect was live -- left
+    # behind, it stays bound to a ``tmp_path`` database pytest then deletes.
+    # This runs before ``monkeypatch`` restores ``DB_PATH``, so the next test's
+    # ``get_db()`` opens against the restored path instead of reviving it.
+    _reset_db_pool(database)
 
 
 def test_patch_and_delete_thread_routes_register_once():
