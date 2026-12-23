@@ -44,28 +44,28 @@ def stamp_at_turn_start(
     """
     if any(is_focus_visible(dict(row), hide_usage_limit=False) for row in claimed):
         return []
-    # Walk back from the tail to the newest blocking row: an error at or before it can never
-    # be stamped. Stop sooner at a row written before the previous turn started: that start
-    # settled every error up to there. Without this stop the walk read a whole thread that
-    # never addresses the user, under the write lock. An input's `created_at` is when it was
-    # queued, not when it took its place, so inputs never stop the walk; nor does an open
-    # error, whose `created_at` can predate a wait for this lock. Compared to the second, as
-    # `turn_errors` does: naive and '+00:00' stamps stay comparable.
-    previous = db.execute(
-        "SELECT substr(started_at, 1, 19) FROM active_turns WHERE thread_id=? AND id<>? "
-        "ORDER BY rowid DESC LIMIT 1", (thread_id, turn_id),
+    # The previous turn's start settled every error placed before it: stamped, or left for the
+    # user. An input takes its place while its turn runs, so the first input of the turn before
+    # that one is a place such a start has passed. Reading back only to there keeps a thread
+    # that never addresses the user from being read whole under the write lock. Places are
+    # compared, never times: a row's `created_at` can predate its wait for this lock.
+    passed = db.execute(
+        """SELECT (SELECT MIN(seq) FROM messages WHERE thread_id=t.thread_id AND active_turn_id=t.id) AS first_seq
+             FROM active_turns t WHERE t.thread_id=? AND t.id<>? AND first_seq IS NOT NULL
+             ORDER BY t.rowid DESC LIMIT 1 OFFSET 1""", (thread_id, turn_id),
     ).fetchone()
-    settled = db.execute(
+    settled = passed[0] if passed else 0
+    # An error at or before the newest blocking row can never be stamped either.
+    newest_blocking = db.execute(
         f"""SELECT seq FROM messages
-             WHERE thread_id=? AND seq IS NOT NULL
-               AND ((input_order IS NULL AND created_at < ? AND ({_OPEN_ERROR}) IS NOT TRUE) OR ({_BLOCKING}))
+             WHERE thread_id=? AND seq > ? AND ({_BLOCKING})
              ORDER BY seq DESC LIMIT 1""",
-        (thread_id, previous[0] if previous else ""),
+        (thread_id, settled),
     ).fetchone()
     return [str(row[0]) for row in db.execute(
         f"""UPDATE messages SET {_STAMP}
              WHERE thread_id=? AND seq > ? AND {_OPEN_ERROR} RETURNING id""",
-        (thread_id, settled[0] if settled else 0),
+        (thread_id, newest_blocking[0] if newest_blocking else settled),
     )]
 
 
