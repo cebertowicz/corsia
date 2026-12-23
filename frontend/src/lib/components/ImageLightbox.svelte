@@ -389,7 +389,7 @@
 	.frame img { display: block; width: 100%; height: 100%; max-width: none; border-radius: inherit; user-select: none; -webkit-user-drag: none; }
 
 	.load-error { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 24px 4px; color: var(--text-secondary); }
-	.load-error p { margin: 0; font-size: var(--text-subhead); color: var(--red); font-weight: var(--fw-medium); }
+	.load-error p { margin: 0; font-size: var(--text-subhead); color: var(--red-text); font-weight: var(--fw-medium); }
 	.load-error code { font-size: var(--text-caption); color: var(--text-tertiary); word-break: break-all; }
 	.load-error :global(.control) { background: var(--amber-bg); color: var(--amber-text); }
 

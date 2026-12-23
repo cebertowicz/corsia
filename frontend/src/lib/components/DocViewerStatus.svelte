@@ -294,7 +294,7 @@
 <style>
 	/* No row of its own: the document's controls are in the app bar or the tab strip; this holds the ask's card, the Details panel and the live status. */
 	.document-header { grid-area: header; min-width: 0; flex: none; display: flex; flex-direction: column; padding-left: var(--doc-inset, 24px); background: var(--bg-primary); }
-	.metadata-error { color: var(--red); }
+	.metadata-error { color: var(--red-text); }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
 	/* The bar's controls: 36px with a pointer, 44px at phone width (IconButton lg's sizes), 16px apart (the hosts' gap). */
