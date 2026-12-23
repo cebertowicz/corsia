@@ -482,3 +482,102 @@ def test_provider_resume_relaunch_rebinds_turn_to_what_the_launch_reads(parity):
     bound = _bound_manifest_id("relaunch-2")
     assert bound != resumed
     assert _note_versions(_manifest_entries(bound)) == [beta]
+
+
+@pytest.mark.asyncio
+async def test_codex_checkpoint_at_first_boundary_rebinds_turn_to_cold_start(
+    parity, monkeypatch,
+):
+    """A Codex Turn dispatched as a resume can adopt a checkpoint before its
+    first provider write. The replacement starts cold from disk, so the Turn
+    ends bound to the list that start delivers, not to the retired session's."""
+    from core.context_payload import PreparedContextPayload, RenderedDestinationPayload
+    from core.turn_core import TurnIdentity
+    from llm.context_window import WindowFacts
+    from subagents import (
+        codex_live_fence,
+        codex_runtime,
+        codex_turn_transitions,
+        harness_checkpoint_resume,
+    )
+    from subagents.codex_destination import build_prepared_codex_destination
+
+    model = HARNESS_MODELS["codex"]
+    selected = f"{model}-next"
+    _set_model(model)
+    await _switch("codex", parity.workspace, model, "cold", "boundary-1")
+    alpha = hashlib.sha256(parity.note.read_bytes()).hexdigest()
+
+    parity.note.write_text("Parity marker: BETA", encoding="utf-8")
+    beta = hashlib.sha256(parity.note.read_bytes()).hexdigest()
+    _set_model(selected, execution_epoch=1, runtime_context_epoch=1)
+    held = await _switch(
+        "codex", parity.workspace, selected, "provider_resume", "boundary-2")
+    assert _note_versions(_manifest_entries(held)) == [alpha]
+
+    target = SimpleNamespace(
+        harness="codex", available=True, catalog_id=selected,
+        transport_model="next", windows=WindowFacts(200_000, None),
+        expected_reported_model=None,
+    )
+    identity = TurnIdentity("boundary-2", 1)
+    live = codex_runtime._LiveCodex(
+        codex_thread_id="provider-old", session=SimpleNamespace(binary="codex"),
+        parent_thread_id=None, name="old", model="next",
+        catalog_model_id=selected, corsia_turn=identity,
+    )
+    monkeypatch.setitem(codex_runtime._CODEX_THREADS, THREAD, "provider-old")
+    codex_runtime._LIVE.put(THREAD, live)
+    delivered: list[str] = []
+
+    async def adopt(*_args):
+        """The boundary installs a checkpoint and re-reads the context."""
+        _install_checkpoint("cp-boundary", selected)
+        reconstruction = (
+            await _prepared("codex", parity.workspace, model=selected)
+        ).reconstruction
+        destination = build_prepared_codex_destination(
+            thread_id=THREAD, target_catalog_id=selected, current_user_text="go",
+            reconstruction=reconstruction, delivery_mode="checkpoint_tail",
+            handle_fingerprint=None, tool_registry=object(), dynamic_tools=(),
+        )
+        return PreparedContextPayload(
+            mode="checkpoint_tail", target_catalog_id=selected,
+            model_context_window=200_000, history_epoch=0, sealed_boundary=None,
+            replay=None, runtime_context_epoch=1,
+            rendered=RenderedDestinationPayload(destination, 1),
+        )
+
+    async def fenced(*_args):
+        return True
+
+    async def cold_start(_thread_id, provider_text, **kwargs):
+        assert kwargs["codex_thread_id"] is None
+        delivered.append(provider_text)
+        return identity
+
+    monkeypatch.setattr(
+        harness_checkpoint_resume, "maintain_external_initial_boundary", adopt)
+    monkeypatch.setattr(
+        codex_turn_transitions, "_require_provider_fit", lambda *_args: None)
+    monkeypatch.setattr(codex_live_fence, "_fence_exact_live", fenced)
+    monkeypatch.setattr(codex_runtime, "_spawn_app_server_turn", cold_start)
+    monkeypatch.setattr(
+        "llm.resolution.resolve_thread_target", lambda *_a, **_k: target)
+    try:
+        lock = codex_runtime._LIVE.lock(THREAD)
+        async with lock:
+            await codex_turn_transitions.maintain_initial_boundary(
+                SimpleNamespace(
+                    thread_id=THREAD, prepared_context=object(),
+                    refresh_prepared_context=object(), current_user_text="go",
+                    mark_accepted=None, mark_ambiguous=None, settle_delivery=None,
+                    media_projection=None, held_lock=lock,
+                ),
+                live,
+            )
+    finally:
+        codex_runtime._LIVE.pop(THREAD, None)
+
+    assert "BETA" in delivered[0]
+    assert _note_versions(_manifest_entries(_bound_manifest_id("boundary-2"))) == [beta]

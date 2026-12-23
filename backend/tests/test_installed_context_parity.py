@@ -671,16 +671,23 @@ def test_codex_retains_only_what_a_cold_start_delivers(
         preflight, "persist_installed_delivery",
         lambda delivery, *, mode, db: retained.append(delivery),
     )
+    listed: list[object] = []
+    monkeypatch.setattr(
+        preflight, "record_turn_manifest",
+        lambda _thread, turn_id, prepared, _header: listed.append((turn_id, prepared)),
+    )
 
     payload = preflight.resolve_spawn_payload(
         thread_id=THREAD, text="hi", current_input_message_id=None,
         codex_thread_id=codex_thread_id, catalog_model_id="codex/luna",
         context_window=None, prepared_context=None, working_dir=None,
-        project_id=None, db=None,
+        project_id=None, manifest_turn_id="turn-1", manifest_header=None, db=None,
     )
 
     assert payload.reconstruction is reconstruction
     assert retained == expected
+    # A resumed thread was sent no sources, so its Turn keeps its dispatch list.
+    assert listed == [("turn-1", reconstruction) for _ in expected]
 
 
 def test_restore_sources_remaps_only_legacy_workspace_rows_without_changing_bytes():

@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from core import turn_core
+from core.guidance_manifest import ManifestHeader
 from infra.db_async import run_in_db, run_in_db_unless_owned
 from infra.database import write_transaction
 from infra.queries import get_thread_project_id, insert_message
@@ -277,6 +278,10 @@ async def _spawn_turn(
         prepared_context=prepared_context,
         working_dir=working_dir,
         project_id=project_id,
+        manifest_turn_id=successor_turn_id,
+        manifest_header=ManifestHeader.for_selector(
+            harness=harness, selector=catalog_model_id,
+            expected_reported_model=expected_reported_model, transport_model=model),
         db=None,
     )
     return await _spawn_app_server_turn(

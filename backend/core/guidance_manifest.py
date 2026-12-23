@@ -15,9 +15,10 @@ through a checkpoint that drops their bytes, so a Turn after an edit still
 reports the version it was actually installed with.
 
 A ``provider_resume`` send dispatch records the versions the live session
-still holds (the retained install), not what disk now says; a Claude Code
-process launch instead rebinds its Turn to the list that launch delivers
-(``subagents.cc_startup_context``), because every launch reads the seed file.
+still holds (the retained install), not what disk now says. A launch that
+delivers the files instead rebinds its Turn to the list it delivers: every
+Claude Code process launch (``subagents.cc_startup_context``) and every Codex
+cold start (``subagents.codex_spawn_preflight``).
 
 Recording never blocks a Turn: every failure lands as a status on the Turn
 row (``active_turns.context_manifest_status``, or ``guidance_load_status`` for
