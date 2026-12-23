@@ -1199,9 +1199,9 @@ async def test_process_exit_retains_guard_when_admitted_tool_does_not_quiesce(
         release.set()
         await asyncio.wait_for(tool_task, timeout=1)
         live.admitted_tool_tasks.discard(tool_task)
-    assert await lifecycle.retire_live(
-        "main-1", lambda *_args: None,
-    ) is True
+    # The retained driver finishes the exit once the call ends (#2559).
+    await asyncio.wait_for(asyncio.shield(live.session._terminal_driver), 5)
+    assert runtime._LIVE.get("main-1") is None
     turn = main_db.execute(
         "SELECT status, error FROM active_turns WHERE id=?", (identity.turn_id,),
     ).fetchone()
