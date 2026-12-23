@@ -314,7 +314,7 @@ async def _on_thread_started(ctx, ev: dict) -> None:
 async def _on_text_delta(ctx, ev: dict) -> None:
     ctx.bcast(ctx.thread_id, _frame(ctx, ev, {
         "type": "text_delta", "thread_id": ctx.thread_id,
-        "content": ctx.live.answer_stream.feed(ev.get("text", "")),
+        "content": await ctx.live.answer_stream.feed(ev.get("text", "")),
     }))
 
 
