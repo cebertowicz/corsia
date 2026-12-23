@@ -276,6 +276,13 @@ def _review_fork(db, fork_id: str) -> bool:
     return db.execute("SELECT 1 FROM doc_review_requests WHERE fork_id=? LIMIT 1", (fork_id,)).fetchone() is not None
 
 
+def _wall_minutes(how: str) -> int | None:
+    """The minutes of the wall the runtime enforces, for a run cut off there; None for any other end."""
+    from core.comment_side_run_runtime import SIDE_RUN_WALL_SECONDS
+
+    return SIDE_RUN_WALL_SECONDS // 60 if how == "out_of_time" else None
+
+
 def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", withdrawn: bool = False, no_copy: bool = False,
                   follow_ups: list[tuple[str, str]] | tuple = (), review: tuple | None = None,
                   starter: str | None = None, wrapped_up: bool = False) -> bool:
@@ -303,7 +310,6 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
     and at ``no_copy`` too, where a refused ``'warm'`` launch already wrote the start note.
     A review copy's end note is written where its request leaves the running state
     (``review_lifecycle.transition``), not here."""
-    from core.comment_side_run_runtime import SIDE_RUN_WALL_SECONDS
     from doceditor import feedback_answered, side_run_not_started, side_run_notes, side_run_progress
     from prompts.comment_side_run import progress_end, side_run_stopped
 
@@ -324,10 +330,9 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
                                               since=str(claim["claimed_at"]))
         side_run_not_started.fail(db, thread_id, node_id, fork_id)
         return True
-    wall_minutes = SIDE_RUN_WALL_SECONDS // 60 if how == "out_of_time" else None
     still_open = "" if withdrawn or at_limit else side_run_progress.open_lines(db, node_id)
     live = None if at_limit else side_run_progress.tell(db, node_id, thread_id, fork_id, progress_end(
-        finished=False, open_lines=still_open, wall_minutes=wall_minutes))
+        finished=False, open_lines=still_open, wall_minutes=_wall_minutes(how)))
     told = at_limit or live is not None
     doc = side_run_progress.page_name(db, node_id)
     if not _review_fork(db, fork_id):
@@ -338,7 +343,7 @@ def fail_side_run(db, fork_id: str, *, at_limit: bool, how: str = "failed", with
     def end(listed: str) -> str:
         return side_run_progress.news_text(None if told else side_run_stopped(
             doc=doc, task=side_run_progress.task_title(db, node_id), at_limit=at_limit, open_lines=listed,
-            wall_minutes=wall_minutes), doc, follow_ups)
+            wall_minutes=_wall_minutes(how)), doc, follow_ups)
 
     if at_limit:
         side_run_progress.add_news(db, thread_id, node_id, end(still_open))
