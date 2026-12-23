@@ -23,7 +23,7 @@ from typing import Any
 
 from loguru import logger
 
-from core.placement_decide import GUIDE, ThreadPlace, context_file, destination_texts
+from core.placement_decide import GUIDE, context_file, destination_texts
 
 _HEAD = """[CORSIA saved-entry review]
 Nothing lives in continuity permanently: each entry below is due, so write it
@@ -79,14 +79,15 @@ _HISTORY_CHARS = 240
 #: The kinds that get the earlier-history duplicate check: those a write ends.
 _CHECKED_KINDS = ("lesson", "user_rule")
 
+#: The one bootloader state in which the block drops its copy.
+_LEFT_OUT = "left-out"
 
-def _skip(
-    checkpoint_id: str, thread_id: str, reason: str, bootloader: str | None = None,
-) -> None:
-    if bootloader is None:
-        logger.info("placement.review_skipped thread={} checkpoint={} reason={}", thread_id, checkpoint_id, reason)
-    else:
-        logger.info("placement.review_skipped thread={} checkpoint={} reason={} bootloader={}", thread_id, checkpoint_id, reason, bootloader)
+
+def _skip(checkpoint_id: str, thread_id: str, reason: str) -> None:
+    logger.info(
+        "placement.review_skipped thread={} checkpoint={} reason={}",
+        thread_id, checkpoint_id, reason,
+    )
 
 
 def review_block(
@@ -122,12 +123,9 @@ def review_block(
         if due is None:
             return None
         writes = outstanding_count(connection) < OUTSTANDING_CAP
-        from core.placement_answer import thread_place
-
-        place = thread_place(connection, thread_id)
-        left_out, bootloader = _bootloader_state(connection, thread_id, place, warm=warm)
+        bootloader = _bootloader_state(connection, thread_id, warm=warm)
         fixed = _fixed_text(
-            connection, thread_id, writes, place=place, bootloader_left_out=left_out,
+            connection, thread_id, writes, include_bootloader=bootloader != _LEFT_OUT,
         )
         budget = min(REVIEW_BATCH_TOKENS, room_tokens - _text_tokens(fixed, None))
         entries, history_cut = _fill(connection, thread_id, due, budget)
@@ -135,7 +133,7 @@ def review_block(
         if db is None:
             connection.close()
     if not entries:
-        _skip(checkpoint_id, thread_id, "no-room", bootloader=bootloader or "left-out")
+        _skip(checkpoint_id, thread_id, f"no-room bootloader={bootloader}")
         return None
     kinds = Counter(entry["kind"] for entry in entries)
     offered = json.dumps(entries, ensure_ascii=False, sort_keys=True)
@@ -145,15 +143,15 @@ def review_block(
         thread_id, checkpoint_id, len(entries), len(due) - len(entries), history_cut,
         _text_tokens(fixed + offered, None), room_tokens,
         ",".join(f"{kind}={kinds[kind]}" for kind in sorted(kinds)),
-        bootloader or "left-out",
+        bootloader,
     )
     return fixed + offered
 
 
 def _bootloader_state(
-    connection: sqlite3.Connection, thread_id: str, place: ThreadPlace, *, warm: bool,
-) -> tuple[bool, str]:
-    """Whether the block may leave the bootloader out, and why it may not.
+    connection: sqlite3.Connection, thread_id: str, *, warm: bool,
+) -> str:
+    """``left-out`` when the block may drop the bootloader, else why it stays.
 
     A warm fork continues from exactly what the thread was last sent, so it
     already holds the delivered bootloader. Either record of that delivery can
@@ -165,14 +163,15 @@ def _bootloader_state(
     retained row for the path in the install boundary hold the file's hash
     now, each a versioned full delivery. Cold, a differing hash in either
     record, a missing record or row, an unreadable version, or no bootloader
-    file each keep it as today. Out only on that proof, never on a guess; the
-    reason is ``edited``, ``no-record`` or ``none`` when not left out.
+    file each keep it: ``cold``, ``edited``, ``no-record`` or ``none``.
     """
     if not warm:
-        return False, "cold"
-    context = context_file(place)
+        return "cold"
+    from core.placement_answer import thread_place
+
+    context = context_file(thread_place(connection, thread_id))
     if context is None or not context.exists():
-        return False, "none"
+        return "none"
     from core.correction_learning import manifest_entries
     from core.guidance_manifest import _sha256_bytes
     from core.installed_context import read_boundary, restore_sources
@@ -183,7 +182,7 @@ def _bootloader_state(
     _, stored = read_boundary(thread_id, connection)
     rows = (stored or {}).get("sources")
     if not isinstance(rows, list):
-        return False, "no-record"
+        return "no-record"
     target = canonical_target_path(str(context), workspace=WORKSPACE)
     retained = next(
         (row for row in restore_sources(rows)
@@ -191,33 +190,24 @@ def _bootloader_state(
          and canonical_target_path(row.metadata["path"], workspace=WORKSPACE) == target),
         None,
     )
-    if retained is None:
-        return False, "no-record"
-    version = retained.raw_version or {}
+    version = (retained.raw_version if retained is not None else None) or {}
     if version.get("status") != "read":
-        return False, "no-record"
+        return "no-record"
     digest = _sha256_bytes(context.read_bytes())
     if version.get("raw_sha256") != digest:
-        return False, "edited"
-    manifest_id = latest_manifest_id(connection, thread_id)
-    if manifest_id is None:
-        return False, "no-record"
-    for entry in manifest_entries(connection, manifest_id):
+        return "edited"
+    for entry in manifest_entries(connection, latest_manifest_id(connection, thread_id)):
         if not isinstance(entry, dict) or entry.get("path") != target:
             continue
         if entry.get("version_kind") != "git_blob" or entry.get("inclusion") != "included":
-            return False, "no-record"
-        return (True, "") if entry.get("raw_sha256") == digest else (False, "edited")
-    return False, "no-record"
+            return "no-record"
+        return _LEFT_OUT if entry.get("raw_sha256") == digest else "edited"
+    return "no-record"
 
 
 def _fixed_text(
-    connection: sqlite3.Connection,
-    thread_id: str,
-    writes: bool,
-    *,
-    place: ThreadPlace | None = None,
-    bootloader_left_out: bool = False,
+    connection: sqlite3.Connection, thread_id: str, writes: bool,
+    *, include_bootloader: bool = True,
 ) -> str:
     """The review text that does not depend on the entries offered."""
     head = _HEAD + (_WRITE if writes else "") + _THE_REST
@@ -225,13 +215,10 @@ def _fixed_text(
         return head + "\n" + _NO_WRITES + "\n\nEntries:\n"
     from core.placement_answer import thread_place
 
-    if place is None:
-        place = thread_place(connection, thread_id)
+    place = thread_place(connection, thread_id)
     where = {
         "thread": {"title": place.title, "persistent_agent": place.agent},
-        "destinations": destination_texts(
-            place, include_bootloader=not bootloader_left_out,
-        ),
+        "destinations": destination_texts(place, include_bootloader=include_bootloader),
     }
     return (
         head + _PLACEMENT + GUIDE + "\n\nWhere it can go:\n"
