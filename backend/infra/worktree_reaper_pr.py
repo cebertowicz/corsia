@@ -2,8 +2,9 @@
 
 The router's source-fact step is synchronous and must never wait on Git or
 see a reaper error, so ``schedule_merged_pr_reap`` starts one ``to_thread``
-task, kept in a module set until it finishes. There is no loop: one merge,
-one task. Every outcome, including "nothing mapped", emits the run metric.
+task, kept by the process's background-task keeper until it finishes, and
+drained at shutdown. There is no loop: one merge, one task. Every outcome,
+including "nothing mapped", emits the run metric.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from typing import Any
 
 from loguru import logger
 
+from infra.background_tasks import track_background_task
 from infra.project_repo_policy import RepoPolicy, list_registered_repo_policies
 from infra.worktree_reaper import RepoReport, emit_report, failed_report, reap
 from infra.worktree_reaper_probe import (
@@ -23,8 +25,6 @@ from infra.worktree_reaper_probe import (
     origin_full_name,
 )
 from tools.sandbox_config import repo_worktree_root
-
-_PENDING: set[asyncio.Task[None]] = set()
 
 
 def _policy_for(full_name: str, policies: list[RepoPolicy]) -> RepoPolicy | None:
@@ -102,9 +102,11 @@ def schedule_merged_pr_reap(payload: dict[str, Any]) -> None:
     """Start one background reap for a merged PR; never blocks or raises."""
     try:
         loop = asyncio.get_running_loop()
-        task = loop.create_task(asyncio.to_thread(_reap_merged_pr_safely, payload))
+        task = loop.create_task(
+            asyncio.to_thread(_reap_merged_pr_safely, payload),
+            name="worktree_reaper_pr:merged_pr_reap",
+        )
     except Exception:
         logger.exception("worktree_reaper: could not schedule merged-PR pass")
         return
-    _PENDING.add(task)
-    task.add_done_callback(_PENDING.discard)
+    track_background_task(task)

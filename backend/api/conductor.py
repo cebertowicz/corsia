@@ -92,11 +92,11 @@ async def write_designation(user: dict, scope: str, thread_id: str | None) -> di
 
     def _set() -> str:
         if thread_id is not None and not get_thread_for_user(thread_id, user["id"]):
-            return "no_session"
+            return "no_thread"
         return "ok" if set_scope_coordinator(scope, thread_id) else "no_scope"
 
     result = await run_in_db(_set)
-    if result == "no_session":
+    if result == "no_thread":
         raise HTTPException(404, "Thread not found")
     if result == "no_scope":
         raise HTTPException(400, f"unknown conductor scope: {scope!r}")

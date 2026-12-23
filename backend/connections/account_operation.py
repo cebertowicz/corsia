@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 from connections.account_policy import require_claim, require_launch
+from connections.account_policy import AccountAdmissionError, thread_project_scopes
 from connections.account_receipts import capture_receipt
 from connections.account_runtime import OPERATION_KINDS, launch_homes
 from infra.database import get_db
@@ -21,8 +22,6 @@ def admit_operation(provider, model, request, *, actor_thread_id=None):
             identity = request.vendor_account_id
             current = capture_receipt(provider, account_id=identity, db=db) if identity is not None else None
             if current != request.vendor_account_receipt:
-                from connections.account_policy import AccountAdmissionError
-
                 raise AccountAdmissionError('account_login_unverified')
             return request
         identity = require_claim(provider, thread_id=request.thread_id, model=model,
@@ -46,7 +45,6 @@ def require_model_ready(model, request, *, actor_thread_id=None):
     identity = request.vendor_account_id
     if identity is None:
         return
-    from connections.account_policy import AccountAdmissionError, thread_project_scopes
     from connections.vendor_accounts import get_account
     from llm.account_catalog import account_model_status
 
@@ -73,7 +71,6 @@ def prepare_operation_home(request, home: Path, *, kind, model=None):
     """A current receipt must pass admission before any first managed projection."""
     launch = request.vendor_launch
     from connections.account_projection import ensure_projection
-    from connections.account_policy import require_claim
 
     require_claim('codex', thread_id=request.thread_id, model=_model(request, model),
         account_id=request.vendor_account_id, frozen=True,

@@ -19,14 +19,6 @@ export const LOW_MEMORY_LOCAL_MODEL_MESSAGE = `${LOW_MEMORY_LOCAL_MODEL_SENTENCE
 const PICK = '/api/setup/local-model';
 const FAILED: LocalPick = { state: 'failed', model: null, message: null };
 
-export function needsSpace(pick: LocalPick | null, freeDiskGb: number | undefined): boolean {
-	return Boolean(pick?.model) && (freeDiskGb ?? Infinity) < (pick?.model?.download_size_gb ?? 0);
-}
-
-export function noLocalModel(eligible: boolean | undefined, pick: LocalPick | null): boolean {
-	return eligible === false || pick?.state === 'low_memory';
-}
-
 /** Start or retry the setup pick. A superseded response never replaces the current pick. */
 export function createSetupLocalPick() {
 	let pick = $state<LocalPick | null>(null);

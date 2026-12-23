@@ -13,6 +13,7 @@ from subagents.cc_invocation import CONFINEMENT_NONE, LaunchConfinement
 from subagents.cc_replay_authority import require_cc_replay_authority
 from subagents.cc_runtime_errors import CCPreparedDestinationStale
 from subagents.cc_runtime_helpers import _artifact_cc_session_id, _write_seed_file
+from subagents.cc_runtime_helpers import _artifact_cc_session_invocation
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +66,7 @@ def _launch_confinement(confinement: LaunchConfinement, working_dir: str, thread
 
 
 def build_cc_startup_context(
-    session_id: str,
+    thread_id: str,
     current_user_text: str,
     *,
     row: Any,
@@ -76,7 +77,7 @@ def build_cc_startup_context(
 ) -> CCStartupContext:
     """Bind one cold launch to the exact CORSIA replay prepared for it."""
     authority = require_cc_replay_authority(
-        session_id,
+        thread_id,
         current_user_text,
         target_catalog_id=target.catalog_id,
         prepared_context=prepared_context,
@@ -84,7 +85,7 @@ def build_cc_startup_context(
     destination = authority.destination
     if destination.is_subagent != is_subagent:
         raise ValueError("Claude Code prepared destination has the wrong thread role")
-    registered_session_id = _artifact_cc_session_id(session_id, db)
+    registered_session_id = _artifact_cc_session_id(thread_id, db)
     if destination.prior_cc_session_id != registered_session_id:
         raise CCPreparedDestinationStale(
             "Claude Code continuity registration changed after preflight"
@@ -99,12 +100,10 @@ def build_cc_startup_context(
         if authority.source == "provider_resume"
         else (destination.cc_session_id if transcript is not None else None)
     )
-    confinement = _launch_confinement(destination.confinement, destination.working_dir, session_id)
+    confinement = _launch_confinement(destination.confinement, destination.working_dir, thread_id)
     prior_invocation = None
     if authority.source == "provider_resume":
-        from subagents.cc_runtime_helpers import _artifact_cc_session_invocation
-
-        prior_invocation = _artifact_cc_session_invocation(session_id, db)
+        prior_invocation = _artifact_cc_session_invocation(thread_id, db)
     reconstruction = destination.seed_reconstruction
     if reconstruction is None:
         raise CCPreparedDestinationStale(
@@ -140,14 +139,14 @@ def build_cc_startup_context(
 
 
 def record_cc_startup_context(
-    session_id: str,
+    thread_id: str,
     context: CCStartupContext,
     *,
     db: Any,
 ) -> tuple[str, list[dict]]:
     """Persist the seed facts before the external process can accept input."""
     reconstruction = context.reconstruction
-    seed_file = _write_seed_file(session_id, reconstruction.seed_text)
+    seed_file = _write_seed_file(thread_id, reconstruction.seed_text)
     artifacts = [
         provider_source_artifact(
             harness="claude-code",
@@ -174,7 +173,7 @@ def record_cc_startup_context(
     if context.resume_session_id is None and not context.is_subagent:
         from subagents.child_thread import record_seed
 
-        record_seed(session_id, reconstruction.persisted_seed_text, db=db)
+        record_seed(thread_id, reconstruction.persisted_seed_text, db=db)
     # Every process launch reads the seed file, resumed or not.
     persist_installed_delivery(reconstruction.installed, mode="launch", db=db)
     return seed_file, artifacts

@@ -16,11 +16,10 @@ from __future__ import annotations
 from datetime import datetime
 
 # Errors and node vocabulary.
-from plans.decision_authz import DecisionClosed
 from plans.decision_fields import DecisionInputError
 from plans.operator_projection import OperatorNotFound
 from plans.pane_views import PaneViewInputError
-from plans.errors import PlanError, PlanInputError, RevisionConflict
+from plans.errors import PlanError, PlanInputError, PlanRefusal, RevisionConflict
 from plans.service import (
     ASSIGNEES, MAX_NODE_TITLE, NODE_KINDS, _ACCEPTED_STATES as ACCEPTED_STATES,
     _TERMINAL_STATES as TERMINAL_STATES,
@@ -115,7 +114,6 @@ from plans.user_ask import (
     ASK_ENDINGS,
     AskRelease,
     ask_attention_state,
-    ask_attention_state_sql,
     ask_linked_sql,
     cleared as ask_cleared,
     comment_tasks_changed,
@@ -124,12 +122,14 @@ from plans.user_ask import (
     open_asks_sql,
     placed_ask_hold_sql,
     raised_asks,
-    undefer_asks,
     user_ask_hold_sql,
 )
 from plans.user_ask_cards import ask_holds
+from plans import ask_due, ask_place, ask_place_settle
+from plans.ask_place_read import annotate as annotate_places
+from plans.ask_place_retention import remove_orphans as remove_orphan_ask_places
 from plans.decision_projection import DECISION_TYPE, identity_row as decision_identity_row
-from plans.node_states import blocked_on_user_sql, failure_asks_user_sql, open_user_block_sql
+from plans.node_states import blocked_on_user_sql, failure_asks_user_sql
 from plans.folded_reads import read_folded, read_path as read_folded_path
 from plans.operator_node_read import read_node as read_operator_node
 from plans.operator_chat_state import THREAD_STATE_LIMIT, read_thread_states

@@ -15,7 +15,7 @@ from functools import partial
 from loguru import logger
 
 from infra import cpu_sampler
-from infra.db_connection import mark_thread_lane
+from infra.db_connection import mark_thread_lane, job_cursors
 
 def _lane_workers(default: int) -> int:
     """Worker threads for one lane: ``default``, or the measurement override when it is set.
@@ -60,7 +60,6 @@ class _TimedResult:
 
 def _run_db_job(fn, scope: str, rows: list[int] | None = None):
     from infra.database import db_job_boundary
-    from infra.db_connection import job_cursors
 
     global _active_jobs
     with _admission:
@@ -194,13 +193,19 @@ async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
     cancelled is dropped instead: it has touched nothing, its result has no
     reader, and running it would only hold a lane worker that later reads queue
     behind. A job that writes always runs once queued, as before.
+
+    Only a DB-pool job reaches the request's database figures. The default executor
+    (:func:`run_off_db`) runs shell, Git and filesystem work, so its window is no
+    database number, however long it is.
     """
     loop = asyncio.get_running_loop()
     scope = getattr(fn, "__qualname__", type(fn).__name__)
     if args or kwargs:
         fn = partial(fn, *args, **kwargs)
-    # The default executor (run_off_db) is not a DB pool; its CPU is counted apart from "db".
-    pool = f"db-{lane}" if lane else ("off-db" if executor is None else "db")
+    # The default executor (run_off_db) is not a DB pool: its CPU is counted apart from "db",
+    # and its wall time is booked into no database figure either.
+    off_db = executor is None
+    pool = f"db-{lane}" if lane else ("off-db" if off_db else "db")
     submitted_at = time.perf_counter()
     queued = None
     if lane is None:
@@ -211,18 +216,19 @@ async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
         future = asyncio.wrap_future(queued, loop=loop)
     try:
         timed = await asyncio.shield(future)
-        from infra.request_timing import add_db_timing
+        if not off_db:
+            from infra.request_timing import add_db_timing
 
-        add_db_timing(
-            timed.started_at - submitted_at,
-            timed.finished_at - timed.started_at,
-            lane,
-            timed.rows,
-            timed.cpu_ns,
-        )
+            add_db_timing(
+                timed.started_at - submitted_at,
+                timed.finished_at - timed.started_at,
+                lane,
+                timed.rows,
+                timed.cpu_ns,
+            )
         return timed.value
     except BaseException as error:
-        if timing := getattr(error, "_corsia_db_timing", None):
+        if not off_db and (timing := getattr(error, "_corsia_db_timing", None)):
             from infra.request_timing import add_db_timing
 
             add_db_timing(timing[0] - submitted_at, timing[1] - timing[0], lane, timing[2], timing[3])
@@ -238,6 +244,8 @@ async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
                 # Repeated cancellation still cannot let the executor worker
                 # escape the lifetime of the task that submitted it.
                 continue
+            except GeneratorExit:  # discarded, not cancelled: callers must see which, to await nothing
+                raise
             except BaseException:
                 # The caller's cancellation remains authoritative once the
                 # exact worker has finished, even if that worker also failed.

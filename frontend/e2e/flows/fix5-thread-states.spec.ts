@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { agentComment, reviewerSession, suggest } from '../support/liveConcurrency';
+import { agentComment, reviewerThread, suggest } from '../support/liveConcurrency';
 import { openLiveDocument, seedLiveDocument } from '../support/liveDocument';
 import { setDebugVersionOverlay } from '../support/heldComments';
 import { expectDiscussionReachableByScroll, expectFieldAndSendUsable } from '../support/discussionVisible';
@@ -15,7 +15,7 @@ for (const state of ['resolved', 'suggestion'] as const) test(`long reply keeps 
 	await page.setViewportSize({ width: 900, height: 420 });
 	await setDebugVersionOverlay(request, false);
 	const doc = await seedLiveDocument(request, `fix5-${state}`, text);
-	const reviewer = await reviewerSession(request, `fix5-${state}`);
+	const reviewer = await reviewerThread(request, `fix5-${state}`);
 	const body = 'Existing thread. ' + 'Long original text. '.repeat(30);
 	if (state === 'suggestion') await suggest(request, doc, reviewer.id, quote, 'replacement wording', body);
 	else await agentComment(request, doc, reviewer.id, quote, body);

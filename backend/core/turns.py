@@ -43,7 +43,7 @@ async def run_turn_with_steps(
         )
     provider_params = turn_provider if turn_provider is not None else make_provider_params(turn_model)
     logger.info(
-        "run_turn_with_steps: starting for session={}, model={}, fresh_context={}",
+        "run_turn_with_steps: starting for thread={}, model={}, fresh_context={}",
         thread_id, turn_model, fresh_context,
     )
     with turn_span(thread_id=thread_id, turn_model=turn_model, fresh_context=fresh_context) as span:

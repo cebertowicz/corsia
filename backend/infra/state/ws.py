@@ -89,7 +89,7 @@ def _schedule_send(ws_ref, message: dict) -> None:
 
 
 def broadcast_to_thread(thread_id: str, message: dict, exclude_ws=None):
-    """Best-effort broadcast a message to any WS clients viewing a session."""
+    """Best-effort broadcast a message to any WS clients viewing a thread."""
     if not _has_running_loop():
         _submit_broadcast_to_app_loop(broadcast_to_thread, thread_id, message, exclude_ws=exclude_ws)
         return
@@ -121,16 +121,16 @@ def send_to_thread_sessions(thread_id: str, sessions: frozenset[str], message: d
 
 # Every event that ENDS a turn must reach all of a user's connected clients so
 # their drawer spinners are truthful off-thread / cross-device — not just the
-# socket viewing the session. ``error`` is a turn terminal (an errored turn emits
+# socket viewing the thread. ``error`` is a turn terminal (an errored turn emits
 # no ``turn_complete``); omitting it left off-thread spinners stuck until reconnect.
 CROSS_TAB_EVENTS = frozenset({
     "turn_complete", "turn_cancelled", "turn_interrupted", "error",
-    "session_updated",
+    "thread_updated",
 })
 
 
 def broadcast_event(thread_id: str, user_id: str, message: dict, exclude_ws=None):
-    """Smart broadcast: session-scoped + user-scoped for cross-tab events."""
+    """Smart broadcast: thread-scoped + user-scoped for cross-tab events."""
     if not _has_running_loop():
         _submit_broadcast_to_app_loop(
             broadcast_event, thread_id, user_id, message, exclude_ws=exclude_ws
@@ -155,9 +155,9 @@ def owner_broadcast(user_id: str):
     The provider runtimes bake a broadcast callable into their long-lived process
     event pump at spawn, so they cannot pass the owner per-event. This closure
     captures the owner once and routes every turn event through
-    ``broadcast_event``: session-scoped to active viewers PLUS the owner's other
+    ``broadcast_event``: thread-scoped to active viewers PLUS the owner's other
     clients for turn-lifecycle terminals (so off-thread drawer spinners are
-    truthful), deduped against the active socket. It replaces the session-scoped
+    truthful), deduped against the active socket. It replaces the thread-scoped
     ``broadcast_to_thread`` default that reached only sockets viewing the thread.
     """
     def _bcast(thread_id: str, message: dict) -> None:
@@ -177,10 +177,10 @@ def broadcast_to_user(user_id: str, message: dict, exclude_ws=None):
 
 
 def broadcast_all(message: dict):
-    """Best-effort broadcast to every connected WS client across all users/sessions.
+    """Best-effort broadcast to every connected WS client across all users/threads.
 
     Used for system-global events (e.g. model catalog updates). Dedupes by
-    socket identity so a client connected to both a user bucket and a session
+    socket identity so a client connected to both a user bucket and a thread
     bucket only receives one copy.
     """
     if not _has_running_loop():

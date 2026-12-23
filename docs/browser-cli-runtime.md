@@ -94,7 +94,9 @@ The command path refuses `cookies`, `state`, `storage`, `auth`, `profiles`,
 `network har|requests`, `stream`, `dashboard`, `connect`, `get cdp-url` and the
 `--state` / `--profile` flags. Saved-profile
 sessions also refuse agent-authored scripts, script-taking flags and extensions;
-ephemeral sessions retain scripted extraction. Native tools select the saved
+ephemeral sessions retain scripted extraction. When an installed Chrome fails its
+signature check, the private download stands in for it on a throwaway profile, and
+that session keeps the saved-profile session's limits. Native tools select the saved
 sign-in automatically; agents needing extraction without it can launch their
 own ephemeral agent-browser session in the protected shell. Headless launches drop the
 `AutomationControlled` blink feature, use a

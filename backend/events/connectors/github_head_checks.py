@@ -24,6 +24,7 @@ from events.connectors import github_pr_facts as pr_facts
 from events.connectors import github_repo_activity as poller
 from events.connectors.github_pr_quiet_reasons import rank
 from events.intake_retry import admit_with_retry
+from infra.background_tasks import track_background_task
 
 log = logging.getLogger(__name__)
 DEBOUNCE_SECONDS = 30
@@ -112,7 +113,9 @@ class HeadCheckAggregator:
         number = (selected_pr or {}).get("number")
         self._facts[key] = (branch if isinstance(branch, str) else previous_branch,
                             number if isinstance(number, int) and not isinstance(number, bool) else previous_pr)
-        self._tasks[key] = asyncio.create_task(self._settle(key), name=f"github-head:{repo}:{head_sha}")
+        task = asyncio.create_task(self._settle(key), name=f"github_head_checks:settle_head:{repo}:{head_sha}")
+        track_background_task(task)
+        self._tasks[key] = task
 
     def rearm(self, entry: dict[str, Any]) -> None:
         """Wait out a full window again for a head that was pending when the backend stopped."""
@@ -122,10 +125,12 @@ class HeadCheckAggregator:
         key, branch, number = (repo, head_sha), entry.get("branch"), entry.get("pr_number")
         self._facts[key] = (branch if isinstance(branch, str) else None,
                             number if isinstance(number, int) and not isinstance(number, bool) else None)
-        self._tasks[key] = asyncio.create_task(self._settle(key, persist=False), name=f"github-head:{repo}:{head_sha}")
+        task = asyncio.create_task(self._settle(key, persist=False), name=f"github_head_checks:settle_head:{repo}:{head_sha}")
+        track_background_task(task)
+        self._tasks[key] = task
 
     async def _settle(self, key: tuple[str, str], persist: bool = True) -> None:
-        keep = False  # cancelled, or settled but not admitted: the kept key re-arms at the next start
+        keep = False  # cancelled, suites still running, or settled but not admitted: re-arms at the next start
         try:
             repo, head_sha = key
             if persist:
@@ -137,9 +142,9 @@ class HeadCheckAggregator:
             for attempt in range(1, MAX_ATTEMPTS + 1):
                 await self.sleep(DEBOUNCE_SECONDS * attempt)
                 try:
-                    # Shielded: a newer suite cancels this task, but the request that went out is still counted.
-                    response, reason = await asyncio.shield(poller.gated_read(
-                        self.runner, repo, f"repos/{repo}/commits/{head_sha}/check-suites"))
+                    # A newer suite cancels this task; gated_read still counts the request that went out.
+                    response, reason = await poller.gated_read(
+                        self.runner, repo, f"repos/{repo}/commits/{head_sha}/check-suites")
                 except Exception:
                     log.warning("github-head-checks: aggregate read failed for %s@%s", *key, exc_info=True)
                     continue
@@ -157,6 +162,8 @@ class HeadCheckAggregator:
             incomplete = sum(suite.get("status") != "completed" for suite in latest)
             if not latest or incomplete:
                 log.info("github-head-checks: head %s@%s incomplete suites=%s", *key, incomplete)
+                # The next suite's delivery re-reads this head; one that lands while the backend is down never arrives.
+                keep = bool(incomplete)
                 return
             branch, pr_number = self._facts.get(key, (None, None))
             facts: dict[str, Any] = {"repo": repo, "head_sha": head_sha, "conclusion": rank(suite.get("conclusion") for suite in latest)}

@@ -13,11 +13,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import json
 import logging
 from typing import Any
 
 from connections import fact_memo
 from connections.account_policy import AccountAdmissionError, admit_account, thread_project_scopes
+from connections.account_policy import account_reason, permitted_accounts, thread_scope
 from connections.account_receipts import ReceiptFence, account_receipt
 from connections.vendor_accounts import VENDORS, AccountError, get_account
 from infra.database import write_transaction
@@ -64,18 +66,20 @@ class FirstRunBind:
 
 def _vendor_rows(provider: str, *, db, accounts: list[dict] | None = None) -> tuple[list[dict], bool]:
     """Picker rows and whether any stored catalog models exist for this vendor."""
-    from llm.harness_catalog import account_rows, account_rows_from_accounts, harness_base_from_row
+    from llm.harness_catalog import account_rows, account_rows_from_accounts, harness_base_from_row, is_offered
     from llm.model_status import harness_base_row
 
     catalog = db.execute(
-        "SELECT id,litellm_model,enabled FROM models WHERE harness=? ORDER BY litellm_model", (provider,)
+        "SELECT id,litellm_model,enabled,metadata_json FROM models WHERE harness=? ORDER BY litellm_model", (provider,)
     ).fetchall()
-    models = [row['litellm_model'] for row in catalog if row['enabled']]
     stored = {row['id'] for row in catalog}
     projected = (account_rows(db=db, provider=provider) if accounts is None else
                  account_rows_from_accounts([account for account in accounts if account['provider'] == provider]))
+    models = [row['litellm_model'] for row in catalog if is_offered(
+        row['enabled'], json.loads(row['metadata_json'] or '{}'), projected.get(row['litellm_model']))]
     result = [row for row in (harness_base_row(model, db=db) for model in models) if row is not None]
-    result.extend(harness_base_from_row(row, db=db) for model, row in projected.items() if model not in stored)
+    result.extend(harness_base_from_row(row, db=db) for model, row in projected.items()
+                  if model not in stored and row['enabled'])
     return result, bool(catalog)
 
 
@@ -288,7 +292,6 @@ def source_accounts(provider: str) -> list[dict]:
 
 def _lost_binding(provider: str, bound, labels: list[dict], project, *, db) -> dict | None:
     """The conductor's binding when its account was removed or turned off for this project."""
-    from connections.account_policy import account_reason
     from connections.account_profiles import account_label
 
     if bound is None:
@@ -309,7 +312,6 @@ def _lost_binding(provider: str, bound, labels: list[dict], project, *, db) -> d
 def _scoped_states(provider: str, project, *, rows: list[dict], has_catalog: bool, db,
                    accounts: list[dict] | None = None) -> list[tuple[dict, str, str | None]]:
     """Each permitted, non-removed account's first-run state, preserving disabled-model suppression."""
-    from connections.account_policy import permitted_accounts
 
     if not rows and has_catalog:
         return []  # The vendor's stored models were deliberately disabled.
@@ -330,7 +332,6 @@ def source_account_view(provider: str) -> tuple[list[dict], dict | None]:
     was removed (``removed``) or that this project turned off (``turned_off``), the
     two the lines skip; otherwise ``None``. ``label`` is the account's person-facing label.
     """
-    from connections.account_policy import thread_scope
     from connections.account_profiles import account_label
     from connections.vendor_accounts import list_accounts
     from infra.corsia_agent import get_corsia_agent
@@ -366,7 +367,6 @@ def accounts_without_usable_model(providers, accounts: list[dict] | None = None)
     The states ``source_account_view`` shows, without its labels or binding reads: the account
     list asks on every Settings load, so it reads the conductor's scope once for all vendors.
     """
-    from connections.account_policy import thread_scope
     from infra.corsia_agent import get_corsia_agent
     from infra.database import get_db
 

@@ -142,9 +142,9 @@ def test_live_writer_refusal_holds_the_head_and_later_inputs_wait_behind_it(
     from infra.time import utc_now_iso
     from infra.thread_inputs import start_idle_turn
     from core.turn_core import BOOT_EPOCH
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
-    _insert_session(THREAD, model="codex/gpt-5-codex", spawned_by=None)
+    _insert_thread(THREAD, model="codex/gpt-5-codex", spawned_by=None)
     _register_writer()
     batch = _claim("head", "turn-head")
     assert batch is not None
@@ -181,9 +181,9 @@ def test_live_writer_refusal_holds_the_head_and_later_inputs_wait_behind_it(
 def _begin_refused_write(kind: str):
     from infra.input_writes import begin_batch_write, settle_batch_write
     from infra.time import utc_now_iso
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
-    _insert_session(THREAD, model="codex/gpt-5-codex", spawned_by=None)
+    _insert_thread(THREAD, model="codex/gpt-5-codex", spawned_by=None)
     batch = _claim("head", "turn-head")
     assert batch is not None
     begin_batch_write(batch, attempt_id="attempt", started_at=utc_now_iso())
@@ -311,16 +311,17 @@ async def _delivered_after_removal() -> dict:
 @pytest.mark.asyncio
 async def test_process_exit_removal_releases_a_hold_written_before_it(isolated_db) -> None:
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     live = _active_live(THREAD, _make_mock_app_session("provider-writer"), pending_tool=False)
-    real_retire = codex_runtime._retire_exited_generation
+    real_retire = codex_turn_settlement._retire_exited_generation
 
     def retire_after_a_refused_successor(thread_id, exited, session):
         _refuse_successor_while_registered()  # between the terminal commit and the removal
         real_retire(thread_id, exited, session)
 
-    with patch.object(codex_runtime, "_retire_exited_generation", retire_after_a_refused_successor):
-        settlement, _error = await codex_runtime._settle_exited_generation(
+    with patch.object(codex_turn_settlement, "_retire_exited_generation", retire_after_a_refused_successor):
+        settlement, _error = await codex_turn_settlement._settle_exited_generation(
             THREAD, live, live.session, 1, "provider died", lambda *_a, **_k: None,
         )
     assert settlement is not None
@@ -331,6 +332,7 @@ async def test_process_exit_removal_releases_a_hold_written_before_it(isolated_d
 @pytest.mark.asyncio
 async def test_stop_removal_releases_a_hold_written_before_it(isolated_db) -> None:
     from subagents import codex_runtime
+    from subagents import codex_live_fence
 
     session = _make_mock_app_session("provider-writer")
     session._request_terminate = MagicMock()
@@ -343,7 +345,7 @@ async def test_stop_removal_releases_a_hold_written_before_it(isolated_db) -> No
         _refuse_successor_while_registered()  # between the terminal commit and the removal
         real_release(thread_id, exited)
 
-    with patch.object(codex_runtime, "_release_exact_live", release_after_a_refused_successor):
+    with patch.object(codex_live_fence, "_release_exact_live", release_after_a_refused_successor):
         assert await codex_runtime.stop(
             THREAD, expected_turn_id=live.corsia_turn.turn_id,
         ) is True

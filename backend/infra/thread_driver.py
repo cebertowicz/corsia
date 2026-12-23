@@ -9,7 +9,6 @@ from core.tool_result_settlement import settle_turn_tool_lineage
 from infra.database import write_transaction
 from infra.plan_limit_continue import queue_continue_or_withdraw_wake
 from infra.completed_tool_results import (
-    persist_completed_tool_results,
     persist_completed_tool_results_in_transaction as _persist_completed_tool_results,
 )
 from infra.idle_checkpoints import IdleCheckpointDue, idle_marker_due
@@ -19,11 +18,10 @@ from infra.input_writes import settle_unwritten_turn_inputs
 from infra.retained_usage import UsageSettlement, usage_settlement
 from infra.thread_driver_types import (
     InputAdmission,
-    StartupRecovery,
     TerminalResult,
     TerminalSettlement,
 )
-from infra.thread_input_types import ClaimedBatch, HeldAdmission, TurnAdmission
+from infra.thread_input_types import ClaimedBatch, HeldAdmission
 from infra.terminal_usage_limits import Recorded, TerminalLimits, Unrecorded, settle_terminal_limits
 from infra.thread_inputs import fail_claimable_prefix, is_fenced, start_idle_turn
 from infra.turn_usage_receipts import project_thread_usage_before_turn_deletion

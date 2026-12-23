@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import anthropic
 import json_repair
@@ -34,6 +34,9 @@ from llm.providers.anthropic_translation import (
     _translate_tools_for_anthropic_sdk,
 )
 
+if TYPE_CHECKING:
+    from llm.router import LLMResponse
+
 __all__ = [
     "anthropic_completion",
     "_adaptive_thinking_kwargs", "_effort_enum_for", "_effort_level_from",
@@ -53,9 +56,9 @@ _SDK_MAX_RETRIES = 0
 #: The Messages API requires ``max_tokens``, so this adapter cannot omit it the
 #: way the generic and OpenAI transports do (#1043). It is the one output limit
 #: CORSIA sends without a caller budget; no sampling knob is ever sent. The
-#: ceiling comes from the model's own catalog maximum; this anchor is only the
-#: floor used when the catalog reports none. Discovering a real per-model
-#: maximum is #1287.
+#: limit is the model's own catalog maximum. This value is sent only when the
+#: catalog has none, as for a model on a server the person added: a number above
+#: what that server allows can get the whole request refused.
 _REQUIRED_MAX_TOKENS_FALLBACK = 8192
 
 

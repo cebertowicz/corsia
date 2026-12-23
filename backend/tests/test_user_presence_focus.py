@@ -77,7 +77,7 @@ def test_a_claim_that_starts_blurred_opens_no_span(pdb):
 
 
 def test_a_visit_with_two_sessions_is_focused_while_either_is_and_exits_at_the_last_left(pdb):
-    thread = new_thread(pdb, "two-sessions")
+    thread = new_thread(pdb, "two-windows")
     _focus_claim(pdb, thread, at(0), session="a")
     _focus_claim(pdb, thread, at(0), session="b")
 

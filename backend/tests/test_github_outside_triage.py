@@ -79,9 +79,9 @@ async def test_unhandled_outside_content_is_dead_lettered_as_facts_only(world, m
     from events.router import route_event
     from infra.database import get_db
     from registry import models
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    mk_session('item-owner', project_id=world['project'])
+    mk_thread('item-owner', project_id=world['project'])
     models.register_artifact(integration='github', type='issue' if kind == 'issue_comment' else 'pull-request',
                              external_id='o/r#1', parent_thread_id='item-owner', title='Item')
     monkeypatch.setattr('events.connectors.github_content_facts.is_own', lambda login: False)
@@ -227,8 +227,8 @@ def test_only_triage_summary_and_findings_truncate(triage):
 async def test_issue_owner_gets_worker_result_not_raw_event(triage):
     from infra.database import get_db
     from registry import models
-    from tests.event_routing_helpers import mk_session
-    mk_session('issue-owner', project_id=triage['project'])
+    from tests.event_routing_helpers import mk_thread
+    mk_thread('issue-owner', project_id=triage['project'])
     models.register_artifact(integration='github', type='issue', external_id='o/r#1', parent_thread_id='issue-owner', title='Issue')
     result = await route('issue', 'opened')
     assert result.thread_id is None
@@ -310,9 +310,9 @@ async def test_pr_comment_owner_gets_one_result_and_no_raw_event(triage):
 async def test_issue_comment_owner_gets_one_result_and_no_raw_event(triage):
     from infra.database import get_db
     from registry import models
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    mk_session('issue-owner', project_id=triage['project'])
+    mk_thread('issue-owner', project_id=triage['project'])
     models.register_artifact(integration='github', type='issue', external_id='o/r#1', parent_thread_id='issue-owner', title='Issue')
     result = await route('issue_comment', 'created')
     assert (result.outcome.value, result.reason, result.thread_id) == ('parked', 'rule_only', None)

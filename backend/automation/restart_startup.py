@@ -7,6 +7,7 @@ import json
 import time
 import uuid
 from dataclasses import replace
+from functools import partial
 
 from infra.db_async import run_in_db
 from infra.time import utc_now_iso
@@ -138,10 +139,9 @@ async def run_startup_drive(harness_task, recovered, wakes, rolled_back_operatio
     async def drive() -> None:
         await harness_task
         if rolled_back_operation is not None:
-            from automation.restart import _RESUME_TASKS
             from automation.update_failure_notice import tell_conductor_detached
 
-            tell_conductor_detached(rolled_back_operation, _RESUME_TASKS)
+            tell_conductor_detached(rolled_back_operation)
         await drive_startup_continuity(recovered, wakes, logger)
 
     phase_started = time.monotonic()
@@ -186,7 +186,7 @@ async def reconcile_startup_continuity(logger) -> tuple[object, tuple[str, ...],
     """
     from automation.managed_process_recovery import reconcile_managed_processes
     from core.turn_core import BOOT_EPOCH
-    from infra.llm_usage import reconcile_pending_turn_usage
+    from infra.turn_usage_receipts import reconcile_pending_turn_usage
     from infra.thread_recovery import recover_threads
     from automation.restart_wakes import materialize_pending_registrations
     from doceditor.agent_comment_writes import recover_line
@@ -243,11 +243,15 @@ def _pending_switch_threads() -> tuple[str, ...]:
 
 
 async def _drive_recovered_item(label, action, logger):
-    """Report a recovered item's failure without cancelling its siblings."""
+    """Call a recovered item's action, reporting its failure without cancelling its siblings.
+
+    The action is called here rather than built by the caller: a drive cancelled before
+    its gather's children start would otherwise leave a coroutine behind unawaited.
+    """
     from infra.send_types import SendRejected
 
     try:
-        await action
+        await action()
     except SendRejected as exc:
         logger.warning("startup continuity: {} was not delivered: {}", label, exc.detail)
     except Exception:
@@ -294,20 +298,24 @@ async def drive_startup_continuity(recovered, wake_threads, logger) -> None:
     async def drive_then_wake(thread_id, action):
         # A wake materialized after recovery was absent from the claimed batch.
         # Drive the existing admission first, then deliver the remaining FIFO head.
-        await action
+        await action()
         if thread_id in recovered.recovered_wake_threads:
             await drive_thread(thread_id)
 
+    # Each action is a zero-argument callable, not a coroutine built here: the gather's
+    # children cancel before they start when this drive is stopped, and a coroutine
+    # nothing ever awaits leaves one "was never awaited" line in the log per action.
     actions = [
         *((f"settlement for {item.thread_id}",
-           drive_then_wake(item.thread_id, _drive_recovered_settlement(
-               item, ended.get(item.thread_id), recovered.registered_recovery_turns)))
+           partial(drive_then_wake, item.thread_id, partial(
+               _drive_recovered_settlement, item, ended.get(item.thread_id),
+               recovered.registered_recovery_turns)))
           for item in recovered.settlements),
-        *((f"Turn admission for {item.thread_id}", drive_turn_admission(item))
+        *((f"Turn admission for {item.thread_id}", partial(drive_turn_admission, item))
           for item in recovered.batches),
-        *((f"wake for {thread_id}", drive_thread(thread_id))
+        *((f"wake for {thread_id}", partial(drive_thread, thread_id))
           for thread_id in wake_threads if thread_id not in claimed_threads),
-        ("held webhooks", _replay_held_webhooks()),
+        ("held webhooks", _replay_held_webhooks),
     ]
     results = await asyncio.gather(
         *(_drive_recovered_item(label, action, logger) for label, action in actions),

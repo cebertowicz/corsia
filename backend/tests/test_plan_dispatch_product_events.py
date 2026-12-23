@@ -19,7 +19,7 @@ import pytest
 from infra.database import get_db
 from infra.thread_driver import TerminalResult, finish_turn
 from infra.thread_execution import drive_terminal_settlement
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     BlockingProbe,
     ProbeTool,
@@ -31,7 +31,7 @@ from tests.plan_execution_helpers import (
     selected_plan,
     start_blocking_call,
 )
-from tests.test_clean_turn_terminal import _db, _running_turn, _session
+from tests.test_clean_turn_terminal import _db, _running_turn, _insert_thread
 from tests.test_plan_turn_terminal_settlement import _open_dispatch, _selected_task
 
 #: The only properties a ``plan_dispatch`` event may carry.
@@ -80,7 +80,7 @@ class _Broken:
 
 def _selected_executor(name: str):
     """Return a thread with a live Turn and one valid selection."""
-    thread_id = mk_session(name)
+    thread_id = mk_thread(name)
     db = get_db()
     identity = open_turn(db, thread_id)
     selected_plan(db, thread_id)
@@ -130,7 +130,7 @@ async def test_a_stopped_call_reports_its_settlement_as_unknown(isolated_db, emi
 async def test_a_call_without_a_valid_selection_reports_why_it_ran_unrecorded(
     isolated_db, emitted,
 ):
-    thread_id = mk_session("dispatch-events-no-selection")
+    thread_id = mk_thread("dispatch-events-no-selection")
     db = get_db()
     identity = open_turn(db, thread_id)
     db.close()
@@ -228,7 +228,7 @@ async def test_no_dispatch_event_carries_tool_arguments_or_results(isolated_db, 
 
 def _stopped_with_open_calls(db, thread_id: str, open_calls: int):
     """Stop a Turn working selected work while ``open_calls`` calls are still open."""
-    _session(db, thread_id)
+    _insert_thread(db, thread_id)
     _plan, _node, attempt_id = _selected_task(db, thread_id)
     turn_id = f"{thread_id}-turn"
     db.commit()

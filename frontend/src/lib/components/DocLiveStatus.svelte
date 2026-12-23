@@ -1,6 +1,11 @@
 <script lang="ts" module>
-	/** How long a write stays unsettled before the notice shows. */
-	export const SETTLING_NOTICE_AFTER_MS = 2000;
+	/**
+	 * How long one connection wording stays before a calmer one replaces it or it clears, so a state that keeps coming and
+	 * going reads as one line (UX32's short, fixed minimum). Derived from reading time: the longest wording, "Disconnected ·
+	 * changes aren't saved; keep this tab open", is 8 words, and at the average adult silent reading rate for non-fiction
+	 * (238 words a minute; Brysbaert 2019, a meta-analysis of 190 studies) one read takes 8 / 238 × 60 ≈ 2.0 s.
+	 */
+	export const CONNECTION_LINE_MIN_MS = 2000;
 </script>
 
 <script lang="ts">
@@ -10,6 +15,7 @@
 	import ConfirmDialog from './ConfirmDialog.svelte';
 	import { isPaneDrawer } from '$lib/stores/paneOpen';
 	import type { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
+	import { WRITE_STUCK_AFTER_MS } from '$lib/stores/deviceSaveWatch';
 	import { reopenLiveSession } from '$lib/stores/liveDocuments';
 	import { LIVE_UNAVAILABLE_NOTICE, type DocOpenRefusal, type LiveUnavailable } from '$lib/docOpenRefusal';
 	import type { HeldDocument } from '$lib/stores/documentWire';
@@ -24,15 +30,17 @@
 		onRead?: () => void;
 		connectionStatusId?: string;
 	} = $props();
-	type Snapshot = { connection: string; deviceSaved: boolean; deviceError: string; failureLines: string[];
+	type Snapshot = { connection: string; deviceUnsaved: boolean; deviceError: string; failureLines: string[]; goneLines: string[]; retryable: boolean;
 		pending: boolean; held: HeldDocument | null; recovery: DeviceRecovery[]; text: string; writable: boolean; refusal: DocOpenRefusal | null };
+	/** The connection line's wording, as a value a held copy can be compared with rather than an object rebuilt on every read. */
+	type ConnectionLine = 'disconnected-saved' | 'disconnected-unsaved' | 'reconnecting' | null;
 	let view = $state.raw<Snapshot | null>(null);
 	// Every save is unsettled for a moment, and the notice sits above the text, so showing it on each save moved the document down and back. Only a write that stays unsettled is worth saying so.
 	const pending = $derived(view?.pending ?? false);
 	let settling = $state(false);
 	$effect(() => {
 		if (!pending) { settling = false; return; }
-		const timer = setTimeout(() => { settling = true; }, SETTLING_NOTICE_AFTER_MS);
+		const timer = setTimeout(() => { settling = true; }, WRITE_STUCK_AFTER_MS);
 		return () => clearTimeout(timer);
 	});
 	let detailsOpen = $state(false);
@@ -45,18 +53,44 @@
 	$effect(() => {
 		const current = session;
 		detailsOpen = false; confirmation = null; actionError = ''; copied = []; busy = false;
+		shownLine = null;
 		if (!current) { view = null; return; }
 		return current.subscribe(value => {
-			view = { connection: value.connection, deviceSaved: value.deviceSaved, deviceError: value.deviceError,
-				failureLines: value.failureLines, pending: value.pending, held: value.held,
+			view = { connection: value.connection, deviceUnsaved: value.deviceWatch.unsaved, deviceError: value.deviceError,
+				...failures(value), pending: value.pending, held: value.held,
 				recovery: value.recovery, text: value.text.toString(), writable: value.writable, refusal: value.refusal };
 		});
+	});
+	/** A file removed outside CORSIA leads the lines, so "+N more" never hides it. A retried save can't bring it back, so Retry shows only beside another line. */
+	function failures(value: LiveDocumentSession): Pick<Snapshot, 'failureLines' | 'goneLines' | 'retryable'> {
+		const goneLines = value.blockingFailures.filter(row => row.kind === 'file_gone').map(row => row.message);
+		const others = value.failureLines.filter(line => !goneLines.includes(line));
+		return { failureLines: [...goneLines, ...others], goneLines, retryable: others.length > 0 };
+	}
+	// A line appears as soon as the connection says so, and so does the unsaved wording: the person is told at once that
+	// their changes aren't saved. Once a line shows it stays the minimum from when it appeared before a calmer wording
+	// replaces it or it clears, so a short outage, or the Reconnecting step just before connected, reads as a line and not a flash.
+	const connectionLine = $derived<ConnectionLine>(!view ? null
+		: view.connection === 'disconnected' ? (view.deviceUnsaved ? 'disconnected-unsaved' : 'disconnected-saved')
+		: view.connection === 'reconnecting' ? 'reconnecting' : null);
+	// A refusal is the server's own answer with its own explanation beside it; a held Disconnected or Reconnecting above it would contradict it.
+	const refused = $derived(view?.connection === 'refused');
+	let shownLine = $state<ConnectionLine>(null);
+	let shownLineAt = 0;
+	$effect(() => {
+		const truth = connectionLine;
+		const current = shownLine;
+		if (current === truth) return;
+		const waited = current === null || refused || truth === 'disconnected-unsaved' ? CONNECTION_LINE_MIN_MS : Date.now() - shownLineAt;
+		if (waited >= CONNECTION_LINE_MIN_MS) { shownLine = truth; shownLineAt = Date.now(); return; }
+		const timer = setTimeout(() => { shownLine = truth; shownLineAt = Date.now(); }, CONNECTION_LINE_MIN_MS - waited);
+		return () => clearTimeout(timer);
 	});
 	async function copy(text: string, storeId?: string): Promise<void> {
 		try {
 			await navigator.clipboard.writeText(text);
 			if (storeId) copied = [...copied, storeId];
-		} catch { actionError = 'Could not copy the text. Keep this tab open and select it to copy.'; }
+		} catch { actionError = 'Couldn’t copy the text. Keep this tab open and select it to copy.'; }
 	}
 	async function run(started: LiveDocumentSession, action: () => Promise<unknown>): Promise<void> {
 		if (busy || session !== started) return;
@@ -107,12 +141,12 @@
 	<div class="live-block" role="status"><strong>{LIVE_UNAVAILABLE_NOTICE[liveUnavailable].title}</strong><p>{LIVE_UNAVAILABLE_NOTICE[liveUnavailable].message}</p></div>
 {/if}
 {#if view}
-	{#if view.connection === 'disconnected'}
+	{#if shownLine === 'disconnected-saved' || shownLine === 'disconnected-unsaved'}
 		<div class="live-line" id={connectionStatusId} role="status">
-			<span>{view.deviceSaved ? 'Disconnected · changes stay on this device' : "Disconnected · changes aren't saved; keep this tab open"}</span>
-			{#if !view.deviceSaved}<Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button>{/if}
+			<span>{shownLine === 'disconnected-unsaved' ? "Disconnected · changes aren't saved; keep this tab open" : 'Disconnected · changes stay on this device'}</span>
+			{#if shownLine === 'disconnected-unsaved'}<Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button>{/if}
 		</div>
-	{:else if view.connection === 'reconnecting'}<div class="live-line" id={connectionStatusId} role="status">Reconnecting…</div>{/if}
+	{:else if shownLine === 'reconnecting'}<div class="live-line" id={connectionStatusId} role="status">Reconnecting…</div>{/if}
 	{#if view.connection === 'connected' && view.deviceError}
 		<div class="live-block" role="status">Changes aren't saved on this device; keep this tab open. <Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button></div>
 	{/if}
@@ -121,9 +155,9 @@
 	{#if view.recovery.length}<div class="live-block" role="status">This document was reset on the server. Your unsaved text is on this device.</div>{/if}
 	{#if view.failureLines.length}
 		<div class="live-block" role="status">
-			{#each view.failureLines.slice(0, 2) as line}<span>{line}</span>{/each}
+			{#each view.failureLines.slice(0, 2) as line}<span class:gone={view.goneLines.includes(line)}>{line}</span>{/each}
 			{#if view.failureLines.length > 2}<span>+{view.failureLines.length - 2} more</span>{/if}
-			<Button size="sm" variant="ghost" disabled={!view.writable || view.pending || Boolean(view.held)} loading={busy} onclick={() => session && run(session, () => session!.retry())}>Retry</Button>
+			{#if view.retryable}<Button size="sm" variant="ghost" disabled={!view.writable || view.pending || Boolean(view.held)} loading={busy} onclick={() => session && run(session, () => session!.retry())}>Retry</Button>{/if}
 			<Button size="sm" variant="ghost" onclick={() => copy(view!.text)}>Copy text</Button>
 		</div>
 	{/if}
@@ -167,6 +201,7 @@
 	.live-line { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: var(--text-caption); white-space: nowrap; }
 	.live-block { padding: 8px 0; color: var(--text-primary); font-size: var(--text-subhead); line-height: 1.5; }
 	.live-block p { margin: 4px 0; }
+	.gone { color: var(--red-text); }
 	section { margin-block: 12px; }
 	h3 { font-size: var(--text-subhead); margin: 0 0 6px; }
 	.live-details { border: 0; background: none; padding: 0; color: var(--text-secondary); font: inherit; font-size: var(--text-caption); text-decoration: underline; cursor: pointer; }

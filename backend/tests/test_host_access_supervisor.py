@@ -64,7 +64,7 @@ def _bash_descriptor() -> dict:
     }
 
 
-def _seed_session(
+def _seed_thread(
     isolated_db,
     thread_id: str,
     *,
@@ -91,8 +91,8 @@ def test_host_access_change_nudge_names_the_visible_root_for_a_child_lease(
     from host_access import supervisor
     from infra import state
 
-    _seed_session(isolated_db, "visible-root")
-    _seed_session(isolated_db, "child", spawned_by="visible-root")
+    _seed_thread(isolated_db, "visible-root")
+    _seed_thread(isolated_db, "child", spawned_by="visible-root")
     broadcasts: list[tuple[str, dict]] = []
     monkeypatch.setattr(
         state,
@@ -120,8 +120,8 @@ def test_host_access_change_nudge_names_no_threads_when_a_hidden_childs_lookup_f
     from host_access import supervisor
     from infra import database, state
 
-    _seed_session(isolated_db, "visible-root")
-    _seed_session(isolated_db, "child", spawned_by="visible-root")
+    _seed_thread(isolated_db, "visible-root")
+    _seed_thread(isolated_db, "child", spawned_by="visible-root")
     broadcasts: list[tuple[str, dict]] = []
     monkeypatch.setattr(
         state,
@@ -213,7 +213,7 @@ async def test_approval_activation_failure_is_bounded_and_logged(isolated_db, mo
     from host_access import supervisor
     from host_access.errors import ReviewerOutage, ReviewerUnavailableError
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     monkeypatch.setattr(supervisor, "_close_user_model_browsers", lambda _user: asyncio.sleep(0))
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     secret = "secret-looking-message-do-not-log"
@@ -278,8 +278,8 @@ async def _active_project_lease(
         pinned_branch=pinned_branch,
         protect_base_checkout=protect_base_checkout,
     )
-    _seed_session(isolated_db, "root", project_id="project-a")
-    _seed_session(isolated_db, "child", spawned_by="root", project_id="project-a")
+    _seed_thread(isolated_db, "root", project_id="project-a")
+    _seed_thread(isolated_db, "child", spawned_by="root", project_id="project-a")
     reviewed = await _reviewed_request(
         monkeypatch,
         supervisor,
@@ -306,7 +306,7 @@ async def test_application_reviewer_receives_hash_bound_repo_context_and_excepti
     from host_access import supervisor
 
     _seed_project_policy(isolated_db)
-    _seed_session(isolated_db, "root", project_id="project-a")
+    _seed_thread(isolated_db, "root", project_id="project-a")
     captured = {}
 
     async def resolve(_expected_catalog_id=None, **_kwargs):
@@ -355,7 +355,7 @@ async def test_auto_approval_activates_without_claiming_a_user_decision(
     from host_access import supervisor
     from infra.settings import save_agent_defaults
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     save_agent_defaults({"host_access_auto_approve": True})
     captured = {}
 
@@ -413,7 +413,7 @@ async def test_disabling_auto_approval_during_review_falls_back_to_user_decision
     from host_access import supervisor
     from infra.settings import save_agent_defaults
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     save_agent_defaults({"host_access_auto_approve": True})
     captured = {}
 
@@ -455,7 +455,7 @@ async def test_policy_exceptions_always_require_a_user_decision(
     from infra.settings import save_agent_defaults
 
     _seed_project_policy(isolated_db)
-    _seed_session(isolated_db, "root", project_id="project-a")
+    _seed_thread(isolated_db, "root", project_id="project-a")
     save_agent_defaults({"host_access_auto_approve": True})
     captured = {}
 
@@ -503,7 +503,7 @@ async def test_saved_items_always_require_a_user_decision(
     monkeypatch.setattr("infra.config.STATE_ROOT", tmp_path)
     key_store.add_entry("deploy-token", "Deploy token", "", added_by_thread_id=None, added_by_name=None)
     key_store.set_value("deploy-token", "Fake-deploy-value-0123456789")  # gitleaks:allow - a test fixture
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     save_agent_defaults({"host_access_auto_approve": True})
     captured = {}
 
@@ -545,7 +545,7 @@ async def test_external_agent_exception_always_requires_a_user_decision(
     from host_access import supervisor
     from infra.settings import save_agent_defaults
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     save_agent_defaults({"host_access_auto_approve": True})
     captured = {}
 
@@ -589,7 +589,7 @@ async def test_auto_approval_reject_and_activation_failure_remain_fail_closed(
     from host_access import supervisor
     from infra.settings import save_agent_defaults
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     save_agent_defaults({"host_access_auto_approve": True})
     _configure_review_fakes(monkeypatch, supervisor, application="reject")
 
@@ -605,7 +605,7 @@ async def test_auto_approval_reject_and_activation_failure_remain_fail_closed(
     assert rejected["application_review_result"]["reason_category"] == "unclear_actions"
     assert rejected["application_review_result"]["approval_mode"] == "automatic"
 
-    _seed_session(isolated_db, "second-root")
+    _seed_thread(isolated_db, "second-root")
     _configure_review_fakes(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -635,9 +635,9 @@ async def test_release_ends_live_authority_and_allows_a_new_scope(
 ):
     from host_access import supervisor
     from infra.db_async import run_in_db
-    from infra.host_access_leases import get_open_lease_for_session
+    from infra.host_access_leases import get_open_lease_for_thread
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -669,7 +669,7 @@ async def test_release_ends_live_authority_and_allows_a_new_scope(
     assert cleaned == [active["id"]]
     assert not supervisor.supervisor_is_healthy(active["id"])
     assert await supervisor.resolve_active_host_access_lease("root") is None
-    assert await run_in_db(lambda: get_open_lease_for_session("root")) is None
+    assert await run_in_db(lambda: get_open_lease_for_thread("root")) is None
 
     replacement = await supervisor.request_reviewed_lease(
         "root",
@@ -687,7 +687,7 @@ async def test_release_without_an_open_lease_reports_nothing_to_release(
 ):
     from host_access import supervisor
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
 
     assert await supervisor.release_requested_lease("root") is None
 
@@ -699,14 +699,14 @@ async def test_release_cannot_end_another_threads_lease(
 ):
     from host_access import supervisor
     from infra.db_async import run_in_db
-    from infra.host_access_leases import get_open_lease_for_session
+    from infra.host_access_leases import get_open_lease_for_thread
 
-    _seed_session(isolated_db, "root")
-    _seed_session(isolated_db, "other")
+    _seed_thread(isolated_db, "root")
+    _seed_thread(isolated_db, "other")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
 
     assert await supervisor.release_requested_lease("other") is None
-    still_open = await run_in_db(lambda: get_open_lease_for_session("root"))
+    still_open = await run_in_db(lambda: get_open_lease_for_thread("root"))
     assert still_open["id"] == reviewed["id"]
     assert still_open["state"] == "awaiting_user"
 
@@ -720,7 +720,7 @@ async def test_policy_change_after_application_review_blocks_before_user_prompt(
     from infra.database import get_db
 
     _seed_project_policy(isolated_db)
-    _seed_session(isolated_db, "root", project_id="project-a")
+    _seed_thread(isolated_db, "root", project_id="project-a")
 
     async def resolve(_expected_catalog_id=None, **_kwargs):
         return TARGET
@@ -763,7 +763,7 @@ async def test_policy_change_at_user_approval_blocks_and_requires_new_request(
     from infra.database import get_db
 
     _seed_project_policy(isolated_db)
-    _seed_session(isolated_db, "root", project_id="project-a")
+    _seed_thread(isolated_db, "root", project_id="project-a")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     db = get_db()
     db.execute(
@@ -794,7 +794,7 @@ async def test_policy_lookup_failure_aborts_approval_without_claiming_change(
     from infra.host_access_leases import get_lease
 
     _seed_project_policy(isolated_db)
-    _seed_session(isolated_db, "root", project_id="project-a")
+    _seed_thread(isolated_db, "root", project_id="project-a")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
 
     def unavailable(*_args, **_kwargs):
@@ -829,8 +829,8 @@ async def test_policy_change_before_action_review_blocks_without_calling_reviewe
     from infra.host_access_leases import get_lease
 
     _seed_project_policy(isolated_db)
-    _seed_session(isolated_db, "root", project_id="project-a")
-    _seed_session(isolated_db, "child", spawned_by="root", project_id="project-a")
+    _seed_thread(isolated_db, "root", project_id="project-a")
+    _seed_thread(isolated_db, "child", spawned_by="root", project_id="project-a")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -1134,8 +1134,8 @@ async def test_policy_change_during_action_review_blocks_without_recording_permi
     from infra.host_access_leases import get_lease
 
     _seed_project_policy(isolated_db)
-    _seed_session(isolated_db, "root", project_id="project-a")
-    _seed_session(isolated_db, "child", spawned_by="root", project_id="project-a")
+    _seed_thread(isolated_db, "root", project_id="project-a")
+    _seed_thread(isolated_db, "child", spawned_by="root", project_id="project-a")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -1348,7 +1348,7 @@ async def test_application_allow_commits_before_user_prompt(
 ):
     from host_access import supervisor
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     changed = []
     _configure_review_fakes(monkeypatch, supervisor)
     monkeypatch.setattr(
@@ -1383,8 +1383,8 @@ async def test_application_allow_closes_user_model_browsers_before_prompt(
 ):
     from host_access import supervisor
 
-    _seed_session(isolated_db, "root")
-    _seed_session(isolated_db, "sibling")
+    _seed_thread(isolated_db, "root")
+    _seed_thread(isolated_db, "sibling")
     _configure_review_fakes(monkeypatch, supervisor)
     events: list[tuple[str, str]] = []
 
@@ -1423,7 +1423,7 @@ async def test_browser_isolation_failure_after_allow_blocks_only_a_prompted_leas
 ):
     from host_access import processes, supervisor
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     _configure_review_fakes(monkeypatch, supervisor)
     monkeypatch.setattr(supervisor, "get_host_access_auto_approve", lambda: auto_approve)
     changed: list[str] = []
@@ -1469,8 +1469,8 @@ async def test_user_browser_shutdown_closes_every_owned_session(
     from host_access import processes, supervisor
     from infra.database import get_db
 
-    _seed_session(isolated_db, "root")
-    _seed_session(isolated_db, "sibling")
+    _seed_thread(isolated_db, "root")
+    _seed_thread(isolated_db, "sibling")
     db = get_db()
     db.execute(
         "INSERT INTO threads "
@@ -1499,8 +1499,8 @@ async def test_application_reject_and_reviewer_failure_never_prompt(
 ):
     from host_access import supervisor
 
-    _seed_session(isolated_db, "rejected")
-    _seed_session(isolated_db, "failed")
+    _seed_thread(isolated_db, "rejected")
+    _seed_thread(isolated_db, "failed")
     _configure_review_fakes(monkeypatch, supervisor, application="reject")
     rejected = await supervisor.request_reviewed_lease(
         "rejected",
@@ -1535,7 +1535,7 @@ async def test_duplicate_application_runs_exactly_one_review(
 ):
     from host_access import supervisor
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     _configure_review_fakes(monkeypatch, supervisor)
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -1575,7 +1575,7 @@ async def test_approval_installs_supervisor_before_activation_and_wake(
 ):
     from host_access import supervisor
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     observed = []
 
@@ -1615,7 +1615,7 @@ async def test_activation_wake_failure_keeps_lease_active_and_armed(
     from infra.host_access_leases import get_lease
     from loguru import logger
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor, "_ACTIVATION_WAKE_RETRY_DELAY_SECONDS", 0.0
@@ -1673,7 +1673,7 @@ async def test_activation_wake_retry_success_records_delivery(
     from host_access import supervisor
     from infra.host_access_leases import get_lease
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor, "_ACTIVATION_WAKE_RETRY_DELAY_SECONDS", 0.0
@@ -1726,7 +1726,7 @@ async def test_wake_retry_conflict_gives_up_without_touching_lease(
     from infra.database import get_db
     from loguru import logger
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor, "_ACTIVATION_WAKE_RETRY_DELAY_SECONDS", 0.0
@@ -1815,7 +1815,7 @@ async def test_first_action_after_failed_wake_reviews_normally(
     from host_access import supervisor
     from infra.host_access_leases import get_lease
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor, "_ACTIVATION_WAKE_RETRY_DELAY_SECONDS", 0.0
@@ -1865,7 +1865,7 @@ async def test_owner_arming_failure_still_blocks_activation(
     """Genuine activation failures keep today's terminal behavior."""
     from host_access import supervisor
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     wake_attempted = False
 
@@ -1903,7 +1903,7 @@ async def test_activation_rejects_catalog_identity_remap_after_review(
 ):
     from host_access import supervisor
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     remapped = SimpleNamespace(
         **{
@@ -1944,8 +1944,8 @@ async def test_action_verdict_is_durable_and_has_exact_effect(
 ):
     from host_access import supervisor
 
-    _seed_session(isolated_db, "root")
-    _seed_session(isolated_db, "child", spawned_by="root")
+    _seed_thread(isolated_db, "root")
+    _seed_thread(isolated_db, "child", spawned_by="root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -1960,7 +1960,7 @@ async def test_action_verdict_is_durable_and_has_exact_effect(
     )
 
     async def review_action(_target, _application, action):
-        assert action["session_id"] == "child"
+        assert action["thread_id"] == "child"
         return _action_review(verdict)
 
     monkeypatch.setattr(supervisor, "_invoke_action_review", review_action)
@@ -1988,8 +1988,8 @@ async def test_unredacted_bash_descriptor_never_reaches_reviewer(
     from host_access import supervisor
     from infra.host_access_leases import get_lease
 
-    _seed_session(isolated_db, "root")
-    _seed_session(isolated_db, "child", spawned_by="root")
+    _seed_thread(isolated_db, "root")
+    _seed_thread(isolated_db, "child", spawned_by="root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -2041,8 +2041,8 @@ async def test_action_reviews_are_serialized_and_revalidate_after_await(
 ):
     from host_access import supervisor
 
-    _seed_session(isolated_db, "root")
-    _seed_session(isolated_db, "child", spawned_by="root")
+    _seed_thread(isolated_db, "root")
+    _seed_thread(isolated_db, "child", spawned_by="root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -2095,8 +2095,8 @@ async def test_action_rechecks_exact_reviewer_after_inference(
     from host_access import supervisor
     from infra.host_access_leases import get_lease
 
-    _seed_session(isolated_db, "root")
-    _seed_session(isolated_db, "child", spawned_by="root")
+    _seed_thread(isolated_db, "root")
+    _seed_thread(isolated_db, "child", spawned_by="root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -2156,8 +2156,8 @@ async def test_reviewer_failure_denies_action_keeps_lease_and_owner_death_blocks
     from host_access import supervisor
     from infra.host_access_leases import get_lease
 
-    _seed_session(isolated_db, "root")
-    _seed_session(isolated_db, "child", spawned_by="root")
+    _seed_thread(isolated_db, "root")
+    _seed_thread(isolated_db, "child", spawned_by="root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -2207,7 +2207,7 @@ async def test_reviewer_failure_denies_action_keeps_lease_and_owner_death_blocks
     assert retried["review"]["verdict"] == "allow"
     assert get_lease(active["id"])["state"] == "active"
 
-    _seed_session(isolated_db, "root-2")
+    _seed_thread(isolated_db, "root-2")
     reviewed_2 = await supervisor.request_reviewed_lease(
         "root-2",
         purpose="Inspect host state",
@@ -2234,8 +2234,8 @@ async def test_cancelling_owner_is_unhealthy_before_fail_closed_cleanup_finishes
     from host_access import supervisor
     from infra.host_access_leases import get_lease
 
-    _seed_session(isolated_db, "root")
-    _seed_session(isolated_db, "child", spawned_by="root")
+    _seed_thread(isolated_db, "root")
+    _seed_thread(isolated_db, "child", spawned_by="root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -2299,7 +2299,7 @@ async def test_approval_retry_cannot_replace_a_dying_active_owner(
 ):
     from host_access import supervisor
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -2350,7 +2350,7 @@ async def test_shutdown_blocks_live_lease_instead_of_reattaching(
     from host_access import supervisor
     from infra.host_access_leases import get_lease
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -2394,7 +2394,7 @@ async def test_boot_recovery_blocks_every_nonterminal_without_reattachment(
         "active",
         "unconfirmed",
     ):
-        _seed_session(isolated_db, thread_id)
+        _seed_thread(isolated_db, thread_id)
 
     def request(thread_id):
         return request_lease(
@@ -2555,13 +2555,13 @@ async def test_first_reviewed_action_after_activation_reviews_and_keeps_lease(
     """Regression for lease cc54c91a: the first action must never kill a lease.
 
     Immediately after approve_and_activate, the first reviewed action for the
-    same session that holds the lease resolves, reviews, grants a permit, and
+    same thread that holds the lease resolves, reviews, grants a permit, and
     leaves the lease active and resolvable.
     """
     from host_access import supervisor
     from infra.host_access_leases import get_lease
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -2606,7 +2606,7 @@ async def test_reviewer_target_resolution_failure_denies_action_keeps_lease(
     from host_access import supervisor
     from infra.host_access_leases import get_lease
 
-    _seed_session(isolated_db, "root")
+    _seed_thread(isolated_db, "root")
     reviewed = await _reviewed_request(monkeypatch, supervisor)
     monkeypatch.setattr(
         supervisor,
@@ -2669,15 +2669,15 @@ async def test_review_failure_distinguishes_causes_for_the_holder(
         ("badoutput", HostAccessReviewValidationError("bad"), "invalid_output"),
     )
     seen: list[str] = []
-    for session, error, expected_cause in cases:
-        _seed_session(isolated_db, session)
+    for thread, error, expected_cause in cases:
+        _seed_thread(isolated_db, thread)
 
         async def explode(_target, _payload, *, auto_approve=False, _err=error):
             raise _err
 
         monkeypatch.setattr(supervisor, "_invoke_application_review", explode)
         lease = await supervisor.request_reviewed_lease(
-            session,
+            thread,
             purpose="Inspect host state",
             plan=["Read process state"],
             duration_seconds=60,
@@ -2719,7 +2719,7 @@ async def test_unrecognised_failures_name_the_stage_without_asserting_a_cause(
     from host_access import supervisor
 
     _configure_review_fakes(monkeypatch, supervisor, application="allow")
-    _seed_session(isolated_db, "unrecognised")
+    _seed_thread(isolated_db, "unrecognised")
 
     async def explode(_target, _payload, *, auto_approve=False):
         raise raised
@@ -2746,7 +2746,7 @@ async def test_review_failure_reason_stays_single_line_and_bounded(
     from infra.host_access_leases import MAX_TERMINAL_REASON_CHARS
 
     _configure_review_fakes(monkeypatch, supervisor, application="allow")
-    _seed_session(isolated_db, "noisy")
+    _seed_thread(isolated_db, "noisy")
 
     async def explode(_target, _payload, *, auto_approve=False):
         raise RuntimeError("line one\nline two\r\n" + "x" * 5000)
@@ -2781,7 +2781,7 @@ async def test_review_failure_reason_carries_no_provider_message_text(
     from host_access import supervisor
 
     _configure_review_fakes(monkeypatch, supervisor, application="allow")
-    _seed_session(isolated_db, "leaky")
+    _seed_thread(isolated_db, "leaky")
     planted = "unrecognized-secret-shape-0123456789"
 
     async def explode(_target, _payload, *, auto_approve=False):
@@ -2818,7 +2818,7 @@ async def test_unclassified_review_failure_logs_its_sanitized_cause_chain(
     from loguru import logger
 
     _configure_review_fakes(monkeypatch, supervisor, application="allow")
-    _seed_session(isolated_db, "diagnosable")
+    _seed_thread(isolated_db, "diagnosable")
     warnings: list[str] = []
     monkeypatch.setattr(
         logger,
@@ -2869,7 +2869,7 @@ async def test_activation_failure_after_a_recorded_review_names_its_stage(
     from infra.settings import save_agent_defaults
 
     _configure_review_fakes(monkeypatch, supervisor, application="allow")
-    _seed_session(isolated_db, "postreview")
+    _seed_thread(isolated_db, "postreview")
     save_agent_defaults({"host_access_auto_approve": True})
 
     async def boom_activation(*_args, **_kwargs):

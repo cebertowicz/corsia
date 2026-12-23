@@ -24,9 +24,7 @@ import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import { loginByUrl, openSettings } from '../support/corsia';
 import { selectProjectScope } from '../support/measurement-fixture';
-// A relative path, not the `$lib` alias: Playwright loads specs with its own TS transform,
-// which does not read the alias SvelteKit writes to .svelte-kit/tsconfig.json. The leaf is
-// type-only at its one import, so nothing pulls a store into the node process.
+// The leaf's one import is type-only, so nothing pulls a store into the node process.
 import { agentsColumns } from '../../src/lib/api/measurementAgentsTypes';
 
 /** The producer serves one cell per `TABLE_METRICS` entry; the table displays a subset of them. */
@@ -154,7 +152,7 @@ test.describe('@surface:measurement agents served by the producer', () => {
 		await openSeededProject(page);
 		// The panel can report the same failed load on more than one surface, so the claims are
 		// read from the first match and counted separately, never assumed unique.
-		await expect(panel.getByRole('alert').filter({ hasText: 'Could not load the agents table.' }).first()).toBeVisible();
+		await expect(panel.getByRole('alert').filter({ hasText: 'Couldn’t load the agents table.' }).first()).toBeVisible();
 		await expect(panel.getByRole('button', { name: 'Retry' }).first()).toBeVisible();
 		// The two claims a defaulted load would have made: an empty population and an
 		// ordering of rows that are not there.

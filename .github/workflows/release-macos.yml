@@ -27,7 +27,7 @@ on:
 # built dev commit's copy of this file, since a scheduled run uses main's copy, which
 # equals the stable tag just cut.
 env:
-  NEXT_RELEASE_VERSION: '0.5.2'
+  NEXT_RELEASE_VERSION: '0.5.3'
   DEV_UPDATER_ENDPOINT: https://github.com/cebertowicz/corsia/releases/download/dev-channel/latest.json
 
 jobs:
@@ -173,7 +173,35 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
+      # Four Python packages have no free-threaded wheel and are compiled from source. Only a dev
+      # build running on refs/heads/dev names a saved copy; for a stable release, and for a
+      # scheduled run (dev channel, but on main), every step below skips and the four compile.
+      - name: Name this dev build's saved source packages
+        id: source-packages
+        if: env.CHANNEL == 'dev' && github.ref == 'refs/heads/dev'
+        env:
+          PINS: ${{ hashFiles('backend/requirements.lock', 'backend/requirements_314t.py', 'desktop/scripts/build-macos-bundle.sh', 'desktop/scripts/install-rust-toolchain.sh') }}
+        run: |
+          set -euo pipefail
+          # A new compiler on the runner compiles the four again.
+          compiler="$(xcrun clang --version | shasum -a 256 | cut -c1-12)" || {
+            echo "::warning::source packages: the compiler version is unreadable, so no saved copy is used"
+            exit 0
+          }
+          printf 'key=dev-source-packages-%s-%s\n' "$compiler" "$PINS" >> "$GITHUB_OUTPUT"
+          printf 'dir=%s/dev-source-packages\n' "$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
+      # Exact key only, under a name no other job writes. Neither step can fail the build.
+      - name: Restore the saved source packages
+        id: restore-source-packages
+        if: steps.source-packages.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ steps.source-packages.outputs.dir }}
+          key: ${{ steps.source-packages.outputs.key }}
       - name: Stamp and build unsigned app
+        env:
+          CORSIA_DEV_WHEELHOUSE: ${{ steps.source-packages.outputs.dir }}
         run: |
           set -euo pipefail
           release_version="${RELEASE_TAG#v}"
@@ -198,6 +226,14 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist" | grep -Fx "$macos_bundle_version"
           /usr/libexec/PlistBuddy -c 'Print :CORSIAVersion' "$app/Contents/Info.plist" | grep -Fx "$release_version"
           ditto -c -k --keepParent "$app" CORSIA.app.zip
+      # Runs only after the build step passed, its import checks included.
+      - name: Save the source packages this build compiled
+        if: steps.source-packages.outputs.key != '' && steps.restore-source-packages.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ steps.source-packages.outputs.dir }}
+          key: ${{ steps.source-packages.outputs.key }}
       - name: Upload unsigned app
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

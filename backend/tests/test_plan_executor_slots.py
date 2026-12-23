@@ -22,7 +22,7 @@ from infra.database import get_db
 from infra.schema import SCHEMA_SQL
 from plans import admission, admission_attempts, service
 from plans.boundary import PlanActor, mutate
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     ProbeTool,
     add_task,
@@ -81,7 +81,7 @@ async def test_user_assigned_work_never_takes_the_agent_executor_slot(isolated_d
     that task, its own ready work is conflict-blocked behind it, and liveness
     -- which does exclude user work -- reports nothing to wake for.
     """
-    thread_id = mk_session("user-assigned-slot")
+    thread_id = mk_thread("user-assigned-slot")
     db = get_db()
     identity = open_turn(db, thread_id)
     plan = service.ensure_plan("thread", thread_id, db=db)

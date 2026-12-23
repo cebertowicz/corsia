@@ -13,7 +13,6 @@ from api.locality_refusal import agent_locality_refused_response
 from infra.auth import authenticate, owns_thread
 from infra.database import get_db
 from infra.db_async import run_in_db
-from infra.conductor import get_coordination_scopes
 from infra.delegation import DelegationModelRequired, require_explicit_thread_model
 from infra.delegation_scope import target_scope_authority, validate_send_target_scope
 from infra.execution_class import is_subagent
@@ -26,7 +25,6 @@ from infra.held_reply_messages import announce_hold, hold_response
 from infra.local_only import LocalityRefused, send_needs_hold
 from infra.product_events import emit_product_event
 from infra.queries import get_thread_for_user
-from infra.runtime_truth import read_runtime_truth
 from infra.send_service import SendRejected, send_thread_input
 from infra.send_types import InboxQueuedInput
 from llm.catalog import dispatch_form_error, is_dispatchable_model
@@ -243,7 +241,7 @@ async def create_thread(token: str, body: dict):
     thread_id = thread_row["id"]
 
     emit_product_event(
-        "session", "started",
+        "thread", "started",
         thread_id=thread_id, user_id=user["id"],
         properties={"source": "delegation", "project_id": project_id,
                     "thread_kind": thread_kind, "model": model,

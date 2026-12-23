@@ -21,7 +21,7 @@ People have different subscriptions, hardware and tolerance for sending data off
 
 The catalog is built from discovery of cloud providers, servers on the local network, a locally managed oMLX server, and the Claude Code and Codex harnesses (`backend/llm/catalog.py`, `backend/llm/catalog_cloud.py`, `backend/llm/catalog_network_models.py`, `backend/llm/harness_catalog.py`). It is served at `/api/models`. For harness models, the row's model status and the selected account's status are distinct: `runs_on` shows the decision for each permitted account. Discovery, project policy and usage evidence all affect that decision. The selected account's discovery supplies its identity and context window when available; other capabilities may be retained for display when that account does not offer the model (`backend/llm/account_catalog.py`).
 
-**Context window.** The window used for checkpointing is resolved afresh. By default, a known provider window is capped at 262,144 tokens, unless the model id names a larger one (such as an explicit `[1m]` suffix). A saved native model window replaces the discovered value; a saved Claude Code or Codex window caps it (`backend/llm/context_window.py`).
+**Context window.** The window used for checkpointing is resolved afresh. By default, a known provider window is capped at 262,144 tokens, unless the model id names a larger one (such as an explicit `[1m]` suffix) or oMLX serves the model. An oMLX model counts against its own window; when oMLX refuses a prompt for lack of memory, CORSIA counts the rest of that turn against what fits (`backend/llm/memory_fit.py`). A saved native model window replaces the discovered value; a saved Claude Code or Codex window caps it (`backend/llm/context_window.py`).
 
 ### No silent fallback
 
@@ -61,7 +61,7 @@ When the destination needs a new checkpoint, the pending switch can start one be
 
 ### Account rollover
 
-When an account reaches a usage limit, or a project's policy no longer permits it, a thread can move to another account if rollover is enabled. CORSIA picks among the project's permitted accounts: the destination must run the same model, be ready, and report usage as allowed, and of those it takes the one with the fewest assigned threads (ties go to the oldest account). A new thread with no named account is placed the same way, whether or not rollover is on. Unknown usage is not enough. An account explicitly named by a caller is not moved by project rollover. A move happens before the next queued input is claimed (`backend/connections/account_rollover.py`).
+When an account reaches a usage limit, its login check fails or it is signed out, or a project's policy no longer permits it, a thread can move to another account if rollover is enabled. CORSIA picks among the project's permitted accounts: the destination must run the same model, be ready, and report usage as allowed, and of those it takes the one with the fewest assigned threads (ties go to the oldest account). A new thread with no named account is placed the same way, whether or not rollover is on. Unknown usage is not enough. An account explicitly named by a caller is not moved by project rollover. A move happens before the next queued input is claimed (`backend/connections/account_rollover.py`).
 
 ## What can go wrong
 

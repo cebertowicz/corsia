@@ -63,6 +63,14 @@ def _branch(repo: Path) -> str:
     return cached_current_branch(repo, current_repo_branch)
 
 
+def _short_form(repo: Path) -> str:
+    """The name Git's own abbreviation gives HEAD, which is not always the branch."""
+    return subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+        cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
 def _layout(repo: Path) -> str | None:
     return cached_layout_error(repo, policy_module._git_layout_support_error, repo / ".git")
 
@@ -197,7 +205,8 @@ def test_cache_is_lru_bounded(tmp_path, repo, monkeypatch) -> None:
 def test_tag_named_like_the_branch_changes_the_abbreviation(repo) -> None:
     assert _branch(repo) == "main"
     _git(repo, "tag", "main")
-    assert _branch(repo) == current_repo_branch(repo) == "heads/main"
+    assert _short_form(repo) == "heads/main"
+    assert _branch(repo) == current_repo_branch(repo) == "main"
     _git(repo, "tag", "-d", "main")
     assert _branch(repo) == "main"
 
@@ -207,7 +216,8 @@ def test_packed_tag_and_packed_deletion_are_seen(repo) -> None:
     _git(repo, "tag", "main")
     _git(repo, "pack-refs", "--all")  # the loose tag file is gone
     assert not (repo / ".git" / "refs" / "tags" / "main").exists()
-    assert _branch(repo) == current_repo_branch(repo) == "heads/main"
+    assert _short_form(repo) == "heads/main"
+    assert _branch(repo) == current_repo_branch(repo) == "main"
     _git(repo, "tag", "-d", "main")
     assert _branch(repo) == current_repo_branch(repo) == "main"
 
@@ -218,14 +228,44 @@ def test_packed_tag_and_packed_deletion_are_seen(repo) -> None:
 def test_every_shadowing_ref_location_is_seen(repo, ref) -> None:
     assert _branch(repo) == "main"
     _git(repo, "update-ref", ref, "HEAD")
-    assert _branch(repo) == current_repo_branch(repo)
+    assert _branch(repo) == current_repo_branch(repo) == "main"
 
 
 def test_slashed_branch_shadowed_by_a_tag_is_seen(repo) -> None:
     _git(repo, "checkout", "-b", "feature/x")
     assert _branch(repo) == "feature/x"
     _git(repo, "tag", "feature/x")
-    assert _branch(repo) == current_repo_branch(repo) == "heads/feature/x"
+    assert _short_form(repo) == "heads/feature/x"
+    assert _branch(repo) == current_repo_branch(repo) == "feature/x"
+
+
+def test_branch_reached_through_a_symbolic_ref_is_read_fresh(repo, git_runs) -> None:
+    _git(repo, "branch", "other")
+    _git(repo, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+    _git(repo, "symbolic-ref", "HEAD", "refs/heads/alias")
+    assert _short_form(repo) == "main"  # Git resolves the chain; HEAD does not
+    assert _branch(repo) == "main"
+    git_runs.clear()
+    _branch(repo)
+    assert git_runs, "a branch reached through another ref is never served from the cache"
+    _git(repo, "symbolic-ref", "refs/heads/alias", "refs/heads/other")
+    assert _branch(repo) == "other"
+
+
+def test_branch_ref_turned_into_a_symbolic_ref_is_seen(repo) -> None:
+    _git(repo, "branch", "other")
+    assert _branch(repo) == "main"
+    _git(repo, "symbolic-ref", "refs/heads/main", "refs/heads/other")
+    assert _branch(repo) == current_repo_branch(repo) == "other"
+
+
+def test_packed_branch_ref_turned_into_a_symbolic_ref_is_seen(repo) -> None:
+    _git(repo, "branch", "other")
+    _git(repo, "pack-refs", "--all")
+    assert not (repo / ".git" / "refs" / "heads" / "main").exists()
+    assert _branch(repo) == "main"
+    _git(repo, "symbolic-ref", "refs/heads/main", "refs/heads/other")
+    assert _branch(repo) == current_repo_branch(repo) == "other"
 
 
 def test_routine_git_activity_does_not_invalidate(repo, git_runs) -> None:

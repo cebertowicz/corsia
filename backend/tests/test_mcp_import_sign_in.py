@@ -132,7 +132,16 @@ async def test_approve_connects_once_to_a_sign_in_then_the_persons_sign_in_makes
     assert started.status_code == 200 and started.json()["authorization_url"].startswith(f"{BASE}/authorize")
 
     await browse(env.fake.consent(started.json()["authorization_url"]))
-    journey.portal.call(lambda: asyncio.gather(*flow._background))
+
+    async def connects_settled() -> None:
+        from infra.background_tasks import background_tasks
+
+        loop = asyncio.get_running_loop()
+        connects = [task for task in background_tasks
+                    if task.get_name() == "mcp_oauth_flow:connect" and task.get_loop() is loop]
+        await asyncio.gather(*connects)
+
+    journey.portal.call(connects_settled)
 
     row = _listed(journey, app_id)
     assert (row["state"], row["tool_count"], row["sign_in"]["signed_in"]) == ("working", 1, True)

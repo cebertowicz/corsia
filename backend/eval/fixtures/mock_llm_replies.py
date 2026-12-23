@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from types import SimpleNamespace
-from typing import Any, AsyncIterator
+from typing import AsyncIterator
 from unittest.mock import patch
 
 

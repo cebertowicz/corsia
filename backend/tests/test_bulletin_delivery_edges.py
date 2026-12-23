@@ -9,7 +9,7 @@ import pytest
 from events.delivery import _event_idempotency_key, enqueue_event_wake
 from infra import bulletin_ledger, bulletin_live, bulletins
 from infra.database import get_db, write_transaction
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.test_bulletins import (
     _clear_ledger, _feed_transport, _recording_delivery, _signed_bulletin, _use_transport,
 )
@@ -125,7 +125,7 @@ def test_withdrawal_after_accepted_dispatch_with_failed_completion_is_announced(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _start(monkeypatch, "accepted-then-withdrawn", conductor="edges-conductor")
-    mk_session("edges-conductor")
+    mk_thread("edges-conductor")
     events = _accepting_delivery(monkeypatch)
     real = bulletin_live._complete_live_delivery
 
@@ -183,7 +183,7 @@ def test_live_fetch_delay_is_clamped_to_one_day() -> None:
 
 def test_rollback_to_an_acknowledged_system_identity_is_announced(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_ledger()
-    mk_session("rollback-conductor")
+    mk_thread("rollback-conductor")
     monkeypatch.setattr("infra.corsia_agent.get_corsia_agent", lambda *_args, **_kwargs: "rollback-conductor")
     identities = {name: bulletins.SystemIdentity(name, name, (("a", name),)) for name in ("a0", "a1", "a2")}
     current = identities["a0"]

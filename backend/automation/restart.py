@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from loguru import logger
 
-from automation.restart_messages import RESTART_DRAIN_REFUSAL, TURN_STOPPED_REFUSAL
 from automation.restart_settlement import (
     abort_restart_control as abort_restart_control,
-    release_restart_control as _release_restart_control,
+    release_restart_control as _release_restart_control,  # noqa: F401 — seam: restart_settlement/restart_startup call restart._release_restart_control at call time
 )
 from infra.database import get_db
 
@@ -17,14 +18,7 @@ RESTART_PENDING_MESSAGE = (
     "A system restart is pending. Finish at the next safe boundary. If unfinished "
     "work must continue after startup, call restart_resume now."
 )
-RESTART_CANCELLED_MESSAGE = (
-    "The pending restart was cancelled. Continue on this instance."
-)
 STEER_TIMEOUT_SECONDS = 4.0
-
-# Detached resume tasks are held here only so the event loop cannot garbage
-# collect a task that is still running; each entry removes itself when done.
-_RESUME_TASKS: set[asyncio.Task] = set()
 
 
 def _execution_class(row) -> str:
@@ -163,6 +157,28 @@ async def _steer_turns(turns: list[dict]) -> dict[str, bool]:
     return outcomes
 
 
+async def _abort_after(
+    before_abort: Callable[[], Awaitable[None]] | None,
+    acquired: list[str],
+    **abort_kwargs: Any,
+) -> None:
+    """Run the caller's pre-abort hook, then release the operation.
+
+    The hook runs whether or not an operation was acquired, so a caller's
+    discard lands while the restart op is still held. The abort runs even if
+    the hook raises or is cancelled; a hook failure is logged rather than
+    replacing the error the caller is compensating.
+    """
+    try:
+        if before_abort is not None:
+            await before_abort()
+    except BaseException:
+        logger.exception("restart drain pre-abort hook failed")
+    finally:
+        if acquired:
+            await abort_restart_control(acquired[0], **abort_kwargs)
+
+
 async def begin_restart_drain(
     reason: str,
     *,
@@ -170,6 +186,7 @@ async def begin_restart_drain(
     exclude_thread_ids: set[str] | None = None,
     include_thread_ids: set[str] | None = None,
     allow_hard_cap: bool = False,
+    before_abort: Callable[[], Awaitable[None]] | None = None,
 ) -> dict:
     """Hold ingress and ask every captured Turn to stop at its safe boundary."""
     from automation import self_restart
@@ -222,22 +239,20 @@ async def begin_restart_drain(
             "excluded_thread_ids": sorted(excluded),
         }
     except asyncio.CancelledError:
-        if acquired:
-            await abort_restart_control(
-                acquired[0],
-                error="restart control cancelled during steering",
-                cancelled=True,
-                failure_code="drain_cancelled",
-            )
+        await _abort_after(
+            before_abort, acquired,
+            error="restart control cancelled during steering",
+            cancelled=True,
+            failure_code="drain_cancelled",
+        )
         raise
     except Exception as exc:
-        if acquired:
-            await abort_restart_control(
-                acquired[0],
-                error="restart control setup failed",
-                failure_code="drain_failed",
-                failure_detail=f'{{"exception": "{type(exc).__name__}"}}',
-            )
+        await _abort_after(
+            before_abort, acquired,
+            error="restart control setup failed",
+            failure_code="drain_failed",
+            failure_detail=f'{{"exception": "{type(exc).__name__}"}}',
+        )
         raise
 
 

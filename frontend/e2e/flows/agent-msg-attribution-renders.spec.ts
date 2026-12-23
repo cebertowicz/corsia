@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
 	captureConsoleErrors,
 	captureFailedRequests,
-	createSession,
+	createThread,
 	openAppPastLanding,
 	saveEvidenceScreenshot,
 	TEST_SESSION_TOKEN,
@@ -39,8 +39,8 @@ test.describe('@flow:delegation @surface:chat agent message attribution renders'
 
 		const senderTitle = `e2e attribution sender ${Date.now()}`;
 		const targetTitle = `e2e attribution target ${Date.now()}`;
-		const senderId = await createSession(request, senderTitle);
-		const targetId = await createSession(request, targetTitle);
+		const senderId = await createThread(request, senderTitle);
+		const targetId = await createThread(request, targetTitle);
 
 		await seedMockResponses(request, [{ content: 'ok', finish_reason: 'stop' }]);
 
@@ -155,8 +155,8 @@ test.describe('@flow:delegation @surface:chat agent message attribution renders'
 
 		const senderTitle = `e2e cli sender ${Date.now()}`;
 		const targetTitle = `e2e cli target ${Date.now()}`;
-		const senderId = await createSession(request, senderTitle);
-		const targetId = await createSession(request, targetTitle);
+		const senderId = await createThread(request, senderTitle);
+		const targetId = await createThread(request, targetTitle);
 
 		await seedMockResponses(request, [{ content: 'ok', finish_reason: 'stop' }]);
 

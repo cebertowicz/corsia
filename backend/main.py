@@ -36,6 +36,7 @@ from infra import config  # noqa: F401
 from infra.access_log import install_access_log_redaction
 from infra.log_format import configure_uvicorn_logging, uvicorn_log_config
 from infra.log_locals import drop_traceback_locals
+from infra.service_log_rotation import startup as service_log_startup_rotation
 from infra.json_gzip import JsonGZipMiddleware
 from infra.config import FRONTEND_DIR
 from infra.failure_reference import ReferencedHTTPException
@@ -73,6 +74,7 @@ from api import (
     network_servers_router,
     version_router,
     devices_router,
+    relay_router,
     webhooks_router,
     files_router,
     files_revision_router,
@@ -94,6 +96,7 @@ from api import (
     plans_folded_router,
 )
 from api.attention import router as attention_router
+from api.activity_places import router as activity_places_router
 from api.held_replies import router as held_replies_router
 from api.email_drafts import router as email_drafts_router
 from api.system_perf import router as system_perf_router
@@ -116,6 +119,9 @@ LOG_CONFIG = uvicorn_log_config()
 configure_uvicorn_logging()
 install_access_log_redaction()
 drop_traceback_locals()
+# Bound the installed service's service.log before the server begins serving: rotate once if an
+# existing log is already over the cap. A no-op unless fd 1 or 2 is the service log file itself.
+service_log_startup_rotation(config.LOGS_DIR / "service.log")
 app = FastAPI(title="CORSIA UI", lifespan=lifespan)
 app.state.litellm_cost_map_offline = _COST_MAP_OFFLINE
 
@@ -242,10 +248,12 @@ app.include_router(discovered_models_router)
 app.include_router(network_servers_router)
 app.include_router(version_router)
 app.include_router(devices_router)
+app.include_router(relay_router)
 app.include_router(registry_router)
 app.include_router(registry_pane_router)
 app.include_router(registry_ownership_router)
 app.include_router(attention_router)
+app.include_router(activity_places_router)
 app.include_router(held_replies_router)
 app.include_router(email_drafts_router)
 app.include_router(cc_attach_router)
@@ -282,6 +290,10 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 async def serve_frontend(path: str):
     """Serve built frontend assets, falling back to index.html for routes."""
     if path.startswith("api/") or path == "api":
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    # Webhook paths are POST receivers, never pages; they must not fall
+    # through to the app page (the built index.html) on a GET.
+    if path.startswith("webhooks/") or path == "webhooks":
         return JSONResponse({"error": "Not found"}, status_code=404)
     if not FRONTEND_DIR.exists():
         return JSONResponse(

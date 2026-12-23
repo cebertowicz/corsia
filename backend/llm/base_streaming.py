@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 import json_repair
 from loguru import logger
 
+from infra.db_async import run_in_db
 from llm.stream_idle import ProviderStreamStalled, ProviderStreamTruncated, await_with_idle_bound, bounded_stream, cut_off_response, output_reached_turn
 from llm.tool_input_stream import abandoning_unreturned, forward_tool_input, forwarded_ids
 
@@ -183,7 +184,9 @@ async def _streaming_attempt(
         else None
     )
     usage = drained.usage
-    usage["cost_usd"] = _calculate_cost(model, usage)
+    # calculate_cost reads the pricing table from SQLite; keep that blocking read
+    # off the event loop (stall dump D1, Dec 17).
+    usage["cost_usd"] = await run_in_db(_calculate_cost, model, usage)
     usage["model"] = model
 
     ttft_ms = None

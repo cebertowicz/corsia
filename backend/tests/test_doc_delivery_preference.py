@@ -75,7 +75,7 @@ def _save(db, owner_thread: str, *, author_kind: str = "user", author_id: str = 
 
 @pytest.mark.parametrize(
     ("immediate", "lane", "seconds"),
-    [(True, feedback_batches.IMMEDIATE, feedback_batch_core.EDIT_IDLE), (False, feedback_batches.DOCUMENT_HELD, feedback_batches.USER_IDLE)],
+    [(True, feedback_batches.IMMEDIATE, feedback_batch_core.EDIT_IDLE), (False, feedback_batches.DOCUMENT_HELD, feedback_batch_core.USER_IDLE)],
 )
 def test_a_persons_save_lands_in_the_lane_their_preference_names(isolated_db, immediate, lane, seconds):
     db = get_db()

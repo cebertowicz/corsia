@@ -272,7 +272,7 @@
 {:else}
 	{#if fetchError}
 		<div class="stale-notice" role="status">
-			Couldn't refresh — showing the last loaded files.
+			Couldn’t refresh — showing the last loaded files.
 			<button type="button" class="inline-retry" disabled={retryingLoad} onclick={retryLoad}>Retry</button>
 		</div>
 	{/if}

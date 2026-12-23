@@ -3,6 +3,7 @@
 	import MeasurementBarChart from './MeasurementBarChart.svelte';
 	import { SIZE_SERIES, grainChart, hoursPerOutcome, minutesPerOutcome } from './measurementSize';
 	import { periodChange, sizeView, type RateWindow } from './measurementPeriodView';
+	import Button from './ui/Button.svelte';
 
 	let { state, onRetry }: { state: PanelState; onRetry: () => void } = $props();
 
@@ -57,7 +58,7 @@
 <section class="card sizing-headline" aria-labelledby="sizing-title">
 	<div class="sh"><h3 id="sizing-title">Work per hour of your attention</h3></div>
 	{#if state.loading && !state.rows.length}<div class="skeleton" aria-label="Loading size estimate"></div>
-	{:else if state.error && !state.rows.length}<div class="panel-error" role="alert">{state.error}<button onclick={onRetry}>Retry</button></div>
+	{:else if state.error && !state.rows.length}<p class="error-text" role="alert">{state.error} <Button variant="ghost" size="sm" onclick={onRetry}>Retry</Button></p>
 	{:else if !latest || !size}<p class="empty">No completed weeks in this range.</p>
 	{:else}
 		{#if view.periods.length}
@@ -76,6 +77,7 @@
 				caption={`Estimated hours of work delivered divided by your engaged hours; source: size-rated accepted outcomes and your time active in CORSIA; higher is better. n is size-rated accepted outcomes per ${chart.unit}.`}
 				minN={20}
 				minNText="fewer than 20 outcomes"
+				missingText={`No active time recorded that ${chart.unit}`}
 				ariaLabel={`Hours of work per hour you spend, ${chart.rangeText}`}
 				tickFormat={(value, decimals) => value.toFixed(decimals)}
 				valueFormat={(value) => value.toFixed(0)}
@@ -91,7 +93,7 @@
 			</div>
 			<p class="nf fine">Work per hour you spend = hours per size-rated outcome divided by your minutes per size-rated outcome, times 60. n is {group(current.n)} size-rated outcomes.</p>
 		</div>
-		{#if state.error}<div class="panel-error" role="alert">{state.error}<button onclick={onRetry}>Retry</button></div>
+		{#if state.error}<p class="error-text" role="alert">{state.error} <Button variant="ghost" size="sm" onclick={onRetry}>Retry</Button></p>
 		{:else if state.loading}<p class="nf refreshing" aria-live="polite">Refreshing…</p>{/if}
 	{/if}
 </section>
@@ -115,7 +117,5 @@
 	.kc { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 	.skeleton { height: 48px; border-radius: var(--radius-xs); background: var(--bg-hover); }
 	.empty { color: var(--text-secondary); font-size: 13px; }
-	.panel-error { color: var(--red-text); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-	.panel-error button { border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); background: var(--bg-primary); color: var(--text-primary); padding: 4px 8px; cursor: pointer; }
 	@media (min-width: 900px) { .whyrow { grid-template-columns: 1fr 1fr; } }
 </style>

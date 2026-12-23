@@ -356,18 +356,20 @@ async def test_an_unregistered_restart_end_still_queues_the_wake(db) -> None:
 async def _exit(kind: str, db, *, error: str, identity):
     """The real production exit path (db=None, deferred drive); returns its settlement."""
     if kind == "cc":
-        from subagents import cc_runtime as rt
+        from subagents import cc_runtime_lifecycle
+        from subagents import cc_runtime_state
 
-        live = rt._Live(session=None, parent_thread_id=None, name="cc",
+        live = cc_runtime_state._Live(session=None, parent_thread_id=None, name="cc",
                         corsia_turn=identity, turn_active=True)
-        return live, await rt._finish_process_exit(
+        return live, await cc_runtime_lifecycle.finish_process_exit(
             _THREAD, live, 1, error, lambda *_a: None, None, defer_drive=True)
     from subagents import codex_runtime
+    from subagents import codex_turn_settlement
 
     live = codex_runtime._LiveCodex(
         codex_thread_id="codex-thread", session=None, parent_thread_id=None, name="codex")
     live.corsia_turn = identity
-    return live, await codex_runtime._finish_process_exit(
+    return live, await codex_turn_settlement._finish_process_exit(
         _THREAD, live, 1, error, lambda *_a: None, None, defer_drive=True)
 
 
@@ -421,9 +423,10 @@ async def test_a_process_exit_whose_publishing_fails_still_records_the_turn_end(
         monkeypatch.setattr(cc_process_exit, "_publish_process_exit", publish_down_async)
     else:
         from subagents import codex_runtime
+        from subagents import codex_turn_settlement
         from subagents.codex_runtime_terminal import CommittedTerminalFailure as Failure
 
-        monkeypatch.setattr(codex_runtime, "_surface_exit_error", publish_down)
+        monkeypatch.setattr(codex_turn_settlement, "_surface_exit_error", publish_down)
     identity = _take_in(db)
 
     with pytest.raises(Failure) as failure:
@@ -462,11 +465,12 @@ async def test_a_usage_limit_text_only_in_stderr_queues_no_wake(db, driven, kind
 async def test_a_close_that_does_not_defer_still_queues_and_drives_the_wake(db, driven) -> None:
     """A pending exit settled by a non-deferring close path (feed, idle retire, shutdown)."""
     from subagents import cc_runtime as rt
+    from subagents import cc_runtime_state
     from subagents.cc_handle_close import finalize_pending_process_exit
     from subagents.cc_process_exit import remember_process_exit
 
     identity = _take_in(db)
-    live = rt._Live(session=None, parent_thread_id=None, name="cc",
+    live = cc_runtime_state._Live(session=None, parent_thread_id=None, name="cc",
                     corsia_turn=identity, turn_active=True)
     rt._LIVE.put(_THREAD, live)
     assert remember_process_exit(live, identity, 1, "provider process died")
@@ -482,18 +486,19 @@ async def test_a_close_that_does_not_defer_still_queues_and_drives_the_wake(db, 
 
 @pytest.mark.asyncio
 async def test_a_turn_a_result_event_recorded_is_not_recorded_again_by_its_exit(db, driven) -> None:
-    from subagents import cc_runtime as rt
+    from subagents import cc_runtime_lifecycle
+    from subagents import cc_runtime_state
     from subagents.cc_runtime_events import _make_on_event
 
     identity = _take_in(db)
-    live = rt._Live(session=None, parent_thread_id=None, name="cc",
+    live = cc_runtime_state._Live(session=None, parent_thread_id=None, name="cc",
                     corsia_turn=identity, turn_active=True)
     first = await _make_on_event(live, _THREAD, lambda *_a: None, None)(
         {"kind": "result", "result": "provider ended", "is_error": True})
     assert first.effects is not None
     assert len(_wakes(db)) == 1
 
-    exit_terminal = await rt._finish_process_exit(
+    exit_terminal = await cc_runtime_lifecycle.finish_process_exit(
         _THREAD, live, 1, "died after", lambda *_a: None, None, defer_drive=True)
 
     assert getattr(exit_terminal, "turn_end_effects", None) is None

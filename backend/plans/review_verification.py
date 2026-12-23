@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 import plans.service as service
-from plans import node_states, open_descendants
+from plans import node_states, node_waits, open_descendants
 
 _ACCEPTED_SQL = ",".join(f"'{state}'" for state in sorted(service._ACCEPTED_STATES))
 
@@ -148,12 +148,15 @@ def _require_dependencies_settled(connection, node) -> None:
     # The node's own edges only, like its own holds and watches below. An
     # edge an open ancestor hands down (``node_waits``) orders when its steps
     # start; it stays the ancestor's to settle, so the person's Mark done on
-    # one step still accepts it while its siblings keep waiting.
+    # one step still accepts it while its siblings keep waiting. The
+    # prerequisite reads as waits read it (#3145), so a workflow run that
+    # completed meets the edge here as it does for admission (#4208).
+    state = node_waits.prerequisite_state_sql(connection, "required")
     unmet = connection.execute(
-        """SELECT 1 FROM plan_node_dependencies d
+        f"""SELECT 1 FROM plan_node_dependencies d
            JOIN plan_nodes required ON required.id=d.depends_on_node_id
            WHERE d.node_id=?
-             AND required.state NOT IN ('accepted','accepted_with_followup')
+             AND {state} NOT IN ('accepted','accepted_with_followup')
            LIMIT 1""",
         (node["id"],),
     ).fetchone()
@@ -172,12 +175,7 @@ def _require_no_active_causes(connection, node) -> None:
         raise service.PlanError("acceptance has unresolved blocking findings")
     if hold is not None:
         raise service.PlanError("acceptance has an unresolved pause hold")
-    watch = connection.execute(
-        """SELECT 1 FROM expected_event_watches
-           WHERE plan_node_id=? AND status='armed' LIMIT 1""",
-        (node["id"],),
-    ).fetchone()
-    if watch is not None:
+    if node_waits.has_armed_watch(connection, node["id"]):
         raise service.PlanError("acceptance has an unresolved active watch")
 
 

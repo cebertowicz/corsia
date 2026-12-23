@@ -166,7 +166,8 @@ def _replace_pending_switch(
     )
     changed_destination = db.execute(
         "UPDATE messages SET target_model=?,delivery_revision=delivery_revision+1 WHERE thread_id=? "
-        "AND target_execution_epoch=? AND active_turn_id IS NULL RETURNING id",
+        "AND target_execution_epoch=? AND input_order IS NOT NULL "
+        "AND active_turn_id IS NULL RETURNING id",
         (destination, thread_id, destination_epoch),
     ).fetchall()
     current = db.execute("SELECT * FROM threads WHERE id=?", (thread_id,)).fetchone()
@@ -276,8 +277,8 @@ def _source_work_remains(db: sqlite3.Connection, row: sqlite3.Row) -> bool:
     queued = db.execute(
         "SELECT role,metadata,seq,active_turn_id,delivery_state,write_started_at,"
         "write_outcome,delivery_attempt_id FROM messages WHERE thread_id=? "
-        "AND delivery_state='queued' AND active_turn_id IS NULL "
-        "AND target_execution_epoch=?",
+        "AND delivery_state='queued' AND input_order IS NOT NULL "
+        "AND active_turn_id IS NULL AND target_execution_epoch=?",
         (thread_id, epoch),
     ).fetchall()
     return any(not rides_switch(item) for item in queued)

@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
-import { createSession, e2eModel, loadPastFirstRunLanding, TEST_TOKEN } from '../support/corsia';
+import { createThread, e2eModel, loadPastFirstRunLanding, TEST_TOKEN } from '../support/corsia';
 
 // A model switch the server accepts as pending (202) shows the switching icon on the composer chip
 // until it commits or fails, on a listed chat and on the scope's conductor thread, which the thread
@@ -59,7 +59,7 @@ async function pickTargetAndExpectIcon(page: Page, name: string, testInfo: { pro
 test.describe('@flow:model-switch-pending-icon', () => {
 	test('a listed chat shows the switching icon while its switch is pending', async ({ page }, testInfo) => {
 		const title = `Switch icon ${Date.now()}`;
-		await createSession(page.request, title);
+		await createThread(page.request, title);
 		await mockCatalogAndPending(page);
 		await loadPastFirstRunLanding(page, () => page.goto(authed('/')));
 		if ((page.viewportSize()?.width ?? 0) <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
@@ -106,12 +106,12 @@ test.describe('@flow:model-switch-pending-icon', () => {
 		await chip.click();
 		await expect(chip.getByRole('img', { name: 'Switching model' })).toBeVisible();
 
-		toPage!({ type: 'session_updated', thread_id: threadId, pending_model: TARGET, switch_status: 'failed', switch_error: 'No room for the thread', switch_operation_id: 'op-switch', updated_at: new Date().toISOString() });
+		toPage!({ type: 'thread_updated', thread_id: threadId, pending_model: TARGET, switch_status: 'failed', switch_error: 'No room for the thread', switch_operation_id: 'op-switch', updated_at: new Date().toISOString() });
 		await expect(chip.getByRole('img', { name: 'Switch failed' })).toBeVisible();
 		await expect(chip.getByRole('img', { name: 'Switching model' })).toHaveCount(0);
 		await shoot(page, 'conductor-4-failed-chip', testInfo);
 
-		toPage!({ type: 'session_updated', thread_id: threadId, model: TARGET, pending_model: null, switch_status: null, switch_error: null, switch_operation_id: null, updated_at: new Date(Date.now() + 1000).toISOString() });
+		toPage!({ type: 'thread_updated', thread_id: threadId, model: TARGET, pending_model: null, switch_status: null, switch_error: null, switch_operation_id: null, updated_at: new Date(Date.now() + 1000).toISOString() });
 		await expect(chip).toContainText('Target model');
 		await expect(chip.getByRole('img', { name: /^Switch/ })).toHaveCount(0);
 		await shoot(page, 'conductor-5-committed-chip', testInfo);

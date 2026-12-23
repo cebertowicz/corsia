@@ -520,7 +520,7 @@ def _seed_terminal_turn_with_lost_result(db: sqlite3.Connection) -> None:
     """One completed Turn whose second declared call never got a result row.
 
     This is the exact durable shape a mid-batch provider death leaves behind
-    (session af204877, 2026-08-13): the Assistant Step declares the batch, some
+    (thread af204877, 2026-08-13): the Assistant Step declares the batch, some
     results landed, the process died before the rest, and no repair row exists.
     """
     _turn(db, "turn-1", "completed")

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from datetime import timedelta
 
 from infra import state
@@ -49,12 +48,8 @@ def get_model_context_window(model: str) -> int:
     return get_context_window(model)
 
 
-# Cap the provider-published output limit CORSIA reserves room for.
-_DEFAULT_MAX_OUTPUT_TOKENS_CAP = 32000
-
-
 def get_model_max_output_tokens(model: str, fallback: int) -> int:
-    """Return the provider-published output limit for a model, capped.
+    """Return the output limit the catalog lists for a model, else ``fallback``.
 
     Output limits are the provider's settings, so no CORSIA-stored value
     (such as a ``model_profiles.max_tokens`` row) changes the result.
@@ -64,7 +59,7 @@ def get_model_max_output_tokens(model: str, fallback: int) -> int:
     if row:
         catalog_max = row.get("default_max_tokens")
         if catalog_max:
-            return min(int(catalog_max), _DEFAULT_MAX_OUTPUT_TOKENS_CAP)
+            return int(catalog_max)
 
     return fallback
 

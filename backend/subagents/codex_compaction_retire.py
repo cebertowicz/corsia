@@ -20,7 +20,7 @@ async def retire_compacting_handle(thread_id: str, live, session) -> None:
     from the moment the process is terminated until this retirement either
     resumes the Turn or settles it with the reason adoption failed.
     """
-    from subagents.codex_runtime import settle_dead_live_generation_if_observed
+    from subagents.codex_turn_settlement import settle_dead_live_generation_if_observed
     from subagents.harness_checkpoint_resume import maintain_external_tool_boundary
 
     live.exit_owned_by_compaction_retire = True

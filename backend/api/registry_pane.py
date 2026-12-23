@@ -12,7 +12,7 @@ budget, following the same precedent as ``api/registry_ownership.py``.
   preview (read-only dry-run) and apply (idempotent repair).
 - ``POST /api/artifacts/{id}/relocate`` — identity-preserving local file move.
 
-Ownership is checked the same way as the rest of the session routes.
+Ownership is checked the same way as the rest of the thread routes.
 """
 
 from __future__ import annotations
@@ -21,14 +21,14 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 from loguru import logger
 from pydantic import BaseModel
 
-from doceditor import feedback_batches
+from doceditor import feedback_state
 from infra.auth import authenticate, is_owner_sentinel, may_access_artifact
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
 from registry import models, service, view
 from registry.doc_freshness import mark_verified
-from registry.identity_bridge import PANE_REGISTRATION_STATES
+from registry.identity_bridge import PANE_REGISTRATION_STATES, normalized_row_by_id
 from registry.shared_principals import UI_PRINCIPAL
 
 router = APIRouter(prefix="/api", tags=["registry"])
@@ -101,7 +101,6 @@ async def patch_artifact_keep(artifact_id: str, token: str, body: ArtifactKeepPa
         raise HTTPException(400, "thread_id is required")
 
     def _keep() -> dict | None:
-        from registry.identity_bridge import normalized_row_by_id
         from registry.keep_store import keep_artifact
 
         db = get_db()
@@ -148,7 +147,7 @@ async def get_thread_artifacts(
         pane = view.pane_for_thread(thread_id)
         db = get_db()
         try:
-            return feedback_batches.annotate_pane(pane, user["id"], db=db)
+            return feedback_state.annotate_pane(pane, user["id"], db=db)
         finally:
             db.close()
 

@@ -238,7 +238,8 @@ async def test_open_document_is_read_from_the_live_text(deleg_db, workspace, mon
     _bind(deleg_db, "t1")
 
     class _Live:
-        text = "To: sam@example.com\n\nEdited by the person in the editor\n"
+        # LiveDocument.snapshot is (text, ranges): the text the loop last settled.
+        snapshot = ("To: sam@example.com\n\nEdited by the person in the editor\n", {})
 
     class _Entry:
         live = _Live()

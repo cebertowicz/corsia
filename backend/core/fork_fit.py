@@ -7,8 +7,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from core.fork_pressure import (
-    CHECKPOINT_INSTRUCTION_BUDGET_TOKENS, WARM_FORK_RESERVE_TOKENS,
-    at_checkpoint_launch_point, soft_pressure_remaining,
+    at_checkpoint_launch_point,
 )
 from core.token_estimation import _estimate_messages_tokens
 from core.checkpoint_fold_blocks import (

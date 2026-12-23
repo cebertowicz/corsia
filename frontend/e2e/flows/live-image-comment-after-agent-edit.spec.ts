@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import { createSession, loginByUrl, openAppPastLanding, sendChatMessage } from '../support/corsia';
+import { createThread, loginByUrl, openAppPastLanding, sendChatMessage } from '../support/corsia';
 import { editorText, openLiveDocument, serverText, watchLiveFrames, type LiveDocument } from '../support/liveDocument';
 import { raiseAsk } from '../support/reviewAsk';
 import { holdRequest } from '../support/liveConcurrency';
@@ -74,7 +74,7 @@ async function agentEdits(request: APIRequestContext, viewer: Page, agent: { id:
 
 async function open(browser: Browser, request: APIRequestContext, stamp: string, width: number, height: number, host: Host) {
 	const agentContext = await browser.newContext({ viewport: { width: 1440, height: 960 } });
-	const id = await createSession(request, `Writer ${stamp}`);
+	const id = await createThread(request, `Writer ${stamp}`);
 	promoted.push(id);
 	const page = await agentContext.newPage();
 	await loginByUrl(page);

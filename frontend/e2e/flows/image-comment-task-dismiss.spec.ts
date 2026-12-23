@@ -13,14 +13,14 @@ for (const width of [393, 320, 1440]) test(`image comment task is dismissed from
 	const python = process.env.CORSIA_E2E_BACKEND_PYTHON;
 	if (!state || !workspace || !python || process.env.CORSIA_E2E_MOCK !== '1') throw new Error('Requires disposable mock environment');
 	const image = await seedImage(page, request, `image-comment-task-${width}`);
-	execFileSync(python, ['frontend/e2e/support/person-comment-task-fixture.py', 'feedback', image.artifactId, image.sessionId], {
+	execFileSync(python, ['frontend/e2e/support/person-comment-task-fixture.py', 'feedback', image.artifactId, image.threadId], {
 		cwd: path.resolve(process.cwd(), '..'), encoding: 'utf8',
 		env: { ...process.env, PYTHONPATH: 'backend:backend/tests', CORSIA_TEST_MODE: '1', CORSIA_ANALYTICS_DISABLE: '1', CORSIA_WORKSPACE: workspace, CORSIA_STATE_DIR: state },
 	});
 	const reviewRead = page.waitForResponse((response) => response.request().method() === 'GET' && new URL(response.url()).pathname === `/api/attention/${image.artifactId}/review`);
-	await openThread(page, image.sessionTitle, width);
+	await openThread(page, image.threadTitle, width);
 	const review = await (await reviewRead).json();
-	expect(review.person_step?.comment_attention).toBeTruthy();
+	expect(review.comment_task?.comment_attention).toBeTruthy();
 	await expect(pill(page)).toHaveAccessibleName('4 comments');
 	await expect(viewer(page).locator('[data-ask-card]')).toHaveCount(0);
 	await page.screenshot({ path: testInfo.outputPath(`image-${width}-rest.png`) });
@@ -40,7 +40,7 @@ for (const width of [393, 320, 1440]) test(`image comment task is dismissed from
 	expect(geometry.width).toBeGreaterThanOrEqual(44);
 	expect(geometry.height).toBeGreaterThanOrEqual(44);
 	expect(geometry.top).toBeGreaterThanOrEqual(geometry.headingBottom);
-	await expect(drawer.locator('.task-who strong'), 'the asker leads the summary, as it did on its card').toHaveText(new RegExp(`^${image.sessionTitle.slice(0, 8)}`));
+	await expect(drawer.locator('.task-who strong'), 'the asker leads the summary, as it did on its card').toHaveText(new RegExp(`^${image.threadTitle.slice(0, 8)}`));
 	const row = await dismiss.evaluate((button) => {
 		const summary = button.closest('.task-dismiss')!.querySelector('.task-summary')!.getBoundingClientRect();
 		const box = button.getBoundingClientRect();
@@ -56,6 +56,6 @@ for (const width of [393, 320, 1440]) test(`image comment task is dismissed from
 	await expect.poll(async () => {
 		const response = await request.get(`/api/attention/${image.artifactId}/review`, { headers: { Authorization: `Bearer ${TEST_TOKEN}` } });
 		expect(response.ok()).toBeTruthy();
-		return (await response.json()).person_step?.comment_attention ?? null;
+		return (await response.json()).comment_task?.comment_attention ?? null;
 	}).toBeNull();
 });

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import cast
 
 from connections.account_home import missing_home_reason
-from connections.account_policy import AccountAdmissionError, require_inference
+from connections.account_policy import AccountAdmissionError, require_inference, chosen_account_id
 from connections.account_receipts import ReceiptFence, receipt_is_current
 from connections.vendor_accounts import get_account
 
@@ -42,7 +42,6 @@ def launch_homes(account_id: str | None, *, db=None) -> LaunchHomes:
 
 def thread_launch_homes(thread_id: str, provider: str, *, turn_id: str | None = None, db) -> LaunchHomes:
     """Select paths from a frozen Turn when present, otherwise the unclaimed binding."""
-    from connections.account_policy import chosen_account_id
 
     if turn_id is not None:
         row = db.execute('SELECT vendor_account_id FROM active_turns WHERE id=? AND thread_id=?',

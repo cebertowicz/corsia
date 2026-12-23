@@ -21,7 +21,7 @@ from plans import (
     service,
 )
 from plans.boundary import mutate
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     ProbeTool,
     add_task,
@@ -73,7 +73,7 @@ def _edit_requirements(db, plan_id: str, node, actor_thread: str):
 
 @pytest.mark.asyncio
 async def test_requirements_edit_reselects_in_the_same_transaction(isolated_db):
-    thread_id = mk_session("binding-stale")
+    thread_id = mk_thread("binding-stale")
     db = get_db()
     identity = open_turn(db, thread_id)
     plan = service.ensure_plan("thread", thread_id, db=db)
@@ -118,7 +118,7 @@ async def test_a_reviewer_can_still_use_tools_while_its_work_awaits_review(
     refused. The reviewer could not read a file, search, or run a check to
     judge the evidence — its only reachable exit was accepting unverified.
     """
-    thread_id = mk_session("binding-remedy")
+    thread_id = mk_thread("binding-remedy")
     db = get_db()
     identity = open_turn(db, thread_id)
     plan = service.ensure_plan("thread", thread_id, db=db)
@@ -149,7 +149,7 @@ async def test_a_reviewer_can_still_use_tools_while_its_work_awaits_review(
 async def test_same_commitment_successor_runs_while_the_turn_keeps_its_first_attempt(
     isolated_db,
 ):
-    thread_id = mk_session("binding-commitment")
+    thread_id = mk_thread("binding-commitment")
     db = get_db()
     identity = open_turn(db, thread_id)
     plan = service.ensure_plan("thread", thread_id, db=db)
@@ -229,7 +229,7 @@ def test_the_next_commitment_is_selected_in_the_same_turn(isolated_db):
     from automation.continuation.sources.liveness import LivenessSource
     from plans import projections
 
-    thread_id = mk_session("same-turn-selection")
+    thread_id = mk_thread("same-turn-selection")
     db = get_db()
     identity = open_turn(db, thread_id)
     plan = service.ensure_plan("thread", thread_id, db=db)
@@ -276,7 +276,7 @@ def test_the_next_commitment_is_selected_in_the_same_turn(isolated_db):
 def test_queued_work_without_a_selection_reads_waiting_not_finished(isolated_db):
     """Queued work remains visibly open, never falsely finished, and never
     reads Working while nothing moves it."""
-    thread_id = mk_session("pending-only-plan")
+    thread_id = mk_thread("pending-only-plan")
     db = get_db()
     plan = service.ensure_plan("thread", thread_id, db=db)
     add_task(db, plan.id, "Not yet started")
