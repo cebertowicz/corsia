@@ -150,17 +150,22 @@ def settled_by_person(db, node) -> bool:
     Read from the node's own latest ``state_transition`` event's actor, through
     the same ``is_user_audit_id`` check ``settled_reasons`` uses, so it says who
     decided rather than which wrapper carried the call: a close an agent caused
-    is not the person's, and a line must not claim it was.
+    is not the person's, and a line must not claim it was. Nor is a step a
+    workflow run closed because the step before it was not done: that close
+    carries the actor who ended the earlier step, and the run's provenance.
     """
+    from plans import run_end
     from plans.boundary import is_user_audit_id
 
     row = db.execute(
-        """SELECT actor_id FROM plan_node_events
+        """SELECT actor_id,provenance FROM plan_node_events
            WHERE node_id=? AND event='state_transition'
            ORDER BY created_at DESC, rowid DESC LIMIT 1""",
         (str(node["id"]),),
     ).fetchone()
-    return row is not None and bool(is_user_audit_id(row["actor_id"]))
+    if row is None or row["provenance"] == run_end.PROVENANCE:
+        return False
+    return bool(is_user_audit_id(row["actor_id"]))
 
 
 def settled_line(db, node) -> str:

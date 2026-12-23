@@ -764,6 +764,42 @@ describe('Activity list', () => {
 		expect(document.activeElement).toBe(heading);
 	});
 
+	it.each([
+		['a draft whose file is missing', { artifact_id: 'art-draft', missing: true }],
+		['a draft it can’t open', {}],
+	])('on a phone, moves focus to the heading of %s when that opens next', async (_what, detail) => {
+		mobile.store!.set(true);
+		mutate.mockImplementation(async () => {
+			served = served.filter((item) => item.key !== 'task:first');
+			return { status: 'success' };
+		});
+		twoTasks();
+		served = [served[0], activityItem({ key: 'draft:next', external_id: 'draft-1', kind: 'draft', title: 'Email draft', open: null, detail })];
+		render();
+		await settle();
+		rows()[0].click();
+		await settle();
+		buttonNamed('Won’t do')!.click();
+		await settle();
+		const heading = pane().querySelector('h1');
+		expect(heading?.textContent).toBe('Email draft');
+		expect(document.activeElement).toBe(heading);
+	});
+
+	it('says why both closes are paused offline, and brings them back on reconnect', async () => {
+		twoTasks();
+		render();
+		await settle();
+		connectionState.set('disconnected');
+		await settle();
+		for (const name of ['Won’t do', 'Done']) expect(buttonNamed(name)!.disabled).toBe(true);
+		expect(pane().textContent).toContain('Closing this task is paused until this reconnects.');
+		connectionState.set('connected');
+		await settle();
+		for (const name of ['Won’t do', 'Done']) expect(buttonNamed(name)!.disabled).toBe(false);
+		expect(pane().textContent).not.toContain('paused until this reconnects.');
+	});
+
 	it.each([['Won’t do', 'Done'], ['Done', 'Won’t do']])('shows %s pending on its own button, with %s only disabled', async (pressed, other) => {
 		let land: () => void = () => {};
 		mutate.mockImplementation(() => new Promise((resolve) => { land = () => resolve({ status: 'success' }); }));

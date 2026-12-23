@@ -180,7 +180,7 @@
 		await tick();
 		const active = typeof document === 'undefined' ? null : document.activeElement;
 		if (active && active !== document.body) return;
-		if (get(isMobile) && phoneOpen && openKey) (paneCol?.querySelector<HTMLElement>('h1') ?? paneCol)?.focus();
+		if (get(isMobile) && phoneOpen && openKey) (paneCol?.querySelector<HTMLElement>('h1[tabindex]') ?? paneCol)?.focus();
 		else list?.focusOpen();
 	}
 
