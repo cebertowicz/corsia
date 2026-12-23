@@ -19,6 +19,17 @@ _PROMPT_SECONDS = 15.0
 _ACCOUNT_NAME = "Agents"
 _PROMPT_NEXT = "retry connect; if it repeats, update GitHub CLI or report its prompt format"
 _LOGIN_FAILURE_NEXT = "retry connect; if it exits again, check the GitHub CLI installation"
+# A signed-in account that isn't ready for one of these causes may be good, so its sign-in is kept.
+_KEEP_SIGNIN_NEXT = {
+    "verifying": "check, which waits for GitHub's answer; the account may be fine, so keep its sign-in",
+    "verify_failed": "check again in a minute: GitHub gave no answer; the account may be fine, so keep its sign-in",
+    "own_login_unknown": (
+        "ask the person to sign in to GitHub on this computer with their own account, so CORSIA can tell it "
+        "from the agents' account; then check"
+    ),
+    "github_executable_missing": "install, then check; the account may be fine, so keep its sign-in",
+}
+_REPLACE_SIGNIN_NEXT = "sign_out, then connect as the agents' account"
 
 
 def _signin_with_next(signin: dict[str, Any]) -> dict[str, Any]:
@@ -99,8 +110,9 @@ async def _connect() -> dict[str, Any]:
         account_id = (await run_in_db(add_account, github_agent.PROVIDER, _ACCOUNT_NAME))["id"]
     row = await run_in_db(_account_row, account_id)
     if row["state"] == "signed_in":
-        # Signed in but not ready (the person's own login, or a rejected token): sign out first.
-        return await _status() | {"next": "sign_out, then connect as the agents' account"}
+        # The step comes from the same read as the cause shown beside it.
+        return github_agent.source_state(account) | {
+            "account_id": account_id, "next": _KEEP_SIGNIN_NEXT.get(account.cause, _REPLACE_SIGNIN_NEXT)}
     started = await account_controls.start_signin(account_id)
     if started.get("status") == "waiting":
         started = await account_controls.wait_for_prompt(account_id, timeout=_PROMPT_SECONDS)

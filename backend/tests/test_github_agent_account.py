@@ -544,6 +544,51 @@ async def test_unchecked_login_is_named_to_the_person_on_check_and_connect(agent
     assert status["own_login_checked"] is False and "next" not in status  # named once, not on every read
 
 
+def _cause_for_connect(cause, monkeypatch, tmp_path):
+    """Leave a signed-in account not ready for this cause, and prove that it is."""
+    monkeypatch.setattr(github_agent, "request_probe", lambda: None)
+    if cause == "own_login_unknown":
+        _set_person(None)
+    account = _signed_in(PERSON if cause == "person_account" else BOT)
+    if cause == "verifying":
+        monkeypatch.setenv("API_GATE", str(tmp_path / "answer"))
+        assert github_agent.view().cause == cause
+        return
+    if cause == "github_executable_missing":
+        monkeypatch.setattr(github_agent, "_agent_binary", lambda config: None)
+    elif cause == "credential_missing":
+        (Path(account["source_home"]) / "hosts.yml").unlink()
+    monkeypatch.setenv("API_MODE", {"verify_failed": "down", "token_rejected": "401"}.get(cause, "ok"))
+    assert github_agent.verify_now().cause == cause
+
+
+@pytest.mark.parametrize(("cause", "step"), [
+    ("verifying", "check"),
+    ("verify_failed", "check"),
+    ("own_login_unknown", "ask the person"),
+    ("github_executable_missing", "install"),
+])
+@pytest.mark.asyncio
+async def test_connect_keeps_a_sign_in_that_may_be_good(agent, monkeypatch, tmp_path, cause, step):
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    _cause_for_connect(cause, monkeypatch, tmp_path)
+    connected = json.loads(await GitHubAgentAccountTool().execute(action="connect"))
+    (tmp_path / "answer").touch()
+    assert connected["cause"] == cause
+    assert connected["next"].startswith(step) and "sign_out" not in connected["next"]
+
+
+@pytest.mark.parametrize("cause", ["person_account", "token_rejected", "credential_missing"])
+@pytest.mark.asyncio
+async def test_connect_signs_out_a_login_that_cannot_work(agent, monkeypatch, tmp_path, cause):
+    from tools.github_agent_account import GitHubAgentAccountTool
+
+    _cause_for_connect(cause, monkeypatch, tmp_path)
+    connected = json.loads(await GitHubAgentAccountTool().execute(action="connect"))
+    assert connected["cause"] == cause and connected["next"].startswith("sign_out")
+
+
 @pytest.mark.asyncio
 async def test_checked_login_needs_no_naming(agent):
     from tools.github_agent_account import GitHubAgentAccountTool
