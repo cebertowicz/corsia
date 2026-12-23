@@ -28,9 +28,13 @@ def _model(harness: str) -> str:
     return HARNESS_MODELS[harness.removesuffix("-cold").removesuffix("-warm")]
 
 
-async def _prepared(harness: str, workspace):
+async def _prepared(
+    harness: str, workspace, *, model: str | None = None, mode: str | None = None,
+):
     """What each harness's dispatch hands the writer, built by its real builder."""
-    model = _model(harness)
+    model = model or _model(harness)
+    if mode is None:
+        mode = "provider_resume" if harness == "claude-code-warm" else "cold"
     with closing(_db()) as db:
         if harness == "native":
             from core.context_builder import ContextBuilder
@@ -60,7 +64,7 @@ async def _prepared(harness: str, workspace):
                 start_exclusive=None, sealed_boundary=None, turns=(),
                 full_raw_replay_available=True,
             )
-            return SimpleNamespace(mode="cold", reconstruction=(
+            return SimpleNamespace(mode=mode, reconstruction=(
                 build_codex_context_reconstruction(
                     thread_id=THREAD, user_text="go", working_dir=None,
                     project_id=None, model=model, model_context_window=200000,
@@ -80,10 +84,30 @@ async def _prepared(harness: str, workspace):
             model_alias="sonnet", working_dir=None, project_id=None,
             is_subagent=False, provider_handle_opaque=True, db=db,
         )
-        mode = "provider_resume" if harness == "claude-code-warm" else "cold"
         return SimpleNamespace(
             mode=mode, seed_reconstruction=seed, frame_reconstruction=frame,
         )
+
+
+async def _switch(harness: str, workspace, model: str, mode: str, turn_id: str) -> str:
+    """One live-switch send dispatch built by the harness's real builder and
+    recorded the way ``_dispatch_prepared`` records it."""
+    from core.guidance_manifest import record_dispatch_manifest
+    from core.installed_context import persist_prepared_installed_context
+
+    prepared = await _prepared(harness, workspace, model=model, mode=mode)
+    persist_prepared_installed_context(THREAD, prepared)
+    _turn_row(turn_id, model)
+    batch = SimpleNamespace(
+        thread_id=THREAD, turn_id=turn_id, prepared_context=prepared,
+        target=SimpleNamespace(
+            harness=harness, catalog_id=model,
+            expected_reported_model=None, transport_model=model,
+        ),
+    )
+    listed = record_dispatch_manifest(THREAD, turn_id, batch)
+    assert listed is not None
+    return listed
 
 
 async def _turn(harness: str, workspace, turn_id: str) -> str:
@@ -234,20 +258,25 @@ def _bound_manifest_id(turn_id: str) -> str:
         ).fetchone()[0]
 
 
-def _note_versions(entries: list[dict]) -> list[str | None]:
+def _file_versions(entries: list[dict], suffix: str) -> list[str | None]:
     return [
         entry["raw_sha256"] for entry in entries
-        if str(entry.get("path", "")).endswith("PARITY.md")
+        if str(entry.get("path", "")).endswith(suffix)
     ]
 
 
+def _note_versions(entries: list[dict]) -> list[str | None]:
+    return _file_versions(entries, "PARITY.md")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("harness", ["claude-code", "codex"])
-def test_live_switch_resume_manifest_keeps_held_version(parity, harness):
+async def test_live_switch_resume_manifest_keeps_held_version(parity, harness):
     """A switch that keeps the live session records what the session holds,
     not what disk now says, until the next install delivers the new file."""
     model = HARNESS_MODELS[harness]
     _set_model(model)
-    first = _dispatch(harness, model, "cold", "switch-1")
+    first = await _switch(harness, parity.workspace, model, "cold", "switch-1")
     alpha = hashlib.sha256(parity.note.read_bytes()).hexdigest()
     assert _note_versions(_manifest_entries(first)) == [alpha]
 
@@ -266,12 +295,14 @@ def test_live_switch_resume_manifest_keeps_held_version(parity, harness):
     beta = hashlib.sha256(parity.note.read_bytes()).hexdigest()
     # The same provider session goes on: the switch keeps it and its text.
     _set_model(f"{model}-next", execution_epoch=1, runtime_context_epoch=1)
-    second = _dispatch(harness, f"{model}-next", "provider_resume", "switch-2")
+    second = await _switch(
+        harness, parity.workspace, f"{model}-next", "provider_resume", "switch-2")
     held = _manifest_entries(_bound_manifest_id("switch-2"))
     assert _note_versions(held) == [alpha]
 
     # Every later resume send repeats the same truth until the next install.
-    _dispatch(harness, f"{model}-next", "provider_resume", "switch-3")
+    await _switch(
+        harness, parity.workspace, f"{model}-next", "provider_resume", "switch-3")
     assert _note_versions(_manifest_entries(_bound_manifest_id("switch-3"))) == [alpha]
 
     # The resume list is the pre-switch list apart from model-dependent
@@ -283,8 +314,90 @@ def test_live_switch_resume_manifest_keeps_held_version(parity, harness):
     assert strip(held) == strip(_manifest_entries(first))
 
     # A cold send after the switch is the first delivery of the new file.
-    _dispatch(harness, f"{model}-next", "cold", "switch-4")
+    await _switch(harness, parity.workspace, f"{model}-next", "cold", "switch-4")
     assert _note_versions(_manifest_entries(_bound_manifest_id("switch-4"))) == [beta]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["claude-code", "codex"])
+async def test_live_switch_resume_manifest_omits_file_added_since_install(
+    parity, harness,
+):
+    """A bootloader file added after the install was never sent to the live
+    session, so a resume send does not list it; a cold send, which reads
+    disk, delivers it and lists it."""
+    model = HARNESS_MODELS[harness]
+    _set_model(model)
+    first = await _switch(harness, parity.workspace, model, "cold", "added-1")
+    assert _file_versions(_manifest_entries(first), "ADDED.md") == []
+
+    # A second bootloader file joins the scope after the install.
+    added = parity.workspace / "ADDED.md"
+    added.write_text("Added marker: GAMMA", encoding="utf-8")
+    with closing(_db()) as db:
+        db.execute(
+            "UPDATE threads SET bootloader_files=? WHERE id=?",
+            (json.dumps([str(parity.note), str(added)]), THREAD),
+        )
+        db.commit()
+
+    _set_model(f"{model}-next", execution_epoch=1, runtime_context_epoch=1)
+    # The resume send keeps the live session, which never got the new file.
+    held = await _switch(
+        harness, parity.workspace, f"{model}-next", "provider_resume", "added-2")
+    assert _file_versions(_manifest_entries(held), "ADDED.md") == []
+
+    # The cold send reads disk and is the first delivery of the new file.
+    cold = await _switch(harness, parity.workspace, f"{model}-next", "cold", "added-3")
+    gamma = hashlib.sha256(added.read_bytes()).hexdigest()
+    assert _file_versions(_manifest_entries(cold), "ADDED.md") == [gamma]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["claude-code", "codex"])
+async def test_live_switch_resume_manifest_keeps_file_removed_since_install(
+    parity, harness,
+):
+    """A context file removed after the install is still held by the live
+    session, so a resume send lists it at the held version; a cold send,
+    which reads disk, no longer lists it. Both removal shapes are covered:
+    a configured bootloader file (the collector keeps an omitted row for it)
+    and a directory-discovered thread context file (its row disappears)."""
+    model = HARNESS_MODELS[harness]
+    _set_model(model)
+    extra_dir = parity.workspace / ".threads" / THREAD / "context"
+    extra_dir.mkdir(parents=True)
+    extra = extra_dir / "EXTRA.md"
+    extra.write_text("Extra marker: DELTA", encoding="utf-8")
+
+    first = await _switch(harness, parity.workspace, model, "cold", "removed-1")
+    alpha = hashlib.sha256(parity.note.read_bytes()).hexdigest()
+    delta = hashlib.sha256(extra.read_bytes()).hexdigest()
+    assert _note_versions(_manifest_entries(first)) == [alpha]
+    assert _file_versions(_manifest_entries(first), "EXTRA.md") == [delta]
+
+    parity.note.unlink()
+    extra.unlink()
+    _set_model(f"{model}-next", execution_epoch=1, runtime_context_epoch=1)
+    # The resume send keeps the live session, which still holds both files.
+    held = await _switch(
+        harness, parity.workspace, f"{model}-next", "provider_resume", "removed-2")
+    assert _note_versions(_manifest_entries(held)) == [alpha]
+    assert _file_versions(_manifest_entries(held), "EXTRA.md") == [delta]
+
+    # The session is the same, so the whole list is too, apart from
+    # model-dependent token counts: the stored rows stand in for everything
+    # this collection read, and the frame adds no rows of its own here.
+    strip = lambda entries: [
+        {key: value for key, value in entry.items() if key != "prompt_tokens"}
+        for entry in entries
+    ]
+    assert strip(_manifest_entries(held)) == strip(_manifest_entries(first))
+
+    # The cold send reads disk: the files are gone, so nothing lists them.
+    cold = await _switch(harness, parity.workspace, f"{model}-next", "cold", "removed-3")
+    assert _note_versions(_manifest_entries(cold)) == []
+    assert _file_versions(_manifest_entries(cold), "EXTRA.md") == []
 
 
 def test_provider_resume_relaunch_rebinds_turn_to_what_the_launch_reads(parity):

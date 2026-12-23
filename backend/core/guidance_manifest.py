@@ -296,11 +296,11 @@ def _mark_turn(thread_id: str, turn_id: str, status: str) -> None:
 def _retained_resume_snapshot(snapshot: Any, prepared: Any) -> Any:
     """The manifest's snapshot when a ``provider_resume`` dispatch keeps the live session.
 
-    The session still holds the install it was sent, so the collector's disk
-    rows stand in for the rows the boundary retains (and the retained map
-    content for the map row); rows the frame itself added are what this send
-    delivers and stay as they are. Returns the snapshot unchanged when there
-    is no retained install.
+    The session still holds the install it was sent, so every row the
+    boundary retains stands in for the rows this collection read, with the
+    retained map content on the map row; rows the collection did not read
+    are what this send adds. Returns the snapshot unchanged when there is
+    no retained install.
     """
     from core.installed_context import _prepared_delivery, restore_sources
 
@@ -310,17 +310,15 @@ def _retained_resume_snapshot(snapshot: Any, prepared: Any) -> Any:
     stored: dict[str, Any] = delivery.stored if delivery is not None else {}
     if not isinstance(stored.get("sources"), list):
         return snapshot
-    held = {row.source_id: row for row in restore_sources(stored["sources"])}
     content = stored.get("content")
-    inventory = []
+    collected = {row.get("source_id") for row in delivery.snapshot["sources"]}
+    inventory = restore_sources(stored["sources"])
     for source in snapshot.source_inventory:
-        kept = held.get(source.source_id)
-        if kept is None and (
-            source.source_id == RESPONSIBILITY_MAP_SOURCE_ID
-            and isinstance(content, str)
-        ):
-            kept = replace(source, prompt_content=content)
-        inventory.append(kept if kept is not None else source)
+        if source.source_id in collected:
+            continue
+        if source.source_id == RESPONSIBILITY_MAP_SOURCE_ID and isinstance(content, str):
+            source = replace(source, prompt_content=content)
+        inventory.append(source)
     return replace(snapshot, source_inventory=tuple(inventory))
 
 
