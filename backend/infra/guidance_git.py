@@ -338,7 +338,7 @@ def _save(
         return unrecorded("deferred", "deferred-guidance-lock", not_recorded.format(error=exc))
     except (GitFault, ValueError) as exc:
         return unrecorded("failed", str(exc), not_recorded.format(error=exc))
-    with _locked(handle) as db:
+    with _locked(handle):
         if isinstance(prior := write_checked(writes, expected, write), SaveResult):
             return prior  # the edit that made it stale is recorded by the next save at its path
         started = time.monotonic()
@@ -372,7 +372,7 @@ def startup_sweep(workspace: Path) -> None:
     if repo is None:
         return
     try:
-        with _locked(_acquire(repo)[0]) as db:
+        with _locked(_acquire(repo)[0]):
             try:
                 seed_legacy_records(_git, repo)
             except Exception:  # the recorded repairs and the sweep still run
