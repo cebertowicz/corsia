@@ -10,7 +10,7 @@ from functools import partial
 from typing import Any, Sequence
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
-from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
+from host_access import browser_agent_verbs, browser_editable_text, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
 from host_access.browser_url import _javascript_url
 from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
@@ -220,6 +220,8 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
             # The saved-login lookup runs only where the guard would open a password step for this probe.
             login_ready=partial(browser_login_ready.ready_login, thread_id, runtime, command, endpoint))
         note, filled_field_visit, saved_fill = access.note, access.filled_field_visit, access.saved_fill
+        if filled_field_visit and tuple(args[:2]) == ("get", "text") and len(args) > 2:
+            await browser_editable_text.refuse_editable_text(command, endpoint, args[2])
         # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
         await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
     # A command the guard let through marks against a saved-login fill; capture marks each document typing passes through.
