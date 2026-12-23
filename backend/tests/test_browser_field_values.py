@@ -187,6 +187,11 @@ def test_every_lines_value_is_hidden(line, expected):
     ("- spinbutton [ref=e2]: 19.989999771118164", "Total-19.99"),
     ("- spinbutton [ref=e2]: -19.989999771118164", "Total -19.99"),
     ("- spinbutton [ref=e2]: 19.989999771118164", "No.19.99"),
+    # As Chrome writes it in the browser's language: German, a label, Swedish with its own minus sign, Persian.
+    ("- spinbutton [ref=e2]: 1234.56005859375", "1234,56"),
+    ("- spinbutton [ref=e2]: 7.25", "Send 7,25 now, or 3.5"),
+    ("- spinbutton [ref=e2]: -19.989999771118164", "\u221219,99"),
+    ("- spinbutton [ref=e2]: -1234.56005859375", "\u200e\u2212\u06f1\u06f2\u06f3\u06f4\u066b\u06f5\u06f6"),
     ("- spinbutton [ref=e2]: 123456792", "Size1e123456789"),
     ("- generic [ref=e2] editable [contenteditable]: Typed1", "Typed1"),
     ("- generic [ref=e2] editable [contenteditable]\n  - paragraph\n    - StaticText \"Typed1\"", "Typed1"),
