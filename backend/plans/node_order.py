@@ -206,6 +206,21 @@ def open_nodes_with_paths(db, plan_id: str) -> list[tuple[Any, tuple[str, ...]]]
     ]
 
 
+def open_position(db, sibling, *, after: bool) -> int:
+    """The position just before or just after ``sibling`` among its parent's open children.
+
+    A stored key is not a position: settled siblings keep their keys and open ones are
+    not renumbered, so the two part once a sibling above has settled. A caller placing a
+    node beside another passes this as ``order_key``. ``sibling`` need not be open.
+    """
+    return int(db.execute(
+        "SELECT COUNT(*) FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
+        f"AND {aggregates.open_siblings_sql(db)} "
+        f"AND (order_key,id) {'<=' if after else '<'} (?,?)",
+        (sibling["plan_id"], sibling["parent_id"], sibling["order_key"], sibling["id"]),
+    ).fetchone()[0])
+
+
 def ordered_nodes(db, plan_id: str) -> list:
     """Return the plan's unarchived node rows in canonical plan order."""
     return [row for row, _path in ordered_nodes_with_paths(db, plan_id)]
