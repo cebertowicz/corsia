@@ -229,9 +229,16 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			wire.release();
 			await beginComment(reader, quote);
 			// #3679: a selection made while a post is in flight opens a fresh, blank draft under its own key;
-			// the just-posted text never comes back, so a blank box has nothing to submit yet.
+			// the just-posted text never comes back.
 			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveValue('');
-			expect(creates).toEqual([]);
+			// The blank box takes a draft of its own: it holds the text, and Comment goes on.
+			const ownDraft = `Own draft ${stamp}`;
+			await reader.getByPlaceholder('Comment, or @ to tag an agent').fill(ownDraft);
+			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveValue(ownDraft);
+			await expect(submitButton(reader)).toBeEnabled();
+			// #3088: closing the composer no longer aborts a post that was already pressed, so the first
+			// pressed post goes out once, under its own body, now that its reservation has landed.
+			await expect.poll(() => creates.map((create) => create.body), { message: 'the pressed post went out once, under its own body' }).toEqual([body]);
 			await reader.locator('.composer').getByRole('button', { name: 'Cancel', exact: true }).click();
 			// On a narrow canvas the cancelled composer remains visible for its drawer outro.
 			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveCount(0);
@@ -247,6 +254,8 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			await switchDocument(reader, other, false);
 			wire.release();
 			await expect(reader.locator('.cm-content')).toContainText(other.body.trim());
+			// The second pressed post also goes out under its own body while the other document is open.
+			await expect.poll(() => creates.map((create) => create.body), { message: 'the second pressed post went out under its own body' }).toEqual([body, body]);
 			await beginComment(reader, otherQuote);
 			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveValue('');
 			await reader.locator('.composer').getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -257,9 +266,17 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			await reader.getByPlaceholder('Comment, or @ to tag an agent').fill(freshBody);
 			await submitButton(reader).click();
 			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveCount(0);
-			expect(creates).toHaveLength(1); expect(otherCreates).toEqual([]);
+			// Each pressed post went once, in order, under its own body; none went on the other document.
+			await expect.poll(() => creates.map((create) => create.body), { message: 'each pressed post went once, in order' }).toEqual([body, body, freshBody]);
+			expect(otherCreates).toEqual([]);
 			expectCorrelation(wire, creates[0], document.artifactId);
-			await expectOneComment(request, document, [reader], quote, freshBody, 0, creates[0].client_id);
+			await expect.poll(() => storedComments(request, document), { message: 'the document holds each posted comment once' }).toEqual([
+				expect.objectContaining({ id: creates[0].client_id, anchor_text: quote, body, from_off: 0, to_off: quote.length }),
+				expect.objectContaining({ id: creates[1].client_id, anchor_text: quote, body, from_off: 0, to_off: quote.length }),
+				expect.objectContaining({ id: creates[2].client_id, anchor_text: quote, body: freshBody, from_off: 0, to_off: quote.length }),
+			]);
+			expect((await storedComments(request, document)).every((comment) => comment.orphaned !== true)).toBe(true);
+			await expect(reader.getByText('Couldn’t find its place', { exact: true })).toHaveCount(0);
 			expect(await storedComments(request, other)).toEqual([]);
 		} finally { wire.release(); await context.close(); }
 	});
