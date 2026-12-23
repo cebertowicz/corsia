@@ -157,17 +157,26 @@ def end_run(db, node_id: str, state: str) -> None:
         db.commit()
 
 
-def gate_send_back(db, node_id: str, *, verdict: str, at: str) -> None:
-    """The person's verdict at an acceptance gate, and the sent-back fact a rejection writes."""
+def gate_answer(db, node_id: str, *, verdict: str, at: str) -> None:
+    """The person's answer on a step, as ``plans.user_ask_release`` records it."""
+    with raw_plan_seed(db):
+        db.execute("INSERT INTO plan_node_events (id,node_id,provenance,event,payload_json,created_at) "
+                   "VALUES (?,?,'user.ask_cleared','hold_cleared',?,?)",
+                   (f"answer-{verdict}-{node_id}", node_id, json.dumps({"detail": {"verdict": verdict}}), at))
+        db.commit()
+
+
+def send_back(db, node_id: str, *, actor: str | None, at: str) -> None:
+    """A rejection and its fact; ``actor`` is ``user:<id>``, an agent's thread, or None for a settled review."""
     from core.sent_back_corrections import record_rejection_correction
 
     event = f"rejected-{node_id}"
     with raw_plan_seed(db):
-        db.execute("INSERT INTO plan_node_events (id,node_id,provenance,event,payload_json,created_at) "
-                   "VALUES (?,?,'test','review_rejected',?,?)",
-                   (event, node_id, json.dumps({"detail": {"verdict": verdict}}), at))
-        if verdict != "approved":
-            record_rejection_correction(db, event)
+        db.execute("INSERT INTO plan_node_events (id,node_id,actor_id,provenance,event,payload_json,created_at) "
+                   "VALUES (?,?,?,'test','review_rejected',?,?)",
+                   (event, node_id, actor, json.dumps({"feedback": "Two accounts are missing."}), at))
+        db.execute("UPDATE plan_nodes SET sent_back=1 WHERE id=? AND state='closed'", (node_id,))
+        record_rejection_correction(db, event)
         db.commit()
 
 
@@ -194,7 +203,7 @@ def seed() -> None:
              gate="acceptance", created="2026-10-07T09:40:00Z", ended="2026-10-07T10:00:00Z")
         usage(db, "u-a-gather", "a-gather", "2026-10-07T09:20:00Z")
         turn(db, "t-a-gather", "a-gather", started="2026-10-07T09:10:00Z", ended="2026-10-07T09:30:00Z")
-        gate_send_back(db, "a-reconcile", verdict="approved", at="2026-10-07T10:00:00Z")
+        gate_answer(db, "a-reconcile", verdict="approved", at="2026-10-07T10:00:00Z")
         end_run(db, "a-reconcile", "accepted")
 
         # A version 4 run whose required step the agent failed: the rest never ran.
@@ -220,7 +229,8 @@ def seed() -> None:
              ended="2026-10-15T11:00:00Z")
         usage(db, "u-c-gather", "c-gather", "2026-10-15T09:15:00Z")
         turn(db, "t-c-gather", "c-gather", started="2026-10-15T09:10:00Z", ended="2026-10-15T09:20:00Z")
-        gate_send_back(db, "c-reconcile", verdict="changes_requested", at="2026-10-15T10:15:00Z")
+        gate_answer(db, "c-reconcile", verdict="changes_requested", at="2026-10-15T10:14:00Z")
+        send_back(db, "c-reconcile", actor="root", at="2026-10-15T10:15:00Z")
         end_run(db, "c-reconcile-2", "accepted")
 
         # A version 3 run that settled clean and was corrected by the person two days later.

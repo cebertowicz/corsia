@@ -50,7 +50,7 @@ from core.corrections_recording import (
     decision_answer_subject_key_sql,
     version_key_sql,
 )
-from plans.public import newest_attachment_sql
+from plans.public import newest_attachment_sql, person_sent_back_sql
 
 NOT_IN_WORKFLOW = "not_in_workflow"
 UNATTRIBUTED = "unattributed"
@@ -180,6 +180,7 @@ class AttributedFact:
     counter: str | None
     is_correction: bool
     node_id: str | None
+    sent_back_by_person: bool = False  # a sent-back fact that is the person's, not an agent's own review
 
 
 def _latest_classifications(rows: Iterable[sqlite3.Row]) -> list[sqlite3.Row]:
@@ -232,7 +233,8 @@ def _plan_attributed_facts(db: sqlite3.Connection, selected: str | None = None) 
     """
     only_selected = "" if selected is None else f" AND n.id IN ({_SELECTED_NODES})"
     rows = db.execute(f"""
-        SELECT f.subject_key,e.created_at AS source_at,f.attributes,n.id AS source_node
+        SELECT f.subject_key,e.created_at AS source_at,f.attributes,n.id AS source_node,
+          CASE WHEN e.event='review_rejected' THEN {person_sent_back_sql('e')} ELSE 0 END AS by_person
         FROM outcome_events f
         LEFT JOIN plan_node_events e ON e.id = CASE
           WHEN f.subject_key LIKE '{SENT_BACK_SUBJECT_PREFIX}%'
@@ -255,7 +257,7 @@ def _plan_attributed_facts(db: sqlite3.Connection, selected: str | None = None) 
         kind = str(attributes.get('source_kind') or '')
         facts.append(AttributedFact(kind, str(attributes.get('source_id') or ''), row['source_at'],
                                     None, attributes.get('label') == LABEL_CORRECTION,
-                                    row['source_node']))
+                                    row['source_node'], bool(row['by_person'])))
     return facts
 
 
