@@ -186,6 +186,7 @@ def test_install_is_the_write_seam_and_purge_the_removal_seam(monkeypatch):
     import sqlite3
 
     import infra.checkpoints as checkpoints
+    from infra import checkpoint_install_write
     from infra.checkpoint_entry_index import delete_thread_checkpoints
     from infra.checkpoints import capture, create_running
     from infra.db_fts import _init_checkpoint_entry_search_fts
@@ -198,7 +199,7 @@ def test_install_is_the_write_seam_and_purge_the_removal_seam(monkeypatch):
     _init_checkpoint_entry_search_fts(db)
     _seed_thread(db, "thread-1")
     snapshot = json.dumps([_entry(1, "Installed through the seam.")])
-    monkeypatch.setattr(checkpoints, "merge_staged_edits", lambda *a, **k: snapshot)
+    monkeypatch.setattr(checkpoint_install_write, "merge_staged_edits", lambda *a, **k: snapshot)
     running = create_running(_request("thread-1", "cp-1"), db=db)
     capture("cp-1", raw_result="raw", usage_json="{}", captured_at="t2", db=db)
     assert _index_rows(db) == []
