@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from core.corrections_recording import (
     SOURCE_KIND_CHAT_COMMENT, SOURCE_KIND_DECISION_ANSWER, SOURCE_KIND_DOC_COMMENT,
-    SOURCE_KIND_MESSAGE,
+    SOURCE_KIND_MESSAGE, SOURCE_KIND_SENT_BACK,
 )
 from core.workflow_verdicts import Run, parse_ts
 from plans.public import ChangesRequested, changes_requested
@@ -79,7 +79,8 @@ def _corrections(run: Run, asked: Sequence[ChangesRequested]) -> int:
     counted = {(fact.source_kind, fact.source_id) for fact in run.corrections if fact.is_correction and
                (fact.source_kind in _PERSON_SOURCES or fact.sent_back_by_person)}
     comments = {source_id for kind, source_id in counted if kind == SOURCE_KIND_DOC_COMMENT}
-    return len(counted) + sum(1 for answer in asked if not answer.rejected and not answer.comments & comments)
+    return len(counted) + sum(1 for answer in asked if (SOURCE_KIND_SENT_BACK, answer.rejection) not in counted
+                              and not answer.comments & comments)
 
 
 def _failed_step(record: Mapping[str, Any] | None, titles: Mapping[str, str]) -> str | None:

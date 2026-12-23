@@ -11,9 +11,11 @@ import pytest
 from doc_feedback_helpers import seed_document
 from plans import service
 from plans.boundary import PlanActor, mutate
-from plans.public import changes_requested
+from plans.public import ChangesRequested, changes_requested
+from tests.plan_review_helpers import submit_review_evidence
+from tests.plan_writer_authorizer import raw_plan_seed
 from tests.test_measurement_workflows import (  # noqa: F401  (fixtures)
-    V4, db, end_run, gate_answer, measured_owners, phase, read, rows_by_id, seed, send_back, step, table,
+    V4, db, end_run, gate_answer, measured_owners, phase, read, rows_by_id, seed, send_back, step, table, thread,
 )
 
 PERSON, AGENT, SYSTEM = "user:steve", "root", None
@@ -105,6 +107,35 @@ def test_an_answer_on_a_task_under_a_step_counts_for_the_run(db) -> None:
     assert rows_by_id(read())["run"]["corrections"] == 1
 
 
+def test_an_answer_on_a_workers_step_counts_after_the_delegated_step_is_rejected(db) -> None:
+    """The product's own rejection: it closes the worker's returned step too, and records only the delegated step."""
+    from plans import delegation, rejection
+
+    seed()
+    thread(db, "worker", title="Drafting worker")
+    db.execute("UPDATE threads SET model='test/model',spawned_by=CASE id WHEN 'worker' THEN 'root' END")
+    phase(db, "run", "plan-root", version=V4, created="2026-10-12T09:00:00Z", state="active")
+    step(db, "draft", "plan-root", "run", "draft", title="Draft", state="active",
+         created="2026-10-12T09:10:00Z", ended="2026-10-12T09:10:00Z")
+    delegation.attach_spawned_thread("draft", "worker", db=db)
+    step(db, "worker-draft", service.ensure_plan("thread", "worker", db=db).id, None, "draft", title="Draft",
+         state="active", created="2026-10-12T09:15:00Z", ended="2026-10-12T09:15:00Z")
+    gate_answer(db, "worker-draft", verdict=CHANGES, at="2026-10-12T09:40:00Z")
+    submit_review_evidence("worker-draft", db=db, actor_id="worker")
+    db.commit()
+    assert delegation.harvest_ready_children(db=db, drives=[], changed_plan_ids=[]) == ["draft"]
+
+    _rejected, revision, _replayed = rejection.reject_submission(
+        "draft", feedback="Two accounts are missing.", actor_id=AGENT, db=db)
+    with raw_plan_seed(db):
+        db.execute("UPDATE plan_nodes SET state='accepted' WHERE id=?", (revision.id,))
+    end_run(db, revision.id, "accepted")
+    assert db.execute("SELECT COUNT(*) FROM plan_node_events WHERE event='review_rejected' "
+                      "AND node_id='worker-draft'").fetchone()[0] == 1
+    row = rows_by_id(read())["run"]
+    assert (row["corrections"], row["caught"]) == (1, "sent_back")
+
+
 def test_the_review_bars_own_answers_are_read_with_their_comments(db) -> None:
     """The product's own writers, so the read meets what they record rather than this file's seed."""
     from doceditor import comments
@@ -136,8 +167,10 @@ def test_the_review_bars_own_answers_are_read_with_their_comments(db) -> None:
     ask_and_answer(APPROVED)
     act("request_review", evidence="The report as answered")
     act("reject", feedback="One account is still missing.")
-    assert [(asked.node_id, asked.comments, asked.rejected) for asked in changes_requested(db, [node.id])] == [
-        (node.id, frozenset({comment}), False), (node.id, frozenset(), True)]
+    rejection = db.execute("SELECT id FROM plan_node_events WHERE node_id=? AND event='review_rejected'",
+                           (node.id,)).fetchone()["id"]
+    assert changes_requested(db, [node.id]) == [
+        ChangesRequested(node.id, frozenset({comment})), ChangesRequested(node.id, frozenset(), rejection)]
 
 
 def test_the_table_counts_what_the_opened_workflow_counts(db) -> None:

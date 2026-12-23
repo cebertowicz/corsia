@@ -137,12 +137,11 @@ def person_sent_back_sql(rejection: str) -> str:
 
 @dataclass(frozen=True)
 class ChangesRequested:
-    """One ask the person's Request changes cleared: its node, the comments left, whether a rejection recorded it."""
+    """One ask the person's Request changes cleared: its node, the comments left, the rejection event that followed."""
 
-    event_id: str
     node_id: str
     comments: frozenset[str]
-    rejected: bool = False
+    rejection: str | None = None
 
 
 def changes_requested(db, node_ids: Iterable[str]) -> list[ChangesRequested]:
@@ -151,30 +150,29 @@ def changes_requested(db, node_ids: Iterable[str]) -> list[ChangesRequested]:
     One per cleared hold, which is one per answer: ``plans.one_open_ask`` keeps a document to one open ask.
     Asks left open together before that rule would each return one for a single answer.
 
-    A rejection of the same node records the latest one before it, so a reader that counts the person's
-    send-backs (``person_sent_back_sql``) has already counted that one. A review the platform settled (no
-    actor) is the reviewer's own verdict and records none.
+    A rejection of the same node is named on the latest one before it. Whether that rejection also stands as
+    a correction of the person's is the reader's to check: a worker's returned step is rejected with the step
+    it was delegated from and has no correction fact, and a review the platform settled is the reviewer's own.
     """
     asked: list[ChangesRequested] = []
     latest: dict[str, int] = {}
     for row in db.execute(
         "SELECT id,node_id,event,CASE WHEN event='hold_cleared' THEN payload_json END AS answer FROM plan_node_events"
         " WHERE node_id IN (SELECT value FROM json_each(?))"
-        " AND (event='hold_cleared' AND provenance=? OR event='review_rejected' AND actor_id IS NOT NULL)"
+        " AND (event='hold_cleared' AND provenance=? OR event='review_rejected')"
         " ORDER BY created_at,rowid",
         (_ids(node_ids), _ANSWERED_BY_PERSON),
     ):
         node = row["node_id"]
         if row["event"] == "review_rejected":
             if (at := latest.pop(node, None)) is not None:
-                asked[at] = replace(asked[at], rejected=True)
+                asked[at] = replace(asked[at], rejection=row["id"])
             continue
         detail = json.loads(row["answer"] or "{}").get("detail") or {}
         if detail.get("verdict") == _CHANGES_REQUESTED:
             left = detail.get("feedback_ids") or {}
             latest[node] = len(asked)
-            asked.append(ChangesRequested(
-                row["id"], node, frozenset([*left.get("comments", ()), *left.get("suggestions", ())])))
+            asked.append(ChangesRequested(node, frozenset([*left.get("comments", ()), *left.get("suggestions", ())])))
     return asked
 
 
