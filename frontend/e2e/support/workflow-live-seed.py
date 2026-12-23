@@ -123,21 +123,20 @@ class Seed:
         finally:
             db.close()
 
-    async def when_idle(self, write=lambda db: None):
-        """Once the thread has no running turn and no queued input, do ``write`` and return what it returns.
+    async def when_idle(self, write):
+        """Once the thread has no running turn, do ``write`` and return what it returns.
 
         The server runs turns of its own here (these plan writes wake it, and its sweep takes queued input), so
         ``write`` happens in the transaction that saw the thread idle: no server turn can start in between.
-        It waits 60 seconds, the interval of that sweep (``CONTINUATION_SWEEP_INTERVAL``), then says so.
+        Queued input is no reason to wait: the server learns of this process's input only on its sweep, and a
+        turn started here takes it. A mock turn lasts seconds, so one still running after 60 is stuck.
         """
         for _ in range(600):
             db = get_db()
             try:
                 with write_transaction(db, scope='seed_when_idle'):
-                    busy = db.execute(
-                        "SELECT 1 FROM active_turns WHERE thread_id=:t AND status='running' UNION ALL "
-                        "SELECT 1 FROM messages WHERE thread_id=:t AND delivery_state='queued' LIMIT 1",
-                        {'t': self.thread_id}).fetchone()
+                    busy = db.execute("SELECT 1 FROM active_turns WHERE thread_id=? AND status='running'",
+                                      (self.thread_id,)).fetchone()
                     if busy is None:
                         return write(db)
             finally:
@@ -244,21 +243,20 @@ class Seed:
             await self.deliver_correction(phase, ended)
 
     async def deliver_correction(self, phase: str, stamp: str) -> None:
-        """Deliver the queued correction in a disposable Turn, unless the server's sweep already took it."""
+        """Deliver the queued correction in a disposable Turn, unless a turn of the server's own already took it."""
         turn_id = f'{phase}-correction-turn'
-        db = get_db()
-        try:
-            batch = start_idle_turn(self.thread_id, turn_id=turn_id, boot_epoch='e2e', started_at=stamp, db=db)
-            if isinstance(batch, ClaimedBatch):
-                begin_batch_write(batch, attempt_id=f'{turn_id}-write', started_at=stamp, db=db)
-                settle_batch_write(f'{turn_id}-write', outcome='accepted', db=db)
-        finally:
-            db.close()
-        if batch is None:
-            await self.when_idle()
+        batch = await self.when_idle(lambda db: start_idle_turn(
+            self.thread_id, turn_id=turn_id, boot_epoch='e2e', started_at=stamp, db=db))
+        if batch is None:  # idle with nothing to claim
             return
         if not isinstance(batch, ClaimedBatch):
             raise RuntimeError(f'Could not deliver the correction for {phase}: {batch}')
+        db = get_db()
+        try:
+            begin_batch_write(batch, attempt_id=f'{turn_id}-write', started_at=stamp, db=db)
+            settle_batch_write(f'{turn_id}-write', outcome='accepted', db=db)
+        finally:
+            db.close()
         ended = (datetime.fromisoformat(stamp) + timedelta(minutes=1)).isoformat()
         result = settle_turn(turn_id, outcome='completed', ended_at=ended, successor_turn_id=f'{turn_id}-successor',
                              boot_epoch='e2e', mark_idle_checkpoint=False)
