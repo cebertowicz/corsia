@@ -108,7 +108,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/login-journey-logs"
           # Measured on run 50207621884 at 51c09858d (Ubuntu 24.04 runner): all three journeys 19s together
           # (about 7s, 6s and 6s); the first alone measured 8s on run 46756869276. Bound = 180s (9.5x the three).
-          # This aggregate cap preempts up to 121 * 20s bounded calls (2420s), including cleanup.
+          # This aggregate cap preempts up to 122 * 20s bounded calls (2440s), including cleanup.
           # It permits the 60s faulthandler to fire and is 180/900 of the 15-minute job ceiling.
           PATH="$RUNNER_TEMP/browser-bin:$PATH" CORSIA_BROWSER_E2E=1 \
             CORSIA_JOURNEY_EVIDENCE_DIR="$RUNNER_TEMP/login-journey-evidence" \
