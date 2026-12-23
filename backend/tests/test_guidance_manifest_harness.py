@@ -143,6 +143,26 @@ def _delivered_oid(turn_id: str, path) -> set[str | None]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", HARNESSES)
+async def test_a_warm_review_knows_the_bootloader_each_harness_delivered(parity, harness):
+    """The review reads the list as each harness's own render records it: Native
+    marks a file's row ``proof`` because its rendered section owns the bytes."""
+    from core.placement_review import _bootloader_state
+
+    context = parity.workspace / ".threads" / THREAD / "context"
+    context.mkdir(parents=True)
+    bootloader = context / "RESPONSIBILITY.md"
+    bootloader.write_text("# Responsibility\n\nKeep the record.\n", encoding="utf-8")
+    _set_model(_model(harness))
+    await _turn(harness, parity.workspace, "turn-1")
+
+    with closing(_db()) as db:
+        assert _bootloader_state(db, THREAD, warm=True) == "left-out"
+        bootloader.write_text("# Responsibility\n\nEdited.\n", encoding="utf-8")
+        assert _bootloader_state(db, THREAD, warm=True) == "edited"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", HARNESSES)
 async def test_usage_names_the_installed_version_across_a_checkpoint(parity, harness):
     model = _model(harness)
     _set_model(model)

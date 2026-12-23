@@ -217,6 +217,33 @@ def newer_build_available(monkeypatch):
     return status
 
 
+@pytest.fixture
+def use_database(monkeypatch):
+    """``use_database(path)`` points the real opener at a database file the test has made.
+
+    Never replace ``infra.database.get_db`` instead: a module first imported during the test
+    would keep the replacement after the patch is undone (#4385). The pool is reset before and
+    after because ``get_db`` reopens only when the path changes, and pytest can give the next
+    case of a parametrized test the same path once it has deleted this one's folder.
+    """
+    from infra import config, database
+
+    def use(path) -> None:
+        # See the note in the isolated_db fixture: WAL here, so no pooled connection converts the file.
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+
+        def reconfigure() -> None:
+            monkeypatch.setattr(config, "DB_PATH", path)
+            monkeypatch.setattr(database, "DB_PATH", path)
+
+        _reset_db_pool(database, reconfigure=reconfigure)
+
+    yield use
+
+    _reset_db_pool(database)
+
+
 @pytest.fixture()
 def isolated_db(tmp_path, monkeypatch):
     import infra.database as db_mod
