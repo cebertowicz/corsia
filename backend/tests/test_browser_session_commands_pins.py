@@ -225,9 +225,12 @@ async def test_a_snapshot_in_a_filled_field_visit_returns_its_values_hidden(monk
 async def test_a_long_snapshots_values_are_hidden_off_the_event_loop(monkeypatch):
     monkeypatch.setattr(lifecycle, "finished_visit", lambda _thread, visit: visit == VISIT)
     threads, hide = [], browser_field_values.hidden_snapshot
-    monkeypatch.setattr(browser_field_values, "hidden_snapshot", lambda result: threads.append(threading.current_thread()) or hide(result))
-    await Driver(monkeypatch, page=_snapshot('- textbox "Key" [ref=e3]: typedvalue-77')).go(("snapshot",))
-    assert threads and threading.current_thread() not in threads
+    monkeypatch.setattr(browser_field_values, "hidden_snapshot", lambda result, **form: threads.append(
+        (threading.current_thread(), form)) or hide(result, **form))
+    for args in (("snapshot",), ("snapshot", "-i")):
+        await Driver(monkeypatch, page=_snapshot('- textbox "Key" [ref=e3]: typedvalue-77')).go(args)
+    assert [form for _, form in threads] == [{"interactive": False}, {"interactive": True}]
+    assert threading.current_thread() not in [thread for thread, _ in threads]
 
 
 @pytest.mark.asyncio

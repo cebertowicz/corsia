@@ -8,6 +8,13 @@ import pytest
 from host_access.browser_cli import CommandResult
 from host_access.browser_field_values import hidden_snapshot, hide_field_values
 
+
+def _refs(snapshot):
+    """What agent-browser lists beside a snapshot in which every line with a ref is an element."""
+    found = re.findall(r'^ *- (\S+)(?: ("(?:\\.|[^"\\])*"))? \[(?:[^\]]*, )?ref=(e\d+)\]', snapshot, re.M)
+    return {ref: {"role": role, "name": json.loads(name or '""')} for role, name, ref in found}
+
+
 # Every field here holds Typed1, except where a line says otherwise.
 _LAYOUT_TABLE = """\
 - LayoutTable
@@ -40,36 +47,36 @@ _CHECKBOX_SHORT = """\
 - textbox [ref=e2]: Typed1"""
 
 
-@pytest.mark.parametrize("snapshot, expected", [
-    (_LAYOUT_TABLE, """\
+@pytest.mark.parametrize("snapshot, refs, expected", [
+    (_LAYOUT_TABLE, None, """\
 - LayoutTable
   - LayoutTableRow
     - LayoutTableCell "Email"
     - LayoutTableCell [name hidden]
       - textbox [ref=e3]: [value hidden]
 - button "Sign in" [ref=e4]"""),
-    (_DATA_TABLE, """\
+    (_DATA_TABLE, None, """\
 - table
   - row
     - rowheader "User name" [ref=e1]
     - cell [name hidden] [ref=e2]
       - textbox [required, ref=e3]: [value hidden]"""),
-    (_DATA_TABLE_SHORT, """\
+    (_DATA_TABLE_SHORT, _refs(_DATA_TABLE_SHORT), """\
 - rowheader "User name" [ref=e1]
 - cell [name hidden] [ref=e2]
   - textbox [required, ref=e3]: [value hidden]"""),
-    (_CHECKBOX, """\
+    (_CHECKBOX, None, """\
 - LabelText
   - checkbox [name hidden] [checked=false, ref=e1]
   - StaticText "Send "
   - textbox [ref=e2]: [value hidden]
   - StaticText " copies\""""),
-    (_CHECKBOX_SHORT, """\
+    (_CHECKBOX_SHORT, _refs(_CHECKBOX_SHORT), """\
 - checkbox [name hidden] [checked=false, ref=e1]
 - textbox [ref=e2]: [value hidden]"""),
 ], ids=["layout-table", "data-table", "data-table-i", "checkbox", "checkbox-i"])
-def test_a_name_that_repeats_a_fields_value_is_hidden_and_its_role_ref_and_state_stay(snapshot, expected):
-    assert hide_field_values(snapshot) == expected
+def test_a_name_that_repeats_a_fields_value_is_hidden_and_its_role_ref_and_state_stay(snapshot, refs, expected):
+    assert hide_field_values(snapshot, refs) == expected
 
 
 @pytest.mark.parametrize("snapshot, expected", [
@@ -201,9 +208,10 @@ _CODE_BOXES = '- cell "3 1 4 1 5 9" [ref=e1]\n' + "\n".join(
     f'  - textbox [ref=e{ref}]: {digit}\n    - StaticText "{digit}"' for ref, digit in enumerate("314159", 2))
 
 
-@pytest.mark.parametrize("snapshot", [_CODE_BOXES, re.sub(r"\n +- StaticText .*", "", _CODE_BOXES)], ids=["plain", "i"])
-def test_a_cell_of_one_digit_code_boxes_shows_no_digit(snapshot):
-    assert hide_field_values(snapshot) == "- cell [name hidden] [ref=e1]\n" + "\n".join(
+@pytest.mark.parametrize("snapshot, refs", [
+    (_CODE_BOXES, None), (re.sub(r"\n +- StaticText .*", "", _CODE_BOXES), _refs(_CODE_BOXES))], ids=["plain", "i"])
+def test_a_cell_of_one_digit_code_boxes_shows_no_digit(snapshot, refs):
+    assert hide_field_values(snapshot, refs) == "- cell [name hidden] [ref=e1]\n" + "\n".join(
         f"  - textbox [ref=e{ref}]: [value hidden]" for ref in range(2, 8))
 
 
@@ -226,14 +234,13 @@ _EMPTY_DATE_SHORT = """\
 - spinbutton "Month Born" [ref=e1]: 0
 - spinbutton "Day Born" [ref=e2]: 0
 - spinbutton "Year Born" [ref=e3]: 0
-- button "Show date picker" [ref=e4]
-- progressbar: 3
-- meter: 5"""
+- button "Show date picker" [ref=e4]"""
 
 
-@pytest.mark.parametrize("snapshot", [_EMPTY_DATE, _EMPTY_DATE_SHORT], ids=["plain", "i"])
-def test_an_empty_date_and_a_progress_bar_hide_no_name(snapshot):
-    hidden = hide_field_values(snapshot + _ORDINARY_NAMES + '\n- button "10 items" [ref=e12]')
+@pytest.mark.parametrize("snapshot, interactive", [(_EMPTY_DATE, False), (_EMPTY_DATE_SHORT, True)], ids=["plain", "i"])
+def test_an_empty_date_and_a_progress_bar_hide_no_name(snapshot, interactive):
+    snapshot += _ORDINARY_NAMES + '\n- button "10 items" [ref=e12]'
+    hidden = hide_field_values(snapshot, _refs(snapshot) if interactive else None)
     assert hidden.endswith(_ORDINARY_NAMES + '\n- button "10 items" [ref=e12]')
     for name in ("Month Born", "Day Born", "Year Born", "Show date picker"):
         assert f'"{name}"' in hidden
@@ -262,14 +269,71 @@ def test_typed_lines_shaped_like_snapshot_lines_are_hidden():
         '- LayoutTableCell [name hidden]\n  - textbox [ref=e2]: [value hidden]\n- link "Help" [ref=e3]')
 
 
+def test_a_filled_dates_parts_are_hidden_with_i_and_so_are_the_names_that_hold_them():
+    snapshot = '- spinbutton "Day" [ref=e1]: 5\n- button "Step 3 of 5" [ref=e2]\n- button "Next" [ref=e3]'
+    assert hide_field_values(snapshot, _refs(snapshot)) == (
+        '- spinbutton "Day" [ref=e1]: [value hidden]\n- button [name hidden] [ref=e2]\n- button "Next" [ref=e3]')
+
+
+# A text area in a table cell, then two controls in the same cell, as `snapshot -i` prints them.
+_NOTE_CELL = '- cell {cell} [ref=e1]\n  - textbox [ref=e2]: Codes{typed}\n  - button "Save note" [ref=e3]\n  - link "Help" [ref=e4]'
+
+
+@pytest.mark.parametrize("line, left", [
+    ("- Typed1", ""),
+    ("- buy Typed1", ""),
+    ("Typed1", ""),
+    ("  - link \"Typed1\"", ""),
+    ('- textbox "Typed1": Typed2', ""),
+    # Each names a ref, but not with the role and name agent-browser lists for it.
+    ('- button "Typed1" [ref=e3]', "- [line hidden]\n"),
+    ('- heading "Help" [ref=e4]: Typed1', "- [line hidden]\n"),
+    ('- button "Typed1" [ref=e99]', "- [line hidden]\n"),
+])
+def test_a_typed_line_is_hidden_with_i_whatever_it_looks_like_and_the_controls_after_it_stay(line, left):
+    refs = _refs(_NOTE_CELL.format(cell='"Cell"', typed=""))
+    refs["e1"]["name"] = name = f"Codes {line.strip()} Save note Help"
+    snapshot = _NOTE_CELL.format(cell=json.dumps(name), typed=f"\n{line}")
+    assert hide_field_values(snapshot, refs) == (
+        f'- cell [name hidden] [ref=e1]\n  - textbox [ref=e2]: [value hidden]\n{left}  - button "Save note" [ref=e3]\n  - link "Help" [ref=e4]')
+
+
+def test_a_name_that_repeats_only_a_later_typed_line_is_hidden_with_i():
+    real = '- textbox [ref=e1]: Codes{}\n- button "Copy - Typed1" [ref=e2]'
+    assert hide_field_values(real.format("\n- Typed1"), _refs(real)) == (
+        "- textbox [ref=e1]: [value hidden]\n- button [name hidden] [ref=e2]")
+
+
+def test_an_element_named_after_its_text_stays_with_i():
+    # agent-browser prints the element's text as its name and lists the name as blank.
+    snapshot = '- generic "Open \\"menu\\"" [ref=e1] clickable [cursor:pointer, onclick]\n- link [ref=e2]'
+    refs = {"e1": {"role": "generic", "name": ""}, "e2": {"role": "link", "name": ""}}
+    assert hide_field_values(snapshot, refs) == snapshot
+
+
+def test_an_element_whose_line_cannot_be_read_is_hidden_alone_with_i():
+    snapshot = '- cell "\\x Typed1" [ref=e1]\n  - button "Go" [ref=e2]\n  - button "Typed1" [ref=e2] odd'
+    refs = {"e1": {"role": "cell", "name": ""}, "e2": {"role": "button", "name": "Go"}}
+    assert hide_field_values(snapshot, refs) == '- [line hidden]\n  - button "Go" [ref=e2]\n- [line hidden]'
+
+
+@pytest.mark.parametrize("refs", [None, [], "e1"])
+def test_an_i_snapshot_without_its_list_of_elements_is_withheld(refs):
+    stdout = json.dumps({"success": True, "data": {"snapshot": "- textbox [ref=e1]: Typed1", "refs": refs}})
+    assert hidden_snapshot(CommandResult(0, stdout, ""), interactive=True) is None
+
+
+@pytest.mark.parametrize("refs", [None, {}], ids=["plain", "i"])
 @pytest.mark.parametrize("snapshot", ["(empty page)", "(no interactive elements)"])
-def test_a_page_with_nothing_to_show_says_so(snapshot):
-    assert hide_field_values(snapshot) == snapshot
+def test_a_page_with_nothing_to_show_says_so(snapshot, refs):
+    assert hide_field_values(snapshot, refs) == snapshot
 
 
 def test_neither_a_log_nor_an_error_carries_a_value(caplog):
     caplog.set_level(logging.DEBUG)
     for snapshot in (_LAYOUT_TABLE, _DATA_TABLE, _CHECKBOX, 'Typed1', '- button "\\x Typed1"', '- spinbutton [ref=e1]: 1e999'):
-        result = hidden_snapshot(CommandResult(0, json.dumps({"success": True, "data": {"snapshot": snapshot}}), "Typed1"))
-        assert "Typed1" not in result.stdout + result.stderr
+        for interactive in (False, True):
+            stdout = json.dumps({"success": True, "data": {"snapshot": snapshot, "refs": _refs(snapshot)}})
+            result = hidden_snapshot(CommandResult(0, stdout, "Typed1"), interactive=interactive)
+            assert "Typed1" not in result.stdout + result.stderr
     assert "Typed1" not in caplog.text

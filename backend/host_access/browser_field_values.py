@@ -6,6 +6,7 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 from host_access import browser_cli
 
@@ -14,7 +15,7 @@ _LINE = re.compile(
     r'(?P<head>(?P<indent>\s*)- (?P<role>[A-Za-z][\w-]*))(?: (?P<name>"(?:\\.|[^"\\])*"))?'
     r"(?P<attributes>(?: \[[^\]]*\]| clickable| editable| focusable)*)(?P<shown>:(?P<value>\s.*)?)?")
 _LINE_START = re.compile(r"(?P<indent>\s*)- [A-Za-z]")
-_REF = re.compile(r"\bref=e\d+\b")
+_REF = re.compile(r"\bref=(e\d+)\b")
 # Each number in a text, read from every place one can start: "No.19.99" holds .19 and 19.99. A minus sign is left out,
 # because in "ID-19.99" it is a dash.
 _NUMBER = re.compile(r"(?<!\d)(?=((?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?))")
@@ -79,41 +80,50 @@ class _Typed:
             bool(self.numbers) and any(_single(number) in self.numbers for number in _NUMBER.findall(name)))
 
 
-def _kept_lines(snapshot: str, typed: _Typed) -> list[re.Match[str] | None]:
-    """The lines to show, each parsed (None for one that can't be), learning what was typed on the way.
+def _read_lines(snapshot: str) -> list[tuple[str, int, re.Match[str] | None]]:
+    """Each line of a full snapshot with its indent, or -1 for a line that was typed, and its parts if it can be read.
 
-    Learned from: the value a field or an editable area shows, the text beneath one, and every line that isn't
-    a snapshot line, because a value with line breaks runs on over the next lines as it was typed. A typed line
-    can look like a snapshot line, so one that also appears whole as a text of the page counts as typed. Not
+    A value with line breaks runs on over the next lines as it was typed. A typed line can look like a snapshot
+    line, but it also stands whole as a text beneath its field.
+    """
+    parsed = [(line, _LINE.fullmatch(line)) for line in snapshot.split("\n")]
+    texts = {_key(_name(match) or "") for _, match in parsed if match and match["role"] == "StaticText"} - {""}
+    lines = []
+    for line, match in parsed:
+        start = None if _key(line) in texts else _LINE_START.match(line)
+        readable = start and match and _name(match) is not None
+        lines.append((line, len(start["indent"]) if start else -1, match if readable else None))
+    return lines
+
+
+def _kept_lines(snapshot: str, typed: _Typed) -> list[re.Match[str] | None]:
+    """The lines of a full snapshot to show, each parsed (None for one that can't be), learning what was typed.
+
+    Learned from: the value a field or an editable area shows, the text beneath one, and every typed line. Not
     learned from, because nobody typed it as text: a progress bar, a meter, the parts of a date or time and the
     text beneath a number ("mm" in an empty date would hide the name "Comments"), and a number field's 0, which
     an empty date part shows. Their values are hidden on their own lines all the same. A line that starts like a
     snapshot line but can't be read may be a field, so the text beneath it is learned and the lines there are dropped.
     """
-    parsed = [(line, _LINE.fullmatch(line)) for line in snapshot.split("\n")]
-    texts = {_key(_name(match) or "") for _, match in parsed if match and match["role"] == "StaticText"} - {""}
     kept: list[re.Match[str] | None] = []
     # Indents of the field, editable area, date and unread line this line is beneath, -1 for none.
     # Lines beneath a field or an unread line are dropped.
     field_role, field_indent, editable_indent, date_indent, unread_indent = "", -1, -1, -1, -1
-    for line, match in parsed:
-        name = _name(match) if match else None
-        start = None if _key(line) in texts else _LINE_START.match(line)
-        if start is None or match is None or name is None:
+    for line, indent, match in _read_lines(snapshot):
+        if match is None:
             typed.learn(line)
-        if start is None:  # a typed value running on
+        if indent < 0:  # typed
             if field_indent < 0 and unread_indent < 0 and line.strip():
                 kept.append(None)
             continue
-        indent = len(start["indent"])
         if 0 <= field_indent < indent:
-            if match and name and match["role"] == "StaticText" and field_role in _TEXT_FIELDS:
-                typed.learn(name)
+            if match and match["role"] == "StaticText" and field_role in _TEXT_FIELDS:
+                typed.learn(_name(match) or "")
             continue
         field_role, field_indent = "", -1
         editable_indent, date_indent, unread_indent = (
             above if above < indent else -1 for above in (editable_indent, date_indent, unread_indent))
-        if match is None or name is None:
+        if match is None:
             if unread_indent < 0:
                 kept.append(None)
                 unread_indent = indent
@@ -122,7 +132,7 @@ def _kept_lines(snapshot: str, typed: _Typed) -> list[re.Match[str] | None]:
         if role in _TEXT_FIELDS | _NUMBER_FIELDS:
             field_role, field_indent = role, indent
         if role == "StaticText" and max(editable_indent, unread_indent) >= 0:
-            typed.learn(name)
+            typed.learn(_name(match) or "")
         # Outside a field, only an editable area shows typed text, and not every one is marked contenteditable.
         if editable_indent < 0 and role not in _NOT_TYPED and (value or "contenteditable" in match["attributes"]):
             editable_indent = indent
@@ -132,6 +142,40 @@ def _kept_lines(snapshot: str, typed: _Typed) -> list[re.Match[str] | None]:
             typed.learn_value(role, value)
         if unread_indent < 0:
             kept.append(match)
+    return kept
+
+
+def _is_control(match: re.Match[str], refs: dict[str, Any]) -> bool:
+    """Whether agent-browser lists this line's ref with the same role and name.
+
+    It lists a blank name for an element whose printed name it took from the element's text.
+    """
+    ref, name = _REF.search(match["attributes"]), _name(match)
+    listed = refs.get(ref[1]) if ref else None
+    if name is None or not isinstance(listed, dict) or listed.get("role") != match["role"]:
+        return False
+    return not listed.get("name") or _key(str(listed["name"])) == _key(name)
+
+
+def _kept_controls(snapshot: str, refs: dict[str, Any], typed: _Typed) -> list[re.Match[str] | None]:
+    """The lines of an interactive-only snapshot (-i) to show, learning what was typed on the way.
+
+    This form prints only elements with a ref, and no text beneath a field. So a line that isn't an element listed
+    in `refs` was typed, whatever it looks like: it is learned and dropped. One that names a ref leaves a hidden
+    line, because it may be an element whose line can't be read. The parts of a date or time stand here as number
+    fields, no different from the boxes of a code, so they are learned: a filled date hides more names than in a
+    full snapshot.
+    """
+    kept: list[re.Match[str] | None] = []
+    for line in snapshot.split("\n"):
+        match = _LINE.fullmatch(line)
+        if match and _is_control(match, refs):
+            typed.learn_value(match["role"], match["value"] or "")
+            kept.append(match)
+            continue
+        typed.learn(line)
+        if _REF.search(line):
+            kept.append(None)
     return kept
 
 
@@ -146,22 +190,23 @@ def _shown(match: re.Match[str], typed: _Typed) -> str:
     return f"{line}{':' if _REF.search(match['attributes']) else ''} {VALUE_HIDDEN}"
 
 
-def hide_field_values(snapshot: str) -> str:
+def hide_field_values(snapshot: str, refs: dict[str, Any] | None = None) -> str:
     """Hide every value in a snapshot, drop the text beneath each field, and hide each name that repeats a value.
 
-    A name can repeat a value because the browser builds some names from what is inside an element. A line that
-    can't be parsed is hidden whole, with the lines beneath it. Run it off the event loop: a page decides how long
-    its snapshot is, and the time grows with it.
+    `refs` is agent-browser's list of the elements in an interactive-only snapshot (-i), None for a full one. A name
+    can repeat a value because the browser builds some names from what is inside an element. A line that can't be
+    parsed is hidden whole, in a full snapshot with the lines beneath it. Run it off the event loop: a page decides
+    how long its snapshot is, and the time grows with it.
     """
     if snapshot.strip() in _NOTHING_SHOWN:
         return snapshot
     typed = _Typed()
-    kept = _kept_lines(snapshot, typed)
+    kept = _kept_lines(snapshot, typed) if refs is None else _kept_controls(snapshot, refs, typed)
     typed.keep_texts_in([_name(match) or "" for match in kept if match])
     return "\n".join(LINE_HIDDEN if match is None else _shown(match, typed) for match in kept)
 
 
-def hidden_snapshot(result: browser_cli.CommandResult) -> browser_cli.CommandResult | None:
+def hidden_snapshot(result: browser_cli.CommandResult, *, interactive: bool) -> browser_cli.CommandResult | None:
     """A snapshot taken while a filled field shows: only `data.snapshot`, its values hidden; None for other output.
 
     Any other shape (a warning line before the JSON, an error, plain text) could carry a value, so it fails closed.
@@ -170,7 +215,8 @@ def hidden_snapshot(result: browser_cli.CommandResult) -> browser_cli.CommandRes
         return None
     data = browser_cli.json_object(result.stdout).get("data")
     snapshot = data.get("snapshot") if isinstance(data, dict) else None
-    if not isinstance(snapshot, str):
+    refs = data.get("refs") if isinstance(data, dict) and interactive else None
+    if not isinstance(snapshot, str) or (interactive and not isinstance(refs, dict)):
         return None
-    stdout = json.dumps({"success": True, "data": {"snapshot": hide_field_values(snapshot)}})
+    stdout = json.dumps({"success": True, "data": {"snapshot": hide_field_values(snapshot, refs)}})
     return replace(result, stdout=stdout, stderr="")

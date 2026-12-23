@@ -332,7 +332,7 @@ def test_a_snapshot_with_a_filled_field_showing_keeps_only_hidden_values():
     from host_access.browser_cli import CommandResult, render_model_result
     from host_access.browser_field_values import hidden_snapshot
 
-    hidden = hidden_snapshot(CommandResult(0, _SNAPSHOT_JSON, "warning on stderr: Typed1"))
+    hidden = hidden_snapshot(CommandResult(0, _SNAPSHOT_JSON, "warning on stderr: Typed1"), interactive=False)
     assert render_model_result(hidden, redactions={}) == "- textbox [ref=e2]: [value hidden]\n- button \"Go\" [ref=e3]"
     # Anything but one JSON object carrying data.snapshot could carry the value, so none of it is returned.
     for result in (
@@ -343,7 +343,7 @@ def test_a_snapshot_with_a_filled_field_showing_keeps_only_hidden_values():
         CommandResult(0, _SNAPSHOT_JSON, "", timed_out=True),
         CommandResult(0, _SNAPSHOT_JSON, "", completion="interrupted"),
     ):
-        assert hidden_snapshot(result) is None
+        assert hidden_snapshot(result, interactive=False) is None
 
 
 @pytest.mark.asyncio
