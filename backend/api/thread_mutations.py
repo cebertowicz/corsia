@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
 from api.thread_deletion import delete_owned_thread as _delete_owned_thread
-from infra.auth import authenticate, require_human_user
+from infra.auth import authenticate_async, require_human_user
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from api.locality_refusal import locality_refused_response
@@ -300,7 +300,7 @@ async def _patch_metadata(thread_id: str, user_id: str, body: dict):
 @router.patch("/threads/{thread_id}")
 async def update_thread(thread_id: str, token: str, body: dict):
     """Update mutable thread fields through the single model-switch door."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if "model" in body:
@@ -311,7 +311,7 @@ async def update_thread(thread_id: str, token: str, body: dict):
 @router.delete("/threads/{thread_id}")
 async def delete_thread(thread_id: str, token: str):
     """Delete an owned thread and its thread-scoped runtime state."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     woken: list[str] = []

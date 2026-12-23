@@ -505,7 +505,8 @@ def test_external_listing_reports_the_windows_dispatch_would_use(isolated_db):
 # --- The CORSIA checkpoint default (no saved window) ------------------------
 # Nothing is stored for this: the default lives in the resolver only. A row
 # with no saved window counts against min(discovered, DEFAULT_CHECKPOINT_WINDOW)
-# on every harness, and a saved window still behaves exactly as it did.
+# on every harness except a local oMLX row, which takes the model's own window.
+# A saved window still behaves exactly as it did.
 
 
 def _row(harness, discovered, *, model_id="row-1", **extra):
@@ -518,7 +519,7 @@ def _row(harness, discovered, *, model_id="row-1", **extra):
 
 
 @pytest.mark.parametrize(
-    "harness", ["claude-code", "codex", "native", "external", "omlx"]
+    "harness", ["claude-code", "codex", "native", "external"]
 )
 def test_an_unsaved_large_window_counts_against_the_default(harness):
     from llm import context_window as cw
@@ -603,12 +604,25 @@ def test_a_native_saved_window_still_wins_over_the_default_and_the_provider():
 def test_a_bracketed_name_that_is_not_a_window_does_not_escape_the_default():
     from llm import context_window as cw
 
-    row = _row("native", 1_000_000, model_id="omlx@srv/Qwen3.8-Next[8bit]")
+    row = _row("native", 1_000_000, model_id="external@srv/Qwen3.8-Next[8bit]")
     with patch.object(cw, "_profile_context_window", return_value=None):
         facts = cw.resolve_window_facts(row)
     assert (facts.effective, facts.source) == (
         cw.DEFAULT_CHECKPOINT_WINDOW, "default",
     )
+
+
+def test_a_local_model_counts_against_its_own_window_not_the_default():
+    from llm import context_window as cw
+
+    row = _row("native", 1_000_000, litellm_model="omlx@srv/Long-Model")
+    with patch.object(cw, "_profile_context_window", return_value=None):
+        facts = cw.resolve_window_facts(row)
+    assert (facts.effective, facts.discovered, facts.source) == (1_000_000, 1_000_000, "provider")
+
+    with patch.object(cw, "_profile_context_window", return_value=100_000):
+        saved = cw.resolve_window_facts(row)
+    assert (saved.effective, saved.source) == (100_000, "saved")
 
 
 def test_no_window_is_written_when_the_default_is_in_force(isolated_db):
@@ -621,8 +635,8 @@ def test_no_window_is_written_when_the_default_is_in_force(isolated_db):
             """INSERT INTO models
                (id,harness,provider,provider_model_id,litellm_model,display_name,
                 backend,source,enabled,available,context_window,created_at,updated_at)
-               VALUES ('default-only','native','omlx','default-only',
-                       'omlx@srv/default-only','Default Only','network',
+               VALUES ('default-only','native','external','default-only',
+                       'external@srv/default-only','Default Only','network',
                        'discovered',1,1,1000000,'t','t')"""
         )
         db.commit()

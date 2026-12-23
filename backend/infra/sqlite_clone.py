@@ -166,6 +166,24 @@ def bytes_freed_by_deleting(path: Path) -> int:
     return size if _folder_clones(path) is False else 0
 
 
+def next_to_delete(frees: dict[Path, int], shortfall: int) -> Path:
+    """The oldest file that must go to free ``shortfall`` bytes, more than 0 and at most what all free.
+
+    ``frees`` is what deleting each file would free, oldest first. The oldest that together free
+    enough are taken, then any the rest can do without is left out, smallest first: a clone that
+    frees a few kilobytes is not deleted just before a full copy that frees enough by itself.
+    """
+    needed: dict[Path, int] = {}
+    for path, freed in frees.items():
+        needed[path] = freed
+        if sum(needed.values()) >= shortfall:
+            break
+    for path in sorted(needed, key=needed.__getitem__):
+        if sum(needed.values()) - needed[path] >= shortfall:
+            del needed[path]
+    return next(iter(needed))
+
+
 def clone_database(source: Path, target: Path, *, expected_user_version: int) -> None:
     """Snapshot ``source`` (and its WAL) into the new self-contained file ``target``.
 
@@ -194,7 +212,7 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
             if has_wal:
                 # The fold makes no VM callbacks and writes only the clone's files, which no other
                 # observer watches; on a large database it can run for minutes inside the write hold.
-                with startup_progress.database_writes(snapshot):
+                with startup_progress.database_io(snapshot):
                     busy, _frames, _moved = snapshot.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 if busy:
                     raise sqlite3.OperationalError("could not fold the cloned WAL into the backup")

@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import uuid
 
-import pytest
 from auth_fixtures import OWNER_TOKEN, OWNER_USER
 
 from doc_feedback_helpers import add_comment, seed_document
-
-pytestmark = pytest.mark.integration
 
 
 def _asked_document(thread_id: str) -> str:

@@ -11,8 +11,6 @@ from delegation_docs_fixtures import (
     doc,
 )
 
-pytestmark = pytest.mark.integration
-
 
 def test_artifact_target_schemas_use_thread_id():
     from tools.artifacts import ArtifactReconcileTool, ArtifactUpdateTool
