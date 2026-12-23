@@ -115,7 +115,7 @@ def _insert_model_switch_breadcrumb(
 
 
 def _strictly_newer_model_version(requested: str, current: str | None) -> str:
-    """Return an ISO timestamp strictly newer than the current session row."""
+    """Return an ISO timestamp strictly newer than the current thread row."""
 
     requested_dt = datetime.fromisoformat(requested.replace("Z", "+00:00"))
     if requested_dt.tzinfo is not None:
