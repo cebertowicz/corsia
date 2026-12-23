@@ -40,6 +40,26 @@ test.describe('phone sign-in in the shared browser', () => {
   await expect.poll(() => colorAt(canvas, 0.5 - 14 / resting.width, 1 - 38 / resting.height, [120, 0, 160]), { timeout: 20_000 }).toEqual([120, 0, 160]);
  });
 
+ test('after a paste on a password page, a tap on a page button under the password notice presses it', async ({ page, request }, info) => {
+  test.skip(info.project.name !== 'chromium-mobile', 'touch-viewer journey');
+  await phoneKeyboard(page, false);
+  const canvas = await openPane(page, request, probe.origin, 'signin-low&secret');
+  const resting = (await canvas.boundingBox())!;
+  const notice = page.locator('.password-notice');
+  await expect(notice).toBeVisible({ timeout: 20_000 });
+  const input = await typeInLowField(page, canvas);
+  await expect(notice).toHaveCount(0);
+  // Done closes the keyboard, and the notice comes back at the bottom edge, over the page's button there.
+  await input.evaluate(node => (node as HTMLElement).blur());
+  await expect(notice).toBeVisible();
+  await expect.poll(async () => (await canvas.boundingBox())!.y).toBe(resting.y);
+  const tap = { x: resting.x + resting.width / 2, y: resting.y + resting.height - 38 };
+  const cover = (await notice.boundingBox())!;
+  expect(tap.x > cover.x && tap.x < cover.x + cover.width && tap.y > cover.y && tap.y < cover.y + cover.height, 'the notice covers the button').toBe(true);
+  await tapPage(page, canvas, 0.5, 1 - 38 / resting.height);
+  await expect.poll(() => colorAt(canvas, 0.5 - 14 / resting.width, 1 - 38 / resting.height, [120, 0, 160]), { timeout: 20_000 }).toEqual([120, 0, 160]);
+ });
+
  for (const field of ['field', 'note']) {
   test(`each tap on a ${field} the screen cuts shows it whole above an 8 px gap, again after the person pulls it back`, async ({ page, request }, info) => {
    test.skip(info.project.name !== 'chromium-mobile', 'touch-viewer journey');
