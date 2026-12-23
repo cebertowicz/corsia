@@ -13,12 +13,12 @@ from types import SimpleNamespace
 import pytest
 
 from host_access import (
-    browser_cdp, browser_fill_marks, browser_grant_records, browser_login_page as page, browser_login_ready,
-    browser_saved_fills,
+    browser_cdp, browser_fill_marks, browser_grant_records, browser_login_fill as fill, browser_login_ready,
+    browser_login_page as page, browser_saved_fills,
 )
-from infra import saved_login_scope, saved_logins
+from infra import saved_login_results, saved_login_scope, saved_logins
 from infra.database import get_db
-from test_browser_login_fill import SITE, USER, world  # noqa: F401 - the fixture
+from test_browser_login_fill import SITE, USER, world, _audit  # noqa: F401 - the fixture and the audit reader
 
 THREAD = "thread-ready"
 PERSON = "person"
@@ -176,3 +176,60 @@ async def test_a_lookup_that_raises_answers_none_and_logs_only_the_exception_typ
     assert await _lookup(ready) is None
     assert sentinel not in caplog.text and "the page carried" not in caplog.text
     assert "ValueError" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_fill_whose_result_never_arrived_is_never_ready_again_even_on_a_new_document(ready):
+    """Governance's gap: an unconfirmed submit leaves the login usable, and a new document is a new visit."""
+    ready.outcome = "unknown"
+    text = await fill.fill_saved_login(THREAD, ready.login_id)
+    assert text == fill.UNKNOWN.format(site=SITE, username=USER)
+    assert _audit(ready.login_id) == ["unknown"]  # the fill's own record, driven through the real executor
+    assert await _lookup(ready) is None  # this document: the fill's tried mark
+    browser_saved_fills.drop_other_visit(THREAD, "L2")  # the page moved on to a new document, as the guard's check does
+    ready.loader = "L2"
+    assert await _lookup(ready) is None  # the session's mark and the history hold it, not the visit's mark
+
+
+@pytest.mark.asyncio
+async def test_a_signed_in_fill_asked_for_again_on_a_new_document_gets_todays_step(ready):
+    """A site that returns to its username page after a wrong password must not send the fill round again."""
+    ready.outcome = "signed_in"
+    text = await fill.fill_saved_login(THREAD, ready.login_id)
+    assert text == saved_login_results.FILLED.format(site=SITE, username=USER)
+    assert _audit(ready.login_id) == ["filled"]
+    browser_saved_fills.drop_other_visit(THREAD, "L2")
+    ready.loader = "L2"
+    assert await _lookup(ready) is None
+
+
+@pytest.mark.asyncio
+async def test_a_fill_refused_before_it_typed_leaves_the_next_document_ready(ready):
+    """The username-first page: nothing typed, nothing recorded, so the password page is still the fill's."""
+    ready.form = "no_field"
+    text = await fill.fill_saved_login(THREAD, ready.login_id)
+    assert "wasn't filled" in text
+    assert _audit(ready.login_id) == []
+    browser_saved_fills.drop_other_visit(THREAD, "L2")
+    ready.form = page.SignInForm(7, True)  # the next document shows the form the fill accepts
+    ready.loader = "L2"
+    assert await _lookup(ready) == (SITE, USER)
+
+
+@pytest.mark.asyncio
+async def test_a_login_this_thread_never_used_is_ready_after_another_was_typed_in_the_session(ready):
+    """The session's mark is not the history: a different site's own ready login is still the fill's."""
+    assert await fill.fill_saved_login(THREAD, ready.login_id) == saved_login_results.FILLED.format(site=SITE, username=USER)
+    saved_logins.save_login(site=FRAME_SITE, username=USER, password=f"[REDACTED]{uuid.uuid4().hex}", saved_by=PERSON)
+    ready.listed, ready.loader = FRAME_SITE, "L3"
+    assert await _lookup(ready) == (FRAME_SITE, USER)
+
+
+@pytest.mark.asyncio
+async def test_a_login_used_in_an_earlier_browser_is_ready_again_when_this_session_typed_nothing(ready):
+    """Both halves hold: a history row with nothing typed in this session is today's behaviour, ready."""
+    ready.outcome = "unknown"
+    await fill.fill_saved_login(THREAD, ready.login_id)
+    browser_saved_fills.drop_thread(THREAD)  # the browser closed: this session's marks are gone
+    ready.loader = "L2"
+    assert await _lookup(ready) == (SITE, USER)

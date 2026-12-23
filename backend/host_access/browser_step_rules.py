@@ -31,6 +31,8 @@ class Event:
     instruction: str = ""
     agent_close: bool = False
     shutdown: bool = False
+    # The one saved login the guard's lookup found ready for this page (its site and username), or None.
+    ready_login: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,8 @@ class Decision:
     # The open password step's fields after this event: a field shown while the step is open (a confirm
     # field, a page replacing its input) is one the person finishes with it, so a done answer holds it.
     step_nodes: frozenset[int] | None = None
+    # The saved login behind a "password_saved_login" refusal (its site and username), for the caller's text.
+    ready_login: tuple[str, str] | None = None
 
 
 def _kind(step: BrowserStep) -> Kind:
@@ -76,6 +80,9 @@ def decide(state: StepState, event: Event) -> Decision:
     probe's shown fields (browser_shown), never its box-visible ones: a field the person can't see opens no step
     and ends one. No writes, clock, task scheduling or plan reads."""
     decision = _decide_rules(state, event)
+    if event.ready_login is not None and decision.open_kind == "password":
+        # An approved saved login the agent may fill: the page stays the agent's, and the refusal names the fill.
+        decision = replace(decision, open_kind=None, refusal="password_saved_login", ready_login=event.ready_login)
     if (result := event.result) is not None and not result.shown_nodes:
         decision = replace(decision, forget_done=result.visit)
     return decision

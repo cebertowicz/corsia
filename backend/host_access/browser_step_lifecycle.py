@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import replace
+from typing import Awaitable, Callable
 
 from host_access import browser_login_capture, browser_pane_state
 from host_access.browser_steps import BrowserStep, PasswordStep, PersonStep, open_steps
@@ -28,11 +29,15 @@ _probe_locks: dict[str, asyncio.Lock] = {}
 
 async def step_event(thread_id: str, event: Event, *,
                      observer: browser_pane_state.Observer | None = None,
-                     page: browser_pane_state.PageProbe | None = None) -> Decision:
+                     page: browser_pane_state.PageProbe | None = None,
+                     login_ready: Callable[[str], Awaitable[tuple[str, str] | None]] | None = None) -> Decision:
     """Decide under the transition lock; notify the caller once before applying lifecycle effects.
 
     ``page`` is the agent's own probe of the page this event observed; a step it opens keeps it to
     re-probe its page while no pane can (AR6).
+
+    ``login_ready`` is the caller's saved-login lookup for this page's visit; it runs only where today's
+    decision would open a password step for the agent's own probe, and its answer decides again.
     """
     async with _probe_locks.setdefault(thread_id, asyncio.Lock()):
         step = _steps.get(thread_id)
@@ -43,6 +48,8 @@ async def step_event(thread_id: str, event: Event, *,
             current_state = replace(current_state, row_state=await asyncio.to_thread(_step_row_state, step.node_id))
         decision = decide(current_state, event)
         result = event.result
+        if login_ready is not None and event.name == "probe" and decision.open_kind == "password":
+            decision = decide(current_state, replace(event, ready_login=await login_ready(result.visit)))
         if observer is not None:
             observer(result, decision.clear_answers, decision.guard_present)
         if decision.clear_answers:

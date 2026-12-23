@@ -53,7 +53,11 @@ def tried_fill(thread_id: str, session: str | None, visit: str) -> bool:
 
 
 def drop_other_visit(thread_id: str, visit: str) -> None:
-    """Forget a thread's tried fill once the page check sees its page is on another document."""
+    """Forget a thread's tried fill once a page check PASSES on another document of the page.
+
+    A refused check never reaches it, so a mark left by a refusal stays until a passing check or the browser
+    closes; it matches nothing on the refused visit, so keeping it changes no answer.
+    """
     entry = _tried_fills.get(thread_id)
     if entry is not None and entry[1] is not None and visit and entry[1] != visit:
         _tried_fills.pop(thread_id, None)

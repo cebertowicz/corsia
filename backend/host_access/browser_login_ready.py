@@ -17,7 +17,7 @@ from host_access import browser_cdp, browser_fill_marks, browser_grant_records, 
 from host_access import browser_saved_fills
 from host_access.browser_domain import registrable_domain
 from host_access.browser_session_state import COMMAND_TIMEOUT
-from infra import saved_login_fills, saved_login_scope, saved_logins
+from infra import saved_login_fills, saved_login_results, saved_login_scope, saved_logins
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +97,11 @@ async def _ready(thread_id: str, runtime: Any, command: Any, endpoint: str, visi
             if len(logins) != 1:
                 return None
             login = logins[0]
+            # A fill this thread already tried in this browser session — whatever it ended as — is never
+            # ready again on a new document of the same page: an unconfirmed submit must not repeat.
+            if (browser_saved_fills.saved_fill_session(thread_id, session)
+                    and await asyncio.to_thread(saved_login_results.fill_attempted, thread_id, login.id)):
+                return None
             if not await asyncio.to_thread(saved_login_scope.may_fill, thread_id, login.id):
                 return None
             tree = await cdp.call("Page.getFrameTree")

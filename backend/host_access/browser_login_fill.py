@@ -158,6 +158,8 @@ async def _fill(thread_id: str, login: saved_logins.SavedLogin, runtime: Any, co
         async with asyncio.timeout_at(deadline):
             tree = await cdp.call("Page.getFrameTree")
             loader = browser_cdp.loader_id(tree)
+            # Before the first check that can refuse: a fill tried on this visit is never ready again, whatever it ends as.
+            browser_saved_fills.mark_tried_fill(thread_id, session, loader)
             clean = await clean_page(thread_id, session, loader, domain, browser, endpoint)
         if not clean:
             return "not_clean"

@@ -34,6 +34,12 @@ PASSWORD_PAGE_NO_STEP = (
 PASSWORD_READ_REFUSED = (
     "This page has shown a password field, so running scripts on it and reading that field stay refused."
 )
+
+# An approved saved login this agent may fill on the page: it stays the agent's to work on, so no task opens and
+# the refusal names the fill. Site and username are already visible to this agent (browser_fill lists them).
+PASSWORD_SAVED_LOGIN = ("This page asks for a password, and you may use the saved login for {site} ({username}) "
+                        "here. Call browser_fill with saved_login set to that site and username; don't ask the "
+                        "person to sign in.")
 PAGE_CHECK_FAILED = "This page couldn't be checked"
 # The agent's refusal when its own page check fails: every command re-checks the same page, so it names the way out.
 # Session teardown passes a failed check (browser_session_commands.guard_close).
@@ -159,7 +165,8 @@ async def require_page_access(thread_id: str, probe: browser_pane_state.Probe, a
 
 async def check_page_access(thread_id: str, probe: browser_pane_state.Probe, args: tuple[str, ...], *,
                             resolve: Resolve | None = None, session: str | None = None,
-                            current_session: Callable[[], str | None] | None = None, navigation_url: str | None = None) -> PageAccess:
+                            current_session: Callable[[], str | None] | None = None, navigation_url: str | None = None,
+                            login_ready: Callable[[str], Awaitable[tuple[str, str] | None]] | None = None) -> PageAccess:
     """require_page_access, also saying whether a snapshot's field values must be hidden (hide_field_values).
 
     A command passes a visible password field only once the person marked it done (R14), or as browser_open's own
@@ -167,7 +174,9 @@ async def check_page_access(thread_id: str, probe: browser_pane_state.Probe, arg
     step ended on the visit (finished_visit), only _filled_field_allows commands run until it ends, field or not.
     """
     result, note = await _guarded_probe(thread_id, probe, session=session, current_session=current_session,
-                                        lists_tabs=tuple(args) in _TAB_LISTS, navigation_url=navigation_url)
+                                        lists_tabs=tuple(args) in _TAB_LISTS, navigation_url=navigation_url,
+                                        login_ready=login_ready)
+    browser_saved_fills.drop_other_visit(thread_id, result.visit)
     if (guarded := _guarded_visits.get(thread_id, {}).get(result.visit)) is not None:
         await _refuse_password_read(guarded, args, resolve)
     saved = _saved_fill_document(thread_id, session, result.visit)
@@ -211,7 +220,8 @@ async def declare_person_step(thread_id: str, probe: browser_pane_state.Probe, i
 async def _guarded_probe(thread_id: str, probe: browser_pane_state.Probe, *, session: str | None = None,
                          instruction: str | None = None,
                          current_session: Callable[[], str | None] | None = None, navigation_url: str | None = None,
-                         lists_tabs: bool = False) -> tuple[PasswordProbe, str | None]:
+                         lists_tabs: bool = False,
+                         login_ready: Callable[[str], Awaitable[tuple[str, str] | None]] | None = None) -> tuple[PasswordProbe, str | None]:
     """Share the agent probe and failure mapping between commands and declarations.
 
     A step that can't be written is logged and a live step is kept (the next call or re-probe recovers it);
@@ -233,7 +243,7 @@ async def _guarded_probe(thread_id: str, probe: browser_pane_state.Probe, *, ses
     try:
         decision = await browser_step_lifecycle.step_event(
             thread_id, event, observer=partial(_observe_read_guard, thread_id),
-            page=_page_source(thread_id, probe, current_session))
+            page=_page_source(thread_id, probe, current_session), login_ready=login_ready)
     except Exception as exc:  # the type only: a chained error's text can quote what the page or CDP returned
         log.warning("browser step for thread %s could not be recorded (%s); a live step is kept for the next call",
                     thread_id, type(exc).__name__)
@@ -252,6 +262,9 @@ async def _guarded_probe(thread_id: str, probe: browser_pane_state.Probe, *, ses
     messages = {"password": PASSWORD_PAGE + _ending(thread_id), "person": PERSON_STEP + seen_by_person(thread_id),
                 "password_declined": PASSWORD_DECLINED, "person_declined": PERSON_STEP_DECLINED,
                 "password_no_step": PASSWORD_PAGE_NO_STEP}
+    if decision.refusal == "password_saved_login":
+        assert decision.ready_login is not None
+        raise BrowserSessionError(PASSWORD_SAVED_LOGIN.format(site=decision.ready_login[0], username=decision.ready_login[1]))
     if decision.refusal is not None:
         raise BrowserSessionError(messages[decision.refusal])
     return result, None
