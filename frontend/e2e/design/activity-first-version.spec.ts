@@ -296,8 +296,8 @@ test('Activity first version: built frames', async ({ page, request }) => {
 	await shot(page, 'd-list-393.png');
 	await rows(page).first().click();
 	// There's no Next any more: you move by picking a row, and the header's back takes you to the list (#3349's design, option C).
-	await expect(page.getByRole('button', { name: /Next/ })).toHaveCount(0);
 	await expect(page.getByRole('button', { name: /^Your tasks/ })).toBeVisible();
+	await expect(page.getByRole('button', { name: /Next/ })).toHaveCount(0);
 	await expect(page.locator('.pane-col').getByRole('button', { name: 'Approve', exact: true })).toBeVisible({ timeout: 15_000 });
 	await shot(page, 'e-item-393.png');
 });
