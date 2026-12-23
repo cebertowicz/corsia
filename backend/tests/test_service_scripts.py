@@ -2889,6 +2889,86 @@ service_restart
         "health",
     ]
 
+
+@pytest.mark.parametrize("bootout_status", [2, 1], ids=["unconfirmed", "failed"])
+def test_service_restart_restore_fails_when_its_stale_eviction_does(
+    tmp_path: Path, bootout_status: int
+) -> None:
+    """A restore that never loaded the prior definition is not a restored service.
+
+    The restore's own mapping of the shared wait's statuses 3 (teardown
+    unconfirmed) and 4 (teardown failed): the restart fails, the health check
+    is never reached, and nothing is bootstrapped after the failed eviction.
+    """
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() {
+    printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"
+    [ "$1" = bootstrap ] || return 0
+    grep -q '^old plist$' "$SERVICE_PLIST" || return 64
+    return 5
+}
+# Loaded when the restart begins, gone when the restore begins, and stale
+# after the restore's exit 5.
+LOADED_CHECKS=0
+service_is_loaded() {
+    LOADED_CHECKS=$((LOADED_CHECKS + 1))
+    [ "$LOADED_CHECKS" -ne 2 ]
+}
+bootout_service_and_wait() {
+    printf 'bootout %s/%s\\n' "$1" "$2" >> "$LAUNCHCTL_TRACE"
+    [ "$(grep -c '^bootout ' "$LAUNCHCTL_TRACE")" -lt 2 ] || return "$STALE_BOOTOUT_STATUS"
+}
+service_restart
+""",
+        env={
+            "LAUNCHCTL_TRACE": str(trace),
+            "STALE_BOOTOUT_STATUS": str(bootout_status),
+        },
+    )
+
+    assert result.returncode != 0
+    assert Path(f"{trace}.plist").read_text() == "old plist\n"
+    assert trace.read_text().splitlines() == [
+        "bootout gui/501/com.corsia.prod",
+        f"bootstrap gui/501 {trace}.plist",
+        f"bootstrap gui/501 {trace}.plist",
+        "bootout gui/501/com.corsia.prod",
+    ]
+    backups = list(tmp_path.glob("launchctl.log.plist.previous.*"))
+    if bootout_status == 2:
+        assert "ingress remains held" in result.stderr
+        assert "Manual recovery: launchctl bootstrap" not in result.stderr
+    else:
+        assert "could not quiesce the failed com.corsia.prod replacement" in result.stderr
+        assert [backup.read_text() for backup in backups] == ["old plist\n"]
+
+
+@pytest.mark.parametrize("bound", ["0", "00", "1x"])
+def test_service_restart_refuses_a_bound_that_allows_no_attempt(
+    tmp_path: Path, bound: str
+) -> None:
+    """A bound that would never try to load the service stops nothing."""
+    trace = tmp_path / "launchctl.log"
+    result = _run_bash(
+        _SERVICE_RESTART_PREAMBLE
+        + """
+launchctl() { printf '%s\\n' "$*" >> "$LAUNCHCTL_TRACE"; }
+service_restart
+""",
+        env={
+            "LAUNCHCTL_TRACE": str(trace),
+            "CORSIA_LAUNCHD_BOOTSTRAP_ATTEMPTS": bound,
+        },
+    )
+
+    assert result.returncode != 0
+    assert "Invalid launchd bootstrap attempt bound" in result.stderr
+    assert not trace.exists()
+
+
 @pytest.mark.parametrize("operation", ["service_stop", "service_restart"])
 def test_service_mutation_failure_cancels_a_completed_drain(
     tmp_path: Path,

@@ -760,7 +760,7 @@ service_restart() {
     plist="$(service_definition_path)"
     bootstrap_attempts="${CORSIA_LAUNCHD_BOOTSTRAP_ATTEMPTS:-15}"
     case "$bootstrap_attempts" in
-        ""|*[!0-9]*|0)
+        ""|*[!0-9]*|0*)
             fail "Invalid launchd bootstrap attempt bound: $bootstrap_attempts"
             return 1
             ;;
