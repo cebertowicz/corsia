@@ -154,7 +154,8 @@ async def child_frames(client: Attaching, session: Session, *, limit: int | None
     backendNodeId and the loader id of the document it shows.
 
     Chrome reports every existing child frame before answering the auto-attach. A frame that appears later is
-    found by the next probe; one whose owner or loader can't be read fails the page check.
+    found by the next probe; one whose owner or loader can't be read fails the page check. Chrome reports each frame
+    once per connection, so a second search needs a connection of its own.
     """
     start = len(client.attached)
     await session.call("Target.setAutoAttach", autoAttach=True, waitForDebuggerOnStart=False, flatten=True)

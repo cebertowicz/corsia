@@ -39,10 +39,16 @@ def ready(world, monkeypatch):  # noqa: F811
     w.grant, w.fenced, w.form = True, False, page.SignInForm(7, True)
 
     class Cdp:
-        """The page's CDP connection: the frame tree and the page's own address, both under test control."""
+        """The page's CDP connection: the frame tree and the page's own address, both under test control.
+
+        As in Chrome, one connection is told of the page's frames once: a second search on it finds none."""
 
         def __init__(self, _endpoint) -> None:
-            pass
+            self.searched = False
+
+        def search(self) -> bool:
+            first, self.searched = not self.searched, True
+            return first
 
         async def __aenter__(self):
             return self
@@ -57,11 +63,11 @@ def ready(world, monkeypatch):  # noqa: F811
                 return {"targetInfo": {"url": w.page_url}}
             raise AssertionError(method)
 
-    async def listing(_cdp):
-        return w.listed
+    async def listing(cdp):
+        return w.listed if cdp.search() else None
 
-    async def find(_cdp, site, _normalize):
-        return w.form
+    async def find(cdp, site, _normalize):
+        return w.form if cdp.search() else "no_field"
 
     monkeypatch.setattr(browser_cdp, "CdpClient", Cdp)
     monkeypatch.setattr(page, "listing_origin", listing)

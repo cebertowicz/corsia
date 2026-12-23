@@ -109,5 +109,7 @@ async def _ready(thread_id: str, runtime: Any, command: Any, endpoint: str, visi
             domain = registrable_domain(urlsplit(site).hostname or "")
             if not await clean_page(thread_id, session, browser_cdp.loader_id(tree), domain, browser, endpoint):
                 return None
+        # Chrome reports a page's frames once per connection, and listing_origin used that one: the form is read on its own.
+        async with browser_cdp.CdpClient(endpoint) as cdp:
             form = await page.find_form(cdp, saved_logins.normalized_site(site), saved_logins.normalized_site)
-            return (login.site, login.username) if not isinstance(form, str) else None
+        return (login.site, login.username) if not isinstance(form, str) else None
