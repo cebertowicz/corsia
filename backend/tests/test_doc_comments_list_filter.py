@@ -6,8 +6,6 @@ import pytest
 
 from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots, doc
 
-pytestmark = pytest.mark.integration
-
 
 @pytest.fixture
 async def comment_threads(integration_client, doc, _registrable_roots):

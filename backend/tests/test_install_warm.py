@@ -187,9 +187,10 @@ def test_the_install_service_token_reaches_the_accounts_own_conductor(fresh_inst
     """The CLI's token is a service token for the oldest account; it owns the conductor."""
     from api import thread_cache_warm as api_runtime
     from infra import accounts
+    from infra.auth import authenticate
 
     token, _ = accounts.issue_token("newcomer", kind="service", label="lifecycle")
-    user = api_runtime.authenticate(token)
+    user = authenticate(token)
     assert user["id"] == "newcomer"
     loaded = api_runtime._load_warm_target(fresh_install, user["id"], None)
     # Reaches the model check (nothing bound yet), not a 404 for the thread.

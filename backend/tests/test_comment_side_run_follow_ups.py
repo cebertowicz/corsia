@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from doc_feedback_helpers import add_person_comment, feedback_nodes, seed_document, seed_thread
-from doceditor import page_breaks, page_claims, side_run_progress
+from doceditor import page_breaks, page_claims, side_run_notes, side_run_progress
 from infra.database import get_db, write_transaction
 from page_claim_helpers import side_run_page
 from prompts import comment_side_run as text
@@ -243,6 +243,41 @@ def test_main_s_next_break_lists_the_follow_ups_after_the_run_s_end_and_after_a_
         page_breaks.on_break("owner", page, page_breaks.RELEASE)
         ((content,),) = db.execute(NOTE_WAKES).fetchall()
         assert listed in content
+    finally:
+        db.close()
+
+
+def test_a_run_out_of_time_with_no_note_tells_a_busy_main_at_its_next_break(isolated_db, started, monkeypatch):
+    """Cut off at its wall after its follow-up and before its note, with main on unrelated work: main hears
+    nothing live, reads the end note before its next input, and its break says why the run stopped, what is
+    still open and what was added."""
+    from core import comment_side_run_runtime as runtime
+    from infra.passive_changes import materialize_pending_digest
+
+    monkeypatch.setattr("infra.passive_changes.clock_event", lambda *_args: None)
+    page, _busy, fork_id = _setup()
+    side_run_notes.start_comment_note(fork_id)
+    monkeypatch.setitem(runtime._start_mode, fork_id, "warm")
+    asyncio.run(runtime.record_step(fork_id, "add_follow_up", {"id": "f-1", "title": "Index the page"}))
+    asyncio.run(runtime.failed(fork_id))
+    db = get_db()
+    try:
+        doc = side_run_progress.page_name(db, page)
+        still_open = side_run_progress.open_lines(db, page)
+        assert still_open
+        ((row,),) = db.execute("SELECT text FROM doc_page_news WHERE node_id=?", (page,)).fetchall()
+        assert row.startswith(f"A side run of yours on {doc} ran out of its 30 minutes. What it wrote stays.")
+        assert still_open in row
+        assert row.endswith(text.follow_ups_added(doc, [("f-1", "Index the page")]))
+        assert "It left this for you" not in row
+        assert db.execute(NOTE_WAKES).fetchall() == []
+        accepted = materialize_pending_digest(db, "owner")
+        db.commit()
+        (digest,) = db.execute("SELECT content FROM messages WHERE id=?", (accepted.message_id,)).fetchone()
+        assert text.SIDE_RUN_ENDED.format(page=doc) in digest
+        page_breaks.on_break("owner", page, page_breaks.RELEASE)
+        ((content,),) = db.execute(NOTE_WAKES).fetchall()
+        assert row in content
     finally:
         db.close()
 

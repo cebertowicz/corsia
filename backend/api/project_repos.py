@@ -11,7 +11,7 @@ from typing import Callable, TypeVar
 from fastapi import APIRouter, HTTPException
 
 from core.project_context import resolve_project_paths
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra import config
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
@@ -293,7 +293,7 @@ def _commit_repo_policy_update(
 @router.get("/{project_id}/repos")
 async def list_repos(token: str, project_id: str):
     """List the project's repos."""
-    if not authenticate(token):
+    if not await authenticate_async(token):
         raise HTTPException(401)
 
     def _list():
@@ -452,7 +452,7 @@ def register_source_repo(project_id: str, body: RepoAdd, *, checked: Path | None
 @router.post("/{project_id}/repos")
 async def add_repo(token: str, project_id: str, body: RepoAdd):
     """Attach an existing directory (mode=link) or create a new repo (mode=create)."""
-    if not authenticate(token):
+    if not await authenticate_async(token):
         raise HTTPException(401)
     if body.mode not in ("link", "create"):
         raise HTTPException(400, "mode must be 'link' or 'create'")
@@ -464,7 +464,7 @@ async def add_repo(token: str, project_id: str, body: RepoAdd):
 @router.patch("/{project_id}/repos/{name}")
 async def update_repo(token: str, project_id: str, name: str, body: RepoUpdate):
     """Update branch pinning and base-checkout protection independently."""
-    if not authenticate(token):
+    if not await authenticate_async(token):
         raise HTTPException(401)
 
     def _update():
@@ -535,7 +535,7 @@ async def update_repo(token: str, project_id: str, name: str, body: RepoUpdate):
 @router.get("/{project_id}/repos/{name}/branches")
 async def list_branches(token: str, project_id: str, name: str):
     """List local and uniquely-owned cached remote branches."""
-    if not authenticate(token):
+    if not await authenticate_async(token):
         raise HTTPException(401)
 
     def _list():
@@ -594,7 +594,7 @@ def _commit_detach_policy(
 @router.delete("/{project_id}/repos/{name}")
 async def detach_repo(token: str, project_id: str, name: str):
     """Detach a LINKED repo (symlink removed; target untouched). Native → 409."""
-    if not authenticate(token):
+    if not await authenticate_async(token):
         raise HTTPException(401)
 
     def _detach():

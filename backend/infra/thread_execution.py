@@ -8,6 +8,7 @@ import uuid
 
 from core.guidance_manifest import record_dispatch_manifest
 from core.installed_context import persist_prepared_installed_context
+from infra.app_loop import shutting_down
 from infra.db_async import run_in_db
 from infra.failed_wake_surface import drive_failed_wake_owners
 from infra.input_render import PreparedBatch
@@ -183,12 +184,10 @@ async def execute_claimed_batch(
     target,
     user: dict | None = None,
     ws=None,
-    dispatch_content: str | None = None,
     after_persist_before_dispatch=None,
     after_manifest_before_dispatch=None, announce_claim: bool = False,
 ) -> SendResult | InboxQueuedInput:
     """Prepare and hand one claimed FIFO batch; ``announce_claim``: no sender shows it working."""
-    del dispatch_content
     await _broadcast_batch(batch)
     if announce_claim:
         await announce_successor_turn(batch)
@@ -334,11 +333,11 @@ async def drive_thread(
 async def drive_idle_thread(
     thread_id: str, *, connection_limit_subject=None,
 ) -> SendResult | InboxQueuedInput | None:
-    """Start one idle FIFO head without changing a running Turn's boundary."""
+    """Start one idle FIFO head, unless this process is stopping, without changing a running Turn's boundary."""
     from core.turn_core import BOOT_EPOCH
     from infra.thread_inputs import start_idle_turn
 
-    admission = await run_in_db(
+    admission = None if shutting_down() else await run_in_db(
         start_idle_turn,
         thread_id,
         turn_id=str(uuid.uuid4()),

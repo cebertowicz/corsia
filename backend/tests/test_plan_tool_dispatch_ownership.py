@@ -11,6 +11,7 @@ tool or right after the row was committed.
 from __future__ import annotations
 
 import asyncio
+import threading
 from contextlib import contextmanager
 
 import pytest
@@ -30,6 +31,7 @@ from tests.plan_execution_helpers import (
     registry_of,
     selected_plan,
 )
+from tools.dispatch_ownership import _record_and_report
 from tools.host_access_gate import HostAccessBlocked, HostActionAuthorization
 
 _DRAINING = RESTART_DRAIN_REFUSAL
@@ -230,7 +232,13 @@ class _CancelAfterDispatchCommit:
 
     It wraps the real executor-job boundary, so the database work finishes
     exactly as in production; only the awaiting task's cancellation is timed
-    to land right after the job that first leaves an unsettled dispatch row.
+    to land right after the recording job commits its unsettled dispatch row.
+
+    Every executor job in the process passes through here, so only the recording
+    job may cancel, and it returns only once the loop has run the cancel. A job
+    that has already finished can hand its result straight to the caller, past a
+    cancel still queued on the loop. The wait has no time limit because the call
+    can't go on without the loop either.
     """
 
     def __init__(self, db_path, loop: asyncio.AbstractEventLoop) -> None:
@@ -244,10 +252,15 @@ class _CancelAfterDispatchCommit:
     def __call__(self, scope: str):
         with self._real(scope):
             yield
+        if scope != _record_and_report.__qualname__:
+            return
         if self.fired or self.task is None or not self._open_dispatch():
             return
         self.fired = True
+        cancel_ran = threading.Event()
         self._loop.call_soon_threadsafe(self.task.cancel)
+        self._loop.call_soon_threadsafe(cancel_ran.set)
+        cancel_ran.wait()
 
     def _open_dispatch(self) -> bool:
         import sqlite3

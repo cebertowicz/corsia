@@ -657,6 +657,7 @@ def test_codex_cold_start_after_checkpoint_adopts(parity):
 def test_codex_retains_only_what_a_cold_start_delivers(
     monkeypatch, codex_thread_id, expected,
 ):
+    from core.guidance_manifest import ManifestHeader
     from subagents import codex_spawn_preflight as preflight
 
     reconstruction = SimpleNamespace(
@@ -671,16 +672,25 @@ def test_codex_retains_only_what_a_cold_start_delivers(
         preflight, "persist_installed_delivery",
         lambda delivery, *, mode, db: retained.append(delivery),
     )
+    listed: list[object] = []
+    monkeypatch.setattr(
+        preflight, "record_turn_manifest",
+        lambda _thread, *recorded: listed.append(recorded),
+    )
 
     payload = preflight.resolve_spawn_payload(
         thread_id=THREAD, text="hi", current_input_message_id=None,
         codex_thread_id=codex_thread_id, catalog_model_id="codex/luna",
         context_window=None, prepared_context=None, working_dir=None,
-        project_id=None, db=None,
+        project_id=None, manifest_turn_id="turn-1", harness="codex",
+        transport_model="luna", expected_reported_model="reported", db=None,
     )
 
     assert payload.reconstruction is reconstruction
     assert retained == expected
+    # A resumed thread was sent no sources, so its Turn keeps its dispatch list.
+    header = ManifestHeader("codex", "codex/luna", "reported", "catalog")
+    assert listed == [("turn-1", reconstruction, header) for _ in expected]
 
 
 def test_restore_sources_remaps_only_legacy_workspace_rows_without_changing_bytes():

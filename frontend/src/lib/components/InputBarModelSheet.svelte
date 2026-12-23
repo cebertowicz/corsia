@@ -320,7 +320,7 @@
 	/* Only a failed switch keeps words; a pending one is the SwitchingIcon. */
 	.switch-marker.failed {
 		font-size: var(--text-caption);
-		color: var(--red);
+		color: var(--red-text);
 	}
 
 	/* The sheet's own width belongs to the shared .action-sheet (InputBar.css): a scoped

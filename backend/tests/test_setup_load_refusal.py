@@ -61,6 +61,27 @@ async def test_missing_recorded_model_returns_to_download_state(monkeypatch, tmp
 
 
 @pytest.mark.asyncio
+async def test_retry_finds_the_model_after_its_recorded_window_changed(monkeypatch, tmp_path):
+    """Clearing the earlier window cap rewrites the record; the retry still means the same model."""
+    from dataclasses import replace
+
+    monkeypatch.setattr("infra.config.STATE_ROOT", tmp_path)
+    monkeypatch.setattr(local_setup, "_flight", local_setup._Flight())
+    monkeypatch.setattr(local_setup, "_notify_models_changed", lambda: None)
+    monkeypatch.setattr(local_setup_flow.prepare, "join", AsyncMock())
+    monkeypatch.setattr("llm.local_sources.local_server_for_install", AsyncMock(return_value=("server", 8210, True)))
+    recorded = replace(MODEL, context_window=1_048_576)
+    monkeypatch.setattr("llm.local_model.set_up_model", lambda: recorded)
+    monkeypatch.setattr("llm.local_keep_loaded._model_rows", AsyncMock(return_value=[{"id": MODEL.model}]))
+    monkeypatch.setattr("llm.providers.omlx_lifecycle.read_loaded", AsyncMock(return_value=[]))
+    keep = AsyncMock(return_value={"status": "loaded"})
+    monkeypatch.setattr(local_setup_flow, "keep_loaded", keep)
+
+    assert (await local_setup_flow._setup_new_omlx(lambda *_a, **_k: None, [], MODEL, retry_after_load_failure=True))["ok"]
+    keep.assert_awaited_once_with("server", recorded, force_pin=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("verdict,line", [("no_room", "Not loaded: needs 12 GB, 8 GB free for a model now"), ("no_memory", None)])
 async def test_refusal_is_a_referenced_start_failure_and_projected_fix(verdict, line, monkeypatch, tmp_path):
     monkeypatch.setattr("infra.config.STATE_ROOT", tmp_path)

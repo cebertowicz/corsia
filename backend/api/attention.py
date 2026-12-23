@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from api.attention_action_models import ClearBody, DisposeBody
 
 from host_access.decision_capability import INTERACTIVE_UI_HEADER, attach_user_decision_capability
-from infra.auth import authenticate, is_person_session, may_access_artifact, owns_thread, require_user
+from infra.auth import authenticate_async, is_person_session, may_access_artifact, owns_thread, require_user
 from infra.database import get_db
 from infra.db_async import run_in_db, run_read
 from parent_review import disposition as D
@@ -32,8 +32,8 @@ router.include_router(notifications_router)
 router.include_router(draft_ack_router)
 
 
-def _require_user(token: str) -> dict:
-    user = authenticate(token)
+async def _require_user(token: str) -> dict:
+    user = await authenticate_async(token)
     if user is None:
         raise HTTPException(status_code=401, detail="invalid token")
     return user
@@ -345,7 +345,7 @@ async def post_clear(artifact_id: str, body: ClearBody):
     An answered ask wakes its asker inside the write; that thread is driven
     once the write has committed, so its Turn starts now.
     """
-    user = _require_user(body.token)
+    user = await _require_user(body.token)
     await _authorize(artifact_id, user)
     woken: list[str] = []
     try:
@@ -370,7 +370,7 @@ async def post_clear(artifact_id: str, body: ClearBody):
 async def post_dispose(artifact_id: str, body: DisposeBody):
     """A parent disposition (S5b). A blocking review failure halts approve_to_user
     unless an authorized override (authority + reason) is supplied."""
-    user = _require_user(body.token)
+    user = await _require_user(body.token)
     await _authorize(artifact_id, user)
     # The actor a disposition acts AS (override / reroute) must be a thread the
     # caller can access — so a conductor thread cannot merely be named by id.

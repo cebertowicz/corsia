@@ -56,12 +56,15 @@ def started_by(requester_kind):
     return "person" if requester_kind == "user" else "agent"
 
 
-def end(db, claim, how, starter=None):
+def end(db, claim, how, starter=None, *, wrapped_up: bool = False):
     """``starter`` is who asked for a review fork, from a caller that has already let go of the request's
-    fork id; otherwise a review still holding that fork id is looked up."""
+    fork id; otherwise a review still holding that fork id is looked up. ``wrapped_up`` is whether the run
+    heard its wrap-up line: only a comment side run's runtime knows, so a review copy and a run that never
+    started record false."""
     now = datetime.now(timezone.utc)
     run_id, task_id, thread_id = str(claim["fork_id"]), str(claim["node_id"]), str(claim["thread_id"])
-    attrs = {"run_id": run_id, "task_id": task_id, "how": how}
+    attrs = {"run_id": run_id, "task_id": task_id, "how": how,
+             "wrapped_up": "true" if wrapped_up else "false"}
     claimed = _time(claim["claimed_at"])
     if claimed is not None:
         attrs["minutes_claimed"] = round(max(0, (now - claimed).total_seconds()) / 60, 6)

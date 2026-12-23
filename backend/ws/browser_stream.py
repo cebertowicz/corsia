@@ -16,7 +16,7 @@ from host_access import browser_control, browser_pane, browser_pane_state
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError
 from host_access.processes import ProcessOwnerError
-from infra.auth import authenticate, narrow_to_listener
+from infra.auth import authenticate_async, narrow_to_listener
 from infra.background_tasks import track_background_task
 from infra.database import get_db
 from infra.product_events import emit_product_event
@@ -65,7 +65,8 @@ async def _authenticate_pane_stream(ws: WebSocket) -> dict | None:
     try:
         message = await asyncio.wait_for(ws.receive_json(), timeout=10)
         token = message.get("token", "") if isinstance(message, dict) else ""
-        user = narrow_to_listener(ws, authenticate(token))
+        user = await authenticate_async(token)
+        user = narrow_to_listener(ws, user)
     except WebSocketDisconnect:
         return None  # The pane left first; there is no socket left to close.
     except (TimeoutError, ValueError):

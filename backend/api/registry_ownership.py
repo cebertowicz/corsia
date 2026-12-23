@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from infra import config
-from infra.auth import authenticate, may_access_artifact, require_human_user
+from infra.auth import authenticate_async, may_access_artifact, require_human_user
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.queries import get_thread_for_user
@@ -70,7 +70,7 @@ class ReleaseBody(BaseModel):
 @router.post("/artifacts/rehome")
 async def rehome_artifact(token: str, body: RehomeBody):
     """Explicitly transfer artifact ownership; generic register never does."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not (body.integration.strip() and body.type.strip() and body.external_id.strip()):
@@ -149,7 +149,7 @@ async def rehome_artifact(token: str, body: RehomeBody):
 @router.post("/artifacts/release")
 async def release_artifact(token: str, body: ReleaseBody):
     """Explicitly clear artifact ownership; no implicit workspace fallback."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not (body.integration.strip() and body.type.strip() and body.external_id.strip()):

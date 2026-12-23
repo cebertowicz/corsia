@@ -36,7 +36,7 @@ def _target(model: str = "target", *, provider: str = "omlx", harness: str = "na
 class Seat:
     """One oMLX seat on a disposable database: its status, models, loaded set and free room."""
 
-    def __init__(self, monkeypatch, tmp_path) -> None:
+    def __init__(self, monkeypatch, tmp_path, use_database) -> None:
         self.path = tmp_path / "seat.db"
         self.loaded: set[str] = set()
         self.room_gib = 100.0
@@ -54,7 +54,7 @@ class Seat:
         db.close()
         monkeypatch.setattr(network_discovery, "_LOADED_BY_SERVER", {SERVER: self.loaded})
         monkeypatch.setattr(local_model_load, "model_room_bytes", lambda: int(self.room_gib * GIB))
-        monkeypatch.setattr("infra.database.get_db", self.connect)
+        use_database(self.path)
         # Locality is llm.locality's to decide; this checks the row and endpoints readiness hands it.
         monkeypatch.setattr("llm.locality.server_on_this_mac", self._locality)
 
@@ -91,10 +91,10 @@ class Seat:
 
 
 @pytest.fixture
-def seat(monkeypatch, tmp_path) -> Seat:
+def seat(monkeypatch, tmp_path, use_database) -> Seat:
     monkeypatch.setattr(local_model_load, "_SEAT_LOCKS", {})
     monkeypatch.setattr(local_model_load, "_LOADS", {})
-    return Seat(monkeypatch, tmp_path)
+    return Seat(monkeypatch, tmp_path, use_database)
 
 
 @pytest.fixture

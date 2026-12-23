@@ -182,7 +182,7 @@ async def _drive(route: str, thread_id: str, live) -> None:
             thread_id, live, live.session, 1, "codex exited", _silent,
         )
     elif route == "interrupted_turn":
-        await codex_runtime._finish_interrupted_turn(
+        await codex_turn_settlement._finish_interrupted_turn(
             thread_id, live, "stop_requested", _silent,
         )
     elif route == "rejected_input":
@@ -245,6 +245,7 @@ async def test_codex_turn_is_owned_until_its_terminal_commits(
 ) -> None:
     """No Codex terminal route makes its own Turn look ownerless."""
     from subagents import codex_runtime
+    from subagents import codex_runtime_retire
 
     _reset_runtime()
     thread_id = f"codex-owned-{route}"
@@ -256,6 +257,11 @@ async def test_codex_turn_is_owned_until_its_terminal_commits(
     )
     monkeypatch.setattr(
         codex_runtime,
+        "_retire_registered_thread_artifacts",
+        lambda *_a, **_k: False,
+    )
+    monkeypatch.setattr(
+        codex_runtime_retire,
         "_retire_registered_thread_artifacts",
         lambda *_a, **_k: False,
     )

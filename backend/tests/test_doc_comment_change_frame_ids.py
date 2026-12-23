@@ -15,8 +15,6 @@ from delegation_docs_fixtures import _OWNER, _mk_thread, _registrable_roots, doc
 from test_doc_comment_change_frames import _settle, _user_comment
 from test_doc_suggestions import _own, _suggest
 
-pytestmark = pytest.mark.integration
-
 
 @pytest.fixture
 def sent(monkeypatch):

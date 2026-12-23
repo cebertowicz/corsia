@@ -105,8 +105,10 @@ async def _call_boundary(thread_id: str):
 def _patch_route_shell(monkeypatch) -> None:
     from api import thread_mutations as mutations
 
-    authenticate = lambda token: {"id": "steve"} if token == "tok" else None
-    monkeypatch.setattr(mutations, "authenticate", authenticate)
+    async def authenticate(token):
+        return {"id": "steve"} if token == "tok" else None
+
+    monkeypatch.setattr(mutations, "authenticate_async", authenticate)
     monkeypatch.setattr(mutations, "emit_product_event", lambda *_a, **_kw: None)
 
 

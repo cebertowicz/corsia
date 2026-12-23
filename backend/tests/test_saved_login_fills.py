@@ -270,11 +270,13 @@ def test_no_agent_tool_names_the_fill_approval_module():
         if ".venv" not in path.parts and "tests" not in path.parts
         and "saved_login_fills" in path.read_text(encoding="utf-8", errors="replace")
     }
-    # The approval route, fill executor, result recorder, saved-item approvals,
-    # scope lifecycle module and Activity's waiting requests use the shared store.
+    # The approval route, fill executor, result recorder, saved-item approvals, the guard's readiness lookup
+    # (it runs the fill's own checks before the page is refused), scope lifecycle module and Activity's
+    # waiting requests use the shared store.
     assert callers == {
-        "api/host_access.py", "host_access/browser_login_fill.py", "infra/saved_login_results.py",
-        "infra/saved_item_fills.py", "infra/saved_login_scope.py", "infra/activity_approval_rows.py",
+        "api/host_access.py", "host_access/browser_login_fill.py", "host_access/browser_login_ready.py",
+        "infra/saved_login_results.py", "infra/saved_item_fills.py", "infra/saved_login_scope.py",
+        "infra/activity_approval_rows.py",
     }
     scope_callers = {
         path.relative_to(backend).as_posix()
@@ -284,8 +286,8 @@ def test_no_agent_tool_names_the_fill_approval_module():
     }
     assert scope_callers == {
         "api/credential_scope.py", "core/thread_family.py", "host_access/browser_login_fill.py",
-        "infra/saved_item_fills.py", "infra/saved_login_fills.py", "infra/saved_login_results.py",
-        "infra/saved_logins.py",
+        "host_access/browser_login_ready.py", "infra/saved_item_fills.py", "infra/saved_login_fills.py",
+        "infra/saved_login_results.py", "infra/saved_logins.py",
     }
 
 
