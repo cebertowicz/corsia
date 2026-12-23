@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 from host_access import (
-    browser_cdp, browser_cli, browser_control, browser_dom_write, browser_identity, browser_output_blanking,
+    browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity, browser_output_blanking,
     browser_pane_state, browser_saved_fills, browser_session_commands as commands, browser_step_lifecycle as lifecycle,
     browser_upload,
 )
@@ -218,6 +219,15 @@ async def test_a_snapshot_in_a_filled_field_visit_returns_its_values_hidden(monk
     result = await Driver(monkeypatch, page=page).go(("snapshot",))
     assert "typedvalue-77" not in result
     assert json.loads(result)["data"]["snapshot"] == '- heading "Form" [level=1]\n- textbox "Key" [ref=e3]: [value hidden]'
+
+
+@pytest.mark.asyncio
+async def test_a_long_snapshots_values_are_hidden_off_the_event_loop(monkeypatch):
+    monkeypatch.setattr(lifecycle, "finished_visit", lambda _thread, visit: visit == VISIT)
+    threads, hide = [], browser_field_values.hidden_snapshot
+    monkeypatch.setattr(browser_field_values, "hidden_snapshot", lambda result: threads.append(threading.current_thread()) or hide(result))
+    await Driver(monkeypatch, page=_snapshot('- textbox "Key" [ref=e3]: typedvalue-77')).go(("snapshot",))
+    assert threads and threading.current_thread() not in threads
 
 
 @pytest.mark.asyncio

@@ -13,8 +13,11 @@ from host_access import browser_cli
 _LINE = re.compile(
     r'(?P<head>(?P<indent>\s*)- (?P<role>[A-Za-z][\w-]*))(?: (?P<name>"(?:\\.|[^"\\])*"))?'
     r"(?P<attributes>(?: \[[^\]]*\]| clickable| editable| focusable)*)(?P<shown>:(?P<value>\s.*)?)?")
+_LINE_START = re.compile(r"(?P<indent>\s*)- [A-Za-z]")
 _REF = re.compile(r"\bref=e\d+\b")
-_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+# Each number in a text, read from every place one can start: "No.19.99" holds .19 and 19.99. A minus sign is left out,
+# because in "ID-19.99" it is a dash.
+_NUMBER = re.compile(r"(?<!\d)(?=((?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?))")
 _TEXT_FIELDS = frozenset({"textbox", "searchbox", "combobox"})
 _NUMBER_FIELDS = frozenset({"spinbutton", "slider"})
 _DATE_FIELDS = frozenset({"Date", "DateTime", "InputTime"})
@@ -29,7 +32,8 @@ LINE_HIDDEN = "- [line hidden]"
 def _key(text: str) -> str:
     """Text as names and values are compared: without spaces and invisible characters, which a name and a value
     print differently (a name joins runs of spaces and leaves out a no-break space)."""
-    return "".join(char for char in text if not char.isspace() and unicodedata.category(char) not in {"Cc", "Cf"})
+    text = "".join(text.split())
+    return text if text.isprintable() else "".join(char for char in text if unicodedata.category(char) not in {"Cc", "Cf"})
 
 
 def _name(match: re.Match[str]) -> str | None:
@@ -60,8 +64,14 @@ class _Typed:
         if role in _NOT_TYPED or (role == "spinbutton" and value.strip() == "0"):
             return
         self.learn(value)
-        if role in _NUMBER_FIELDS and _NUMBER.fullmatch(value.strip()):
-            self.numbers.add(_single(value))
+        number = value.strip().lstrip("+-")
+        if role in _NUMBER_FIELDS and (match := _NUMBER.match(number)) and match[1] == number:
+            self.numbers.add(_single(number))
+
+    def keep_texts_in(self, names: list[str]) -> None:
+        """Drop the texts no name repeats, each looked up once in all the names, so few are left to compare by name."""
+        joined = "\n".join(map(_key, names))  # a key has no line break, so no text is found across two names
+        self.texts = {text for text in self.texts if text in joined}
 
     def shown_in(self, name: str) -> bool:
         key = _key(name)
@@ -77,29 +87,41 @@ def _kept_lines(snapshot: str, typed: _Typed) -> list[re.Match[str] | None]:
     can look like a snapshot line, so one that also appears whole as a text of the page counts as typed. Not
     learned from, because nobody typed it as text: a progress bar, a meter, the parts of a date or time and the
     text beneath a number ("mm" in an empty date would hide the name "Comments"), and a number field's 0, which
-    an empty date part shows. Their values are hidden on their own lines all the same.
+    an empty date part shows. Their values are hidden on their own lines all the same. A line that starts like a
+    snapshot line but can't be read may be a field, so the text beneath it is learned and the lines there are dropped.
     """
     parsed = [(line, _LINE.fullmatch(line)) for line in snapshot.split("\n")]
     texts = {_key(_name(match) or "") for _, match in parsed if match and match["role"] == "StaticText"} - {""}
     kept: list[re.Match[str] | None] = []
-    # Indents of the field, editable area and date the line is beneath, -1 for none. Lines beneath a field are dropped.
-    field_role, field_indent, editable_indent, date_indent = "", -1, -1, -1
+    # Indents of the field, editable area, date and unread line this line is beneath, -1 for none.
+    # Lines beneath a field or an unread line are dropped.
+    field_role, field_indent, editable_indent, date_indent, unread_indent = "", -1, -1, -1, -1
     for line, match in parsed:
         name = _name(match) if match else None
-        if match is None or name is None or _key(line) in texts:
+        start = None if _key(line) in texts else _LINE_START.match(line)
+        if start is None or match is None or name is None:
             typed.learn(line)
-            if field_indent < 0 and line.strip():
+        if start is None:  # a typed value running on
+            if field_indent < 0 and unread_indent < 0 and line.strip():
                 kept.append(None)
             continue
-        role, indent, value = match["role"], len(match["indent"]), match["value"] or ""
+        indent = len(start["indent"])
         if 0 <= field_indent < indent:
-            if role == "StaticText" and field_role in _TEXT_FIELDS:
+            if match and name and match["role"] == "StaticText" and field_role in _TEXT_FIELDS:
                 typed.learn(name)
             continue
-        field_role, field_indent = (role, indent) if role in _TEXT_FIELDS | _NUMBER_FIELDS else ("", -1)
-        editable_indent = editable_indent if editable_indent < indent else -1
-        date_indent = date_indent if date_indent < indent else -1
-        if role == "StaticText" and editable_indent >= 0:
+        field_role, field_indent = "", -1
+        editable_indent, date_indent, unread_indent = (
+            above if above < indent else -1 for above in (editable_indent, date_indent, unread_indent))
+        if match is None or name is None:
+            if unread_indent < 0:
+                kept.append(None)
+                unread_indent = indent
+            continue
+        role, value = match["role"], match["value"] or ""
+        if role in _TEXT_FIELDS | _NUMBER_FIELDS:
+            field_role, field_indent = role, indent
+        if role == "StaticText" and max(editable_indent, unread_indent) >= 0:
             typed.learn(name)
         # Outside a field, only an editable area shows typed text, and not every one is marked contenteditable.
         if editable_indent < 0 and role not in _NOT_TYPED and (value or "contenteditable" in match["attributes"]):
@@ -108,7 +130,8 @@ def _kept_lines(snapshot: str, typed: _Typed) -> list[re.Match[str] | None]:
             date_indent = indent
         elif date_indent < 0:
             typed.learn_value(role, value)
-        kept.append(match)
+        if unread_indent < 0:
+            kept.append(match)
     return kept
 
 
@@ -127,12 +150,14 @@ def hide_field_values(snapshot: str) -> str:
     """Hide every value in a snapshot, drop the text beneath each field, and hide each name that repeats a value.
 
     A name can repeat a value because the browser builds some names from what is inside an element. A line that
-    can't be parsed is hidden whole.
+    can't be parsed is hidden whole, with the lines beneath it. Run it off the event loop: a page decides how long
+    its snapshot is, and the time grows with it.
     """
     if snapshot.strip() in _NOTHING_SHOWN:
         return snapshot
     typed = _Typed()
     kept = _kept_lines(snapshot, typed)
+    typed.keep_texts_in([_name(match) or "" for match in kept if match])
     return "\n".join(LINE_HIDDEN if match is None else _shown(match, typed) for match in kept)
 
 

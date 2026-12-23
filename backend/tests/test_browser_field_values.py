@@ -123,6 +123,20 @@ def test_a_line_that_cannot_be_parsed_is_hidden_whole(line):
         '- heading "Hi" [ref=e2]\n- [line hidden]\n- link "Help" [ref=e3]')
 
 
+@pytest.mark.parametrize("before", ["", '    - textbox "B" [ref=e8]: other\n', "    - spinbutton [ref=e8]: 5\n", "- Date: 2031-04-05\n  - generic\n"],
+                         ids=["alone", "after-a-deeper-field", "after-a-deeper-number", "in-a-date"])
+@pytest.mark.parametrize("line", [
+    'textbox "A" [ref=e1] newword: Typed1', "generic [ref=e1] editable newword [contenteditable]: Typed1", "form newword",
+], ids=["field", "editable-area", "other"])
+def test_the_text_beneath_a_line_that_cannot_be_parsed_is_dropped_and_its_repeats_hidden(before, line):
+    hidden = hide_field_values(f'- form\n{before}  - {line}\n    - StaticText "Typed1"\n    - textbox [ref=e2]: Typed2\n'
+                               '      - StaticText "Typed2"\n    - generic wrong word\n      - StaticText "Typed3"\n'
+                               '  - cell "Typed1" [ref=e3]\n  - cell "Typed2" [ref=e4]\n  - cell "Typed3" [ref=e5]\n  - link "Help" [ref=e6]')
+    assert "Typed" not in hidden
+    assert hidden.endswith('\n- [line hidden]\n  - cell [name hidden] [ref=e3]\n  - cell [name hidden] [ref=e4]\n'
+                           '  - cell [name hidden] [ref=e5]\n  - link "Help" [ref=e6]')
+
+
 @pytest.mark.parametrize("line, expected", [
     ("- textbox [ref=e1]: Typed1", "- textbox [ref=e1]: [value hidden]"),
     ("- searchbox [ref=e1]: Typed1", "- searchbox [ref=e1]: [value hidden]"),
@@ -155,6 +169,12 @@ def test_every_lines_value_is_hidden(line, expected):
     ("- spinbutton [ref=e2]: 1000", "1e3"),
     ("- spinbutton [ref=e2]: 7", "007"),
     ("- slider [ref=e2]: 0.30000001192092896", "0.3"),
+    # The character before the number isn't part of it.
+    ("- spinbutton [ref=e2]: 123456792", "ID-123456789"),
+    ("- spinbutton [ref=e2]: 19.989999771118164", "Total-19.99"),
+    ("- spinbutton [ref=e2]: -19.989999771118164", "Total -19.99"),
+    ("- spinbutton [ref=e2]: 19.989999771118164", "No.19.99"),
+    ("- spinbutton [ref=e2]: 123456792", "Size1e123456789"),
     ("- generic [ref=e2] editable [contenteditable]: Typed1", "Typed1"),
     ("- generic [ref=e2] editable [contenteditable]\n  - paragraph\n    - StaticText \"Typed1\"", "Typed1"),
     ("- generic [ref=e2] focusable [tabindex]: One Typed1\n  - StaticText \"Typed1\"", "Typed1"),
@@ -162,6 +182,11 @@ def test_every_lines_value_is_hidden(line, expected):
 ])
 def test_what_each_kind_of_field_holds_is_hidden_in_other_names(field, name):
     assert hide_field_values(f'- cell "{name}" [ref=e1]\n{field}').startswith("- cell [name hidden] [ref=e1]\n")
+
+
+def test_a_slider_whose_value_is_more_than_a_number_hides_no_other_number():
+    snapshot = '- slider [ref=e1]: 5 stars\n- button "5 items" [ref=e2]'
+    assert hide_field_values(snapshot) == '- slider [ref=e1]: [value hidden]\n- button "5 items" [ref=e2]'
 
 
 def test_an_editable_area_keeps_the_elements_inside_it():
