@@ -9,6 +9,7 @@ from typing import Any
 import yaml
 
 from core.agent_kpi_formula import unfit
+from infra.measure_kpi_fields import check_kpi_fields
 from infra.measure_kpi_only import EVENTS_REFUSAL, check_kpi_only
 from infra.measure_level_rules import check_level_fields, check_order, is_id_or_enum
 from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS
@@ -296,6 +297,7 @@ def _declarations(data: dict[str, Any], kind: str, key: str, context: _Context) 
         if kind == "kpi":
             _check_operand_keys(str(name), spec, context)
             _check_kpi(str(name), spec, context)
+            check_kpi_fields(str(name), spec, partial(fail, context.lines))
         items.append((kind, str(name), spec))
     return items
 

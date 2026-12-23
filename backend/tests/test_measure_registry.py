@@ -238,6 +238,68 @@ def test_can_decide_check_4_allows_two_quality_kpis_per_workflow(tmp_path: Path)
     sync_skill(db(), path, spend)
 
 
+ALERTED_KPI = "alerted:\n  title: Alerted\n  unit: count\n  better: higher\n  formula: count\n  num: {event: qa.done}\n  min_n: 1\n  review: 5\n  alert: wake\n"
+
+
+def test_a_kpi_with_an_unknown_field_is_refused(tmp_path: Path) -> None:
+    text = small(ALERTED_KPI.replace("alert: wake\n", "alert: wake\n  colour: blue\n"))
+    message = refused(tmp_path, text)
+    line = text.splitlines().index("    colour: blue") + 1
+    use = "title, unit, better, formula, num, den, min_n, coverage, target, review, settle_days, alert, can_decide or decides_as"
+    assert message == f"measures.yaml line {line}: kpi alerted has an unknown field colour; use {use}."
+
+
+def test_a_kpi_alert_outside_wake_digest_off_is_refused(tmp_path: Path) -> None:
+    text = small(ALERTED_KPI.replace("alert: wake\n", "alert: wakeup\n"))
+    message = refused(tmp_path, text)
+    line = text.splitlines().index("    alert: wakeup") + 1
+    assert message == f"measures.yaml line {line}: kpi alerted alert 'wakeup' is not one of wake, digest, off. Use wake, digest or off."
+
+
+def test_a_kpi_better_outside_higher_lower_is_refused(tmp_path: Path) -> None:
+    text = small(ALERTED_KPI.replace("better: higher", "better: lower_is_better"))
+    message = refused(tmp_path, text)
+    line = text.splitlines().index("    better: lower_is_better") + 1
+    assert message == f"measures.yaml line {line}: kpi alerted better 'lower_is_better' is not one of higher, lower. Use higher or lower."
+
+
+@pytest.mark.parametrize("review, shown", [('"120"', "'120'"), ("false", "False"), (".nan", "nan"), (".inf", "inf")])
+def test_a_kpi_review_must_be_a_finite_number(tmp_path: Path, review: str, shown: str) -> None:
+    text = small(ALERTED_KPI.replace("review: 5", f"review: {review}"))
+    message = refused(tmp_path, text)
+    line = text.splitlines().index(f"    review: {review}") + 1
+    assert message == f"measures.yaml line {line}: kpi alerted review {shown} is not a finite number. Use a number, or remove review."
+
+
+def test_a_kpi_alert_wake_or_digest_without_review_or_better_is_refused(tmp_path: Path) -> None:
+    text = small(ALERTED_KPI.replace("  review: 5\n", ""))
+    no_review = refused(tmp_path, text)
+    line = text.splitlines().index("  alerted:") + 1
+    assert no_review == f"measures.yaml line {line}: kpi alerted has alert: wake but no review line. Add review: <value>, or set alert: off."
+    digest = small(ALERTED_KPI.replace("alert: wake\n", "alert: digest\n").replace("  review: 5\n", ""))
+    assert "kpi alerted has alert: digest but no review line. Add review: <value>, or set alert: off." in refused(tmp_path, digest)
+    no_better = small(ALERTED_KPI.replace("  better: higher\n", ""))
+    assert "kpi alerted has alert: wake but no better line. Add better: <value>, or set alert: off." in refused(tmp_path, no_better)
+
+
+def test_a_kpi_field_that_is_a_list_or_dict_is_refused_without_raising(tmp_path: Path) -> None:
+    alert = refused(tmp_path, small(ALERTED_KPI.replace("alert: wake", "alert: [wake]")))
+    assert "kpi alerted alert ['wake'] is not one of wake, digest, off. Use wake, digest or off." in alert
+    better = refused(tmp_path, small(ALERTED_KPI.replace("better: higher", "better: {way: down}")))
+    assert "kpi alerted better {'way': 'down'} is not one of higher, lower. Use higher or lower." in better
+
+
+def test_valid_alert_kpis_and_kpis_without_alert_sync(tmp_path: Path) -> None:
+    for kpi in (
+        ALERTED_KPI,
+        ALERTED_KPI.replace("alert: wake\n", "alert: off\n").replace("  review: 5\n", ""),
+        ALERTED_KPI.replace("  review: 5\n", "").replace("  better: higher\n", "").replace("alert: wake\n", ""),
+    ):
+        text = small(kpi)
+        path = skill_file(tmp_path, text)
+        assert sync_skill(db(), path, text)["namespace"] == "qa"
+
+
 def test_a_name_left_out_of_the_resynced_file_is_removed_and_no_longer_admitted() -> None:
     from infra.measure_admission import admit
 

@@ -35,7 +35,12 @@ SAVE_COMMITTED = "Saved and committed {sha} ({scope}). Reason recorded."
 SAVE_UNRECORDED = "Saved and committed {sha} with Reason: unrecorded. Pass reason on your next guidance save so the history says why."
 SAVE_UNSYNCED = ("Partly saved: commit {sha} landed, but Git's index still holds the old {paths} ({error}). Run "
                  "`{command}` before your next commit, or that commit will undo this change. Report this.")
-SAVE_FAILED = "Saved, but the commit failed: {error}. The change is on disk and not in history. Report this; do not claim it is recorded."
+SAVE_FAILED = ("Saved, but the commit failed: {error}. The change is on disk and not in history, "
+               "and saving the same text again will not record your reason. Give this reason with "
+               "your next change to the file. Report this; do not claim it is recorded.")
+# A save that is kept only when it is recorded: its files are back as they were.
+SAVE_NOT_KEPT = ("Not saved, because the commit failed: {error}. Nothing from this save was kept. "
+                 "Try it again; if it fails again, report this.")
 SAVE_HISTORY_OFF = "Saved. History is off: {why}."
 SAVE_STALE = "Error: {path} changed since this save read it; nothing was written. Re-read it and retry."
 

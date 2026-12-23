@@ -244,8 +244,10 @@ class ToolRegistry(ToolStore):
         # A tool that states its own remedy gets no generic hint on the
         # errors it authors: its schema violations and its refusals name
         # the exact fix, and "try a different approach" contradicts them.
-        # Errors this registry authors below - identity, drain, an
-        # unhandled exception - are not the tool's, and keep the hint.
+        # Errors this registry authors below - identity, an unhandled
+        # exception - are not the tool's, and keep the hint. A failure whose
+        # text doesn't start with "Error" gets none: typing a verdict
+        # doesn't change what the agent reads.
         _hint_suffix = "" if tool.self_describing_errors else _HINT
         try:
             model_params = tool.decode_string_arguments(
@@ -284,7 +286,7 @@ class ToolRegistry(ToolStore):
                 tool, name, model_params, execution_params, thread_context,
             )
             if is_error_result(result):
-                return carry_failure(result, result + _hint_suffix)
+                return carry_failure(result, result + (_hint_suffix if result.startswith("Error") else ""))
             set_attrs(_tool_span, {
                 "tool.result_size_chars": len(result) if isinstance(result, str) else 0,
             })

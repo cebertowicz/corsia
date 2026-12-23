@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import sqlite3
 import uuid
 from functools import partial
 from pathlib import Path
@@ -167,7 +166,7 @@ async def run_claimed(
         logger.error("script schedule {} failed unexpectedly: {}", schedule.id, type(exc).__name__)
         approved = ((schedule.payload or {}).get("authentication") or {}).get("state") == "approved"
         report = await _blanked_error(schedule, f"the runner failed: {exc}", approved)
-    report = await _stamped(schedule, report)
+    report = await _stamped(schedule, report, step=step_run is not None)
     report = await script_event_lines.admit_events(
         schedule, report, rule_run.trace if rule_run else (), rule_run.decision_id if rule_run else None,
         started_by=rule_run.started_by if rule_run else None,
@@ -187,30 +186,36 @@ async def run_claimed(
         await _drive_owner(schedule.thread_id)
 
 
-async def _stamped(schedule: Schedule, report: RunReport) -> RunReport:
+async def _stamped(schedule: Schedule, report: RunReport, *, step: bool = False) -> RunReport:
     """Resolve the workflow stamp before settling, off the database pool (it reads Git).
 
-    The owner rule is read live; a failure to resolve records the rows unversioned.
+    The owner rule is read live; a failure to resolve records the rows unversioned. A step's
+    script (``step``) also resolves the workflow its file is kept in; unresolved, its lines are
+    admitted as the registrant's, so another agent's event stays refused.
     """
     workflow = (schedule.payload or {}).get("workflow")
-    if not workflow or not (report.measures or report.events):
+    if not (report.measures or report.measure_refusals or report.events) or not (workflow or step):
         return report
 
+    project = None if schedule.scope_id == WORKSPACE_SCOPE else schedule.scope_id
+
     def resolve():
-        from tools.workflow_owners import workflow_stamp
+        from tools.workflow_owners import script_workflow_stamp, workflow_stamp
 
         db = get_db()
         try:
-            return workflow_stamp(schedule.thread_id, str(workflow), db)
+            return {
+                "workflow_stamp": workflow_stamp(schedule.thread_id, str(workflow), db) if workflow else None,
+                "step_workflow": script_workflow_stamp(schedule.script_path or "", schedule.thread_id, project, db) if step else None,
+            }
         finally:
             db.close()
 
     try:
-        stamp = await run_off_db(resolve)
-    except (OSError, RuntimeError, ValueError, sqlite3.Error):  # unresolved: unversioned, never a failed run
-        logger.exception("script schedule {} could not resolve workflow {}", schedule.id, workflow)
-        stamp = None
-    return dataclasses.replace(report, workflow_stamp=stamp)
+        return dataclasses.replace(report, **await run_off_db(resolve))
+    except Exception:  # noqa: BLE001 - unresolved: unversioned, never a failed run or a step's lost verdict
+        logger.exception("script schedule {} could not resolve its workflow {}", schedule.id, workflow or "folder")
+        return report
 
 
 def _record_settle_failure(

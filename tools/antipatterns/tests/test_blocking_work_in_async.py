@@ -449,10 +449,9 @@ def test_an_allowlisted_file_is_skipped(run_engine):
 
 # --- The per-call baseline ----------------------------------------------------
 
-#: The product file with the most baselined calls, so a test on it exercises the
-#: mechanism where the gate is most likely to be widened back to a whole file.
-_BASELINED = "backend/automation/restart_webhooks.py"
-_NEEDLE = "    replayed: list[str] = []\n"
+#: A product file with baselined calls in more than one scope, and a line in one of them.
+_BASELINED = "backend/automation/continuation/recovery.py"
+_NEEDLE = "    retried = 0\n"
 
 
 def _real(rel_path: str) -> str:
@@ -504,11 +503,11 @@ def test_a_baselined_product_file_passes_as_it_stands(run_engine):
 def test_a_new_call_in_a_baselined_product_file_is_flagged(run_engine):
     """The baseline names calls, not files: one more call here must fail the gate.
 
-    The same edit also proves the entries still hold — the file's own four
+    The same edit also proves the entries still hold — the file's own
     baselined calls stay exempt while the new one is the only finding.
     """
     source = _real(_BASELINED)
-    assert _NEEDLE in source, "restart_webhooks.replay_held_webhooks moved; update this test"
+    assert _NEEDLE in source, "recovery.recover_dispatched moved; update this test"
     inserted = _NEEDLE + "    shutil.rmtree('/tmp/never-exists')\n"
     patched = source.replace(_NEEDLE, inserted, 1)
     added_line = source[: source.index(_NEEDLE)].count("\n") + 2

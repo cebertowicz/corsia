@@ -166,6 +166,7 @@ def test_real_safehouse_forwards_only_bound_invocation(monkeypatch, tmp_path, cu
     import subprocess
 
     from tools import shell_guard
+    from tools import repo_sandbox_profile
 
     safehouse = shell_guard.shutil.which("safehouse")
     reason = None
@@ -182,7 +183,7 @@ def test_real_safehouse_forwards_only_bound_invocation(monkeypatch, tmp_path, cu
             pytest.fail(reason + "; CI requires both jailed export cases to execute")
         pytest.skip(reason)
     monkeypatch.setenv("CORSIA_TOOL_INVOCATION_ID", "inherited-forgery")
-    monkeypatch.setattr(shell_guard, "list_registered_repo_policies", lambda: [])
+    monkeypatch.setattr(repo_sandbox_profile, "list_registered_repo_policies", lambda: [])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_rw", lambda: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_sandbox_add_dirs_rw", lambda _thread_id, policies=None: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_ro", lambda policies=None: [])

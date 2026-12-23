@@ -79,7 +79,7 @@ def events(monkeypatch):
             return True
         return False
 
-    monkeypatch.setattr(onboarding_events, "emit_product_event", capture)
+    monkeypatch.setattr(onboarding_events, "record_product_event", capture)
     return captured
 
 
@@ -799,7 +799,7 @@ class TestEvents:
 
         monkeypatch.setattr(analytics_db, "get_db", MissingEvent)
         persisted = Mock(side_effect=[False, True])
-        monkeypatch.setattr(onboarding_events, "emit_product_event", persisted)
+        monkeypatch.setattr(onboarding_events, "record_product_event", persisted)
         onboarding_events._emit_first(action, source_kind="test")
         assert action not in onboarding_events._emitted
         onboarding_events._emit_first(action, source_kind="test")

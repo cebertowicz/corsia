@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { desktopGeometry, hasClippedBar, isLow, isWithheld, phoneGeometry, type BarPoint, type ChartGeometry, type ChartItem } from './measurementBarChart';
+	import { NO_VALUE_HEIGHT, desktopGeometry, hasClippedBar, isLow, isWithheld, phoneGeometry, type BarPoint, type ChartGeometry, type ChartItem } from './measurementBarChart';
 
-	let { points, axisTitle, unit = 'week', averageName, caption, minN, minNText, ariaLabel, tickFormat, valueFormat, percent100 = false, showN = true, marks = [], scaleMax, missingText = 'too few' }: {
+	let { points, axisTitle, unit = 'week', averageName, caption, minN, minNText, ariaLabel, tickFormat, valueFormat, percent100 = false, showN = true, marks = [], scaleMax, missingText }: {
 		points: BarPoint[];
 		/** Names the measure and its unit; it is the y-axis title. */
 		axisTitle: string;
@@ -20,11 +20,12 @@
 		percent100?: boolean;
 		showN?: boolean;
 		scaleMax?: number;
+		/** Why this chart has no bar where the mark stands; without it the legend claims no reason. */
 		missingText?: string;
 		marks?: { index: number; label: string }[];
 	} = $props();
 
-	const spec = $derived({ points, axisTitle, tickFormat, valueFormat, minN, percent100, showN, scaleMax, missingText });
+	const spec = $derived({ points, axisTitle, tickFormat, valueFormat, minN, percent100, showN, scaleMax });
 	const phone = $derived(phoneGeometry(spec));
 	// The desktop plot is drawn at the card's own width, so text keeps its size and the bars fill the card.
 	let dskWidth = $state(0);
@@ -36,6 +37,10 @@
 	}
 	const plotWidth = $derived(dskWidth > 0 ? Math.max(560, Math.round(dskWidth)) : undefined);
 	const desktop = $derived(desktopGeometry(spec, plotWidth));
+	// The legend names the two solid colours only where a bar uses them; a hollow latest bar keeps the latest colour.
+	const barClasses = $derived(desktop.items.flatMap((item) => (item.kind === 'rect' ? [item.cls] : [])));
+	const anySolid = $derived(barClasses.includes('bar'));
+	const anyLatest = $derived(barClasses.some((cls) => cls === 'bar cur' || cls === 'bar low cur'));
 	const anyLow = $derived(points.some((p) => isLow(p, minN)));
 	const anyClip = $derived(!percent100 && hasClippedBar(points, minN));
 	const anyWithheld = $derived(points.some(isWithheld));
@@ -69,7 +74,7 @@
 			{/if}
 		{/each}
 		{#each visibleMarks as mark, i}
-			<line class="version-mark" x1={axisLabels[mark.index].x} x2={axisLabels[mark.index].x} y1={plotTop + band} y2={zero.y + band} />
+			<line class="version-mark" x1={axisLabels[mark.index].x} x2={axisLabels[mark.index].x} y1={plotTop + band} y2={zero.y + band - (isWithheld(points[mark.index]) ? NO_VALUE_HEIGHT : 0)} />
 			<text class="version-label" x={axisLabels[mark.index].x} y={32 + i * 12} text-anchor={axisLabels[mark.index].x < g.width / 2 ? 'start' : 'end'}>{mark.label}</text>
 		{/each}
 		{#if visibleMarks.length}
@@ -82,10 +87,11 @@
 
 <figure class="chart">
 	<div class="lg">
-		<span><i class="b"></i>One {unit}</span><span><i class="c"></i>Latest {unit}</span>
+		{#if anySolid}<span><i class="b"></i>One {unit}</span>{/if}
+		{#if anyLatest}<span><i class="c"></i>Latest {unit}</span>{/if}
 		{#if anyPartial}<span><i class="p"></i>Today so far: the day is still running</span>{/if}
 		{#if anyLow}<span><i class="h"></i>Hollow bar: {minNText} (low n){anyClip ? '; a bar taller than the axis is cut at the top and keeps its value' : ''}</span>{/if}
-		{#if anyWithheld}<span>No bar, "{missingText}": {missingText === 'too few' ? `too little behind that ${unit} to show a value` : `no value for that ${unit}`}</span>{/if}
+		{#if anyWithheld}<span><i class="m"></i>{missingText ?? `No value for that ${unit}`}</span>{/if}
 		{#if hasAverage}<span><i class="l"></i>{averageName}</span>{/if}
 	</div>
 	<div class="mob">{@render svg(phone)}</div>
@@ -96,7 +102,7 @@
 			<thead><tr><th scope="col">{unit === 'day' ? 'Day' : 'Week starting'}</th><th scope="col">{axisTitle}</th><th scope="col">n</th>{#if hasAverage}<th scope="col">{averageName}</th>{/if}</tr></thead>
 			<tbody>
 				{#each points.filter((p) => !p.empty) as point}
-					<tr><th scope="row">{point.start}</th><td>{point.value === null ? 'no value' : valueFormat(point.value)}{point.partial ? ', today so far' : isLow(point, minN) ? `, ${minNText}` : ''}</td><td>{point.n}</td>{#if hasAverage}<td>{point.ma === null ? 'none' : valueFormat(point.ma)}</td>{/if}</tr>
+					<tr><th scope="row">{point.start}</th><td>{point.value === null ? (missingText && isWithheld(point) ? `no value (${missingText})` : 'no value') : valueFormat(point.value)}{point.partial ? ', today so far' : isLow(point, minN) ? `, ${minNText}` : ''}</td><td>{point.n}</td>{#if hasAverage}<td>{point.ma === null ? 'none' : valueFormat(point.ma)}</td>{/if}</tr>
 				{/each}
 			</tbody>
 		</table>
@@ -120,14 +126,16 @@
 	.dsk { display: none; }
 	.lg { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11.5px; color: var(--mbc-muted); margin: 0 0 4px; }
 	.lg i { display: inline-block; vertical-align: -1px; margin-right: 5px; }
-	.lg .b { width: 10px; height: 10px; background: var(--mbc-bar); }
-	.lg .c { width: 10px; height: 10px; background: var(--mbc-current); }
-	.lg .p { width: 10px; height: 10px; border: 1.2px dashed var(--mbc-current); }
-	.lg .h { width: 10px; height: 10px; border: 1.2px solid var(--mbc-bar); }
+	.lg .b, .lg .c, .lg .p, .lg .h, .lg .m { width: 10px; height: 10px; }
+	.lg .b { background: var(--mbc-bar); }
+	.lg .c { background: var(--mbc-current); }
+	.lg .p { border: 1.2px dashed var(--mbc-current); }
+	.lg .h { border: 1.2px solid var(--mbc-bar); }
 	.lg .l { width: 16px; height: 0; border-top: 2px solid var(--mbc-ink); vertical-align: 3px; }
+	.lg .m { background: linear-gradient(45deg, transparent 45%, var(--mbc-muted) 45% 55%, transparent 55%), linear-gradient(-45deg, transparent 45%, var(--mbc-muted) 45% 55%, transparent 55%); }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 	svg text { fill: var(--mbc-muted); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
-	svg .tk, svg .xl, svg .xm, svg .nn, svg .lo { font-size: 11px; }
+	svg .tk, svg .xl, svg .xm, svg .nn { font-size: 11px; }
 	svg .vl { font-size: 11.5px; fill: var(--mbc-ink); font-weight: 650; paint-order: stroke; stroke: var(--mbc-halo); stroke-width: 4.5px; stroke-linejoin: round; }
 	svg .at { font-size: 11px; fill: var(--mbc-ink); font-weight: 650; }
 	svg .grid { stroke: var(--mbc-grid); stroke-width: 1; }
@@ -140,6 +148,7 @@
 	svg .ma { fill: none; stroke: var(--mbc-ink); stroke-width: 1.6; }
 	svg .xl.cur { font-weight: 750; fill: var(--mbc-ink); }
 	svg .brk { fill: none; stroke: var(--mbc-halo); stroke-width: 1.6; }
+	svg .none { fill: none; stroke: var(--mbc-muted); stroke-width: 1.2; }
 	svg .version-mark { stroke: var(--mbc-current); stroke-width: 1; }
 	svg .version-label { fill: var(--mbc-current); font-size: var(--text-caption); font-weight: var(--fw-semibold); }
 	@media (min-width: 900px) {
@@ -148,6 +157,5 @@
 		svg .at { font-size: 10.5px; }
 		svg .tk, svg .xl, svg .vl { font-size: 10.5px; }
 		svg .xm, svg .nn { font-size: 9.5px; }
-		svg .lo { font-size: 8.5px; }
 	}
 </style>

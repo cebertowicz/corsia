@@ -6,6 +6,7 @@ from typing import Any
 
 from infra.checkpoint_admission import IDLE_MIN_DELTA_TOKENS
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 
@@ -69,8 +70,17 @@ def _refusal_message(reason_key: str, details: dict[str, object]) -> str:
     return "Checkpoint is not available right now. Continue working and try after a later boundary."
 
 
+def _refused(text: str) -> ToolResultText:
+    """No checkpoint was requested; these answers don't start with "Error"."""
+    return ToolResultText(text, failed=True)
+
+
 class RequestCheckpointTool(Tool):
     """Request a bounded checkpoint at an agent-chosen work boundary."""
+
+    # Most refusals say what to do next ("Keep working", "Finish a turn first"); the generic
+    # "try a different approach" hint would contradict them.
+    self_describing_errors = True
 
     @property
     def name(self) -> str:
@@ -138,7 +148,7 @@ class RequestCheckpointTool(Tool):
                 )
             if prepared is None:
                 _emit(thread_id, "refused", "no_sealed_boundary", request_reason)
-                return _refusal_message("no_sealed_boundary", {})
+                return _refused(_refusal_message("no_sealed_boundary", {}))
             if isinstance(prepared, tuple):
                 checkpoint_request, provider_request = prepared
             else:
@@ -146,6 +156,7 @@ class RequestCheckpointTool(Tool):
                 provider_request = prepared.provider_request
             record = await request_checkpoint(checkpoint_request, provider_request)
             if record.id != checkpoint_request.id:
+                # One is already running for this thread, which is what the call asked for: done.
                 _emit(thread_id, "refused", "coalesced", request_reason)
                 return _refusal_message("coalesced", {})
             through_seq = record.through_seq
@@ -166,10 +177,10 @@ class RequestCheckpointTool(Tool):
             )
         except CheckpointTargetLimited:
             _emit(thread_id, "refused", "target_limited", request_reason)
-            return _refusal_message("target_limited", {})
+            return _refused(_refusal_message("target_limited", {}))
         except CheckpointNotReady as error:
             _emit(thread_id, "refused", error.reason_key, request_reason, **error.details)
-            return _refusal_message(error.reason_key, error.details)
+            return _refused(_refusal_message(error.reason_key, error.details))
         except Exception as error:
             _emit(thread_id, "failed", "failed", request_reason, error=type(error).__name__)
-            return "Checkpoint request failed. Continue working; the server recorded the failure."
+            return _refused("Checkpoint request failed. Continue working; the server recorded the failure.")

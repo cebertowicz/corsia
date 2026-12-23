@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from subagents import codex_runtime
+from subagents import codex_turn_settlement
 from subagents.codex_app_server import CodexAppServerSession
 from subagents.codex_inbox_batch import deliver_live_inbox_batch
 from test_codex_inbox_steer import (
@@ -173,7 +174,7 @@ async def test_rejected_input_quarantines_fenced_input_and_drives_successor(
     session = CodexAppServerSession(binary="codex", task=None)
     live = _install_live(thread_id, admission.batch.identity, session)
     try:
-        await codex_runtime._finish_rejected_input(
+        await codex_turn_settlement._finish_rejected_input(
             thread_id, live, admission.batch.identity, "provider rejected", lambda *_args: None,
         )
     finally:

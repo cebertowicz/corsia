@@ -1199,6 +1199,7 @@ async def test_invalid_git_symlink_does_not_quarantine_unrelated_paths(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import sandbox_config, shell_guard
+    from tools import repo_sandbox_profile
     from tools.filesystem import WriteFileTool
 
     repo = tmp_path / "invalid-repo"
@@ -1212,7 +1213,7 @@ async def test_invalid_git_symlink_does_not_quarantine_unrelated_paths(
     )
     monkeypatch.setattr(sandbox_config, "_STATIC_ALLOWED_RW", [tmp_path.resolve()])
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [policy],
     )
@@ -1272,6 +1273,7 @@ def test_unsupported_pinned_repo_profile_quarantines_external_git_metadata(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import repo_sandbox_profile
 
     repo = _git_repo(tmp_path / "repo")
     refs = repo / ".git" / "refs"
@@ -1279,7 +1281,7 @@ def test_unsupported_pinned_repo_profile_quarantines_external_git_metadata(
     refs.rename(external_refs)
     refs.symlink_to(external_refs, target_is_directory=True)
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
     )
@@ -1294,6 +1296,8 @@ def test_unsupported_pull_profile_keeps_git_metadata_read_only(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import repo_sandbox_profile
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "repo")
     refs = repo / ".git" / "refs"
@@ -1301,7 +1305,12 @@ def test_unsupported_pull_profile_keeps_git_metadata_read_only(
     refs.rename(external_refs)
     refs.symlink_to(external_refs, target_is_directory=True)
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
+        "list_registered_repo_policies",
+        lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
+    )
+    monkeypatch.setattr(
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
     )
@@ -1463,12 +1472,13 @@ def test_shell_guard_uses_registered_pin_not_corsia_specific_paths(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "customer-repo", branch="release")
     worktree = _linked_worktree(repo)
     policy = RepoPolicy("customer", "web", repo.resolve(), "release", True)
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [policy],
     )
@@ -1483,7 +1493,7 @@ def test_shell_guard_uses_registered_pin_not_corsia_specific_paths(
     ) is None
 
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("customer", "web", repo.resolve(), None, False)],
     )
@@ -1502,10 +1512,11 @@ def test_pinned_base_branch_mutations_return_direct_recovery_commands(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "repo", branch="release")
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("customer", "web", repo.resolve(), "release", True)],
     )
@@ -1524,11 +1535,12 @@ def test_pinned_base_allows_literal_remote_fetch_and_fast_forward_pull(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "repo", branch="release")
     _add_remote(repo, "origin")
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("customer", "web", repo.resolve(), "release", True)],
     )
@@ -1565,6 +1577,7 @@ def test_pinned_base_allows_fetch_for_remote_configured_via_include(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "repo", branch="release")
     included = tmp_path / "included.gitconfig"
@@ -1581,7 +1594,7 @@ def test_pinned_base_allows_fetch_for_remote_configured_via_include(
         text=True,
     )
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("customer", "web", repo.resolve(), "release", True)],
     )
@@ -1597,6 +1610,7 @@ def test_pinned_base_ignores_remotes_configured_only_globally(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "repo", branch="release")
     fake_home = tmp_path / "fake-home"
@@ -1614,7 +1628,7 @@ def test_pinned_base_ignores_remotes_configured_only_globally(
     monkeypatch.setenv("HOME", str(fake_home))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(fake_home / ".gitconfig"))
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("customer", "web", repo.resolve(), "release", True)],
     )
@@ -1629,12 +1643,13 @@ def test_pinned_repo_sandbox_profile_denies_base_and_allows_worktree(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import repo_sandbox_profile
 
     repo = _git_repo(tmp_path / "workspace" / "project" / "source" / "app")
     worktree = _linked_worktree(repo)
     policy = RepoPolicy("p1", "app", repo.resolve(), "main", True)
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [policy],
     )
@@ -1681,12 +1696,19 @@ def test_pinned_repo_sandbox_profile_denies_base_and_allows_worktree(
 def test_recovery_commands_receive_only_narrow_write_exceptions(tmp_path, monkeypatch):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import repo_sandbox_profile
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "repo")
     _add_remote(repo, "origin")
     policy = RepoPolicy("p1", "app", repo.resolve(), "main", True)
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
+        "list_registered_repo_policies",
+        lambda: [policy],
+    )
+    monkeypatch.setattr(
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [policy],
     )
@@ -1805,11 +1827,18 @@ def test_new_worktree_branch_requires_no_track_before_git_runs(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import repo_sandbox_profile
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "repo")
     policy = RepoPolicy("p1", "app", repo.resolve(), "main", False)
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
+        "list_registered_repo_policies",
+        lambda: [policy],
+    )
+    monkeypatch.setattr(
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [policy],
     )
@@ -1849,6 +1878,7 @@ def test_existing_local_branch_can_be_reattached_without_tracking(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import git_command_shape
 
     repo = _git_repo_with_commit(tmp_path / "repo")
     subprocess.run(
@@ -1857,7 +1887,7 @@ def test_existing_local_branch_can_be_reattached_without_tracking(
         capture_output=True,
     )
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
     )
@@ -1877,10 +1907,17 @@ def test_existing_local_branch_can_be_reattached_without_tracking(
 def test_git_write_exceptions_require_literal_trusted_git(tmp_path, monkeypatch):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import repo_sandbox_profile
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "repo")
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
+        "list_registered_repo_policies",
+        lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
+    )
+    monkeypatch.setattr(
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
     )
@@ -1919,10 +1956,17 @@ def test_worktree_management_receives_narrow_write_exceptions(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import repo_sandbox_profile
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "repo")
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
+        "list_registered_repo_policies",
+        lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
+    )
+    monkeypatch.setattr(
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
     )
@@ -1950,11 +1994,12 @@ def test_worktree_lifecycle_paths_cannot_escape_registered_root(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "repo")
     outside = tmp_path / "outside"
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
     )
@@ -1972,12 +2017,13 @@ def test_worktree_move_destination_cannot_escape_registered_root(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "repo")
     worktree = _linked_worktree(repo)
     outside = tmp_path / "moved-feature"
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
     )
@@ -2014,10 +2060,11 @@ def test_worktree_paths_reject_shell_parameter_expansion(tmp_path, monkeypatch):
 def test_privileged_git_rejects_shell_redirection(tmp_path, monkeypatch):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import repo_sandbox_profile
 
     repo = _git_repo(tmp_path / "repo")
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
     )
@@ -2041,6 +2088,7 @@ async def test_shell_runs_real_worktree_lifecycle_without_switching_base(
 
     from infra.project_repo_policy import RepoPolicy
     from tools import shell, shell_guard, worktrees
+    from tools import git_command_shape
 
     repo = tmp_path / "repo"
     subprocess.run(
@@ -2077,6 +2125,7 @@ async def test_shell_runs_real_worktree_lifecycle_without_switching_base(
     )
     policy = RepoPolicy("p1", "app", repo.resolve(), "dev", True)
     monkeypatch.setattr(shell_guard, "list_registered_repo_policies", lambda: [policy])
+    monkeypatch.setattr(git_command_shape, "list_registered_repo_policies", lambda: [policy])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_rw", lambda: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_sandbox_add_dirs_rw", lambda _thread_id, policies=None: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_ro", lambda policies=None: [])
@@ -2141,6 +2190,7 @@ async def test_shell_runs_real_fast_forward_pull_on_pinned_base(
 
     from infra.project_repo_policy import RepoPolicy
     from tools import shell, shell_guard
+    from tools import git_command_shape
 
     upstream = _git_repo_with_commit(tmp_path / "upstream")
     remote = tmp_path / "remote.git"
@@ -2182,6 +2232,7 @@ async def test_shell_runs_real_fast_forward_pull_on_pinned_base(
 
     policy = RepoPolicy("p1", "app", repo.resolve(), "main", True)
     monkeypatch.setattr(shell_guard, "list_registered_repo_policies", lambda: [policy])
+    monkeypatch.setattr(git_command_shape, "list_registered_repo_policies", lambda: [policy])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_rw", lambda: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_sandbox_add_dirs_rw", lambda _thread_id, policies=None: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_ro", lambda policies=None: [])
@@ -2205,12 +2256,19 @@ def test_worktree_git_access_does_not_reopen_base_git_identity(
 ):
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import repo_sandbox_profile
+    from tools import git_command_shape
 
     repo = _git_repo(tmp_path / "repo", branch="dev")
     worktree = _linked_worktree(repo)
     policy = RepoPolicy("p1", "app", repo.resolve(), "main", True)
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
+        "list_registered_repo_policies",
+        lambda: [policy],
+    )
+    monkeypatch.setattr(
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [policy],
     )
@@ -2261,6 +2319,8 @@ def test_real_worktree_git_profile_protects_common_control_files(
 
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import repo_sandbox_profile
+    from tools import git_command_shape
 
     repo = _git_repo_with_commit(tmp_path / "repo")
     worktree = repo / ".worktrees" / "feature"
@@ -2272,7 +2332,12 @@ def test_real_worktree_git_profile_protects_common_control_files(
     )
     policy = RepoPolicy("p1", "app", repo.resolve(), "main", True)
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
+        "list_registered_repo_policies",
+        lambda: [policy],
+    )
+    monkeypatch.setattr(
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [policy],
     )

@@ -9,14 +9,28 @@ tracked task outlives the storage teardown that follows it.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from typing import Any
 
 from loguru import logger
 
 from app_shutdown_join import join_cleanup
 
+
+class _TaskSet(set[asyncio.Task[Any]]):
+    """A set whose iteration reads a snapshot, so another loop's thread may add or discard.
+
+    A task on another loop is tracked and finished on that loop's thread, so the set can
+    change size mid-iteration. ``set.copy`` takes the whole copy in one step (under the
+    GIL, or the set's own lock on a free-threaded build); a Python-level loop does not.
+    """
+
+    def __iter__(self) -> Iterator[asyncio.Task[Any]]:
+        return set.__iter__(self.copy())
+
+
 # Strong references keep detached provider work alive through completion.
-background_tasks: set[asyncio.Task[Any]] = set()
+background_tasks: set[asyncio.Task[Any]] = _TaskSet()
 
 
 def _observe_background_task(task: asyncio.Task[Any]) -> None:
@@ -43,16 +57,6 @@ def track_background_task(task: asyncio.Task[Any]) -> None:
     task.add_done_callback(_observe_background_task)
 
 
-def _tracked() -> set[asyncio.Task[Any]]:
-    """A snapshot of the tracked set, safe while another loop's thread adds or discards.
-
-    A task on another loop is tracked and finished on that loop's thread, so the set can
-    change size mid-iteration. ``set.copy`` takes the whole copy in one step (under the
-    GIL, or the set's own lock on a free-threaded build); a Python-level loop does not.
-    """
-    return background_tasks.copy()
-
-
 def _stranded(task: asyncio.Task[Any]) -> bool:
     """A pending task whose loop has closed: it can never run, finish, be cancelled or joined."""
     return not task.done() and task.get_loop().is_closed()
@@ -60,7 +64,7 @@ def _stranded(task: asyncio.Task[Any]) -> bool:
 
 def remaining() -> int:
     """Tracked tasks still running: the residue the shutdown drain must join."""
-    return sum(1 for task in _tracked() if not task.done() and not _stranded(task))
+    return sum(1 for task in background_tasks if not task.done() and not _stranded(task))
 
 
 def _drop(task: asyncio.Task[Any]) -> None:
@@ -70,7 +74,7 @@ def _drop(task: asyncio.Task[Any]) -> None:
 
 def _drop_stranded() -> None:
     """Stop tracking tasks stranded on a closed loop, naming each one dropped."""
-    for task in [task for task in _tracked() if _stranded(task)]:
+    for task in [task for task in background_tasks if _stranded(task)]:
         _drop(task)
 
 
@@ -79,7 +83,7 @@ def _cancel_on_other_loops(running: asyncio.AbstractEventLoop) -> None:
 
     A loop that closes after the stranded check refuses the call; its task is stranded.
     """
-    for task in _tracked():
+    for task in background_tasks:
         if task.done() or task.get_loop() is running:
             continue
         try:
@@ -105,7 +109,7 @@ async def drain() -> None:
     pending_cancel: asyncio.CancelledError | None = None
     _drop_stranded()
     _cancel_on_other_loops(running)
-    while tasks := tuple(task for task in _tracked() if not task.done() and task.get_loop() is running):
+    while tasks := tuple(task for task in background_tasks if not task.done() and task.get_loop() is running):
         for task in tasks:
             task.cancel()
         _, pass_cancel = await join_cleanup(tasks)

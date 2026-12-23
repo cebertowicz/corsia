@@ -1961,6 +1961,29 @@ def test_backend_status_reports_source_and_frontend_dirty_states() -> None:
     assert "Dirty state: backend dirty, frontend dirty, checkout clean" in result.stdout
 
 
+def test_backend_status_of_an_installed_app_reports_no_checkout() -> None:
+    result = _run_bash(
+        """
+    ok() { :; }
+    fail() { printf 'FAIL: %s\\n' "$*" >&2; }
+    BACKEND_PORT=9999
+    source scripts/corsia.d/runtime.sh
+    is_app_mode() { return 0; }
+    curl() {
+        printf '%s' '{"frontend":{"full_hash":"abc123","dirty":true},"backend":{"full_hash":"abc123","dirty":true}}'
+    }
+    service_managed() { return 1; }
+    backend_pids() { :; }
+    print_backend_status
+    """
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Revision: abc123" in result.stdout
+    assert "Checkout" not in result.stdout
+    assert "Dirty state" not in result.stdout
+
+
 def test_backend_status_rejects_mixed_runtime_revisions() -> None:
     result = _run_bash(
         """

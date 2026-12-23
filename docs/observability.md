@@ -28,7 +28,10 @@ event) because the two surfaces answer different questions.
 ## Wrappers (the only public surface)
 
 - **Backend:** `backend/infra/product_events.py` →
-  `emit_product_event(category, action, *, thread_id, user_id, properties)`
+  `emit_product_event(category, action, *, thread_id, user_id, properties)`.
+  It queues the event for one writer thread and returns, so no caller waits
+  for the analytics store. A caller that must know whether the event was saved uses
+  `record_product_event`, with the same arguments: it writes before it returns.
 - **Frontend:** `frontend/src/lib/product_events.ts` →
   `emitProductEvent(category, action, properties)`
 - **Dev tooling (CLI):** `tools/antipatterns/` uses a small
@@ -175,6 +178,7 @@ All six onboarding events are backend-only lifecycle observations. They contain 
 |---|---|---|
 | `measure_key.minted` | An agent minted a key an outside tool sends its measures with; no properties beyond the defaults | backend |
 | `otlp_intake.request_accepted` | An outside tool's OTLP/HTTP logs request was accepted; `records` is how many records it held, `rejected` how many were refused | backend |
+| `otlp_intake.relay_batch_taken` | A batch that arrived over the relay connection was stored or refused for good; `records` is how many records it held, `rejected` how many were refused | backend |
 
 ### Project fence
 
@@ -366,8 +370,11 @@ Both wrappers read environment variables; nothing is hard-coded.
 
 The DuckDB file is `analytics.duckdb` in the state root (`backend/infra/platform_paths.py`). Schema +
 indexes are bootstrapped lazily by `analytics_db.get_db()` on first
-emit. No daemon, no Colima, no API key — the wrapper writes to a local
-file synchronously; the `qh-query` CLI reads the same file.
+emit. No daemon, no Colima, no API key: the wrapper writes to a local
+file, which the `qh-query` CLI also reads. Called on an event loop,
+`emit_product_event` hands the write to the loop's default executor and
+returns, and shutdown waits for those writes (`flush`). Anywhere else it
+writes in place.
 
 The Slice-0 swap retired the `POSTHOG_*` backend env vars.
 
@@ -698,8 +705,7 @@ give: how many calls ran without a row and why, when recording or settlement
 failed, and how many calls a Turn terminal had to close as unknown (the
 `plan_dispatch.terminal_unknown` product event). One module outside the plans
 domain owns them, `backend/infra/plan_dispatch_events.py`, and writes every one
-off the event loop, because a product event is a synchronous analytics write:
-the tool boundary (`backend/tools/dispatch_ownership.py`, reached from
+off the event loop: the tool boundary (`backend/tools/dispatch_ownership.py`, reached from
 `backend/tools/recorded_call.py`) emits in the database
 worker right after the write it reports commits or fails, and the terminal
 settlement driver hands the count to that worker after the terminal write

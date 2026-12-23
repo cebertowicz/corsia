@@ -517,6 +517,7 @@ def test_deleted_source_link_keeps_workspace_repo_write_quarantined(
     monkeypatch,
 ):
     from tools import sandbox_config, shell_guard
+    from tools import git_command_shape
 
     workspace = tmp_path / "Documents"
     project = workspace / "projects" / "demo"
@@ -572,7 +573,7 @@ def test_deleted_source_link_keeps_workspace_repo_write_quarantined(
         for_write=True,
     )
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: stale,
     )

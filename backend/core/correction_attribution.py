@@ -339,6 +339,22 @@ def served_step_sql(node_alias: str) -> str:
             " AND served_plan.owner_kind='thread') END")
 
 
+def served_cte(plan_ids_sql: str) -> str:
+    """``served_step_sql``'s answer for every plan ``plan_ids_sql`` selects, as the CTE ``served(plan_id, step)``.
+
+    The rule depends on the plan alone. A read of whole plans works it out here once per plan and takes it
+    from ``SERVED_STEP``; ``served_step_sql`` would walk the delegating step's events again for every
+    top-level node of the plan. The ``+`` keeps SQLite off the owner index, which would visit every
+    thread's plan to find the few selected, so the plans are looked up by id.
+    """
+    return (f"served(plan_id,step) AS MATERIALIZED (SELECT p.id,{newest_attachment_sql('p')} FROM plans p"
+            f" WHERE +p.owner_kind='thread' AND p.id IN ({plan_ids_sql}))")
+
+
+#: ``served_step`` of node ``n`` in a read that carries ``served_cte``.
+SERVED_STEP = "CASE WHEN n.parent_id IS NULL THEN (SELECT step FROM served WHERE plan_id=n.plan_id) END"
+
+
 def _step_up(node: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) -> str | None:
     """The node a run walk visits next: the parent, or, for the top node of a worker's plan that carries the
     workflow of the step it was delegated from (``served_step``), that step, whose run it continues."""

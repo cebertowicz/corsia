@@ -92,7 +92,7 @@
 	// The person's moves, sent to the server and read back; setting aside the open item moves on to the next Today item.
 	const placing = createPlacing({
 		queue: () => store.queue, reload: () => store.reload(), openKey: () => openKey,
-		onLeft: (key) => { advance((store.queue?.items ?? []).filter((item) => !isLater(item) && item.key !== key), key); },
+		onLeft: (key) => { advance((store.queue?.items ?? []).filter((item) => item.key !== key), key); },
 	});
 	const todayCount = $derived(store.queue?.count ?? 0);
 	const notes = createNoteActions({ notifications: () => notifications, openKey: () => openKey, actOnOpen: () => acted(paneInstance), reload: () => store.reload() });
@@ -189,7 +189,7 @@
 		openKey = key;
 	}
 
-	/** Keep an approved review's unread document open; otherwise advance within its list. */
+	/** Keep an approved review's unread document open; otherwise advance within its list. A Later item opens only when picked. */
 	function advance(current: readonly ActivityQueueItem[], key: string) {
 		advancing = null;
 		kept = null;
@@ -197,7 +197,7 @@
 		const document = artifact ? store.queue?.notifications.items.find((item) => documentDetailOf(item)?.artifact_id === artifact) : undefined;
 		if (document) { openKey = document.key; return; }
 		const list = lastOpen ? tabOf(lastOpen) : tab;
-		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current);
+		const following = lastOpen?.kind === 'approval' ? null : followerOf(seen[list], key, current.filter((item) => !isLater(item)));
 		if (following) moveTo(following);
 		else { holdOpen = lastOpen?.kind === 'approval'; openKey = null; phoneOpen = false; paneInstance += 1; }
 		void refocus();

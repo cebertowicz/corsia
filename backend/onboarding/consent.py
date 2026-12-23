@@ -113,12 +113,11 @@ def _key(consent: Consent, operation: str, params: dict[str, Any] | None) -> tup
 
 def load_receipt(
     db, consent: Consent, operation: str, texts: ConsentTexts,
-    params: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The result recorded under ``operation`` for this consent, or None."""
     from plans import public
 
-    mutation_id, fingerprint = _key(consent, operation, params)
+    mutation_id, fingerprint = _key(consent, operation, None)
     try:
         return public.load_mutation_receipt(
             db, plan_id=consent.plan["id"], mutation_id=mutation_id,

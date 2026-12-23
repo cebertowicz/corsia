@@ -11,6 +11,7 @@ import json
 from typing import Any
 
 from infra.db_async import run_in_db, run_off_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 ACTIONS = ("status", "install", "connect", "check", "sign_out")
@@ -28,6 +29,24 @@ def _signin_with_next(signin: dict[str, Any]) -> dict[str, Any]:
     if cause == "vendor_login_failed":
         return signin | {"next": _LOGIN_FAILURE_NEXT}
     return signin
+
+
+def _failed(action: str, result: dict[str, Any]) -> bool:
+    """Whether the action did not do its job; status, check and sign_out report state and never fail here.
+
+    A connect did its job, as its description promises, only when the account is ready, the sign-in finished
+    (``completed``), or the sign-in waits with a ``user_code`` for the person to enter. Every other answer is
+    failed: a sign-in waiting with no code, any other status, or no sign-in at all (several rows, or a row
+    already signed in), when the account's state is not ready.
+    """
+    if action == "install":
+        return result.get("state") == "failed"
+    if action != "connect":
+        return False
+    if "signin" not in result:
+        return result.get("state") != "ready"
+    signin = result["signin"]
+    return not (signin.get("status") == "completed" or (signin.get("status") == "waiting" and signin.get("user_code")))
 
 
 def _account_row(account_id: str | None) -> dict | None:
@@ -121,6 +140,9 @@ async def _sign_out() -> dict[str, Any]:
 class GitHubAgentAccountTool(Tool):
     """Read and drive the agents' own GitHub account through the product's sign-in."""
 
+    # A failed install or connect answers in JSON; the registry's hint, appended after it, would break that JSON.
+    self_describing_errors = True
+
     @property
     def name(self) -> str:
         return "github_agent_account"
@@ -165,4 +187,4 @@ class GitHubAgentAccountTool(Tool):
             result = await handlers[action]()
         except AccountError as exc:
             return f"Error: {exc}"
-        return json.dumps(result, sort_keys=True)
+        return ToolResultText(json.dumps(result, sort_keys=True), failed=_failed(action, result))
