@@ -18,19 +18,13 @@ from infra.schema import SCHEMA_SQL
 
 @pytest.fixture
 def delete_db(tmp_path, monkeypatch):
-    # Isolate below ``get_db()`` rather than in front of it: redirecting
-    # ``DB_PATH`` and resetting the pool is what every other fixture in this
-    # tree does, and it holds for every module that reads the path -- including
-    # ones first imported while this fixture is live. Replacing ``get_db`` per
-    # module instead would isolate only the modules named here, and one of them
-    # imported later would keep the replacement after this fixture ended.
+    # Redirect ``DB_PATH`` rather than replace ``get_db``: a module first imported
+    # while a replacement is live keeps it after this fixture ends.
     db_path = tmp_path / "delete.db"
     from infra import config as config_mod, database
     monkeypatch.setattr(config_mod, "DB_PATH", db_path)
     monkeypatch.setattr(database, "DB_PATH", db_path)
     _reset_db_pool(database)
-    # The pooled thread-local connection *is* this fixture's connection, so
-    # production code opening its own handle sees the same rows.
     conn = database.get_db()
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA_SQL)
@@ -63,12 +57,7 @@ def delete_db(tmp_path, monkeypatch):
                         lambda *a, **kw: None)
 
     yield conn
-    # Symmetric with the reset at setup: this fixture is what moved the pool, so
-    # it is what puts it back. ``monkeypatch`` restores ``DB_PATH`` but knows
-    # nothing about the connection opened while the redirect was live -- left
-    # behind, it stays bound to a ``tmp_path`` database pytest then deletes.
-    # This runs before ``monkeypatch`` restores ``DB_PATH``, so the next test's
-    # ``get_db()`` opens against the restored path instead of reviving it.
+    # ``monkeypatch`` restores ``DB_PATH`` but not the connection opened under it.
     _reset_db_pool(database)
 
 
