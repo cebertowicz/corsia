@@ -197,6 +197,9 @@ async def _end_worker(cdp, session: str) -> None:
     A worker's script can put another close() in Chrome's place, and calling that ends nothing. So the call returns
     the function it called, which Chrome describes, and any but Chrome's own fails the clear. The function must also
     return nothing: Chrome describes other built-in functions named close, such as a stream's, in the same words.
+
+    A worker that gives no answer fails the clear, even one that only waits for a slow response: nothing else shows
+    that it has ended.
     """
     try:
         await _end_workers_of(cdp, session)

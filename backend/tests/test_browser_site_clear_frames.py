@@ -306,6 +306,30 @@ async def test_a_worker_not_closed_by_chromes_own_close_fails_the_clear(chrome, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["dedicated", "shared"])
+@pytest.mark.parametrize("unanswered", ["Target.setAutoAttach", "Runtime.terminateExecution", "Runtime.evaluate"])
+async def test_a_worker_that_gives_no_answer_fails_the_clear(chrome, kind, unanswered):
+    """One that only waits for a slow response included: without an answer, nothing shows that it has ended."""
+    chrome.add("f", f"{SITE}/account", KEY)
+    if kind == "shared":
+        chrome.pages.append({"type": "shared_worker", "targetId": "worker", "url": f"{SITE}/shared.js"})
+    plain, asked = chrome._answer, []
+
+    async def with_worker(session, method, **params):
+        if method == "Target.setAutoAttach" and kind == "dedicated" and session == "f":
+            chrome.attached.append({"sessionId": "worker", "parentSessionId": "f"})
+        if method == unanswered and session == "worker":
+            asked.append(method)
+            await asyncio.Event().wait()
+        return await plain(session, method, **params)
+    chrome._answer = with_worker
+    with pytest.raises(TimeoutError):
+        await browser_site_clear.clear("ws://test", SITE)
+    assert asked == [unanswered]
+    assert not [method for method, _ in chrome.calls if method == "Storage.clearDataForOrigin"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("error", [refused(browser_site_clear.GONE[1]), asyncio.TimeoutError()])
 async def test_a_page_that_closes_while_its_scripts_stop_does_not_fail_the_clear(chrome, error):
     chrome.add("f", f"{SITE}/account", KEY)
