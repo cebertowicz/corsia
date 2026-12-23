@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect, type BrowserContext } from '@playwright/test';
-import { holdRequest, openLivePair, textDigest, watchPlacementReports } from '../support/liveConcurrency';
+import { holdRequest, markTexts, openLivePair, textDigest, watchPlacementReports } from '../support/liveConcurrency';
 import { seedLiveDocument, serverText } from '../support/liveDocument';
 import {
 	beginComment, commentWire, expectCorrelation, expectOneComment, insertPrefix,
@@ -269,13 +269,15 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			// Each pressed post went once, in order, under its own body; none went on the other document.
 			await expect.poll(() => creates.map((create) => create.body), { message: 'each pressed post went once, in order' }).toEqual([body, body, freshBody]);
 			expect(otherCreates).toEqual([]);
-			expectCorrelation(wire, creates[0], document.artifactId);
+			for (const create of creates) expectCorrelation(wire, create, document.artifactId);
 			await expect.poll(() => storedComments(request, document), { message: 'the document holds each posted comment once' }).toEqual([
 				expect.objectContaining({ id: creates[0].client_id, anchor_text: quote, body, from_off: 0, to_off: quote.length }),
 				expect.objectContaining({ id: creates[1].client_id, anchor_text: quote, body, from_off: 0, to_off: quote.length }),
 				expect.objectContaining({ id: creates[2].client_id, anchor_text: quote, body: freshBody, from_off: 0, to_off: quote.length }),
 			]);
 			expect((await storedComments(request, document)).every((comment) => comment.orphaned !== true)).toBe(true);
+			// Every comment on the passage draws its own mark, as expectOneComment checked for one.
+			await expect.poll(() => markTexts(reader), { timeout: 20_000 }).toEqual([quote, quote, quote]);
 			await expect(reader.getByText('Couldn’t find its place', { exact: true })).toHaveCount(0);
 			expect(await storedComments(request, other)).toEqual([]);
 		} finally { wire.release(); await context.close(); }
