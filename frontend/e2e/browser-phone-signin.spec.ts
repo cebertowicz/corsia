@@ -14,6 +14,16 @@ async function typeInLowField(page: Page, canvas: Locator) {
  return input;
 }
 
+/** Has the pane told of an open password step, as the host tells it; everything else stays the real stream. */
+async function openPasswordStep(page: Page) {
+ await page.routeWebSocket(url => /\/api\/browser\/[^/]+\/stream/.test(url.pathname), socket => {
+  socket.connectToServer().onMessage(message => {
+   socket.send(message);
+   if (typeof message === 'string' && JSON.parse(message).type === 'browser_metadata') socket.send(JSON.stringify({ type: 'browser_password_page', visible: true }));
+  });
+ });
+}
+
 test.describe('phone sign-in in the shared browser', () => {
  test.use({ viewport: { width: 393, height: 852 } });
  test.describe.configure({ timeout: 120_000 });
@@ -40,10 +50,11 @@ test.describe('phone sign-in in the shared browser', () => {
   await expect.poll(() => colorAt(canvas, 0.5 - 14 / resting.width, 1 - 38 / resting.height, [120, 0, 160]), { timeout: 20_000 }).toEqual([120, 0, 160]);
  });
 
- test('after a paste on a password page, a tap on a page button under the password notice presses it', async ({ page, request }, info) => {
+ test('while a password step is open, a tap on a page button under the password notice presses it', async ({ page, request }, info) => {
   test.skip(info.project.name !== 'chromium-mobile', 'touch-viewer journey');
   await phoneKeyboard(page, false);
-  const canvas = await openPane(page, request, probe.origin, 'signin-low&secret');
+  await openPasswordStep(page);
+  const canvas = await openPane(page, request, probe.origin);
   const resting = (await canvas.boundingBox())!;
   const notice = page.locator('.password-notice');
   await expect(notice).toBeVisible({ timeout: 20_000 });
