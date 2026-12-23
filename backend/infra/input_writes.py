@@ -381,7 +381,7 @@ async def dispatch_fenced_batch(
     try:
         result = await dispatcher(evidence)
     except BaseException as error:
-        if evidence.turn_owned:
+        if evidence.turn_owned or isinstance(error, GeneratorExit):  # discarded: startup recovery settles it
             raise
         if shutdown_before_write(error, evidence):
             await _write(lift_batch_fence, batch, attempt_id=attempt_id, db=db)

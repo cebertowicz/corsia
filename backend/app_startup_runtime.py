@@ -197,22 +197,6 @@ def _schedule_comment_search_fill() -> None:
     app_loop.submit(run_fill())
 
 
-def _schedule_pane_census() -> None:
-    """TEMPORARY with ``registry/pane_census.py``: log the file-list row counts on the bulk read lane.
-
-    Scheduled after restart recovery and the workspace passes, so the counts see what those passes
-    left, and nothing on the startup path waits on the scan.
-    """
-    import infra.app_loop as app_loop
-    from infra.db_async import run_bulk
-    from registry.pane_census import log_census
-
-    async def census() -> None:
-        await run_bulk(log_census)
-
-    app_loop.submit(census())
-
-
 def _schedule_current_corrections_classifier() -> None:
     """Reconcile off the startup path: verifying the installed asset hashes its files, and nothing waits on the result."""
     import infra.app_loop as app_loop
@@ -243,6 +227,17 @@ async def _reconcile_startup_forks() -> None:
     await reconcile_startup_checkpoints()
     await reconcile_startup_reviews()
     await reconcile_startup_side_runs()
+
+
+def start_head_checks_rearm() -> None:
+    """Startup's last step, so each head's one delayed read falls after webhooks are accepted.
+
+    Started earlier, that read can see a suite still running whose delivery then arrives before
+    the server listens: nothing would read the head again until the next start.
+    """
+    from events.connectors.github_head_checks import rearm_pending_heads
+
+    state._head_checks_rearm_task = asyncio.create_task(rearm_pending_heads())
 
 
 async def _start_runtime_services() -> None:
@@ -278,11 +273,12 @@ async def _start_runtime_services() -> None:
     from jobs.corrections_realtime import startup_scan
 
     set_corrections_waker(startup_scan)
-    recover_interrupted_install()
+    # Disk work, off the loop; the await keeps it finished before the step
+    # below verifies the folder this restore may replace.
+    await asyncio.to_thread(recover_interrupted_install)
     _schedule_current_corrections_classifier()
     _schedule_pinned_harness_install()
     _schedule_comment_search_fill()
-    _schedule_pane_census()
     startup_scan()
     from automation.plan_liveness import plan_liveness_sweep_loop
 
@@ -293,9 +289,6 @@ async def _start_runtime_services() -> None:
     state._cc_idle_retirement_task = asyncio.create_task(idle_retirement_loop())
     state._github_notifications_task = asyncio.create_task(notifications_poll_loop())
     state._github_notifications_agents_task = asyncio.create_task(notifications_poll_loop(agents=True))
-    from events.connectors.github_head_checks import rearm_pending_heads
-
-    state._head_checks_rearm_task = asyncio.create_task(rearm_pending_heads())
     # TODO(99e36462316848ccb9dbe2e8299ed066): wire repo-activity polling after lifecycle approval.
     state._mail_poller_task = asyncio.create_task(mail_poll_loop())
     state._library_refresh_task = asyncio.create_task(library_refresh_loop())

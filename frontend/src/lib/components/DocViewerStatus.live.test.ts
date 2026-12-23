@@ -272,3 +272,28 @@ it('uses enabled canonical Retry without leaking matched request reasons into th
 	expect(document.body.textContent).not.toContain('private fixture');
 	button('Copy text').click(); await vi.waitFor(() => expect(copy).toHaveBeenCalledWith('live text'));
 });
+
+it('offers no Retry when the only line is a file gone outside CORSIA, and offers it again beside another failure', () => {
+	setup();
+	session.admitFailures({ type: 'doc_opened', live: true, artifact_id: 'artifact', store_id: 'store', setup_incarnation: 'manager' });
+	const gone = 'This document was deleted or moved outside CORSIA. Your text stays here until you close it.';
+	session.handle({ type: 'doc_error', artifact_id: 'artifact', store_id: 'store', kind: 'file_gone', blocking: true, failure_generation: 5, message: gone });
+	render(); expect(host.textContent).toContain(gone);
+	expect(button('Retry')).toBeUndefined(); expect(button('Copy text')).toBeDefined();
+	session.handle({ type: 'doc_error', artifact_id: 'artifact', store_id: 'store', kind: 'store_refused', blocking: true, failure_generation: 6, message: 'disk fixture' });
+	flushSync(); expect(button('Retry')).toBeDefined();
+});
+
+it('marks a file gone outside CORSIA and keeps it in view when other failures fold away', () => {
+	setup();
+	session.admitFailures({ type: 'doc_opened', live: true, artifact_id: 'artifact', store_id: 'store', setup_incarnation: 'manager' });
+	const gone = 'This document was deleted or moved outside CORSIA. Your text stays here until you close it.';
+	const fail = (kind: string, failure_generation: number, message: string) => session.handle({ type: 'doc_error',
+		artifact_id: 'artifact', store_id: 'store', kind, blocking: true, failure_generation, message });
+	fail('store_refused', 5, 'disk fixture'); fail('publication_failed', 6, 'publish fixture'); fail('file_gone', 7, gone);
+	render();
+	const lines = [...host.querySelectorAll('.live-block span')];
+	expect(lines[0].textContent).toBe(gone);
+	expect(lines.map(line => line.classList.contains('gone'))).toEqual([true, false, false]);
+	expect(lines[2].textContent).toBe('+1 more');
+});

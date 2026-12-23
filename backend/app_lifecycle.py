@@ -15,7 +15,7 @@ from app_shutdown_refreshes import shutdown_refresh_owners
 from app_startup_runtime import (
     _start_runtime_services, _startup_harness_discovery as _startup_harness_discovery,
     _startup_cloud_discovery as _startup_cloud_discovery,
-    configure_sqlite_fetch_switch_interval, resume_local_setup, stop_runtime_logs,
+    configure_sqlite_fetch_switch_interval, resume_local_setup, start_head_checks_rearm, stop_runtime_logs,
 )
 from app_shutdown_native import remaining_native_owners, shutdown_native_turns
 import infra.app_loop as app_loop
@@ -139,6 +139,8 @@ async def lifespan(app: FastAPI):
         enabled, outside_address = await asyncio.gather(run_in_db(get_devices_enabled), run_in_db(get_devices_outside_address))
         await devices_runtime.restore(app, enabled, outside_address)
         await _start_otlp_listener()
+        from infra.relay_client import client as relay_client
+        await relay_client.restore()
         await start_documents()
         await resume_local_setup()
         schedule_usage_rollup_refresh()
@@ -150,6 +152,7 @@ async def lifespan(app: FastAPI):
                 startup_tasks[3], recovered, wakes, rolled_back_operation, logger,
             ),
         )
+        start_head_checks_rearm()
         startup_progress.finish()
         yield
     except asyncio.CancelledError as exc:
@@ -328,7 +331,7 @@ async def _shutdown_runtime_services(
     )
 
     pending_cancel = await _shutdown_owned_tasks(startup_tasks, _log_shutdown)
-    (devices_failure, otlp_failure), pending_cancel = await shutdown_listeners(
+    listener_failures, pending_cancel = await shutdown_listeners(
         _log_shutdown, pending_cancel, _run_cleanup_owner,
     )
     host_access_failure, host_access_cancel = await _shutdown_host_access(_log_shutdown)
@@ -382,7 +385,7 @@ async def _shutdown_runtime_services(
         (
             fork_failure, fork_count_failure, host_access_count_failure,
             process_count_failure, rollup_failure, refresh_failure, harness_failure,
-            process_failure, host_access_failure, devices_failure, otlp_failure, mcp_failure,
+            process_failure, host_access_failure, *listener_failures, mcp_failure,
             handoff_failure, background_failure,
             pool_failure,
         ),

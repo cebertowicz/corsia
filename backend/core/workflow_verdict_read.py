@@ -21,7 +21,8 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from core.cost_identity import IdentityResolver
 from api.measurement_model_cost import (MODEL_GROUPS_SQL, clear_chain, materialize_chain, query_model_costs,
                                         query_recording_gaps)
-from core.correction_attribution import attributed_facts, run_parents, run_roots, served_step_sql, workflow_run_of
+from core.correction_attribution import (SERVED_STEP, attributed_facts, run_parents, run_roots, served_cte,
+                                         workflow_run_of)
 from core.measurement_scope import Grain
 from infra.measure_registry import workflow_for_file
 from infra.packed_rows import fetch_all
@@ -106,25 +107,19 @@ def _nodes(db: sqlite3.Connection, plan_ids: Iterable[str] | None = None,
         refs = json_ids(workflow_refs)
         if refs == "[]":
             return []
-        query = f"""
-            WITH selected_plans AS (
-              SELECT DISTINCT plan_id FROM plan_nodes
-              WHERE workflow_ref IN (SELECT value FROM json_each(:workflow_refs))
-            )
-            SELECT id, plan_id, parent_id, follow_up_of, kind, state, assignee, workflow_ref, workflow_version, difficulty, size,
-              {served_step_sql('n')} AS served_step, created_at, updated_at FROM plan_nodes n
-            WHERE plan_id IN selected_plans
-        """
         params = {"workflow_refs": refs}
+        plans = """SELECT DISTINCT plan_id FROM plan_nodes
+                   WHERE workflow_ref IN (SELECT value FROM json_each(:workflow_refs))"""
+    elif plan_ids is not None:
+        params, plans = {"plans": json_ids(plan_ids)}, "SELECT value FROM json_each(:plans)"
     else:
-        query = f"""
-            SELECT id, plan_id, parent_id, follow_up_of, kind, state, assignee, workflow_ref, workflow_version, difficulty, size,
-              {served_step_sql('n')} AS served_step, created_at, updated_at FROM plan_nodes n
-        """
-        params = {} if plan_ids is None else {"plans": json_ids(plan_ids)}
-        if plan_ids is not None:
-            query += " WHERE plan_id IN (SELECT value FROM json_each(:plans))"
-    return [dict(row) for row in fetch_all(db, query, params)]
+        params, plans = {}, "SELECT id FROM plans"
+    return [dict(row) for row in fetch_all(db, f"""
+        WITH selected_plans(plan_id) AS ({plans}), {served_cte("SELECT plan_id FROM selected_plans")}
+        SELECT id, plan_id, parent_id, follow_up_of, kind, state, assignee, workflow_ref, workflow_version, difficulty, size,
+          {SERVED_STEP} AS served_step, created_at, updated_at FROM plan_nodes n
+        WHERE plan_id IN (SELECT plan_id FROM selected_plans)
+    """, params)]
 
 
 def workflow_definitions(db: sqlite3.Connection) -> tuple[dict[str, list[Definition]], dict[str, str]]:
@@ -231,7 +226,11 @@ def read_snapshot(db: sqlite3.Connection, *, now: datetime | None = None,
         run_id = workflow_run_of(fact.node_id, parents, root_ids)
         facts[run_id].append(CorrectionFact(
             fact.source_kind, fact.source_id, fact.source_at or "", fact.counter, fact.is_correction,
+            fact.sent_back_by_person,
         ))
+    members: dict[str, list[str]] = defaultdict(list)
+    for node_id in parents:
+        members[workflow_run_of(node_id, parents, root_ids)].append(node_id)
     judged = [node for node in roots if judged_version(node["workflow_version"])]
     judged_ids = {node["id"] for node in judged}
     trees = _subtrees(nodes, root_ids)
@@ -254,7 +253,8 @@ def read_snapshot(db: sqlite3.Connection, *, now: datetime | None = None,
             terminal, state = node_terminal_at(node, times), node["state"]
         by_workflow[node["workflow_ref"]].append(Run(
             node["id"], node["workflow_version"], group, node["created_at"], terminal, state,
-            tuple(sorted(facts.get(node["id"], ()), key=lambda f: (parse_ts(f.source_at), f.source_id)))))
+            tuple(sorted(facts.get(node["id"], ()), key=lambda f: (parse_ts(f.source_at), f.source_id))),
+            node_ids=tuple(members[node["id"]])))
     histories = []
     for ref in sorted(set(by_workflow) | set(excluded)):
         runs = by_workflow.get(ref, [])

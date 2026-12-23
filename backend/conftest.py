@@ -173,10 +173,9 @@ def mock_emit(monkeypatch):
         captured.append((event, thread_id))
         full.append((event, thread_id, dict(properties or {})))
 
-    monkeypatch.setattr(product_events, "emit_product_event", fake_emit)
-
-    # Patch names rebound by ``from infra.product_events import emit_product_event``.
-    for mod_name in (
+    # Patch names rebound by ``from infra.product_events import emit_product_event``. Import them all
+    # before faking the source: a module first imported after that would keep the fake past this test.
+    modules = [importlib.import_module(mod_name) for mod_name in (
         "api.threads",
         "api.thread_mutations",
         "ws.turn",
@@ -185,8 +184,8 @@ def mock_emit(monkeypatch):
         "api.uploads",
         "core.turns_util",
         "main",
-    ):
-        mod = importlib.import_module(mod_name)
+    )]
+    for mod in (product_events, *modules):
         if hasattr(mod, "emit_product_event"):
             monkeypatch.setattr(mod, "emit_product_event", fake_emit)
 
@@ -374,6 +373,7 @@ def integration_client(integration_workspace):
     import llm.live_cost_map as live_cost_map
     import ws.presence_control as presence_control
     import infra.bulletin_live as bulletin_live
+    import infra.service_log_writer as service_log_writer
     import plans.public as plans
     from main import app
     from fastapi.testclient import TestClient
@@ -431,6 +431,8 @@ def integration_client(integration_workspace):
         # fixtures repeatedly replace the active isolated database.
         suspended.enter_context(patch.object(usage_rollup, "schedule_refresh", lambda: None))
         suspended.enter_context(patch.object(live_cost_map, "_refresh", _skip_startup_network_refreshes))
+        # One log writer per process: the session app must not queue every later test's log lines.
+        suspended.enter_context(patch.object(service_log_writer, "start", lambda: None))
         for module, loop_name in _BACKGROUND_LOOPS:
             suspended.enter_context(
                 patch.object(module, loop_name, _suspend_forever)

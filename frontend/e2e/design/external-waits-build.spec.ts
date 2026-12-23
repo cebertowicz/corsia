@@ -472,7 +472,7 @@ test('plan copy: oversize count and resolved decision', async ({ page, request }
 			await shot(page, 'copy-4-1920');
 		}
 		await page.getByRole('button', { name: /1 decision/ }).click();
-		await expect(page.getByText('That decision is closed. Refreshing the plan.')).toBeVisible();
+		await expect(page.getByText('That decision no longer needs you.')).toBeVisible();
 		await shot(page, `copy-5-${width}`);
 	}
 });

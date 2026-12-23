@@ -13,6 +13,7 @@ from host_access import (
 )
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionError, BrowserSessionRecord, BrowserSetupError
+from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
 
 THREAD = "thread-command-pins"
 VISIT = "loader-visit"
@@ -36,6 +37,11 @@ def _fresh(monkeypatch):
 
 # --- _saved_command: the shapes a saved sign-in session refuses -------------------------------------------------
 
+def _staged_shot(name: str) -> str:
+    """A screenshot path in the private browser staging folder, where browser_screenshot has the browser write."""
+    return str(private_runtime_path(BROWSER_STAGING_DIR) / "corsia-browser-screenshot-x" / name)
+
+
 REFUSED_ON_A_SAVED_SESSION = [
     ("get", "html"), ("get", "value", "@e1"), ("get", "attr", "@e1", "value"), ("get", "title", "x"),
     ("snapshot", "-c"), ("snapshot", "-i", "-c"), ("snapshot", "#x"), ("snapshot", "-i", "x"),
@@ -44,6 +50,9 @@ REFUSED_ON_A_SAVED_SESSION = [
     ("fill", "@e1"), ("fill", "@e1", "a", "b"), ("fill", "-x", "v"),
     ("open",), ("open", "a", "b"), ("open", "javascript:alert(1)"), ("open", "java\nscript:alert(1)"),
     ("open", "JavaScript:alert(1)"),
+    ("tab", "1", "2"),
+    ("screenshot", _staged_shot("a.png"), _staged_shot("b.png")),
+    ("screenshot", "--full", _staged_shot("a.png"), _staged_shot("b.png")),
     ("reload", "x"), ("eval", "1"), ("unknown",),
 ]
 

@@ -9,7 +9,8 @@
 	import SetAsideButton from './SetAsideButton.svelte';
 
 	let { item, today, onChoose }: {
-		item: ActivityQueueItem;
+		/** Null once the open item leaves: the header can redraw the control before Activity moves on or takes it back. */
+		item: ActivityQueueItem | null;
 		today: () => string;
 		onChoose: (item: ActivityQueueItem, choice: SetAsideChoice) => void;
 	} = $props();
@@ -18,5 +19,8 @@
 </script>
 
 {#snippet tool()}
-	<SetAsideButton head title={item.title} {today} back={isLater(item)} onChoose={(choice) => onChoose(item, choice)} />
+	{#if item}
+		{@const open = item}
+		<SetAsideButton head title={open.title} {today} back={isLater(open)} onChoose={(choice) => onChoose(open, choice)} />
+	{/if}
 {/snippet}

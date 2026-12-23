@@ -60,7 +60,7 @@ def status_env(isolated_db, monkeypatch):
 
     class Env:
         def set_rows(self, r):
-            rows[:] = r
+            rows[:] = [{"enabled": 1, **row} for row in r]
             register_harness_rows([row for row in r if row.get("harness") in ("claude-code", "codex")])
 
         def set_loaded(self, sid, ids):

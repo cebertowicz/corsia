@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from core.effective_context import provider_source_artifact
+from core.guidance_manifest import ManifestHeader, record_turn_manifest
 from core.installed_context import persist_installed_delivery
 from llm.resolution import ExecutionTarget
 from subagents.cc_confinement import ConfinementRefused, require_readable_dirs
@@ -14,6 +15,15 @@ from subagents.cc_replay_authority import require_cc_replay_authority
 from subagents.cc_runtime_errors import CCPreparedDestinationStale
 from subagents.cc_runtime_helpers import _artifact_cc_session_id, _write_seed_file
 from subagents.cc_runtime_helpers import _artifact_cc_session_invocation
+
+
+@dataclass(frozen=True, slots=True)
+class _ManifestRebind:
+    """What a launch rebinds its Turn to: the prepared context it delivers as is."""
+
+    turn_id: str
+    header: ManifestHeader
+    prepared: Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +49,7 @@ class CCStartupContext:
     target_discovered_context_window: int | None = None
     confinement: str = CONFINEMENT_NONE
     prior_invocation: Any | None = None
+    manifest_rebind: _ManifestRebind | None = None
 
 
 def _install_prepared_transcript(destination: Any) -> Any | None:
@@ -74,6 +85,7 @@ def build_cc_startup_context(
     is_subagent: bool,
     prepared_context: Any,
     db: Any,
+    manifest_turn_id: str | None = None,
 ) -> CCStartupContext:
     """Bind one cold launch to the exact CORSIA replay prepared for it."""
     authority = require_cc_replay_authority(
@@ -115,6 +127,13 @@ def build_cc_startup_context(
         if prepared_context.mode == "checkpoint_tail"
         else None
     )
+    manifest_rebind = None
+    if manifest_turn_id is not None:
+        manifest_rebind = _ManifestRebind(
+            turn_id=manifest_turn_id,
+            header=ManifestHeader.from_target(target),
+            prepared=prepared_context,
+        )
     return CCStartupContext(
         row=row,
         is_subagent=is_subagent,
@@ -135,6 +154,7 @@ def build_cc_startup_context(
         checkpoint_generation_id=checkpoint_generation_id,
         confinement=confinement,
         prior_invocation=prior_invocation,
+        manifest_rebind=manifest_rebind,
     )
 
 
@@ -176,4 +196,9 @@ def record_cc_startup_context(
         record_seed(thread_id, reconstruction.persisted_seed_text, db=db)
     # Every process launch reads the seed file, resumed or not.
     persist_installed_delivery(reconstruction.installed, mode="launch", db=db)
+    rebind = context.manifest_rebind
+    if rebind is not None:
+        # This launch delivers the prepared context as it stands, so the Turn
+        # is bound to what this process reads, not to a resume's retention.
+        record_turn_manifest(thread_id, rebind.turn_id, rebind.prepared, rebind.header)
     return seed_file, artifacts

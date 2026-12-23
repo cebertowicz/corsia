@@ -147,7 +147,9 @@ async def test_the_rehome_api_refuses_with_409_and_changes_nothing(workspace, mo
     from api import registry_ownership
 
     path, artifact = _file(workspace, "context/RULES.md", "lead")
-    monkeypatch.setattr(registry_ownership, "authenticate", lambda _token: {"id": OWNER_USER})
+    async def _auth_stub(_token):
+        return {"id": OWNER_USER}
+    monkeypatch.setattr(registry_ownership, "authenticate_async", _auth_stub)
     app = FastAPI()
     app.include_router(registry_ownership.router)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -251,7 +253,9 @@ async def test_no_route_reads_the_workflows_owner_inside_its_write_transaction(w
 
     out = await ArtifactRehomeTool().execute(
         **named, new_owner_thread_id="agent-b", reason="hand over", _thread_id="ship-owner")
-    monkeypatch.setattr(registry_ownership, "authenticate", lambda _token: {"id": OWNER_USER})
+    async def _auth_stub2(_token):
+        return {"id": OWNER_USER}
+    monkeypatch.setattr(registry_ownership, "authenticate_async", _auth_stub2)
     app = FastAPI()
     app.include_router(registry_ownership.router)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -295,7 +299,9 @@ async def test_the_rehome_api_does_not_find_a_file_that_moved_while_judged(works
     _path, artifact = _file(workspace, "notes/RULES.md", "lead")
     target = workspace / "context" / "RULES.md"
     _moves_while_judged(monkeypatch, artifact, target, "lead")
-    monkeypatch.setattr(registry_ownership, "authenticate", lambda _token: {"id": OWNER_USER})
+    async def _auth_stub3(_token):
+        return {"id": OWNER_USER}
+    monkeypatch.setattr(registry_ownership, "authenticate_async", _auth_stub3)
     app = FastAPI()
     app.include_router(registry_ownership.router)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:

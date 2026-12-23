@@ -25,6 +25,7 @@ from infra.platform_paths import (
     LegacyRuntimePaths,
     RuntimePaths,
     WorkspaceSelection,
+    app_bundle_root,
     default_state_root,
     load_bootstrap,
     runtime_db_paths,
@@ -78,10 +79,12 @@ def cmd_init(args: argparse.Namespace) -> int:
         )
         return 2
 
-    path_str = (args.path or "").strip() or _prompt_workspace_path()
-    setup = args.setup or _prompt_setup(
-        recorded_setup(BOOTSTRAP_PATH) if existing is not None else None
+    answers = _setup_answers(
+        args, recorded_setup(BOOTSTRAP_PATH) if existing is not None else None
     )
+    if answers is None:
+        return 2
+    path_str, setup = answers
     workspace = Path(path_str).expanduser().resolve()
     try:
         runtime_paths = _runtime_paths_for_workspace(
@@ -120,6 +123,28 @@ _SETUP_LABELS = {
     "local": "this computer only (listening on 127.0.0.1)",
     "server": "always-on server (listening on every interface)",
 }
+
+
+def _setup_answers(args: argparse.Namespace, current: str | None) -> tuple[str, str] | None:
+    """Return the workspace path and setup, asking for what the options leave out.
+
+    With no answer to read, say what to do on this kind of install and return None.
+    """
+    try:
+        path = (args.path or "").strip() or _prompt_workspace_path()
+        return path, args.setup or _prompt_setup(current)
+    except EOFError:
+        # The app's first launch would take the file `init` writes for an earlier install.
+        next_step = (
+            "Run it again in a terminal, where you can answer."
+            if app_bundle_root() is None
+            else "The CORSIA app has its own setup: open the app instead."
+        )
+        print(
+            f"\nSetup stopped before anything was changed: a question got no answer. {next_step}",
+            file=sys.stderr,
+        )
+        return None
 
 
 def _is_protected_workspace_path(path: Path) -> bool:
@@ -247,7 +272,12 @@ def _runtime_paths_for_workspace(
 
 # Commands that run before a workspace exists. The other sub-CLIs import
 # infra.config at module level, which refuses until one is configured.
+# They load nothing that logs through loguru, so they also run where it isn't installed.
 _BOOTSTRAP_FREE = {"init", "bind-host", "remote-address", "setup"}
+
+
+def _needs_runtime(words: list[str]) -> bool:
+    return not words or words[0] not in _BOOTSTRAP_FREE
 
 
 def _add_bootstrap_commands(sub: argparse._SubParsersAction) -> None:
@@ -322,11 +352,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="corsia-cli")
     sub = parser.add_subparsers(dest="cmd", required=True)
     _add_bootstrap_commands(sub)
-    if not words or words[0] not in _BOOTSTRAP_FREE:
+    if _needs_runtime(words):
         _add_runtime_commands(sub)
     args = parser.parse_args(argv)
     return args.func(args)
 
 
 if __name__ == "__main__":
+    if _needs_runtime(sys.argv[1:]):
+        from infra.log_locals import drop_traceback_locals
+
+        drop_traceback_locals()
     sys.exit(main())

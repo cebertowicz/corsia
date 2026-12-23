@@ -100,8 +100,10 @@ beforeEach(() => {
 		if (init?.method && init.method !== 'GET') throw new Error(`Unexpected write: ${init.method} ${url.pathname}`);
 		if (startsSetup && url.pathname === '/api/auth/status') return json({ has_users: false });
 		if (startsSetup && url.pathname === '/api/setup/status') return json({});
-		if (url.pathname === '/api/corsia-agent') return scopeLookups.get('workspace') ?? lookup.promise;
-		if (url.pathname === '/api/conductor') return scopeLookups.get(url.searchParams.get('scope') ?? '') ?? lookup.promise;
+		// Several requests can share one fixture response (the handoff's lookup and the list
+		// loader's own target read), and a response body reads once: each request gets its copy.
+		if (url.pathname === '/api/corsia-agent') return (scopeLookups.get('workspace') ?? lookup.promise).then(res => res.clone());
+		if (url.pathname === '/api/conductor') return (scopeLookups.get(url.searchParams.get('scope') ?? '') ?? lookup.promise).then(res => res.clone());
 		if (url.pathname === '/api/threads') return deferredThreadList?.promise ?? json({ threads: listedThreads });
 		if (url.pathname === '/api/projects') return deferredProjectList?.promise ?? json({ projects: [] });
 		if (url.pathname === '/api/models') return json({ models: catalogModels });
@@ -525,5 +527,216 @@ describe('first-run entry across auth readiness', () => {
 		await vi.waitFor(() => expect(get(activeThreadId)).toBe('fixture-conductor'));
 		expect(get(isAuthenticated)).toBe(true);
 		expect(historyReads('fixture-conductor')).toHaveLength(1);
+	});
+});
+
+// The reload that offers a retry arrives the way the app receives it: the live
+// connection opens again, which re-emits `connected` and runs the real loadThreads.
+// Each test fails one request after the first list load has settled, so the only
+// later list load is the reconnect.
+describe('first-run landing retries after a failed load', () => {
+	// Parks the agent lookup, then fails it on command once the first list load is done.
+	function failLookupOnce() {
+		const failed = deferred<Response>();
+		scopeLookups.set('workspace', failed.promise);
+		return () => failed.resolve(json({ error: 'lookup failed' }, 500));
+	}
+	function reconnect() { FakeSocket.instances[0].authenticate(); }
+	function countReads(path: string) { return paths.filter(item => item === path).length; }
+
+	it('opens CORSIA after a failed agent lookup when the next list reload lands', async () => {
+		const fail = failLookupOnce();
+		render();
+		authenticate();
+		await settle();
+		fail();
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		expect(landSpy).toHaveBeenCalledTimes(1);
+		scopeLookups.delete('workspace');
+		resolveLookup();
+		reconnect();
+		await settle();
+		expect(get(activeThreadId)).toBe('fixture-conductor');
+		expect(historyReads('fixture-conductor')).toHaveLength(1);
+	});
+
+	it('opens CORSIA after the landing thread-list read fails once', async () => {
+		render();
+		authenticate();
+		await settle();
+		deferredThreadList = deferred<Response>();
+		const threadReadsBeforeLanding = countReads('/api/threads');
+		resolveLookup();
+		await vi.waitFor(() => expect(countReads('/api/threads')).toBeGreaterThan(threadReadsBeforeLanding));
+		deferredThreadList.resolve(json({ error: 'list failed' }, 500));
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		expect(historyReads('fixture-conductor')).toHaveLength(0);
+		expect(landSpy).toHaveBeenCalledTimes(1);
+		deferredThreadList = null;
+		reconnect();
+		await settle();
+		expect(get(activeThreadId)).toBe('fixture-conductor');
+		expect(historyReads('fixture-conductor')).toHaveLength(1);
+	});
+
+	it('opens CORSIA after the landing that follows setup fails once', async () => {
+		startsSetup = true;
+		render();
+		await vi.waitFor(() => expect(setupHarness.finish).not.toBeNull());
+		authenticate();
+		await settle();
+		resolveLookup();
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		const listReads = countReads('/api/threads');
+		deferredThreadList = deferred<Response>();
+		setupHarness.finish?.();
+		await vi.waitFor(() => expect(countReads('/api/threads')).toBeGreaterThan(listReads));
+		deferredThreadList.resolve(json({ error: 'list failed' }, 500));
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		expect(historyReads('fixture-conductor')).toHaveLength(0);
+		deferredThreadList = null;
+		reconnect();
+		await settle();
+		expect(get(activeThreadId)).toBe('fixture-conductor');
+		expect(historyReads('fixture-conductor')).toHaveLength(1);
+	});
+
+	it('keeps the empty composer when New Chat follows a failed landing', async () => {
+		const fail = failLookupOnce();
+		render();
+		authenticate();
+		await settle();
+		fail();
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		const newChat = host.querySelector<HTMLButtonElement>('button[aria-label="New chat"]');
+		expect(newChat, 'real sidebar New Chat control').not.toBeNull();
+		newChat!.click();
+		expect(get(activeThreadId)).toBeNull();
+		scopeLookups.delete('workspace');
+		resolveLookup();
+		reconnect();
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		expect(historyReads('fixture-conductor')).toHaveLength(0);
+		expect(landSpy).toHaveBeenCalledTimes(1);
+	});
+
+	// Types into the real composer the way the editor reports it.
+	async function typeUnsent(text: string) {
+		const box = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message CORSIA"]');
+		expect(box, 'real composer').not.toBeNull();
+		box!.textContent = text;
+		box!.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+		await settle();
+	}
+
+	// The landing's list read fails, which leaves the person on an empty composer.
+	async function failLandingListRead() {
+		render();
+		authenticate();
+		await settle();
+		deferredThreadList = deferred<Response>();
+		const listReads = countReads('/api/threads');
+		resolveLookup();
+		await vi.waitFor(() => expect(countReads('/api/threads')).toBeGreaterThan(listReads));
+		deferredThreadList.resolve(json({ error: 'list failed' }, 500));
+		await settle();
+		deferredThreadList = null;
+		expect(get(activeThreadId)).toBeNull();
+	}
+
+	it('leaves a message being typed where it is when a list reload follows a failed landing', async () => {
+		await failLandingListRead();
+		await typeUnsent('a message for a new chat');
+		reconnect();
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		expect(historyReads('fixture-conductor')).toHaveLength(0);
+		expect(landSpy).toHaveBeenCalledTimes(1);
+		expect(host.querySelector('[role="textbox"][aria-label="Message CORSIA"]')?.textContent).toBe('a message for a new chat');
+	});
+
+	it('yields when typing starts while the retry is still looking CORSIA up', async () => {
+		await failLandingListRead();
+		const slow = deferred<Response>();
+		scopeLookups.set('workspace', slow.promise);
+		reconnect();
+		await settle();
+		await typeUnsent('typed during the retry');
+		slow.resolve(json({ target: { thread_id: 'fixture-conductor' }, first_run_pending: true }));
+		await settle();
+		expect(landSpy).toHaveBeenCalledTimes(2);
+		expect(get(activeThreadId)).toBeNull();
+		expect(historyReads('fixture-conductor')).toHaveLength(0);
+	});
+
+	it('keeps the opened chat when a list reload follows a failed landing', async () => {
+		const fail = failLookupOnce();
+		listedThreads = [row('fixture-choice')];
+		render();
+		authenticate();
+		await settle();
+		fail();
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		const choice = Array.from(host.querySelectorAll<HTMLElement>('.thread-item')).find(item => item.textContent?.includes('fixture-choice'));
+		expect(choice, 'real sidebar conversation row').toBeDefined();
+		choice!.click();
+		await vi.waitFor(() => expect(get(activeThreadId)).toBe('fixture-choice'));
+		scopeLookups.delete('workspace');
+		resolveLookup();
+		reconnect();
+		await settle();
+		expect(get(activeThreadId)).toBe('fixture-choice');
+		expect(historyReads('fixture-conductor')).toHaveLength(0);
+		expect(landSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it('opens nothing when the retry reads first-run no longer pending', async () => {
+		const fail = failLookupOnce();
+		render();
+		authenticate();
+		await settle();
+		fail();
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		scopeLookups.delete('workspace');
+		firstRunPending = false;
+		resolveLookup();
+		reconnect();
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		expect(historyReads('fixture-conductor')).toHaveLength(0);
+		// The retry ran exactly once, and it stopped at the fresh answer.
+		expect(landSpy).toHaveBeenCalledTimes(2);
+	});
+
+	it('retries exactly once: one more handoff lookup and one history read', async () => {
+		const fail = failLookupOnce();
+		render();
+		authenticate();
+		await settle();
+		fail();
+		await settle();
+		expect(get(activeThreadId)).toBeNull();
+		scopeLookups.delete('workspace');
+		resolveLookup();
+		reconnect();
+		await settle();
+		expect(get(activeThreadId)).toBe('fixture-conductor');
+		expect(historyReads('fixture-conductor')).toHaveLength(1);
+		// A handoff lookup is counted through landOnFirstRun, which only the handoff
+		// calls and calls once per lookup: two total means exactly one new lookup.
+		expect(landSpy).toHaveBeenCalledTimes(2);
+		// Each /api/corsia-agent read besides the handoff's pair belongs to one completed
+		// list load (the loader re-reads the scope target after every successful payload):
+		// the initial, the reload's, and the landing's own.
+		expect(countReads('/api/threads')).toBe(3);
+		expect(countReads('/api/corsia-agent')).toBe(1 /* failed initial lookup */ + 1 /* retry */ + 3 /* the three completed list loads */);
 	});
 });

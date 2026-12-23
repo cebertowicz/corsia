@@ -253,3 +253,173 @@ async def test_a_blank_page_the_site_opened_closes_and_another_sites_stays(chrom
     chrome.workers = {"https://second.example.com"}
     await browser_site_clear.clear("ws://test", SITE)
     assert chrome.closed() == ["own"] and not chrome.workers
+
+
+STOP = "Emulation.setScriptExecutionDisabled"
+
+
+@pytest.mark.asyncio
+async def test_the_sites_scripts_and_workers_stop_before_its_page_closes(chrome):
+    chrome.add("f", f"{SITE}/account", KEY)
+    started = {"f": ["worker"], "worker": ["nested"]}
+    answer = chrome._answer
+
+    async def with_workers(session, method, **params):
+        if method == "Target.setAutoAttach":
+            chrome.attached += [{"sessionId": name, "parentSessionId": session} for name in started.get(session, [])]
+        return await answer(session, method, **params)
+    chrome._answer = with_workers
+    await browser_site_clear.clear("ws://test", SITE)
+    done = [method for method, _ in chrome.sessions]
+    assert [session for method, session in chrome.sessions if method == STOP] == ["f"]
+    ended = [session for method, session in chrome.sessions if method == "Runtime.evaluate"]
+    assert ended == ["nested", "worker"]
+    assert max(i for i, method in enumerate(done) if method in (STOP, "Runtime.evaluate")) < done.index("Target.closeTarget")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["dedicated", "shared"])
+@pytest.mark.parametrize("answer", [
+    {"result": {"description": "function close() {}"}},
+    {"result": {"description": "function () { [native code] }"}},
+    {"result": {"type": "undefined"}},
+    {"result": {"type": "boolean", "value": False}},
+    {"result": {"description": browser_site_clear.CHROMES_CLOSE}, "exceptionDetails": {"text": "Uncaught"}},
+    {},
+])
+async def test_a_worker_not_closed_by_chromes_own_close_fails_the_clear(chrome, kind, answer):
+    chrome.add("f", f"{SITE}/account", KEY)
+    if kind == "shared":
+        chrome.pages.append({"type": "shared_worker", "targetId": "worker", "url": f"{SITE}/shared.js"})
+    plain = chrome._answer
+
+    async def with_worker(session, method, **params):
+        if method == "Target.setAutoAttach" and kind == "dedicated" and session == "f":
+            chrome.attached.append({"sessionId": "worker", "parentSessionId": "f"})
+        if method == "Runtime.evaluate" and session == "worker":
+            return answer
+        return await plain(session, method, **params)
+    chrome._answer = with_worker
+    with pytest.raises(RuntimeError, match="could not be ended"):
+        await browser_site_clear.clear("ws://test", SITE)
+    assert not [method for method, _ in chrome.calls if method == "Storage.clearDataForOrigin"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["dedicated", "shared"])
+@pytest.mark.parametrize("unanswered", ["Target.setAutoAttach", "Runtime.terminateExecution", "Runtime.evaluate"])
+async def test_a_worker_that_gives_no_answer_fails_the_clear(chrome, kind, unanswered):
+    """One that only waits for a slow response included: without an answer, nothing shows that it has ended."""
+    chrome.add("f", f"{SITE}/account", KEY)
+    if kind == "shared":
+        chrome.pages.append({"type": "shared_worker", "targetId": "worker", "url": f"{SITE}/shared.js"})
+    plain, asked = chrome._answer, []
+
+    async def with_worker(session, method, **params):
+        if method == "Target.setAutoAttach" and kind == "dedicated" and session == "f":
+            chrome.attached.append({"sessionId": "worker", "parentSessionId": "f"})
+        if method == unanswered and session == "worker":
+            asked.append(method)
+            await asyncio.Event().wait()
+        return await plain(session, method, **params)
+    chrome._answer = with_worker
+    with pytest.raises(TimeoutError):
+        await browser_site_clear.clear("ws://test", SITE)
+    assert asked == [unanswered]
+    assert not [method for method, _ in chrome.calls if method == "Storage.clearDataForOrigin"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [refused(browser_site_clear.GONE[1]), asyncio.TimeoutError()])
+async def test_a_page_that_closes_while_its_scripts_stop_does_not_fail_the_clear(chrome, error):
+    chrome.add("f", f"{SITE}/account", KEY)
+
+    def leave(_params):
+        chrome.remove("shop")
+        raise error
+    chrome.before[STOP] = leave
+    await browser_site_clear.clear("ws://test", SITE)
+    assert chrome.closed() == [] and not chrome.saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [refused("Internal error"), asyncio.TimeoutError()])
+async def test_scripts_that_cannot_be_stopped_fail_the_clear(chrome, error):
+    chrome.add("f", f"{SITE}/account", KEY)
+
+    def refuse(_params):
+        raise error
+    chrome.before[STOP] = refuse
+    with pytest.raises(type(error)):
+        await browser_site_clear.clear("ws://test", SITE)
+    assert not [method for method, _ in chrome.calls if method == "Storage.clearDataForOrigin"]
+
+
+@pytest.mark.asyncio
+async def test_the_connection_that_stopped_the_scripts_stays_until_the_page_is_gone(chrome, monkeypatch):
+    """Chrome turns a page's scripts back on when the session that turned them off ends."""
+    chrome.add("f", f"{SITE}/account", KEY)
+    left_open = []
+
+    async def leave(_self, *_args):
+        left_open.append([row["targetId"] for row in chrome.pages])
+    monkeypatch.setattr(FramedCdp, "__aexit__", leave)
+    await browser_site_clear.clear("ws://test", SITE)
+    assert left_open == [["other"]]
+    assert "Target.detachFromTarget" not in [method for method, _ in chrome.calls]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stays", [False, True])
+async def test_the_sites_service_worker_ends_before_the_deletes_and_another_sites_runs_on(chrome, stays):
+    for name, url in (("ours", f"{SITE}/service.js"), ("theirs", "https://shop.org/service.js")):
+        chrome.pages.append({"type": "service_worker", "targetId": name, "url": url})
+    remove, listed = chrome.remove, []
+    chrome.remove = lambda target: stays or asyncio.get_running_loop().call_later(0.05, remove, target)
+    answer = chrome._answer
+
+    async def ending(session, method, **params):
+        if method == "Target.closeTarget":  # Chrome confirms at once, and lists the worker until its task is over
+            chrome.calls.append((method, params))
+            chrome.remove(params["targetId"])
+            return {"success": True}
+        return await answer(session, method, **params)
+    chrome._answer = ending
+    chrome.before["Storage.clearDataForOrigin"] = lambda _params: listed.append([row["targetId"] for row in chrome.pages])
+    if stays:
+        with pytest.raises(asyncio.TimeoutError):
+            await browser_site_clear.clear("ws://test", SITE)
+        assert not listed
+    else:
+        await browser_site_clear.clear("ws://test", SITE)
+        assert listed and all("theirs" in names and "ours" not in names for names in listed)
+    assert chrome.closed() == ["ours"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["service_worker", "shared_worker"])
+async def test_a_worker_running_after_the_deletes_fails_the_clear(chrome, kind):
+    def start(_params):
+        chrome.pages.append({"type": kind, "targetId": "again", "url": f"{SITE}/worker.js"})
+        chrome.before.clear()
+    chrome.before["Storage.clearDataForOrigin"] = start
+    with pytest.raises(RuntimeError, match="still open"):
+        await browser_site_clear.clear("ws://test", SITE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gone", [True, False])
+@pytest.mark.parametrize("error", [refused(browser_site_clear.GONE[0]), asyncio.TimeoutError()])
+async def test_ending_a_service_worker_may_fail_only_when_it_is_gone(chrome, error, gone):
+    chrome.pages.append({"type": "service_worker", "targetId": "ours", "url": f"{SITE}/service.js"})
+
+    def fail(_params):
+        if gone:
+            chrome.remove("ours")
+        raise error
+    chrome.before["Target.closeTarget"] = fail
+    if gone:
+        await browser_site_clear.clear("ws://test", SITE)
+    else:
+        with pytest.raises(type(error)):
+            await browser_site_clear.clear("ws://test", SITE)

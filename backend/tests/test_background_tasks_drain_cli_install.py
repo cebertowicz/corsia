@@ -10,15 +10,9 @@ import asyncio
 import threading
 
 import pytest
-from tests.background_tasks_helpers import _HANG_GUARD_SECONDS, drained  # noqa: F401  (fixtures)
+from tests.background_tasks_helpers import _HANG_GUARD_SECONDS, _tracked, drained  # noqa: F401  (fixtures)
 
-from infra.background_tasks import background_tasks, drain, remaining
-
-
-def _tracked(name: str) -> list[asyncio.Task]:
-    """The keeper's tasks of this exact name on this test's loop."""
-    loop = asyncio.get_running_loop()
-    return [task for task in background_tasks.copy() if task.get_name() == name and task.get_loop() is loop]
+from infra.background_tasks import drain, remaining
 
 
 async def _start(monkeypatch, vendor: str, run) -> None:

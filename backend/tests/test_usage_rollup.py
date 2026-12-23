@@ -437,6 +437,8 @@ def test_migrations_touching_usage_have_a_reviewed_rollup_disposition():
         "migration_223_to_224_fork_usage_index.py": False,
         # Adds a covering index on the per-node usage columns; no ledger row or rollup value changes.
         "migration_226_to_227_usage_node_covering.py": False,
+        # Renames the thread index on llm_usage; no ledger row or rollup value changes.
+        "migration_229_to_230_thread_names.py": False,
     }
     pattern = re.compile(r"\bllm_usage\b")
     found = set()
