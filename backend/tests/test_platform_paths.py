@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import re
 import shlex
@@ -350,10 +351,11 @@ def test_adoption_preflight_refuses_data_too_old_to_upgrade_and_leaves_it_alone(
         connection.execute(f"PRAGMA user_version={floor - 1}")
     connection.close()
     before = database.read_bytes()
-    assert snapshots.preflight_main([str(state)]) == snapshots.REFUSED
-    shown = capsys.readouterr().err
-    assert "can’t upgrade it. Install CORSIA" in shown
-    assert "wasn’t changed" not in shown  # the takeover screen already says nothing was changed
+    assert snapshots.preflight_main([str(state)]) == snapshots.DATA_OLDER
+    shown = json.loads(capsys.readouterr().err)
+    assert f"can’t upgrade it. Get CORSIA {shown['release']['version']}" in shown["message"]
+    assert shown["release"]["url"] not in shown["message"]  # the screen's button opens it
+    assert "wasn’t changed" not in shown["message"]  # the takeover screen already says nothing was changed
     assert database.read_bytes() == before
 
     with sqlite3.connect(database) as connection:

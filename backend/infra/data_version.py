@@ -6,7 +6,9 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from infra.migration_plan import DATA_TOO_OLD, DATA_TOO_OLD_NEXT_STEP, DataTooOldError, refuse_data_too_old
+from infra.migration_plan import (
+    DATA_TOO_OLD, DATA_UNCHANGED, TERMINAL_NEXT_STEP, DataTooOldError, refuse_data_too_old,
+)
 
 #: Exit status of :func:`update_check_main` when the data is too old, with the message printed.
 TOO_OLD = 3
@@ -49,7 +51,7 @@ def update_check_main(state_root: str) -> int:
     if not data_too_old(stored_data_version(runtime_db_paths(Path(state_root).resolve())[0])):
         return 0
     print(
-        f"{DATA_TOO_OLD} Your data wasn’t changed. Do this now, before CORSIA restarts: "
-        f"{DATA_TOO_OLD_NEXT_STEP[0].lower()}{DATA_TOO_OLD_NEXT_STEP[1:]}"
+        f"{DATA_TOO_OLD} {DATA_UNCHANGED} Do this now, before CORSIA restarts: "
+        f"{TERMINAL_NEXT_STEP[0].lower()}{TERMINAL_NEXT_STEP[1:]}"
     )
     return TOO_OLD

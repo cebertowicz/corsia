@@ -20,8 +20,10 @@ process named by ``pid`` is still making progress. The other fields:
     finished; HTTP answers next), or ``failed`` (startup raised; ``error`` says
     why, for diagnosis).
 ``refusal``
-    Set with ``failed`` when startup refused data too old to upgrade: words
-    written for the person, which the desktop app shows. ``null`` otherwise.
+    Set with ``failed`` when startup refused data too old to upgrade, ``null``
+    otherwise. Words written for the person, ``message`` for the desktop app's
+    window and ``terminal`` for a terminal, and the ``release`` that still
+    upgrades the data (``version`` and ``url``).
 ``done`` / ``total``
     Counts within the phase, or ``null`` when the phase has none: pages copied
     of the database for ``backing_up``, migration steps finished for
@@ -59,7 +61,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from infra.fs_durability import write_atomic
-from infra.migration_plan import DataTooOldError
+from infra.migration_plan import (
+    APP_NEXT_STEP, DATA_TOO_OLD, DATA_UNCHANGED, UPGRADING_RELEASE, DataTooOldError,
+)
 
 log = logging.getLogger(__name__)
 
@@ -247,7 +251,10 @@ def fail(error: BaseException | str) -> None:
         refused = isinstance(getattr(error, "__cause__", None), DataTooOldError)
         mark(
             "failed", error=str(error)[:500] or type(error).__name__,
-            refusal=str(error) if refused else None,
+            refusal={
+                "message": f"{DATA_TOO_OLD} {DATA_UNCHANGED} {APP_NEXT_STEP}",
+                "terminal": str(error), "release": UPGRADING_RELEASE,
+            } if refused else None,
         )
         _state = None
 

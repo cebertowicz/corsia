@@ -73,7 +73,12 @@ def test_startup_progress_gives_the_refusal_apart_from_the_diagnostic(tmp_path):
 
     refused = SchemaVersionError(str(DataTooOldError()))
     refused.__cause__ = DataTooOldError()
-    assert failed(refused)["refusal"] == str(DataTooOldError())
+    shown = failed(refused)["refusal"]
+    assert shown["terminal"] == str(DataTooOldError())
+    assert shown["release"]["url"] in shown["terminal"]
+    # The app's window opens the release from a button, so its words don't carry the address.
+    assert shown["release"]["version"] in shown["message"]
+    assert shown["release"]["url"] not in shown["message"]
     ordinary = failed(RuntimeError("database locked"))
     assert (ordinary["error"], ordinary["refusal"]) == ("database locked", None)
 
