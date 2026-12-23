@@ -78,6 +78,7 @@ class Run:
     kpi_rows: Mapping[str, tuple[KpiRow, ...]] | None = None  # None: no KPI-row reader yet
     cost_without_local: bool = False  # the cost leaves out local-model calls, which have no API price
     worked: bool | None = None  # False: ended with no recorded work (price_snapshot); None: not priced
+    node_ids: tuple[str, ...] = ()  # every node whose corrections are this run's (workflow_run_of)
 
     @property
     def outcome(self) -> bool:

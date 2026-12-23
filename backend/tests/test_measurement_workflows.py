@@ -157,12 +157,13 @@ def end_run(db, node_id: str, state: str) -> None:
         db.commit()
 
 
-def gate_answer(db, node_id: str, *, verdict: str, at: str) -> None:
-    """The person's answer on a step, as ``plans.user_ask_release`` records it."""
+def gate_answer(db, node_id: str, *, verdict: str, at: str, comments: tuple[str, ...] = ()) -> None:
+    """The person's answer on a step and the comments they left with it, as ``plans.user_ask_release`` records it."""
+    detail = {"verdict": verdict, "feedback_ids": {"comments": list(comments), "suggestions": [], "edits": []}}
     with raw_plan_seed(db):
         db.execute("INSERT INTO plan_node_events (id,node_id,provenance,event,payload_json,created_at) "
                    "VALUES (?,?,'user.ask_cleared','hold_cleared',?,?)",
-                   (f"answer-{verdict}-{node_id}", node_id, json.dumps({"detail": {"verdict": verdict}}), at))
+                   (f"answer-{verdict}-{node_id}-{at}", node_id, json.dumps({"detail": detail}), at))
         db.commit()
 
 
