@@ -78,10 +78,18 @@ def cmd_init(args: argparse.Namespace) -> int:
         )
         return 2
 
-    path_str = (args.path or "").strip() or _prompt_workspace_path()
-    setup = args.setup or _prompt_setup(
-        recorded_setup(BOOTSTRAP_PATH) if existing is not None else None
-    )
+    try:
+        path_str = (args.path or "").strip() or _prompt_workspace_path()
+        setup = args.setup or _prompt_setup(
+            recorded_setup(BOOTSTRAP_PATH) if existing is not None else None
+        )
+    except EOFError:
+        print(
+            "\nSetup stopped before anything was changed: a question got no answer. "
+            "Run it again in a terminal, where you can answer.",
+            file=sys.stderr,
+        )
+        return 2
     workspace = Path(path_str).expanduser().resolve()
     try:
         runtime_paths = _runtime_paths_for_workspace(

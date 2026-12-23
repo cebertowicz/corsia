@@ -868,7 +868,9 @@ print("\t".join((backend_sha, state(backend.get("dirty")),
     lifecycle_say "  Serving on :$BACKEND_PORT"
     lifecycle_say "  Checkout: $checkout"
     lifecycle_say "  Revision: ${revision:0:12} (backend + frontend)"
-    lifecycle_say "  Dirty state: backend $backend_dirty, frontend $frontend_dirty, checkout $checkout_dirty"
+    # An installed app has no checkout, so there is no state to report for one.
+    is_app_mode \
+        || lifecycle_say "  Dirty state: backend $backend_dirty, frontend $frontend_dirty, checkout $checkout_dirty"
     lifecycle_say "  Process: $topology"
 }
 
