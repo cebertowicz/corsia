@@ -811,6 +811,7 @@ def test_profile_folder_grant_covers_legacy_worktrees_and_keeps_invalid_repos_cl
     import re
 
     from tools import sandbox_config, shell_guard, unix_socket_policy
+    from tools import shell_worktree_guard
 
     monkeypatch.setattr(
         unix_socket_policy.tempfile, "gettempdir", lambda: str(short_system_temp),
@@ -843,7 +844,7 @@ def test_profile_folder_grant_covers_legacy_worktrees_and_keeps_invalid_repos_cl
         RepoPolicy("p1", "writable", repos["writable"], None, False),
     ]
     _configure_sandbox(monkeypatch, sandbox_config, workspace, policies)
-    monkeypatch.setattr(shell_guard, "list_registered_repo_policies", lambda: policies)
+    monkeypatch.setattr(shell_worktree_guard, "list_registered_repo_policies", lambda: policies)
 
     legacy_add_dirs = set(sandbox_config.get_allowed_dirs_rw())
     add_dirs = set(sandbox_config.get_sandbox_add_dirs_rw("thread-one"))

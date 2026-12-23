@@ -956,6 +956,7 @@ def test_leased_envelope_omits_protected_base_and_git_identity_policy(
 ) -> None:
     from infra.project_repo_policy import RepoPolicy
     from tools import shell_guard
+    from tools import shell_worktree_guard
 
     repo = tmp_path / "repo"
     git_dir = repo / ".git"
@@ -976,7 +977,7 @@ def test_leased_envelope_omits_protected_base_and_git_identity_policy(
     )
     policy = RepoPolicy("project", "repo", repo.resolve(), "main", True)
     monkeypatch.setattr(
-        shell_guard,
+        shell_worktree_guard,
         "list_registered_repo_policies",
         lambda: [policy],
     )
@@ -1116,6 +1117,7 @@ def test_generated_execution_envelope_compiles_with_safehouse(
     monkeypatch,
 ) -> None:
     from tools import shell_guard
+    from tools import shell_worktree_guard
     from tools import repo_sandbox_profile
 
     safehouse = shell_guard.shutil.which("safehouse")
@@ -1123,7 +1125,7 @@ def test_generated_execution_envelope_compiles_with_safehouse(
         pytest.skip("Agent Safehouse is unavailable")
     profile_path = tmp_path / "envelope.sb"
     monkeypatch.setattr(repo_sandbox_profile, "list_registered_repo_policies", lambda: [])
-    monkeypatch.setattr(shell_guard, "get_allowed_dirs_rw", lambda: [tmp_path])
+    monkeypatch.setattr(shell_worktree_guard, "get_allowed_dirs_rw", lambda: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_sandbox_add_dirs_rw", lambda _thread_id, policies=None: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_ro", lambda policies=None: [])
     profile_path.write_text(
@@ -1520,6 +1522,7 @@ async def test_bash_uses_direct_safehouse_argv_and_backend_selected_envelope(
 ) -> None:
     from host_access import processes
     from tools import host_access_gate, shell, shell_guard
+    from tools import shell_worktree_guard
 
     events: list[tuple[str, object]] = []
     leased_cwd_fds: list[int] = []
@@ -1564,8 +1567,8 @@ async def test_bash_uses_direct_safehouse_argv_and_backend_selected_envelope(
     monkeypatch.setattr(shell, "is_safehouse_available", lambda: True)
     monkeypatch.setattr(shell, "safehouse_version_error", lambda: None)
     monkeypatch.setattr(shell, "is_path_allowed", lambda *_a, **_k: True)
-    monkeypatch.setattr(shell_guard, "list_registered_repo_policies", lambda: [])
-    monkeypatch.setattr(shell_guard, "get_allowed_dirs_rw", lambda: [tmp_path])
+    monkeypatch.setattr(shell_worktree_guard, "list_registered_repo_policies", lambda: [])
+    monkeypatch.setattr(shell_worktree_guard, "get_allowed_dirs_rw", lambda: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_sandbox_add_dirs_rw", lambda _thread_id, policies=None: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_ro", lambda policies=None: [])
     monkeypatch.setattr(

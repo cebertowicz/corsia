@@ -13,6 +13,7 @@ if str(_BACKEND_DIR) not in sys.path:
 
 from infra.project_repo_policy import RepoPolicy  # noqa: E402
 from tools import git_branch_options, git_command_shape, shell_guard  # noqa: E402
+from tools import shell_worktree_guard  # noqa: E402
 from tools import repo_sandbox_profile  # noqa: E402
 from tools.repo_worktree_guidance import branch_pinned_worktree_guidance  # noqa: E402
 
@@ -71,7 +72,7 @@ def test_pinned_base_fetch_of_other_than_configured_remote_gets_fetch_refusal(
 ):
     repo, _ = _pinned(monkeypatch, tmp_path)
 
-    assert shell_guard.check_worktree_targets(command, str(repo)) == _FETCH_REFUSAL
+    assert shell_worktree_guard.check_worktree_targets(command, str(repo)) == _FETCH_REFUSAL
 
 
 @pytest.mark.parametrize("command", ["git fetch", "git fetch origin"])
@@ -80,7 +81,7 @@ def test_pinned_base_allows_bare_and_configured_remote_fetch(
 ):
     repo, _ = _pinned(monkeypatch, tmp_path)
 
-    assert shell_guard.check_worktree_targets(command, str(repo)) is None
+    assert shell_worktree_guard.check_worktree_targets(command, str(repo)) is None
 
 
 @pytest.mark.parametrize(
@@ -91,13 +92,13 @@ def test_pinned_base_pull_other_than_exact_fast_forward_gets_pull_refusal(
 ):
     repo, _ = _pinned(monkeypatch, tmp_path)
 
-    assert shell_guard.check_worktree_targets(command, str(repo)) == _PULL_REFUSAL
+    assert shell_worktree_guard.check_worktree_targets(command, str(repo)) == _PULL_REFUSAL
 
 
 def test_pinned_base_exact_fast_forward_pull_is_allowed(monkeypatch, tmp_path):
     repo, _ = _pinned(monkeypatch, tmp_path)
 
-    assert shell_guard.check_worktree_targets("git pull --ff-only", str(repo)) is None
+    assert shell_worktree_guard.check_worktree_targets("git pull --ff-only", str(repo)) is None
 
 
 def test_fast_forward_pull_on_invalid_binding_policy_gets_pull_refusal(
@@ -108,7 +109,7 @@ def test_fast_forward_pull_on_invalid_binding_policy_gets_pull_refusal(
     _register(monkeypatch, policy)
 
     assert (
-        shell_guard.check_worktree_targets("git pull --ff-only", str(repo))
+        shell_worktree_guard.check_worktree_targets("git pull --ff-only", str(repo))
         == _PULL_REFUSAL
     )
 
@@ -121,7 +122,7 @@ def test_fast_forward_pull_on_enforcement_error_policy_gets_pull_refusal(
     _register(monkeypatch, policy)
 
     assert (
-        shell_guard.check_worktree_targets("git pull --ff-only", str(repo))
+        shell_worktree_guard.check_worktree_targets("git pull --ff-only", str(repo))
         == _PULL_REFUSAL
     )
 
@@ -132,7 +133,7 @@ def test_branch_mutation_on_pinned_base_gets_the_branch_pinned_guidance(
     repo, policy = _pinned(monkeypatch, tmp_path)
 
     assert (
-        shell_guard.check_worktree_targets("git switch other", str(repo))
+        shell_worktree_guard.check_worktree_targets("git switch other", str(repo))
         == f"Error: {branch_pinned_worktree_guidance(policy)}"
     )
 
@@ -147,7 +148,7 @@ def test_registered_repo_without_pin_gets_no_branch_mutation_guidance(
     _register(monkeypatch, RepoPolicy("p", "app", repo, None, False))
 
     for command in ("git switch other", "git pull origin main", "git fetch --all"):
-        assert shell_guard.check_worktree_targets(command, str(repo)) is None
+        assert shell_worktree_guard.check_worktree_targets(command, str(repo)) is None
 
 
 def test_registered_repo_without_pin_still_rejects_worktree_path_outside_root(
@@ -156,7 +157,7 @@ def test_registered_repo_without_pin_still_rejects_worktree_path_outside_root(
     repo = _make_repo(tmp_path)
     _register(monkeypatch, RepoPolicy("p", "app", repo, None, False))
 
-    error = shell_guard.check_worktree_targets(
+    error = shell_worktree_guard.check_worktree_targets(
         "git worktree add ../outside -b n", str(repo)
     )
 
@@ -170,7 +171,7 @@ def test_protected_new_branch_worktree_outside_root_reports_path_error_first(
 ):
     repo, _ = _pinned(monkeypatch, tmp_path)
 
-    error = shell_guard.check_worktree_targets(
+    error = shell_worktree_guard.check_worktree_targets(
         "git worktree add ../outside -b n", str(repo)
     )
 
@@ -184,7 +185,7 @@ def test_protected_new_branch_worktree_inside_root_points_to_worktree_create(
 ):
     repo, _ = _pinned(monkeypatch, tmp_path)
 
-    error = shell_guard.check_worktree_targets(
+    error = shell_worktree_guard.check_worktree_targets(
         "git worktree add .worktrees/n -b n", str(repo)
     )
 
@@ -202,7 +203,7 @@ def test_git_c_into_linked_worktree_from_base_cwd_is_not_refused(
     worktree = _linked_worktree(repo)
 
     assert (
-        shell_guard.check_worktree_targets(
+        shell_worktree_guard.check_worktree_targets(
             f"git -C {worktree} switch other", str(repo)
         )
         is None
@@ -215,10 +216,10 @@ def test_path_qualified_git_composed_worktree_mutation_gets_direct_error(
     repo, _ = _pinned(monkeypatch, tmp_path)
 
     assert (
-        shell_guard.check_worktree_targets(
+        shell_worktree_guard.check_worktree_targets(
             "./git worktree prune && true", str(repo)
         )
-        == shell_guard._WORKTREE_DIRECT_ERROR
+        == shell_worktree_guard._WORKTREE_DIRECT_ERROR
     )
 
 
@@ -228,7 +229,7 @@ def test_path_qualified_git_composed_worktree_mutation_gets_direct_error(
 def test_unterminated_quote_gets_no_guidance(monkeypatch, tmp_path):
     repo, _ = _pinned(monkeypatch, tmp_path)
 
-    assert shell_guard.check_worktree_targets('git branch "x', str(repo)) is None
+    assert shell_worktree_guard.check_worktree_targets('git branch "x', str(repo)) is None
 
 
 @pytest.mark.parametrize(
@@ -308,7 +309,7 @@ def test_composed_branch_mutation_on_pinned_base_gets_branch_pinned_guidance(
     repo, policy = _pinned(monkeypatch, tmp_path)
 
     assert (
-        shell_guard.check_worktree_targets(command, str(repo))
+        shell_worktree_guard.check_worktree_targets(command, str(repo))
         == f"Error: {branch_pinned_worktree_guidance(policy)}"
     )
 
@@ -350,7 +351,7 @@ def test_composed_read_only_commands_on_pinned_base_get_no_guidance(
 ):
     repo, _ = _pinned(monkeypatch, tmp_path)
 
-    assert shell_guard.check_worktree_targets(command, str(repo)) is None
+    assert shell_worktree_guard.check_worktree_targets(command, str(repo)) is None
 
 
 def test_composed_branch_mutation_on_repo_without_pin_gets_no_guidance(
@@ -359,7 +360,7 @@ def test_composed_branch_mutation_on_repo_without_pin_gets_no_guidance(
     repo = _make_repo(tmp_path)
     _register(monkeypatch, RepoPolicy("p", "app", repo, None, False))
 
-    assert shell_guard.check_worktree_targets("git switch x && true", str(repo)) is None
+    assert shell_worktree_guard.check_worktree_targets("git switch x && true", str(repo)) is None
 
 
 def test_composed_branch_mutation_inside_linked_worktree_gets_no_guidance(
@@ -368,7 +369,7 @@ def test_composed_branch_mutation_inside_linked_worktree_gets_no_guidance(
     repo, _ = _pinned(monkeypatch, tmp_path)
     worktree = _linked_worktree(repo)
 
-    assert shell_guard.check_worktree_targets("git switch x && true", str(worktree)) is None
+    assert shell_worktree_guard.check_worktree_targets("git switch x && true", str(worktree)) is None
 
 
 @pytest.mark.parametrize(
@@ -378,17 +379,17 @@ def test_composed_worktree_mutation_gets_direct_error_even_outside_a_repo(
     action, tmp_path
 ):
     assert (
-        shell_guard.check_worktree_targets(
+        shell_worktree_guard.check_worktree_targets(
             f"git worktree {action} x && true", str(tmp_path)
         )
-        == shell_guard._WORKTREE_DIRECT_ERROR
+        == shell_worktree_guard._WORKTREE_DIRECT_ERROR
     )
 
 
 def test_composed_worktree_listing_gets_no_direct_error(monkeypatch, tmp_path):
     repo, _ = _pinned(monkeypatch, tmp_path)
 
-    assert shell_guard.check_worktree_targets("git worktree list && true", str(repo)) is None
+    assert shell_worktree_guard.check_worktree_targets("git worktree list && true", str(repo)) is None
 
 
 # --- branch_mutates -----------------------------------------------------------
@@ -462,10 +463,10 @@ def test_chained_fast_forward_pull_on_pinned_base_gets_chained_guidance(
     repo, _ = _pinned(monkeypatch, tmp_path)
 
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             "git pull --ff-only && git status", str(repo)
         )
-        == shell_guard._CHAINED_BASE_GIT_GUIDANCE
+        == shell_worktree_guard._CHAINED_BASE_GIT_GUIDANCE
     )
 
 
@@ -476,7 +477,7 @@ def test_chained_fast_forward_pull_aimed_at_a_subdirectory_gets_no_guidance(
     (repo / "sub").mkdir()
 
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             "git -C sub pull --ff-only && git status", str(repo)
         )
         is None
@@ -489,10 +490,10 @@ def test_chained_command_with_non_git_first_segment_still_gets_guidance(
     repo, _ = _pinned(monkeypatch, tmp_path)
 
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             "echo hi && git fetch origin", str(repo)
         )
-        == shell_guard._CHAINED_BASE_GIT_GUIDANCE
+        == shell_worktree_guard._CHAINED_BASE_GIT_GUIDANCE
     )
 
 
@@ -507,10 +508,10 @@ def test_chained_worktree_add_on_unprotected_pinned_base_gets_guidance(
     )
 
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             "git worktree add .worktrees/x feature && git status", str(repo)
         )
-        == shell_guard._CHAINED_BASE_GIT_GUIDANCE
+        == shell_worktree_guard._CHAINED_BASE_GIT_GUIDANCE
     )
 
 
@@ -520,7 +521,7 @@ def test_chained_worktree_add_with_new_branch_on_protected_base_gets_no_guidance
     repo, _ = _pinned(monkeypatch, tmp_path)
 
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             "git worktree add -b feature --no-track .worktrees/x main && git status",
             str(repo),
         )
@@ -534,7 +535,7 @@ def test_chained_worktree_add_with_tracked_branch_gets_no_guidance(
     repo, _ = _pinned(monkeypatch, tmp_path, protect=False)
 
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             "git worktree add -b feature --track .worktrees/x origin/main && git status",
             str(repo),
         )
@@ -554,7 +555,7 @@ def test_chained_worktree_add_aimed_at_another_directory_gets_no_guidance(
     )
 
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             f"git -C {repo / 'sub'} worktree add .worktrees/x feature && git status",
             str(repo),
         )
@@ -569,7 +570,7 @@ def test_chained_git_on_repo_without_pin_or_protection_gets_no_guidance(
     _register(monkeypatch, RepoPolicy("p", "app", repo, None, False))
 
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             "git fetch origin && git status", str(repo)
         )
         is None
@@ -587,7 +588,7 @@ def test_chained_git_on_unenforceable_policy_gets_no_guidance(
     _register(monkeypatch, RepoPolicy("p", "app", repo, "main", True, **policy_kwargs))
 
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             "git fetch origin && git status", str(repo)
         )
         is None
@@ -601,7 +602,7 @@ def test_chained_git_from_inside_a_linked_worktree_gets_no_guidance(
     worktree = _linked_worktree(repo)
 
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             "git fetch origin && git status", str(worktree)
         )
         is None
@@ -615,7 +616,7 @@ def test_chained_segment_aimed_into_a_linked_worktree_gets_no_guidance(
     worktree = _linked_worktree(repo)
 
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             f"git -C {worktree} fetch origin && git status", str(repo)
         )
         is None

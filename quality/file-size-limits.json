@@ -42,7 +42,7 @@
     "backend/tools/filesystem_effects.py": 662,
     "backend/tools/host_access_gate.py": 884,
     "backend/tools/shell.py": 448,
-    "backend/tools/shell_guard.py": 663,
+    "backend/tools/shell_guard.py": 350,
     "frontend/src/lib/components/DocumentsView.svelte": 519,
     "frontend/src/lib/components/HostAccessLeaseControl.svelte": 436,
     "frontend/src/lib/ws/handlersTurns.ts": 452,
@@ -79,7 +79,7 @@
     "backend/tools/host_access_gate.py::_process_action": 83,
     "backend/tools/repo_sandbox_profile.py::pinned_repo_sandbox_profile": 177,
     "backend/tools/shell.py::BashTool.execute": 225,
-    "backend/tools/shell_guard.py::check_worktree_targets": 110,
+    "backend/tools/shell_worktree_guard.py::check_worktree_targets": 110,
     "scripts/migrations/migrate_messages.py::migrate": 82
   },
   "append_only": {
