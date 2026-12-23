@@ -249,8 +249,8 @@ async def _finish_commit(
             cancelled = error
         except Exception:
             break
-    if cancelled is not None and not commit.cancelled() and (error := commit.exception()):
-        raise cancelled from error
+    if cancelled is not None and not commit.cancelled() and (failure := commit.exception()):
+        raise cancelled from failure
     return commit.result(), cancelled
 
 
