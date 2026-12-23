@@ -300,24 +300,25 @@ test('@surface:attention the failure line grows in: the bandâ€™s top moves throu
 	await page.waitForTimeout(700);
 	// The band's top edge before the press, half-way through the line's own animation, and on every frame until it has
 	// settled. How many frames a run draws depends on how busy the machine is, so the half-way position is read from the
-	// animation's own clock: set it to the middle, read the band, set it back.
+	// animation's own clock: set it to the middle, read the band, set it back. It is read as the line is added, before any
+	// frame: `animationstart` comes with a frame, and a slow one can come after the animation has already ended.
 	const { tops, started, mid, timing } = await page.evaluate(() => new Promise<{ tops: number[]; started: string[]; mid: number | null; timing: string }>((resolve) => {
 		const dock = document.querySelector('.rb-dock')!;
 		const top = () => Math.round(dock.getBoundingClientRect().top * 10) / 10;
 		const seen: number[] = [top()];
 		const names: string[] = [];
 		let mid: number | null = null;
-		dock.addEventListener('animationstart', (event) => {
-			const name = (event as AnimationEvent).animationName;
-			names.push(name);
-			if (!name.endsWith('act-grow')) return;
-			const grow = (event.target as Element).getAnimations().find((animation) => (animation as CSSAnimation).animationName === name);
+		dock.addEventListener('animationstart', (event) => names.push((event as AnimationEvent).animationName));
+		const added = new MutationObserver(() => {
+			const grow = dock.querySelector('div.act-failure-row')?.getAnimations().find((animation) => (animation as CSSAnimation).animationName.endsWith('act-grow'));
 			if (!grow) return;
+			added.disconnect();
 			const at = grow.currentTime;
 			grow.currentTime = Number(grow.effect?.getTiming().duration) / 2;
 			mid = top();
 			grow.currentTime = at;
 		});
+		added.observe(dock, { childList: true, subtree: true });
 		const from = performance.now();
 		const frame = () => {
 			seen.push(top());
@@ -488,7 +489,9 @@ test('@surface:attention no letter a reference can carry is wider than the roomâ
 	info.annotations.push({ type: 'reference-letters', description: `six of each letter in ${widths.font}: widest ${JSON.stringify(byWidth.slice(0, 4))}, narrowest ${JSON.stringify(byWidth.slice(-2))}` });
 	expect(byWidth[0][0], 'W is the widest letter a reference can carry').toBe('W');
 	// The hidden line lies under the reference, not over it: a pointer on the reference's letters meets the reference, so it can be selected to quote.
-	const met = await page.locator('.act-failure-in > .reference .shown').evaluate((shown) => {
+	// Read once the line has its height: until its first frame is drawn it is clipped to nothing, with reduced motion too.
+	const met = await page.locator('.act-failure-in > .reference .shown').evaluate(async (shown) => {
+		await Promise.all(shown.closest('.act-failure-row')!.getAnimations({ subtree: true }).map((animation) => animation.finished));
 		const letters = document.createRange();
 		letters.selectNodeContents(shown);
 		const box = letters.getBoundingClientRect();
