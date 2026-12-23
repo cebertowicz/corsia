@@ -350,7 +350,9 @@ def _disjoint(
     counts = {"cache_read": cache_read, "cache_write": cache_write, "output": output}
     return TokenUsage(
         input_uncached=prompt_tokens,
-        **{field: count or 0 for field, count in counts.items()},
+        cache_read=cache_read or 0,
+        cache_write=cache_write or 0,
+        output=output or 0,
         unreported=_absent(counts),
     )
 
