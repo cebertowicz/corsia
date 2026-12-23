@@ -17,6 +17,7 @@
 		insertTextAtCaret,
 		placeCaretAtEnd,
 		resizeInputBar,
+		updateInputBarHeight,
 		uploadThreadAttachment,
 	} from './inputBarHelpers';
 	import { createComposerDrafts, sendAndRestoreDraft, type ComposerDraft } from './composerDrafts';
@@ -167,6 +168,12 @@
 				placeCaretAtEnd(inputEl);
 			}
 		}
+		publishClearedHeight();
+	}
+
+	/** Text that comes and goes inside one frame leaves the size observer nothing to report. */
+	function publishClearedHeight() {
+		void tick().then(() => updateInputBarHeight(inputAreaEl));
 	}
 
 	function resetComposer() {
@@ -176,6 +183,7 @@
 		uploadError = '';
 		if (inputEl) inputEl.style.height = 'auto';
 		isMultiLine = false;
+		publishClearedHeight();
 	}
 
 	async function handleSend(deliveryIntent: ComposerDeliveryIntent = 'apply_now'): Promise<SendOutcome> {
