@@ -4,7 +4,7 @@ Each route is held open inside its archive job. With the lock still held, the jo
 registration of the thread. Once Stop has abandoned the lock, a newer turn may have registered its own
 provider thread, so the job archives only the provider thread that the route was retiring.
 
-The last two tests abandon the lock before the archive job, while the retirement is still waiting for
+The last three tests abandon the lock before the archive job, while the retirement is still waiting for
 something else.
 """
 
@@ -265,6 +265,25 @@ async def test_lock_abandoned_while_the_old_process_terminates_keeps_the_newer_i
         codex_thread_id="provider-old", terminate=_abandon_and_register_a_newer_turn,
     )
     assert await codex_runtime.retire(THREAD) is True
+
+    assert _active_registrations() == {"provider-newer"}
+    assert codex_runtime._CODEX_THREADS[THREAD] == "provider-newer"
+    assert await _resumable_after_restart() == "provider-newer"
+
+
+async def test_lock_abandoned_while_a_failed_start_is_fenced_keeps_the_newer_id(isolated_db, monkeypatch):
+    from subagents import codex_runtime
+
+    await asyncio.to_thread(_seed, "provider-old")
+    real_fence = codex_runtime._fence_exact_live
+
+    async def fence(*args, **kwargs):
+        fenced = await real_fence(*args, **kwargs)
+        await _abandon_and_register_a_newer_turn()
+        return fenced
+
+    monkeypatch.setattr(codex_runtime, "_fence_exact_live", fence)
+    await _missing_rollout(monkeypatch)
 
     assert _active_registrations() == {"provider-newer"}
     assert codex_runtime._CODEX_THREADS[THREAD] == "provider-newer"

@@ -133,7 +133,7 @@ async def _retire_locked(
 
 async def _retire_missing_rollout(thread_id: str, live: _LiveCodex, *, db, held_lock: asyncio.Lock) -> None:
     """Forget a provider thread that Codex can no longer resume, and its artifacts."""
-    _CODEX_THREADS.pop(thread_id, None)
+    _drop_provider_thread(thread_id, live.codex_thread_id, held_lock)
     try:
         await run_in_db_unless_owned(
             db, _retire_registered_thread_artifacts, thread_id, db=db,
