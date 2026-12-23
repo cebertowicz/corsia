@@ -129,8 +129,8 @@ def test_comment_while_the_pages_task_is_selected_joins_it_without_a_second_sele
         assert linked_comment_ids(db, rows[0]["id"]) == [first["id"]]
         assert linked_comment_ids(db, rows[1]["id"]) == [second["id"]]
         assert rows[0]["delivered_node_id"] == rows[1]["delivered_node_id"]
-        # Nothing new is selected, so admission wakes no one; the owner hears it as one plan input.
-        assert queued["woken"] == []
+        # Nothing new is selected; the owner hears it as one plan input and is named to start on it.
+        assert queued["woken"] == ["owner"]
         assert db.execute(
             "SELECT COUNT(*) FROM messages WHERE thread_id='owner' AND id LIKE 'plan-wake:intent_input:%'",
         ).fetchone()[0] == 1

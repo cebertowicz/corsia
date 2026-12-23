@@ -169,7 +169,9 @@ def test_eval_turn_rejects_a_request_without_a_model(isolated_db, monkeypatch):
 
     import eval.endpoint as endpoint
 
-    monkeypatch.setattr(endpoint, "authenticate", lambda _token: {"id": "steve"})
+    async def _auth_stub(_token):
+        return {"id": "steve"}
+    monkeypatch.setattr(endpoint, "authenticate_async", _auth_stub)
     build = AsyncMock()
     monkeypatch.setattr(endpoint, "_build_eval_agent", build)
     app = FastAPI()

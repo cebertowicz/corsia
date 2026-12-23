@@ -33,7 +33,6 @@ def _thread(client, title: str, project_id: str | None = None) -> str:
     return response.json()["thread_id"]
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize("managed", [False, True], ids=["ordinary", "governed"])
 def test_editor_save_of_configured_bootloader_source_journals_passive_notice(
     integration_client,
@@ -167,7 +166,6 @@ def test_editor_save_of_configured_bootloader_source_journals_passive_notice(
     }
 
 
-@pytest.mark.integration
 def test_editor_save_keeps_success_and_reports_failed_notice(
     integration_client,
     integration_workspace,

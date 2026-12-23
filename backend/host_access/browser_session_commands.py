@@ -217,7 +217,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
             thread_id, partial(browser_cdp.page_password_probe, endpoint), browser_own_open.checked_args(args, open_url),
             resolve=partial(browser_dom_write.target_node, command, endpoint), session=runtime.record.session,
             current_session=partial(owner.session_identity, thread_id), navigation_url=open_url,
-            # The saved-login lookup runs only where the guard would open a password step for this probe.
+            # The saved-login lookup runs only where the guard would send this command to the person for a password.
             login_ready=partial(browser_login_ready.ready_login, thread_id, runtime, command, endpoint))
         note, filled_field_visit, saved_fill = access.note, access.filled_field_visit, access.saved_fill
         # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
@@ -259,7 +259,8 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if result.timed_out or isinstance(error, str) and "timed out" in error.lower():
             return _noted(browser_cli.WAIT_TIMED_OUT, note)
     if filled_field_visit and args[0] == "snapshot":
-        hidden = browser_field_values.hidden_snapshot(result)
+        hidden = await asyncio.to_thread(  # a long page takes seconds
+            browser_field_values.hidden_snapshot, result, interactive="-i" in args)
         if hidden is None:
             return _noted(browser_control.SAVED_FILL_SNAPSHOT_WITHHELD if saved_fill else browser_control.FILLED_FIELD_SNAPSHOT_WITHHELD, note)
         result = hidden

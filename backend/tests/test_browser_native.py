@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import psutil
 import pytest
-from host_access import browser_cdp, browser_cli, browser_pane, browser_screencast
+from host_access import browser_cdp, browser_cli, browser_control, browser_pane, browser_screencast
 from host_access import browser_identity as identity
 from host_access.browser_sessions import BrowserSessionError, BrowserSessionOwner
 from ws import browser_clipboard, browser_stream
@@ -93,6 +93,37 @@ async def test_display_secret_and_sign_in_are_distinguished_in_chrome(native_own
         await cdp.call('Runtime.evaluate', expression="""document.body.innerHTML = `
           <div><input type="password" readonly onfocus="this.readOnly=false"><button>Sign in</button></div>`""")
     assert len((await browser_cdp.page_password_probe(endpoint, {})).visible_nodes) == 1
+
+
+async def test_a_filled_pages_snapshot_hides_each_value_and_name_that_repeats_it_in_chrome(native_owner, monkeypatch):
+    """Chrome names a table cell and a label's checkbox after what the fields inside them hold."""
+    thread_id = 'native-filled-names'
+    assert not (await native_owner.run(thread_id, ['open', 'about:blank'])).startswith('Error:')
+    async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread_id)) as cdp:
+        await cdp.call('Runtime.evaluate', expression="""document.body.innerHTML = `
+          <table><tr><td>Email</td><td><input value="Typed1"></td></tr></table>
+          <table border="1"><tr><th>User name</th><td><input value="Typed2"></td></tr>
+          <tr><th>Notes</th><td><textarea>Typed3&#10;Typed4&#10;- Typed6&#10;- buy Typed7</textarea>
+          <button>Save note</button></td></tr>
+          <tr><th>Draft</th><td><div contenteditable>Typed8<br>- see <a href="#rules">rules</a> Typed9</div><button>Save draft</button></td></tr>
+          <tr><th>Code</th><td>${[7, 1, 7].map(digit => `<input size="1" value="${digit}">`).join('')}</td></tr></table>
+          <label><input type="checkbox">Send <input value="Typed5"> copies</label><button>Sign in</button>`""")
+    # A page that isn't restricted prints them all.
+    shown = await native_owner.run(thread_id, ['snapshot'], session='existing', notice=False)
+    assert re.search(r'cell "Typed2"', shown) and re.search(r'checkbox "Send Typed5 copies"', shown), shown
+    monkeypatch.setattr(browser_control.browser_step_lifecycle, 'finished_visit', lambda *_: True)
+    for args in (['snapshot'], ['snapshot', '-i']):
+        hidden = await native_owner.run(thread_id, args, session='existing', notice=False)
+        assert 'Typed' not in hidden and not re.search(r'cell "7', hidden), hidden
+        assert all(f'"{name}"' in hidden for name in ('Sign in', 'User name', 'Save note', 'Draft', 'Save draft', 'Code')), hidden
+    # The checkbox lost its name, not its ref.
+    checkbox = re.search(r'- checkbox \[name hidden\] \[checked=false, ref=(e\d+)\]', hidden)
+    assert checkbox, hidden
+    pressed = await native_owner.run(thread_id, ['click', f'@{checkbox[1]}'], session='existing', notice=False)
+    assert not pressed.startswith('Error:'), pressed
+    async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread_id)) as cdp:
+        checked = await cdp.call('Runtime.evaluate', expression="document.querySelector('[type=checkbox]').checked")
+    assert checked['result']['value'] is True
 
 
 async def test_pane_open_is_the_stock_clients_current_page(native_owner, monkeypatch):

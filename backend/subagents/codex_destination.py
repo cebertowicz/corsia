@@ -352,34 +352,3 @@ async def resolve_prepared_codex_context(
             allow_cold_with_handle=allow_cold_with_handle,
         )
     return prepared_context, destination
-
-
-async def refresh_prepared_codex_context_after_boundary(
-    thread_id: str,
-    *,
-    target_catalog_id: str,
-    current_user_text: str,
-    previous_context: PreparedContextPayload | None,
-    refresh_prepared_context: Callable[[], Awaitable[PreparedContextPayload]] | None,
-    allow_cold_with_handle: bool = False,
-) -> PreparedContextPayload | None:
-    """Require a new exact admission after interrupt/preempt changes history."""
-    if previous_context is None:
-        return None
-    if refresh_prepared_context is None:
-        raise CodexPreparedContextStale(
-            "Codex provider boundary changed and requires context re-preflight"
-        )
-    refreshed = await refresh_prepared_context()
-    if refreshed is previous_context:
-        raise CodexPreparedContextStale(
-            "Codex context refresh reused stale admission after boundary change"
-        )
-    prepared_codex_destination(
-        thread_id,
-        target_catalog_id=target_catalog_id,
-        current_user_text=current_user_text,
-        prepared_context=refreshed,
-        allow_cold_with_handle=allow_cold_with_handle,
-    )
-    return refreshed

@@ -30,7 +30,7 @@ _ARMED = (
 def test_fresh_schema_is_current_version() -> None:
     from infra.schema import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 230
+    assert SCHEMA_VERSION == 231
 
 
 def test_a_settled_condition_can_be_waited_on_again_and_a_live_one_still_cannot() -> None:

@@ -26,7 +26,7 @@ _QUEUED = (
 def test_fresh_schema_is_current_version() -> None:
     from infra.schema import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 230
+    assert SCHEMA_VERSION == 231
 
 
 @pytest.mark.parametrize("build", [fresh_database, upgraded_v041])

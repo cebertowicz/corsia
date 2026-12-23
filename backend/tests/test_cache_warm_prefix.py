@@ -567,7 +567,7 @@ def test_warm_and_real_send_produce_strict_prefix_match(monkeypatch):
     monkeypatch.setattr("llm.providers.for_provider", lambda _n: fake_provider)
 
     async def _run_warm():
-        await api_runtime.warm_session_cache("sess-eq", token="t")
+        await api_runtime.warm_thread_cache("sess-eq", token="t")
         from infra import state
         pending = state._active_warm_tasks.get("sess-eq")
         if pending is not None:

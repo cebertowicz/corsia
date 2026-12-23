@@ -85,6 +85,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -163,6 +164,7 @@ from infra.migration_225_to_226_plan_revision_trigger import migrate_225_to_226
 from infra.migration_226_to_227_usage_node_covering import migrate_226_to_227
 from infra.migration_227_to_228_registration_origin_index import migrate_227_to_228
 from infra.migration_229_to_230_thread_names import migrate_229_to_230
+from infra.migration_230_to_231_cache_write_split import migrate_230_to_231
 from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
 from infra.migration_ask_places import migrate_ask_places
 
@@ -215,6 +217,12 @@ _PRE_MIGRATION_BACKUPS_KEEP = max(
     1, int(os.getenv("CORSIA_PRE_MIGRATION_BACKUPS_KEEP", "2"))
 )
 
+#: Temporary diagnosis for #3978, log only: from here a backup deletion logs at WARNING, the level
+#: the diagnostic log keeps. One second is well below the 60 seconds of startup silence that
+#: fails an update, so a step that adds to one shows. Delete this and the WARNING level, with the "database
+#: opened" line in ``app_startup_init``, once #3978's silent startup step is named and fixed.
+_BACKUP_DELETION_SLOW_SECONDS = 1.0
+
 #: How long a losing starter waits for the migration's write lock.
 #:
 #: The ordinary connection busy timeout is tuned for ordinary queries — five
@@ -263,7 +271,7 @@ class MigrationResult:
 #: removing the leading steps raises that floor.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230})
 """From-versions proven to only create tables or indexes, add nullable columns
 without references, or create or replace triggers, and never branch on data.
 
@@ -355,6 +363,7 @@ if ASK_PLACES_FROM_VERSION in MIGRATIONS:
     raise RuntimeError(f"two migration steps from version {ASK_PLACES_FROM_VERSION}: renumber one")
 MIGRATIONS[ASK_PLACES_FROM_VERSION] = migrate_ask_places
 MIGRATIONS[229] = migrate_229_to_230
+MIGRATIONS[230] = migrate_230_to_231
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:
@@ -468,10 +477,19 @@ def pre_migration_backups(source: Path) -> list[Path]:
     return [path for _, _, path in sorted(found)]
 
 
+def _deletion_level(took: float) -> int:
+    """WARNING for a slow deletion, which reports no startup progress while it runs.
+
+    The diagnostic log keeps standard-library records only from WARNING up.
+    """
+    return logging.WARNING if took >= _BACKUP_DELETION_SLOW_SECONDS else logging.INFO
+
+
 def _delete_backups(victims: list[Path], reason: str) -> None:
-    """Delete backups, logging one INFO line with the count and bytes reclaimed."""
+    """Delete backups, logging one line with the count, bytes reclaimed and time taken."""
     removed = 0
     reclaimed = 0
+    started = time.monotonic()
     for path in victims:
         try:
             size = path.stat().st_size
@@ -482,9 +500,11 @@ def _delete_backups(victims: list[Path], reason: str) -> None:
         removed += 1
         reclaimed += size
     if removed:
-        log.info(
-            "Pruned %d pre-migration backup(s), reclaimed %d bytes (%s)",
-            removed, reclaimed, reason,
+        took = time.monotonic() - started
+        log.log(
+            _deletion_level(took),
+            "Pruned %d pre-migration backup(s), reclaimed %d bytes in %.1fs (%s)",
+            removed, reclaimed, took, reason,
         )
 
 
@@ -514,9 +534,12 @@ def _ensure_backup_room(source: Path, from_version: int) -> None:
         if free + sum(frees.values()) < required:
             raise _backup_room_error(source, from_version, required - sum(frees.values()), free)
         path = next_to_delete(frees, required - free)
+        started = time.monotonic()
         path.unlink()
-        log.info("Pruned pre-migration backup %s, reclaimed %d bytes (making room for the backup)",
-                 path.name, frees[path])
+        took = time.monotonic() - started
+        log.log(_deletion_level(took),
+                "Pruned pre-migration backup %s, reclaimed %d bytes in %.1fs (making room for the backup)",
+                path.name, frees[path], took)
 
 
 def _write_backup(conn: sqlite3.Connection, from_version: int) -> Path | None:

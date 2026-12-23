@@ -35,11 +35,14 @@ process named by ``pid`` is still making progress. The other fields:
 
 Heartbeats come from SQLite: every connection opened while startup publishes
 (and the migration's own) runs ``sqlite_beat`` from its progress handler, so any
-startup step doing database work keeps ``seq`` moving, in every phase. During
-startup transactions and post-commit checkpoints, a scoped observer also beats
-on changed database/WAL mtime or size: checkpoint I/O has no VM callbacks. It
-never beats for unchanged files and is joined when the observed work exits.
-Work that never touches the database between two marks does not beat.
+startup step doing database work keeps ``seq`` moving, in every phase. Some
+database work makes no VM callbacks: checkpoint I/O, and any single operation
+that walks a whole b-tree, such as ``DROP INDEX``. During startup transactions
+and post-commit checkpoints a scoped observer therefore also beats when the
+database or WAL changed on disk or, before ``recovering``, when this process
+read from the disk. It counts reads and not writes because each beat writes this
+file. It never beats while neither moves, and is joined when the observed work
+exits. Work that does none of this between two marks does not beat.
 
 Writes are no-ops until ``begin`` and after ``finish`` or ``fail``, so code
 shared with tools and tests (``migrate_to_current``) publishes nothing outside
@@ -60,6 +63,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from infra import proc_rusage
 from infra.fs_durability import write_atomic
 from infra.migration_plan import (
     APP_NEXT_STEP, DATA_TOO_OLD, DATA_UNCHANGED, UPGRADING_RELEASE, DataTooOldError,
@@ -74,10 +78,10 @@ HEARTBEAT_SECONDS = 1.0
 #: SQLite virtual-machine operations between progress-handler calls. A long
 #: statement (a table rebuild) on a 4 GiB database measured well under one
 #: second between calls at this value. A single operation that walks a whole
-#: b-tree (``quick_check``'s page walk) makes no calls at all while it runs.
+#: b-tree (``quick_check``'s page walk, ``DROP INDEX``) makes no calls at all while
+#: it runs; ``database_io`` covers those by the disk reads they make.
 SQLITE_PROGRESS_OPS = 100_000
-#: COMMIT and checkpoint I/O do no VM callbacks. Observe only actual writes to
-#: the observed connection's database/WAL; unchanged files never beat.
+#: How often ``database_io`` looks for work the VM callbacks do not report.
 FILE_ACTIVITY_SECONDS = 0.5
 
 _state: dict | None = None
@@ -132,15 +136,20 @@ def watch(conn: sqlite3.Connection) -> None:
 
 
 @contextmanager
-def database_writes(conn: sqlite3.Connection) -> Iterator[None]:
-    """Observe actual DB/WAL writes through a startup transaction or checkpoint.
+def database_io(conn: sqlite3.Connection) -> Iterator[None]:
+    """Beat on real disk work through a startup transaction or checkpoint.
 
-    Observe only this connection's files, never logs or a timer alone. No
-    SQLite calls run in the observer, which is joined as soon as the work exits.
+    That is a write to this connection's database or WAL, or a disk read by this
+    process: never a timer alone, and never log writes. The read counter is the
+    whole process's, so it counts only until ``recovering``: from there startup runs
+    other work beside this, whose reads would make a stuck transaction look alive.
+    No SQLite calls run in the observer, which is joined as soon as the work exits.
     """
-    if _state is None:
+    state = _state
+    if state is None:
         yield
         return
+    reads_are_ours = state["phase"] != "recovering"
     source = next((Path(filename) for _, name, filename in conn.execute("PRAGMA database_list")
                    if name == "main" and filename), None)
     if source is None:
@@ -149,23 +158,27 @@ def database_writes(conn: sqlite3.Connection) -> Iterator[None]:
     files = (source, source.with_name(source.name + "-wal"))
     stopped, ready = threading.Event(), threading.Event()
 
+    def work_done() -> tuple[object, ...]:
+        read = proc_rusage.disk_read_bytes() if reads_are_ours else None
+        return read, *(_file_stamp(file) for file in files)
+
     def observe() -> None:
         try:
-            previous = tuple(_file_stamp(file) for file in files)
+            previous = work_done()
             ready.set()
             while not stopped.wait(FILE_ACTIVITY_SECONDS) and _state is not None:
-                current = tuple(_file_stamp(file) for file in files)
+                current = work_done()
                 if current != previous:
                     beat()
                 previous = current
         except Exception:
             # Losing observation must not abort a database operation. An idle
             # reader still times out; elapsed time alone never proves progress.
-            log.exception("Startup database write observation stopped")
+            log.exception("Startup database observation stopped")
         finally:
             ready.set()
 
-    observer = threading.Thread(target=observe, name="startup-database-writes", daemon=True)
+    observer = threading.Thread(target=observe, name="startup-database-io", daemon=True)
     observer.start()
     ready.wait()
     try:
