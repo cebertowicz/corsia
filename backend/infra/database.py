@@ -241,7 +241,7 @@ def write_transaction(
             write_effects.begin(connection)
             started_thread, started_cpu, started_usage = threading.get_ident(), thread_time(), db_hold_spans.usage()
             started_at = time.monotonic()
-            with startup_progress.database_writes(connection):
+            with startup_progress.database_io(connection):
                 yield connection
                 with db_hold_spans.span("commit"):
                     connection.commit()

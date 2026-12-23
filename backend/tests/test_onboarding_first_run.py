@@ -654,8 +654,12 @@ class TestPending:
             return {}
 
         monkeypatch.setattr(conductor_routes, "read_runtime_truth", truth)
-        monkeypatch.setattr(conductor_routes, "authenticate", lambda _t: {"id": "newcomer"})
-        monkeypatch.setattr(corsia_agent_routes, "authenticate", lambda _t: {"id": "newcomer"})
+        async def _auth_stub(_t):
+            return {"id": "newcomer"}
+        monkeypatch.setattr(conductor_routes, "authenticate_async", _auth_stub)
+        async def _auth_stub(_t):
+            return {"id": "newcomer"}
+        monkeypatch.setattr(corsia_agent_routes, "authenticate_async", _auth_stub)
         accounts.create_user("newcomer", SECRET_ENOUGH)
         conductor_id = _conductor()
 

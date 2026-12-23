@@ -176,9 +176,17 @@ async def _review(request_id: str, request: Any, cancel_event: asyncio.Event, no
 
         # The account comes first: the launch refuses a copy of another account's send.
         cold = await ARTIFACT_REVIEW_KIND.usage_binder(request)
+
+        def started(mode: str, case: str = ""):
+            if mode == "warm":
+                from doceditor import side_run_notes
+                from infra.db_async import run_in_db
+
+                return run_in_db(side_run_notes.start_review_note, request_id)
+
         # A copy that doesn't fit fails the review back to its reviewer, as it always has.
         try:
-            result = await fork_last_send.invoke(cold, cancel_event, ARTIFACT_REVIEW_KIND)
+            result = await fork_last_send.invoke(cold, cancel_event, ARTIFACT_REVIEW_KIND, started=started)
         except fork_last_send.NoColdStart as refused:
             # Fails back under the reason it had no cold start, as before; why no copy is logged only.
             logger.warning("artifact review request_id=%s no exact copy (%s) and no cold start (%s)",

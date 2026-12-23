@@ -4,7 +4,6 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import pytest
 from auth_fixtures import OWNER_TOKEN
 
 _TOKEN = OWNER_TOKEN
@@ -17,7 +16,6 @@ def test_thread_mutations_private_owned_thread_naming_surface() -> None:
     assert not hasattr(thread_mutations, "_owned_session_exists")
 
 
-@pytest.mark.integration
 class TestThreadContextBoundary:
     def _create_thread(self, integration_client) -> str:
         resp = integration_client.post(

@@ -364,9 +364,9 @@ def claim_safe_boundary(
                 thread_id, turn_id,
             )
             return None
-        from automation.self_restart import restart_holds_new_work
+        from infra.shutdown_claims import holds_new_turns
 
-        if restart_holds_new_work(db=connection):  # draining toward a restart: queued input waits for it
+        if holds_new_turns(db=connection):  # stopping, or draining toward a restart: queued input waits for it
             return None
         epoch = int(turn["execution_epoch"])
         model = str(turn["model"])

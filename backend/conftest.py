@@ -41,6 +41,11 @@ def _cleanup_ephemeral_roots(paths: tuple[str, ...]) -> None:
 atexit.register(_cleanup_ephemeral_roots, tuple(_ephemeral_roots))
 os.environ.setdefault("CORSIA_TEST_MODE", "1")
 os.environ.setdefault("CORSIA_ANALYTICS_DISABLE", "1")
+# LiteLLM fetches its price list over the network the first time it is imported,
+# and in tests that first import can happen inside a SQLite write transaction
+# (input admission estimating tokens), holding the writer for the whole download.
+# Tests use the bundled list, as backend/main.py does for its own import.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 
 # Every SQLite connection a test opens refuses an aggregate-input write to
 # ``plan_nodes`` outside the sanctioned writers (#731); installed before any
@@ -368,6 +373,7 @@ def integration_client(integration_workspace):
     import llm.live_cost_map as live_cost_map
     import ws.presence_control as presence_control
     import infra.bulletin_live as bulletin_live
+    import infra.service_log_writer as service_log_writer
     import plans.public as plans
     from main import app
     from fastapi.testclient import TestClient
@@ -425,6 +431,8 @@ def integration_client(integration_workspace):
         # fixtures repeatedly replace the active isolated database.
         suspended.enter_context(patch.object(usage_rollup, "schedule_refresh", lambda: None))
         suspended.enter_context(patch.object(live_cost_map, "_refresh", _skip_startup_network_refreshes))
+        # One log writer per process: the session app must not queue every later test's log lines.
+        suspended.enter_context(patch.object(service_log_writer, "start", lambda: None))
         for module, loop_name in _BACKGROUND_LOOPS:
             suspended.enter_context(
                 patch.object(module, loop_name, _suspend_forever)
