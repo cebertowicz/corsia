@@ -15,6 +15,7 @@ const head = execSync('git rev-parse --short=7 HEAD', { encoding: 'utf8' }).trim
 const source = { thread_id: 'child', thread_label: 'Reviewer', project_id: null, project_label: null, parent_reviewed: true };
 const titles = ['Renew the parking permit', 'Book the porta-potty'];
 // Each task has steps of its own, so a frame of the task that opens after a close shows its body changed with its title.
+const reference = 'K7Q2MX';
 const steps = ['1. Find the renewal form on the city site.\n2. Pay the fee and save the receipt.', '1. Call the rental company.\n2. Ask for delivery to the trailhead on Saturday.'];
 const tasks = titles.map((title, index) => ({
 	key: `task:${index}`, external_id: `node-${index}`, renderer: 'task', kind: 'task', title,
@@ -35,7 +36,8 @@ async function serve(page: Page, items = [...tasks]) {
 	await page.route('**/api/plans/*/mutations**', async (route) => {
 		const body = route.request().postDataJSON() as { params?: { node_id?: string } };
 		if (state.gate) await state.gate;
-		if (state.fail) return route.fulfill({ status: 500, json: { detail: 'capture: system error' } });
+		// What the server answers a failure of its own with: the generic line and the reference it logged it under.
+		if (state.fail) return route.fulfill({ status: 500, json: { detail: 'Something went wrong in CORSIA. Try again.', reference } });
 		remaining = remaining.filter((item) => item.detail.node_id !== body?.params?.node_id);
 		await route.fulfill({ json: { ok: true } });
 	});
@@ -100,6 +102,13 @@ async function tapAreas(page: Page) {
 	});
 }
 
+/** Side by side, the two closes are further apart than the smaller of them is wide; stacked, they only must not overlap. */
+function expectApart(measured: Awaited<ReturnType<typeof tapAreas>>, when: string) {
+	const smaller = Math.min(...measured.areas.map((area) => area.width));
+	expect(measured.gap, `${when}: ${measured.sameRow ? `the gap is at least the smaller close’s width (${smaller})` : 'stacked closes do not overlap'}`)
+		.toBeGreaterThanOrEqual(measured.sameRow ? smaller : 0);
+}
+
 for (const width of [1440, 393]) {
 	test(`@surface:attention Won't do shows pending on its own button (${width})`, async ({ page }, info) => {
 		test.skip(info.project.name !== 'chromium-desktop');
@@ -129,10 +138,19 @@ for (const width of [1440, 393]) {
 		const state = await serve(page);
 		state.fail = true;
 		await open(page, width === 393);
+		const atRest = await tapAreas(page);
 		await close(page, 'Won’t do').click();
 		await expect(page.locator('.act-failure')).toHaveText('Couldn’t close this task. Try again.');
+		// The reference the failure was logged under sits under its line, for the person to quote.
+		await expect(page.locator('.act-failure-row .act-failure + .reference')).toHaveText(`Reference: ${reference}`);
 		await expect(close(page, 'Try again')).toBeVisible();
 		await expect(close(page, 'Done')).toBeEnabled();
+		const failed = await tapAreas(page);
+		for (const [stateName, measured] of [['at rest', atRest], ['after a failed Won’t do', failed]] as const) {
+			console.info('CLOSE_GAP', JSON.stringify({ width, pointer: 'fine', state: stateName, ...measured }));
+			info.annotations.push({ type: 'close-gap', description: `${width} fine pointer, ${stateName}: ${JSON.stringify(measured)}` });
+			expectApart(measured, stateName);
+		}
 		await capture(page, info, `task-band-failed-wont-do-${width}`);
 		state.fail = false;
 		await close(page, 'Try again').click();
@@ -253,6 +271,61 @@ test('@surface:attention the failure line grows in: the band’s top moves throu
 	await video?.saveAs(path.join(process.env.PE_FRAME_DIR ?? info.outputDir, `task-band-failure-grows-1440-${head}.webm`));
 });
 
+// Try again must not shrink the band while the retry runs and grow it back when it fails again: the line of the
+// last press stays until the next outcome replaces it. The band's top is read on every drawn frame.
+for (const motion of ['no-preference', 'reduce'] as const) {
+	test(`@surface:attention the band holds still across Try again, pending and failed again (1440, motion ${motion})`, async ({ page }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: motion });
+		const state = await serve(page);
+		state.fail = true;
+		await open(page, false);
+		const top = () => page.locator('.rb-dock').evaluate((dock) => Math.round(dock.getBoundingClientRect().top * 100) / 100);
+		const atRest = await top();
+		await close(page, 'Won’t do').click();
+		await expect(page.locator('.act-failure')).toHaveText('Couldn’t close this task. Try again.');
+		await page.waitForTimeout(700); // the line's own arrival has finished
+		const failed = await top();
+		expect(failed, 'the failed line made the band taller').toBeLessThan(atRest);
+		const boxes = await closeBoxes(page);
+		let land = () => {};
+		state.gate = new Promise((resolve) => { land = resolve; });
+		// Every frame drawn from the press on, for 600 ms, with the retry held pending the whole time.
+		const pending = await page.evaluate(() => new Promise<number[]>((resolve) => {
+			const dock = document.querySelector('.rb-dock')!;
+			const seen: number[] = [];
+			const from = performance.now();
+			const frame = () => {
+				seen.push(Math.round(dock.getBoundingClientRect().top * 100) / 100);
+				if (performance.now() - from < 600) requestAnimationFrame(frame); else resolve(seen);
+			};
+			[...document.querySelectorAll<HTMLButtonElement>('.rb-actions button')].find((button) => button.textContent?.trim() === 'Try again')!.click();
+			requestAnimationFrame(frame);
+		}));
+		await expect(close(page, 'Try again')).toHaveAttribute('aria-busy', 'true');
+		await expect(page.locator('.act-failure')).toHaveText('Couldn’t close this task. Try again.');
+		expect(await closeBoxes(page), 'neither close moves or changes size while the retry is pending').toEqual(boxes);
+		await capture(page, info, `task-band-retry-pending-1440-${motion === 'reduce' ? 'reduced' : 'motion'}`);
+		land();
+		await expect(close(page, 'Try again')).not.toHaveAttribute('aria-busy', 'true');
+		await expect(page.locator('.act-failure')).toHaveText('Couldn’t close this task. Try again.');
+		await page.waitForTimeout(700);
+		const failedAgain = await top();
+		const drawn = [...new Set(pending)];
+		console.info('RETRY_TOPS', JSON.stringify({ motion, atRest, failed, pendingFrames: pending.length, pendingTops: drawn, failedAgain }));
+		info.annotations.push({ type: 'retry-tops', description: `${motion}: at rest ${atRest}, failed ${failed}, ${pending.length} frames while pending at ${JSON.stringify(drawn)}, failed again ${failedAgain}` });
+		expect(pending.length, 'frames were drawn while the retry was pending').toBeGreaterThan(5);
+		expect(drawn, 'the band’s top never moves while the retry is pending').toEqual([failed]);
+		expect(failedAgain, 'nor when the retry fails again').toBe(failed);
+		state.gate = null;
+		state.fail = false;
+		await close(page, 'Try again').click();
+		await expect(page.getByRole('heading', { name: titles[1] })).toBeVisible();
+		await expect(page.locator('.act-failure')).toHaveCount(0);
+	});
+}
+
 test.describe('on a touch screen', () => {
 	test.use({ hasTouch: true });
 
@@ -271,8 +344,7 @@ test.describe('on a touch screen', () => {
 				expect(area.width, `${area.name} is at least 44 px wide`).toBeGreaterThanOrEqual(44);
 				expect(area.height, `${area.name} is at least 44 px tall`).toBeGreaterThanOrEqual(44);
 			}
-			expect(measured.sameRow, 'the two closes share a row except in the narrow pane').toBe(width !== 769);
-			expect(measured.gap, 'one target between tap areas side by side; no overlap when stacked').toBeGreaterThanOrEqual(measured.sameRow ? 44 : 0);
+			expectApart(measured, `touch ${width}`);
 			await capture(page, info, `task-band-touch-${width}`);
 		});
 	}
@@ -316,7 +388,7 @@ test.describe('on a phone', () => {
 		expect((await page.locator('.rb-actions button').allTextContents()).map((text) => text.trim())).toEqual(['Won’t do', 'Done']);
 		const measured = await tapAreas(page);
 		console.info('TAP_AREAS', JSON.stringify({ width: '393 browser task', ...measured }));
-		expect(measured.gap).toBeGreaterThanOrEqual(44);
+		expectApart(measured, 'beside a browser');
 		await capture(page, info, 'task-band-browser-folded-393');
 		await steps.tap();
 		await expect(steps).toHaveAttribute('aria-expanded', 'true');

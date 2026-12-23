@@ -127,7 +127,7 @@ export function heldPressed(outcome: HeldOutcome, approve: boolean): Pressed {
 
 /**
  * How a task the person settles came out. `failedText` names the press that did not go, so Won't do
- * does not report Done's failure.
+ * does not report Done's failure. A failure of the server's own comes with the reference it was logged under.
  */
 export function taskPressed(outcome: PlanLifecycleMutationOutcome, failedText = DONE_FAILED): Pressed {
 	switch (outcome.status) {
@@ -139,7 +139,7 @@ export function taskPressed(outcome: PlanLifecycleMutationOutcome, failedText = 
 		// The server's own reason for refusing: pressing again won't change it.
 		default: return outcome.refused
 			? { outcome: 'refused', reason: 'rejected', text: outcome.message }
-			: { outcome: 'failed', text: failedText };
+			: { outcome: 'failed', text: failedText, ...(outcome.reference ? { reference: outcome.reference } : {}) };
 	}
 }
 

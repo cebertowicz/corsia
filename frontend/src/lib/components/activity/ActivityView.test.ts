@@ -792,6 +792,70 @@ describe('Activity list', () => {
 		expect(buttonNamed('Done')).toBeTruthy();
 	});
 
+	it.each([['Won’t do', 'Couldn’t close this task. Try again.'], ['Done', 'Couldn’t mark this task done. Try again.']])(
+		'shows the reference the server logged a failed %s under, beneath its line', async (pressed, line) => {
+			mutate.mockImplementation(async () => ({ status: 'error', message: 'x', reference: 'K7Q2MX' }));
+			twoTasks();
+			render();
+			await settle();
+			buttonNamed(pressed)!.click();
+			await settle();
+			expect(alert()).toBe(line);
+			expect(pane().querySelector('.act-failure-row .act-failure + .reference')?.textContent).toBe('Reference: K7Q2MX');
+		},
+	);
+
+	it('keeps the failed line where it is while Try again runs and when it fails again, and says the second failure anew', async () => {
+		const lands: Array<(outcome: { status: string; message?: string }) => void> = [];
+		mutate.mockImplementation(() => new Promise((resolve) => { lands.push(resolve); }));
+		twoTasks();
+		render();
+		await settle();
+		buttonNamed('Won’t do')!.click();
+		await Promise.resolve();
+		lands[0]({ status: 'error', message: 'x' });
+		await settle();
+		const row = pane().querySelector('.act-failure-row');
+		const said = pane().querySelector('[role="alert"]');
+		expect(said?.textContent).toBe('Couldn’t close this task. Try again.');
+
+		buttonNamed('Try again')!.click();
+		await settle();
+		// Pending: the row has not left, so the band has not shrunk under the buttons.
+		expect(lands).toHaveLength(2);
+		expect(pane().querySelector('.act-failure-row')).toBe(row);
+		expect(alert()).toBe('Couldn’t close this task. Try again.');
+
+		lands[1]({ status: 'error', message: 'x' });
+		await settle();
+		expect(pane().querySelector('.act-failure-row')).toBe(row);
+		expect(alert()).toBe('Couldn’t close this task. Try again.');
+		// A new alert element: a screen reader announces the second failure, which an unchanged one would not.
+		expect(pane().querySelector('[role="alert"]')).not.toBe(said);
+		expect(buttonNamed('Try again')).toBeTruthy();
+	});
+
+	it('clears the failed line once the retry closes the task', async () => {
+		let fail = true;
+		mutate.mockImplementation(async () => {
+			if (fail) return { status: 'error', message: 'x' };
+			served = served.filter((item) => item.key !== 'task:first');
+			return { status: 'success' };
+		});
+		twoTasks();
+		render();
+		await settle();
+		buttonNamed('Won’t do')!.click();
+		await settle();
+		expect(alert()).toBe('Couldn’t close this task. Try again.');
+		fail = false;
+		buttonNamed('Try again')!.click();
+		await settle();
+		expect(pane().querySelector('h1')?.textContent).toBe('Book the porta-potty');
+		expect(alert()).toBeNull();
+		expect(buttonNamed('Won’t do')).toBeTruthy();
+	});
+
 	it('keeps a failed item open with the reason and Try again', async () => {
 		// The plans API's own generic line is not shown; Activity names the action, as every press does.
 		mutate.mockResolvedValue({ status: 'error', message: 'The server had a problem handling this request.' });
@@ -1754,15 +1818,25 @@ describe('Activity’s bottom band at rest', () => {
 	});
 
 	it('lays Activity’s resting band out on its own line, and only Activity’s', () => {
+		const rule = (selector: string) => {
+			const start = shellSource.indexOf(`${selector} {`);
+			expect(start).toBeGreaterThan(-1);
+			return shellSource.slice(start, shellSource.indexOf('}', start));
+		};
 		// At rest the band's own line is not cut to one line: the pane beside the list, or with the Workspace panel
 		// open, is narrow at any window width, so the asker and its question wrap instead of being truncated.
-		expect(shellSource).toContain(
-			'.rb-dock.asker:not(.open) .rb-dock-text { display: block; -webkit-line-clamp: none; line-clamp: none; }',
-		);
-		// The question keeps its whole width and takes the line under it, so at most one of name and question is cut.
-		expect(shellSource).toContain(
-			'.rb-dock.asker:not(.open) .rb-dock-q { display: inline-block; min-width: min(max-content, 100%); }',
-		);
+		const line = rule('.rb-dock.asker:not(.open) .rb-dock-text');
+		expect(line).toContain('display: flex; flex-wrap: wrap;');
+		expect(line).toContain('line-clamp: none;');
+		// The question wraps as a whole to the line under the name, where it is as wide as the band and no wider.
+		expect(rule('.rb-dock.asker:not(.open) .rb-dock-q')).toContain('flex: 0 1 auto; min-width: 0; max-width: 100%;');
+		// The dot between them is the question's own, drawn in the room before it, and that room is clipped off the
+		// line's start: a question that took the next line never leaves a dot behind the name or leads with one.
+		expect(line).toContain('margin-left: calc(-1 * var(--sep));');
+		expect(line).toContain('clip-path: inset(0 0 0 var(--sep));');
+		const dot = rule('.rb-dock.asker:not(.open) .rb-dock-q::before');
+		expect(dot).toContain("content: '·';");
+		expect(dot).toContain('width: var(--sep); margin-left: calc(-1 * var(--sep));');
 		// In that narrow pane the band's controls wrap inside it instead of running past its edge; the rule is the
 		// shell's, for Activity's band only, and the pane adds none of its own.
 		expect(shellSource).toContain(
@@ -1771,13 +1845,13 @@ describe('Activity’s bottom band at rest', () => {
 		expect(paneSource).not.toContain('rb-actions {');
 	});
 
-	it('keeps the name and its separator shown on the resting line', () => {
+	it('keeps the name shown on the resting line', () => {
 		// The docked card hides the asker at rest everywhere else; this rule is what shows it in Activity.
-		const selector = '.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open) .rb-dock-sep {';
+		const selector = '.rb-dock.asker:not(.open) .rb-dock-by {';
 		const start = shellSource.indexOf(selector);
 		expect(start).toBeGreaterThan(-1);
-		expect(shellSource.slice(start, shellSource.indexOf('}', start))).toContain('display: inline;');
-		// It must come after the rule that hides them, or that rule wins.
+		expect(shellSource.slice(start, shellSource.indexOf('}', start))).toContain('display: flex;');
+		// It must come after the rule that hides it, or that rule wins.
 		expect(start).toBeGreaterThan(shellSource.indexOf('.rb-dock .rb-dock-sep, .rb-dock:not(.open) .rb-dock-by {'));
 	});
 });

@@ -113,13 +113,13 @@
 
 	/**
 	 * Runs one press: busy while it runs, then the list re-reads, or the reason shows under the buttons. A refusal
-	 * re-reads too, since the item changed or left; one that left stays open here until the person moves on.
+	 * re-reads too, since the item changed or left; one that left stays open here until the person moves on. The last
+	 * press's line stays while the next runs (Try again included), so the band never shrinks and grows under the buttons.
 	 */
 	const press = keepingFocus(async (action: PressAction, verb: string, run: () => Promise<Pressed>) => {
 		if (sending) return;
 		sending = true;
 		acting = action;
-		failure = null;
 		let pressed: Pressed;
 		try {
 			pressed = await run();
@@ -133,10 +133,11 @@
 				return;
 			}
 			if (pressed.outcome === 'refused') {
-				if (pressed.text) failure = { text: pressed.text, retry: null, final: pressed.final ?? false };
+				failure = pressed.text ? { text: pressed.text, retry: null, final: pressed.final ?? false } : null;
 				if (pressed.final) onKeep();
 			}
 			await onActed();
+			if (pressed.outcome === 'succeeded') failure = null;
 		} finally {
 			sending = false;
 		}
@@ -216,8 +217,8 @@
 {/snippet}
 
 {#snippet failureLine()}
-	<!-- One flex item, so the reference sits under its line on the band's wrapping row, not beside the buttons. It grows in, so the band never jumps up over what the person is reading. -->
-	{#if failure}<div class="act-failure-row"><div class="act-failure-in"><p class="act-failure" role="alert">{failure.text}</p>{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</div></div>
+	<!-- One flex item, so the reference sits under its line on the band's wrapping row, not beside the buttons. It grows in, so the band never jumps up over what the person is reading. The row stays across a retry; each new outcome's line is a new alert, so a second failure is announced too. -->
+	{#if failure}<div class="act-failure-row"><div class="act-failure-in">{#key failure}<p class="act-failure" role="alert">{failure.text}</p>{/key}{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</div></div>
 	{:else if held?.error}<!-- Why the last Send didn't go, shown here until the next press. --><div class="act-failure-row"><div class="act-failure-in"><p class="act-failure">{held.error}</p>{#if held.error_ref}<ErrorReference reference={held.error_ref} />{/if}</div></div>{/if}
 {/snippet}
 
@@ -390,10 +391,9 @@
 	div.act-failure-row { display: grid; grid-template-rows: 1fr; animation: act-grow var(--dur-standard) var(--ease-entrance) backwards; } .act-failure-in { min-height: 0; animation: act-clip var(--dur-standard) step-end; }
 	@keyframes act-grow { from { grid-template-rows: 0fr; margin-top: calc(var(--space-1) * -1); opacity: 0; } }
 	@keyframes act-clip { from, to { overflow: hidden; } }
-	/* Touch: a task's two closes have different outcomes. Each is 44px tall and wider than that, so its tap area is its own box, and the two sit one target apart: a pixel more than the target, because the buttons start on part-pixels and a tap lands on whole ones. */
-	@media (any-pointer: coarse), (max-width: 48rem) {
-		:global(.rb-dock) .rb-actions.closes { column-gap: calc(var(--touch-target) + 1px); } :global(.rb-dock) .rb-actions.closes :global(.btn::after) { left: 0; right: 0; }
-	}
+	/* A task's two closes have different outcomes, so with any pointer they sit two targets apart: further than either close is wide, whichever label each shows (Won’t do, Done, Try again). Where the pane has no room for that they stack. On touch each is 44px tall and wider than that, so its tap area is its own box. */
+	:global(.rb-dock) .rb-actions.closes { column-gap: calc(2 * var(--touch-target)); }
+	@media (any-pointer: coarse), (max-width: 48rem) { :global(.rb-dock) .rb-actions.closes :global(.btn::after) { left: 0; right: 0; } }
 	/* A pressed close keeps its size while it is pending, so nothing beside it moves: the spinner stands in for the label, at the button's centre, at once (the button's own fade would show the label through it). */ .rb-actions.closes :global(.btn.loading) { -webkit-text-fill-color: transparent; transition: none; } .rb-actions.closes :global(.btn.loading .spinner) { position: absolute; }
 	.offline-notice, .act-failure { margin: 0; font-size: var(--text-footnote); } .offline-notice { color: var(--text-secondary); } .act-failure { color: var(--red-text); }
 	.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

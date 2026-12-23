@@ -217,10 +217,11 @@
 	.rb-dock-sep { margin-inline: var(--space-1); color: var(--text-tertiary); }
 	.rb-dock .rb-dock-sep, .rb-dock:not(.open) .rb-dock-by { display: none; }
 	.rb-dock.open .rb-dock-by { display: flex; min-width: 0; white-space: normal; }
-	/* Activity: at rest the asker leads the question on its one line. */
-	.rb-dock.asker:not(.open) .rb-dock-by, .rb-dock.asker:not(.open) .rb-dock-sep { display: inline; }
-	.rb-dock.asker:not(.open) .rb-dock-text { display: block; -webkit-line-clamp: none; line-clamp: none; }
-	.rb-dock.asker:not(.open) .rb-dock-q { display: inline-block; min-width: min(max-content, 100%); }
+	/* Activity: at rest the asker leads the question. They share a line while both fit whole; otherwise the question takes the next line and the name has the first to itself, cut in the middle only if it alone is too long. The dot between them belongs to the question and sits in the --sep of room before it: the line is clipped that far in at its start, so the dot shows only when the question follows the name on one line. */
+	.rb-dock.asker:not(.open) .rb-dock-text { --sep: calc(2 * var(--space-1) + 0.5em); display: flex; flex-wrap: wrap; align-items: baseline; margin-left: calc(-1 * var(--sep)); overflow: visible; clip-path: inset(0 0 0 var(--sep)); -webkit-line-clamp: none; line-clamp: none; }
+	.rb-dock.asker:not(.open) .rb-dock-by { display: flex; flex: 0 1 auto; min-width: 0; max-width: calc(100% - var(--sep)); margin-left: var(--sep); } .rb-dock.asker:not(.open) .rb-dock-who { max-width: 100%; min-width: 0; }
+	.rb-dock.asker:not(.open) .rb-dock-q { flex: 0 1 auto; min-width: 0; max-width: 100%; box-sizing: border-box; padding-left: var(--sep); }
+	.rb-dock.asker:not(.open) .rb-dock-q::before { content: '·'; display: inline-block; width: var(--sep); margin-left: calc(-1 * var(--sep)); text-align: center; color: var(--text-tertiary); }
 	.rb-dock.open .rb-dock-who { display: block; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 	.rb-dock .rb-others { flex: 1 0 100%; padding-left: 0; }
 	.rb-dock.inline { position: relative; inset: auto; }

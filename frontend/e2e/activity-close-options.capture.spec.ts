@@ -64,10 +64,41 @@ async function capture(page: Page, info: TestInfo, name: string) {
 	await expect(page.locator('.version-overlay')).toContainText(`f ${head}`);
 	await expect(page.locator('.version-overlay')).not.toContainText('†');
 	expect(await page.locator('.app').evaluate((app) => app.scrollLeft), 'the shell is not scrolled sideways').toBe(0);
+	await expectNoStrandedDot(page, info, name);
 	await page.screenshot({
 		path: path.join(process.env.PE_FRAME_DIR ?? info.outputDir, `${name}-${head}.png`),
 		fullPage: true, animations: 'disabled',
 	});
+}
+
+/**
+ * The band's resting line, measured: the dot between the name and the question is drawn only when the question
+ * follows the name on one line. A question that took the next line leaves no dot behind the name and leads with none.
+ */
+async function expectNoStrandedDot(page: Page, info: TestInfo, name: string) {
+	const line = await page.locator('.rb-dock .rb-dock-text').first().evaluate((text) => {
+		const by = text.querySelector<HTMLElement>('.rb-dock-by')!;
+		const q = text.querySelector<HTMLElement>('.rb-dock-q')!;
+		const edge = (value: number) => Math.round(value * 10) / 10;
+		const lineHeight = parseFloat(getComputedStyle(q).lineHeight);
+		const sep = parseFloat(getComputedStyle(q).paddingLeft);
+		const box = text.getBoundingClientRect(), who = by.getBoundingClientRect(), status = q.getBoundingClientRect();
+		const named = getComputedStyle(by).display !== 'none';
+		return {
+			open: !!text.closest('.rb-dock')?.classList.contains('open'), named, sep: edge(sep),
+			oneLine: named && Math.abs(who.top - status.top) < lineHeight / 2,
+			// The dot is drawn in the question's first `sep` px, and the line is clipped that far in from its start.
+			dotShown: sep > 0 && status.left + 0.5 >= box.left + sep,
+			nameRight: edge(who.right), dotLeft: edge(status.left), lineStart: edge(box.left + sep),
+			statusLines: Math.round(status.height / lineHeight), sideSeparator: getComputedStyle(text.querySelector('.rb-dock-sep')!).display,
+		};
+	});
+	console.info('RESTING_LINE', JSON.stringify({ frame: name, ...line }));
+	info.annotations.push({ type: 'resting-line', description: `${name}: ${JSON.stringify(line)}` });
+	if (line.open) return;
+	expect(line.sideSeparator, 'the dot is the question’s own; no second one is drawn').toBe('none');
+	expect(line.dotShown, 'a dot shows exactly when the question follows the name on one line').toBe(line.oneLine);
+	if (line.oneLine) expect(line.dotLeft, 'the dot starts where the name ends').toBeGreaterThanOrEqual(line.nameRight - 0.5);
 }
 
 /** The band's own controls, in order. A button's text carries the whitespace Svelte keeps around it. */
