@@ -370,6 +370,19 @@ def test_a_value_that_copies_a_fields_line_still_ends_where_the_text_beneath_sta
     assert ("\n  - paragraph\n" if line else '\n- StaticText "Then this"') in hidden
 
 
+# A rich-text area holds a copy of a line of the page. Its last line is split over three texts, as a link in it would.
+@pytest.mark.parametrize("line", ['- button "Go" [ref=e1]', "- generic [ref=e2]", "- generic [ref=e2] editable [contenteditable]: Hi"],
+                         ids=["another", "own", "own, whole"])
+def test_the_text_beneath_an_area_that_holds_a_copy_of_a_line_is_hidden(line):
+    real = ('- button "Go" [ref=e1]\n- generic [ref=e2] editable [contenteditable]: Hi{}\n  - StaticText "Hi"\n  - LineBreak "\\n"\n'
+            '{}  - StaticText "meet "\n  - StaticText "Typed1"\n  - StaticText " at noon"\n- heading "Next" [ref=e3]\n- StaticText "Then this"')
+    snapshot = real.format(f"\n{line}\nmeet Typed1 at noon", f'  - StaticText {json.dumps(line)}\n  - LineBreak "\\n"\n')
+    hidden = _hide(snapshot, _refs(real.format("", "")), interactive=False)
+    assert '- StaticText "' not in hidden.replace('- StaticText "Then this"', "")
+    assert hidden.count("\n  - StaticText [name hidden]") == 5
+    assert hidden.endswith('\n- heading "Next" [ref=e3]\n- StaticText "Then this"')
+
+
 def test_a_typed_line_of_a_multi_line_button_is_hidden():
     snapshot = '- button [ref=e1]: Codes\n- Typed1{}\n- link "Help" [ref=e2]'
     refs = _refs(snapshot)

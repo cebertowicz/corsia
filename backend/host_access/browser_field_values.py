@@ -175,14 +175,15 @@ class _Reader:
         return own
 
 
-def _kept_lines(own: list[tuple[int, re.Match[str] | None]], typed: _Typed) -> list[re.Match[str] | None]:
+def _kept_lines(own: list[tuple[int, re.Match[str] | None]], typed: _Typed, claims: Counter[str]) -> list[re.Match[str] | None]:
     """The lines of a full snapshot to show (None for one that can't be read), learning what the fields hold.
 
     Learned from: the value a field or an editable area shows and the text beneath one. Not learned from, because
     nobody typed it as text: a progress bar, a meter, the parts of a date or time and the text beneath a number ("mm"
     in an empty date would hide the name "Comments"), and a number field's 0, which an empty date part shows. Their
     values are hidden on their own lines all the same. Beneath a field, only listed elements are shown. A line that
-    can't be read may be a field, so it is treated as one.
+    can't be read may be a field, so it is treated as one. A line whose ref another line claims too may be a typed
+    copy in a field or the field itself, so the text beneath it is learned.
     """
     kept: list[re.Match[str] | None] = []
     beneath: dict[str, int] = {}  # the kinds of line this one is beneath, each with its indent
@@ -192,9 +193,12 @@ def _kept_lines(own: list[tuple[int, re.Match[str] | None]], typed: _Typed) -> l
             typed.learn(_name(match) or "")
         if match and "date" not in beneath:
             typed.learn_value(match["role"], match["value"] or "")
-        if (match and _REF.search(match["attributes"])) or not beneath.keys() & {"text", "number", "unread"}:
+        ref = _REF.search(match["attributes"]) if match else None
+        if ref or not beneath.keys() & {"text", "number", "unread"}:
             kept.append(match)
         beneath.setdefault(_kind(match), indent)
+        if ref and claims[ref[1]] > 1:
+            beneath.setdefault("editable", indent)
     return kept
 
 
@@ -231,8 +235,9 @@ def hide_field_values(snapshot: str, refs: dict[str, Any], *, interactive: bool)
     if snapshot.strip() in _NOTHING_SHOWN:
         return snapshot
     typed = _Typed()
-    own = _Reader(snapshot, refs, interactive).lines(typed)
-    kept = _kept_controls(own, typed) if interactive else _kept_lines(own, typed)
+    reader = _Reader(snapshot, refs, interactive)
+    own = reader.lines(typed)
+    kept = _kept_controls(own, typed) if interactive else _kept_lines(own, typed, reader.claims)
     typed.keep_texts_in([_name(match) or "" for match in kept if match])
     return "\n".join(LINE_HIDDEN if match is None else _shown(match, typed) for match in kept)
 
