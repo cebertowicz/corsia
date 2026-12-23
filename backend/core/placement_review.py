@@ -161,9 +161,12 @@ def _bootloader_state(
     boundary without sending a turn (``api.thread_cache_warm``). So the block
     leaves the copy out only when BOTH the latest delivery manifest and the
     retained row for the path in the install boundary hold the file's hash
-    now, each a versioned full delivery. Cold, a differing hash in either
-    record, a missing record or row, an unreadable version, or no bootloader
-    file each keep it: ``cold``, ``edited``, ``no-record`` or ``none``.
+    now. A hash in either record means the whole file was delivered: versions
+    are stamped only when the row's text holds all of it
+    (``core.guidance_manifest.raw_version_of``). Cold, a differing hash in
+    either record, a missing record or row, an unreadable version, or no
+    bootloader file each keep it: ``cold``, ``edited``, ``no-record`` or
+    ``none``.
     """
     if not warm:
         return "cold"
@@ -199,7 +202,7 @@ def _bootloader_state(
     for entry in manifest_entries(connection, latest_manifest_id(connection, thread_id)):
         if not isinstance(entry, dict) or entry.get("path") != target:
             continue
-        if entry.get("version_kind") != "git_blob" or entry.get("inclusion") != "included":
+        if entry.get("version_kind") != "git_blob":
             return "no-record"
         return _LEFT_OUT if entry.get("raw_sha256") == digest else "edited"
     return "no-record"
