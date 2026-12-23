@@ -184,6 +184,10 @@ def _token_family_sql(grain: Grain, scope_threads: str, outcomes: str) -> str:
     """
 
 
+# A task blocked on the person asks for their time. A user-owned 'paused' hold is the person's own pause, not an ask.
+ASKS_THE_PERSON = "h.owner_kind='user' AND h.kind='blocked'"
+
+
 def decision_family_sql(grain: Grain, scope_threads: str, outcomes: str) -> str:
     return f"""
       WITH scoped_decisions AS (
@@ -197,7 +201,7 @@ def decision_family_sql(grain: Grain, scope_threads: str, outcomes: str) -> str:
       ), hold_periods AS (
         SELECT {grain.bucket('h.created_at')} AS period,COUNT(*) AS user_holds
         FROM plan_node_holds h JOIN plan_nodes n ON n.id=h.node_id JOIN plans p ON p.id=n.plan_id
-        WHERE h.owner_kind='user' AND p.owner_id IN (SELECT id FROM {scope_threads})
+        WHERE {ASKS_THE_PERSON} AND p.owner_id IN (SELECT id FROM {scope_threads})
           AND {range_filter("h.created_at")} GROUP BY period
       ), answered_periods AS (
         SELECT {grain.bucket("json_extract(metadata,'$.plan_decision.answered_at')")} AS period,
@@ -258,7 +262,7 @@ def root_decision_family_sql(grain: Grain, scope_threads: str, root_outcomes: st
         SELECT s.root_id AS root_id,{grain.bucket('h.created_at')} AS period,COUNT(*) AS user_holds
         FROM plan_node_holds h JOIN plan_nodes n ON n.id=h.node_id JOIN plans p ON p.id=n.plan_id
         JOIN {scope_threads} s ON s.id=p.owner_id
-        WHERE h.owner_kind='user' AND {range_filter("h.created_at")} GROUP BY s.root_id,period
+        WHERE {ASKS_THE_PERSON} AND {range_filter("h.created_at")} GROUP BY s.root_id,period
       ) SELECT o.root_id,o.period,o.outcomes,o.first_try,COALESCE(d.raised,0) AS raised,
           COALESCE(h.user_holds,0) AS user_holds
         FROM {root_outcomes} o LEFT JOIN ask_roots d ON d.root_id=o.root_id AND d.period=o.period
