@@ -13,7 +13,8 @@ def sse_http_client_factory(
     auth: httpx.Auth | None = None,
 ) -> httpx.AsyncClient:
     """Create the redirect-contained client required by every SSE connection."""
-    return httpx.AsyncClient(headers=headers, timeout=timeout, auth=auth, follow_redirects=False)
+    # The SDK ignores follow_redirects for same-origin redirects; only a zero limit stops it.
+    return httpx.AsyncClient(headers=headers, timeout=timeout, auth=auth, follow_redirects=False, max_redirects=0)
 
 
 async def _own_streamable_session(url: str, client: httpx.AsyncClient, ready, closed: asyncio.Event) -> None:

@@ -168,7 +168,6 @@ def tell_corrections_classifier_failure_detached(
         name=_CLASSIFIER_FAILURE_NOTICE,
     )
     track_background_task(task)
-    task.add_done_callback(_log_notice_failure)
 
 
 def tell_corrections_classifier_load_crash_detached(
@@ -180,7 +179,6 @@ def tell_corrections_classifier_load_crash_detached(
         name=_CLASSIFIER_LOAD_CRASH_NOTICE,
     )
     track_background_task(task)
-    task.add_done_callback(_log_notice_failure)
 
 
 def tell_conductor_detached(operation_id: str) -> None:
@@ -189,7 +187,6 @@ def tell_conductor_detached(operation_id: str) -> None:
         tell_conductor_about_failed_update(operation_id), name=_FAILED_UPDATE_NOTICE
     )
     track_background_task(task)
-    task.add_done_callback(_log_notice_failure)
 
 
 def tell_scheduled_lapse_detached(
@@ -204,9 +201,3 @@ def tell_scheduled_lapse_detached(
         name=_SCHEDULE_LAPSE_NOTICE,
     )
     track_background_task(task)
-    task.add_done_callback(_log_notice_failure)
-
-
-def _log_notice_failure(task: asyncio.Task) -> None:
-    if not task.cancelled() and task.exception() is not None:
-        logger.opt(exception=task.exception()).error("update failure conductor notice failed")
