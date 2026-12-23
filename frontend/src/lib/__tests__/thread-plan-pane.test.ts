@@ -88,6 +88,29 @@ function withChildThread(payload: OperatorEnvelope): OperatorEnvelope {
   return payload;
 }
 
+/** One plan step per decision, each row carrying its ask's link, as the server projects a raised decision. */
+function withDecisionSteps(payload: OperatorEnvelope, ids: string[]): OperatorEnvelope {
+  const entry = payload.plans[0];
+  const first = entry.nodes[0];
+  entry.nodes = ids.map((id) => operatorNode({
+    id: `step-${id}`,
+    title: `Step ${id}`,
+    state: "review_requested",
+    artifacts: [{
+      id: `artifact-${id}`, role: "attention", integration: "local", type: "plan-decision",
+      external_id: id, title: null, path: null, state: "active", attention_state: "raised",
+    }],
+  }));
+  // The plan's own first step stays, so a case can hand its work to a helper (`withChildThread`).
+  if (first) entry.nodes.unshift(first);
+  entry.current_node_ids = [];
+  return payload;
+}
+
+function stepOpen(id: string): HTMLButtonElement {
+  return host.querySelector<HTMLButtonElement>(`button[aria-label="Open the review item for Step ${id}"]`)!;
+}
+
 function routedFetch(routes: Record<string, () => unknown>) {
   const calls: string[] = [];
   const fn = vi.fn(async (url: string) => {
@@ -811,6 +834,101 @@ describe("ThreadPlanPane", () => {
     expect(get(threadWorkspaces)["t1"]?.tabs ?? []).toEqual([]);
     activityOpenRequest.set(null);
     __reset();
+  });
+
+  /** A plan whose steps each wait on a decision; `listed` is what the Needs-you list holds, which may leave one out. */
+  async function mountDecisionSteps(
+    listed: AttentionQueueItem[], ids: string[],
+    shape: (payload: OperatorEnvelope) => OperatorEnvelope = (payload) => payload,
+  ) {
+    const { __reset, queue } = await import("$lib/stores/attentionQueueState.svelte");
+    const { activityOpenRequest } = await import("$lib/stores/activityOpen");
+    __reset();
+    activityOpenRequest.set(null);
+    activeThreadId.set("t1");
+    const payload = shape(withDecisionSteps(envelope("t1"), ids));
+    payload.attention = { awaiting_count: listed.length };
+    queue.set(queueBody(listed[0] ?? null, listed.length, listed));
+    const network = routedFetch({
+      "/api/plans/operator": () => ok(payload, '"r1"'),
+      "/api/attention/queue": () => ok(queueBody(listed[0] ?? null, listed.length, listed)),
+    });
+    component = mount(ThreadPlanPane, { target: host, props: { threadId: "t1" } });
+    await settle();
+    return { activityOpenRequest, network, done: () => { activityOpenRequest.set(null); __reset(); } };
+  }
+
+  const openTabs = () => (get(threadWorkspaces)["t1"]?.tabs ?? []).map((tab) => [tab.kind, tab.externalId]);
+  /** A step's press reads nothing: its tab reads the decision. */
+  const pressReads = (network: { calls: string[] }) => network.calls.filter((url) => url.includes("/api/attention/"));
+  const own = { ...SOURCE, thread_id: "t1", thread_label: "This thread" };
+  const firstOwn = () => decisionItem({ id: "decision-first", title: "First decision", source: own });
+  const secondOwn = () => decisionItem({ id: "decision-second", title: "Second decision", source: own });
+
+  it.each(["decision-second", "decision-first"])("opens the decision whose step was pressed, not the plan's top one: %s", async (id) => {
+    const { activityOpenRequest, network, done } = await mountDecisionSteps(
+      [firstOwn(), secondOwn()], ["decision-first", "decision-second"],
+    );
+
+    stepOpen(id).click();
+    await settle();
+
+    expect(openTabs()).toEqual([["decision", id]]);
+    // The list holds the decision, so the tab is named as the list names it.
+    expect(get(threadWorkspaces)["t1"]?.tabs[0].title).toBe(id === "decision-second" ? "Second decision" : "First decision");
+    expect(get(activityOpenRequest)).toBeNull();
+    expect(pressReads(network)).toEqual([]);
+    expect(emit.mock.calls.filter(([category]) => category === "plan")).toEqual([["plan", "decision_opened", { from: "row" }]]);
+    done();
+  });
+
+  it("opens a helper's decision from its step as a tab in this lane", async () => {
+    const child = decisionItem({
+      id: "decision-child", title: "Child decision", source: { ...SOURCE, thread_id: "child-worker", thread_label: "Worker" },
+    });
+    const { activityOpenRequest, done } = await mountDecisionSteps(
+      [firstOwn(), child], ["decision-first", "decision-child"], withChildThread,
+    );
+
+    stepOpen("decision-child").click();
+    await settle();
+
+    expect(openTabs()).toEqual([["decision", "decision-child"]]);
+    expect(get(activityOpenRequest)).toBeNull();
+    done();
+  });
+
+  it("opens a helper's helper's decision from its step as a tab in this lane, and never Activity", async () => {
+    const deeper = decisionItem({ id: "decision-deeper", title: "Deeper decision", source: { ...SOURCE, thread_id: "grandchild-worker" } });
+    const { activityOpenRequest, network, done } = await mountDecisionSteps([firstOwn(), deeper], ["decision-first", "decision-deeper"]);
+
+    stepOpen("decision-deeper").click();
+    await settle();
+
+    expect(openTabs()).toEqual([["decision", "decision-deeper"]]);
+    expect(get(activityOpenRequest)).toBeNull();
+    expect(pressReads(network)).toEqual([]);
+    done();
+  });
+
+  it("opens the tab at a step's decision the list does not hold, as a paused plan's or one past the list's cut", async () => {
+    const { activityOpenRequest, network, done } = await mountDecisionSteps([firstOwn()], ["decision-first", "decision-second"]);
+    const above = () => [...host.querySelectorAll(".decision-row, .decision-indicator")].map((el) => el.outerHTML);
+    const before = above();
+
+    stepOpen("decision-second").click();
+    await settle();
+
+    // The list is not the record of whether a decision waits: the pressed decision's tab opens, no other does,
+    // Activity is never asked (it shows only what it lists), and nothing above the plan moves or calls it closed.
+    expect(openTabs()).toEqual([["decision", "decision-second"]]);
+    expect(get(threadWorkspaces)["t1"]?.tabs[0].title).toBe("Step decision-second");
+    expect(get(activityOpenRequest)).toBeNull();
+    expect(above()).toEqual(before);
+    expect(host.querySelector(".decision-note")).toBeNull();
+    expect(host.textContent).not.toContain("no longer needs you");
+    expect(pressReads(network)).toEqual([]);
+    done();
   });
 
   it("leaves nothing to open once the answered decision is gone from the queue", async () => {

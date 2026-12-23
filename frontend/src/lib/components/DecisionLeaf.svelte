@@ -6,9 +6,10 @@
 	import ReviewBarShell from './ReviewBarShell.svelte';
 	import Button from './ui/Button.svelte';
 	import type { ActivityQueueItem } from '$lib/api/activityQueue';
-	import { isPickAny, OTHER_OPTION_ID, type AttentionQueueItem, type DecisionDetail } from '$lib/api/attentionQueue';
+	import { isPickAny, OTHER_OPTION_ID, readDecision, type AttentionQueueItem, type DecisionDetail, type DecisionRead } from '$lib/api/attentionQueue';
+	import { emitProductEvent } from '$lib/product_events';
 	import { closeArtifactTab } from '$lib/stores/artifactWorkspace';
-	import { reload, stale, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
+	import { reload, visibleQueue } from '$lib/stores/attentionQueueState.svelte';
 	import { recordTabDecisionDraft, tabViewState } from '$lib/stores/tabViewState';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
 	import { sheetFly } from '$lib/sheetMotion';
@@ -17,9 +18,12 @@
 
 	/**
 	 * A decision the person opened from the lane that raised it. It shows the same pane Activity shows, so answering
-	 * it here is the same act with the same result. It opens on the row the plan pane pressed, which that press has
-	 * just re-read and found still waiting, so opening reads nothing more. Once the answer lands the item leaves the
-	 * queue, and the leaf says so in the band's own receipt rather than offering a control that would act on nothing.
+	 * it here is the same act with the same result. What it shows is what a read of this decision by its id found
+	 * (`readDecision`): the decision, that it no longer waits, or that the read failed. This leaf is the one reader of
+	 * a decision by its id, and it holds one read in flight at a time (`read`). The Needs-you queue never tells the
+	 * leaf a decision closed: it is ranked, cut to a cap, and leaves out a paused plan's decisions, which stay
+	 * answerable. Once the answer lands, the leaf says so in the band's own receipt rather than offering a control
+	 * that would act on nothing.
 	 */
 	let { threadId, instanceId, externalId }: {
 		threadId: string;
@@ -44,33 +48,65 @@
 		};
 	}
 
+	const waiting = (result: DecisionRead) => (result.status === 'live' ? activityRow(result.row) : null);
+
+	/** The queue's row for this decision, if it lists one: what the leaf shows while its own read runs. */
 	function queued(): ActivityQueueItem | null {
 		const row = get(visibleQueue).items.find((candidate) => candidate.external_id === externalId);
 		return row && row.renderer === 'decision' ? activityRow(row) : null;
 	}
 
-	/** Read once, when the leaf opens: a re-read elsewhere never swaps the decision out from under the person. */
+	/** Opened by a press on the plan; without one, the tab came back on its own. */
+	const entering = untrack(() => takeDecisionOpen(threadId, externalId));
 	let item = $state<ActivityQueueItem | null>(untrack(() => queued()));
+	/** With nothing to show yet the leaf says it is loading; a failed read says so rather than calling the decision gone. */
+	let phase = $state<'reading' | 'failed' | null>(null);
+	let reading: Promise<void> | null = null;
+	let readAgain = false;
 	/**
-	 * A tab that comes back without a press (the person went to another tab or chat and back) holds a queue read from
-	 * before, so it reads the queue once: a decision settled meanwhile then says so. What it held shows while it reads;
-	 * with nothing held it says it is loading, and a failed read says so rather than calling the decision gone.
+	 * Every read of the decision: the tab opening, coming back to it, Retry, a press on the plan while it is open, and
+	 * the look after an act. One request is in flight at a time. A trigger that arrives while it runs joins it; one
+	 * that needs a state newer than that request began with (`fresh`: an act just changed it) queues a single re-read
+	 * behind it. Requests never overlap, so no older result can arrive after a newer one.
 	 */
-	let restore = $state<'reading' | 'failed' | null>(null);
-	async function readOnRestore(): Promise<void> {
-		restore = 'reading';
-		await reload();
-		if (get(stale)) { restore = item ? null : 'failed'; return; }
-		// A choice made while this read ran stays in front of the person; one carried over from an earlier visit does not.
-		if (!chosenHere) item = queued();
-		restore = null;
+	function read(fresh = false): Promise<void> {
+		if (reading) {
+			readAgain ||= fresh;
+			return reading;
+		}
+		phase = 'reading';
+		reading = (async () => {
+			let result: DecisionRead;
+			do {
+				readAgain = false;
+				result = await readDecision(externalId);
+			} while (readAgain);
+			reading = null;
+			// A tab opens whether or not its decision still waits, so a read that found none, or failed, is recorded apart.
+			if (result.status !== 'live') emitProductEvent('plan', 'decision_read_missed', { reason: result.status });
+			// A focus move begun with this read (Retry or a press handing focus to the loading line) lands first, however
+			// fast the read was. What then holds focus may be about to go (the loading line, a decision that closed):
+			// focus follows to what replaces it.
+			await tick();
+			const held = !!leaf?.contains(document.activeElement);
+			take(result);
+			await tick();
+			if (held && !leaf?.contains(document.activeElement)) await focusHeading();
+		})();
+		return reading;
 	}
-	/** Retry gives way to what the read finds, so focus follows it: the loading line, then the decision or its line. */
+	/** Shows what a read found. A failed read keeps what the leaf holds, and with nothing held says it failed. */
+	function take(result: DecisionRead): void {
+		if (result.status === 'unavailable') { phase = item ? null : 'failed'; return; }
+		// A choice made while this read ran stays in front of the person, and so does what an answer or a final refusal left.
+		if (!chosenHere && !answered && !kept) item = waiting(result);
+		phase = null;
+	}
+	/** Retry gives way to the loading line, which takes focus; `read` moves it on to what the read finds. */
 	async function retry(): Promise<void> {
-		const read = readOnRestore();
+		const found = read();
 		await focusHeading();
-		await read;
-		await focusHeading();
+		await found;
 	}
 	/** The tab this instance serves, read once: an answer can land after the person moved on, when the props are another's. */
 	const [lane, tab] = untrack(() => [threadId, instanceId]);
@@ -101,7 +137,6 @@
 	});
 
 	/** Opened by a press on the plan: the leaf enters as a sheet does, and its heading takes focus. */
-	const entering = untrack(() => takeDecisionOpen(threadId, externalId));
 	function enter(node: Element) {
 		if (!entering) return { duration: 0 };
 		return get(prefersReducedMotion) ? fade(node, { duration: tightMs }) : fly(node, sheetFly(false));
@@ -110,13 +145,16 @@
 	onMount(() => {
 		tightMs = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-tight')) || 120;
 		if (entering) void focusHeading();
-		else void readOnRestore();
+		void read();
 	});
 
-	// A press on the plan for this decision while it is already open (the tab in front) only moves focus to it.
+	// A press on the plan for this decision while its tab is already open moves focus to it and reads the decision
+	// again, joining a read already running. What an answer or a final refusal left here stays (`take`).
 	$effect(() => {
 		const pending = $decisionOpenRequest;
-		if (pending && untrack(() => takeDecisionOpen(threadId, externalId))) void focusHeading();
+		if (!pending || !untrack(() => takeDecisionOpen(threadId, externalId))) return;
+		void focusHeading();
+		void read();
 	});
 
 	async function focusHeading(): Promise<void> {
@@ -127,7 +165,7 @@
 		target.focus({ preventScroll: true });
 	}
 
-	/** Re-read after an act. An item that left the queue was settled, so the leaf stops offering to settle it. */
+	/** After an act: the queue is read again so the plan's rows follow, and an act that did not land reads the decision again. */
 	async function acted(): Promise<void> {
 		// The plan pane's rows read this same queue, so this re-read also takes the row off the plan.
 		await reload();
@@ -137,9 +175,11 @@
 			closeButton?.focus();
 			return;
 		}
-		// A read that failed, or a final refusal, keeps what the pane has; its own line reports why.
-		if (kept || get(stale)) return;
-		item = queued();
+		// A final refusal keeps what the pane has; its own line reports why. Otherwise the act did not land, so the
+		// decision is read again, after any read still running. The choice was sent, so what that read finds replaces it.
+		if (kept) return;
+		chosenHere = false;
+		await read(true);
 	}
 
 	async function close(): Promise<void> {
@@ -160,9 +200,9 @@
 			</ReviewBarShell>
 			<Button size="sm" variant="secondary" bind:el={closeButton} onclick={() => void close()}>Close tab</Button>
 		</div>
-	{:else if restore === 'reading' && !item}
+	{:else if phase === 'reading' && !item}
 		<p class="state" aria-live="polite" data-decision-state>Loading…</p>
-	{:else if restore === 'failed'}
+	{:else if phase === 'failed'}
 		<div class="state" role="alert">
 			<p data-decision-state>This decision couldn’t load. Try again.</p>
 			<Button size="sm" variant="secondary" onclick={() => void retry()}>Retry</Button>

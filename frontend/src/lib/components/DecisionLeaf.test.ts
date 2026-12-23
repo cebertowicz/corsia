@@ -7,6 +7,7 @@ import { emptyWorkspace, newInstanceId, openTab } from '$lib/artifactTabs';
 import { openDecisionTab } from '$lib/artifactAuxiliaryTabs';
 import { closeArtifactTab, setActiveTab, threadWorkspaces } from '$lib/stores/artifactWorkspace';
 import { connectionState } from '$lib/stores/connection';
+import { token } from '$lib/stores/auth';
 import { requestDecisionOpen } from '$lib/decisionLeafFocus';
 import type { AttentionQueue, AttentionQueueItem, DecisionDetail } from '$lib/api/attentionQueue';
 
@@ -33,9 +34,14 @@ vi.mock('$lib/stores/attentionAnswer.svelte', () => ({
 	sendAnswer,
 }));
 vi.mock('$lib/product_events', () => ({ emitProductEvent: emit }));
-// The shared queue the plan pane's rows read, which its press has just re-read: the leaf opens on it and reads nothing
-// on open. A re-read is asserted, and replaced by the queue each case says the server would answer next.
-const shared = vi.hoisted(() => ({ next: null as AttentionQueue | null, failNext: false }));
+// The shared queue the plan pane's rows read: the leaf shows its row while the leaf's own read of the decision runs.
+// A queue re-read is asserted, and replaced by the queue each case says the server would answer next. The read by id
+// answers with that same queue's row unless a case says otherwise (`byId`: a paused plan's decision is in no queue),
+// and `gate` holds it open.
+const shared = vi.hoisted(() => ({
+	next: null as AttentionQueue | null, failNext: false,
+	byId: undefined as AttentionQueueItem | null | undefined, gate: null as Promise<void> | null,
+}));
 const reloadQueue = vi.hoisted(() => vi.fn());
 vi.mock('$lib/stores/attentionQueueState.svelte', async () => {
 	const { writable: store } = await import('svelte/store');
@@ -78,7 +84,7 @@ function answerQueue(rows: AttentionQueueItem[]) {
 	queueStores.visibleQueue.set(queueOf(rows));
 }
 
-/** What the server answers the next re-read with. */
+/** What the server answers the next re-read with: the queue's, and the decision's own unless `byId` says otherwise. */
 function nextRead(rows: AttentionQueueItem[]) {
 	shared.next = queueOf(rows);
 }
@@ -108,6 +114,8 @@ function mountLeaf(instanceId: string) {
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 const buttons = () => [...host.querySelectorAll<HTMLButtonElement>('button')];
 const buttonNamed = (label: string) => buttons().find((b) => (b.textContent ?? '').trim() === label);
+/** How many times the decision was read by its id. */
+const readsById = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/api/attention/decisions/decision-venue')).length;
 
 beforeEach(() => {
 	localStorage.clear();
@@ -115,8 +123,11 @@ beforeEach(() => {
 	document.body.appendChild(host);
 	// The pane's controls stay disabled while the app is offline, so a case must say it is connected.
 	connectionState.set('connected');
+	token.set('test-session');
 	shared.next = null;
 	shared.failNext = false;
+	shared.byId = undefined;
+	shared.gate = null;
 	queueStores.stale.set(false);
 	reloadQueue.mockReset();
 	reloadQueue.mockImplementation(async () => {
@@ -131,7 +142,15 @@ beforeEach(() => {
 	closeTab.mockReset();
 	sendAnswer.mockReset();
 	emit.mockReset();
-	vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => null, headers: { get: () => null } })));
+	vi.stubGlobal('fetch', vi.fn(async () => {
+		if (shared.gate) await shared.gate;
+		const listed = (shared.next ?? get(queueStores.visibleQueue)).items.find((row) => row.external_id === 'decision-venue') ?? null;
+		return {
+			ok: !shared.failNext, status: shared.failNext ? 500 : 200,
+			json: async () => (shared.byId === undefined ? listed : shared.byId),
+			headers: { get: () => null },
+		};
+	}));
 });
 
 afterEach(() => {
@@ -144,6 +163,172 @@ afterEach(() => {
 });
 
 describe('a decision leaf in its own lane', () => {
+	it('shows a decision the queue does not list, a paused plan’s say, from its own read', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([]);
+		shared.byId = decisionRow();
+		requestDecisionOpen(LANE, 'decision-venue');
+		mountLeaf(instanceId);
+		// Nothing to show until the read lands, and never the line for a decision that closed.
+		expect(host.textContent).toContain('Loading…');
+		expect(host.textContent).not.toContain('This decision no longer needs you.');
+		await settled();
+		await settled();
+		expect(host.textContent).toContain('Which venue for the spring meetup?');
+		expect(buttonNamed('Answer')).toBeTruthy();
+		expect(readsById()).toBe(1);
+		expect(reloadQueue).not.toHaveBeenCalled();
+		// A read that shows the decision is not recorded as a miss.
+		expect(emit).not.toHaveBeenCalledWith('plan', 'decision_read_missed', expect.anything());
+	});
+
+	it('says a read failed when the plan opens it and the read fails, and retries by id', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([]);
+		shared.failNext = true;
+		requestDecisionOpen(LANE, 'decision-venue');
+		mountLeaf(instanceId);
+		await settled();
+		await settled();
+		expect(host.textContent).toContain('This decision couldn’t load. Try again.');
+		// The failed read is recorded apart from a decision that closed, and the read that then succeeds adds nothing.
+		const misses = () => emit.mock.calls.filter(([, action]) => action === 'decision_read_missed');
+		expect(misses()).toEqual([['plan', 'decision_read_missed', { reason: 'unavailable' }]]);
+		shared.failNext = false;
+		shared.byId = decisionRow();
+		buttonNamed('Retry')!.click();
+		await settled();
+		await settled();
+		expect(buttonNamed('Answer')).toBeTruthy();
+		expect(readsById()).toBe(2);
+		expect(misses()).toHaveLength(1);
+	});
+
+	it('starts no second request for a press on the plan while its read is in flight', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([]);
+		shared.byId = decisionRow();
+		let land = () => {};
+		shared.gate = new Promise((resolve) => { land = resolve; });
+		requestDecisionOpen(LANE, 'decision-venue');
+		mountLeaf(instanceId);
+		await settled();
+		expect(readsById()).toBe(1);
+
+		// The step's Open is pressed twice more while that read is still out: both join it.
+		requestDecisionOpen(LANE, 'decision-venue');
+		await settled();
+		requestDecisionOpen(LANE, 'decision-venue');
+		await settled();
+		expect(readsById()).toBe(1);
+		expect(host.textContent).toContain('Loading…');
+
+		shared.gate = null;
+		land();
+		await settled();
+		await settled();
+		expect(buttonNamed('Answer')).toBeTruthy();
+		expect(readsById()).toBe(1);
+	});
+
+	it('reads once more, after the read in flight, when an answer finds the decision changed', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow()]);
+		sendAnswer.mockResolvedValue({ status: 'stale' });
+		let land = () => {};
+		shared.gate = new Promise((resolve) => { land = resolve; });
+		mountLeaf(instanceId);
+		await settled();
+		expect(readsById()).toBe(1);
+
+		// The queue's row is on show while the first read is out, so the person can answer it. The decision changed
+		// meanwhile: the answer is refused, and what the first read began with is older than that.
+		host.querySelector<HTMLInputElement>('input[type="radio"][value="B"]')!.click();
+		await settled();
+		shared.byId = decisionRow({ context: 'The community room is booked that week.' });
+		buttonNamed('Answer')!.click();
+		await settled();
+		await settled();
+		// Still one request: the second waits for the first, never beside it.
+		expect(readsById()).toBe(1);
+
+		shared.gate = null;
+		land();
+		await settled();
+		await settled();
+		await settled();
+		expect(readsById()).toBe(2);
+		expect(host.textContent).toContain('The community room is booked that week.');
+		expect(host.textContent).toContain('This decision changed. Showing the latest.');
+	});
+
+	it('shows what the queue holds at once when its tab comes back, while its own read runs', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow()]);
+		mountLeaf(instanceId);
+
+		expect(host.textContent).toContain('Which venue for the spring meetup?');
+		expect(host.textContent).not.toContain('Loading…');
+		await settled();
+		await settled();
+		expect(buttonNamed('Answer')).toBeTruthy();
+	});
+
+	it('keeps the decision in front when a later press on the plan could not read it', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow()]);
+		requestDecisionOpen(LANE, 'decision-venue');
+		mountLeaf(instanceId);
+		await settled();
+
+		shared.failNext = true;
+		requestDecisionOpen(LANE, 'decision-venue');
+		await settled();
+		await settled();
+
+		expect(readsById()).toBe(2);
+		expect(buttonNamed('Answer')).toBeTruthy();
+		expect(host.textContent).not.toContain('This decision couldn’t load. Try again.');
+	});
+
+	it('shows the decision when a later press on the plan finds it waiting after all', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([]);
+		requestDecisionOpen(LANE, 'decision-venue');
+		mountLeaf(instanceId);
+		await settled();
+		expect(host.textContent).toContain('This decision no longer needs you.');
+
+		shared.byId = decisionRow();
+		requestDecisionOpen(LANE, 'decision-venue');
+		await settled();
+		await settled();
+
+		expect(buttonNamed('Answer')).toBeTruthy();
+	});
+
+	it('keeps the receipt when the plan is pressed again after the answer landed', async () => {
+		const instanceId = laneWithADocument();
+		answerQueue([decisionRow()]);
+		sendAnswer.mockResolvedValue({ status: 'ok' });
+		requestDecisionOpen(LANE, 'decision-venue');
+		mountLeaf(instanceId);
+		await settled();
+		host.querySelector<HTMLInputElement>('input[type="radio"][value="B"]')!.click();
+		await settled();
+		nextRead([]);
+		buttonNamed('Answer')!.click();
+		await settled();
+		await settled();
+
+		requestDecisionOpen(LANE, 'decision-venue');
+		await settled();
+		await settled();
+
+		expect(host.textContent).toContain('Answered: The park pavilion.');
+		expect(host.textContent).not.toContain('This decision no longer needs you.');
+	});
+
 	it('renders the decision the queue still lists, with its context and its options', async () => {
 		const instanceId = laneWithADocument();
 		answerQueue([decisionRow()]);
@@ -158,38 +343,42 @@ describe('a decision leaf in its own lane', () => {
 		expect(buttonNamed('Answer')).toBeTruthy();
 	});
 
-	it('says the decision no longer needs you when the queue no longer lists it, and closes the tab', async () => {
+	it('says the decision no longer needs you when its read finds it no longer waits, and closes the tab', async () => {
 		const instanceId = laneWithADocument();
 		answerQueue([]);
 		mountLeaf(instanceId);
 		await settled();
 
 		expect(host.textContent).toContain('This decision no longer needs you.');
+		expect(emit).toHaveBeenCalledWith('plan', 'decision_read_missed', { reason: 'gone' });
 		expect(buttonNamed('Close tab')).toBeTruthy();
 		buttonNamed('Close tab')!.click();
 		expect(closeTab).toHaveBeenCalledWith(LANE, instanceId);
 	});
 
-	it('reads nothing when the plan opens it: the plan’s press has just read the queue', async () => {
+	it('reads its decision once when the plan opens it, and the queue not at all', async () => {
 		const instanceId = laneWithADocument();
 		answerQueue([decisionRow()]);
 		requestDecisionOpen(LANE, 'decision-venue');
 		mountLeaf(instanceId);
 		await settled();
+		await settled();
 
+		expect(readsById()).toBe(1);
 		expect(reloadQueue).not.toHaveBeenCalled();
 	});
 
-	it('reads the queue once when its tab comes back without a press, before calling the decision gone', async () => {
+	it('reads its decision once when its tab comes back without a press, before calling the decision gone', async () => {
 		const instanceId = laneWithADocument();
-		// The person comes back to the tab: the queue it holds is older than the server's, which still lists it.
+		// The person comes back to the tab: the queue it holds does not list the decision, which still waits.
 		answerQueue([]);
-		nextRead([decisionRow()]);
+		shared.byId = decisionRow();
 		mountLeaf(instanceId);
 		await settled();
 		await settled();
 
-		expect(reloadQueue).toHaveBeenCalledOnce();
+		expect(readsById()).toBe(1);
+		expect(reloadQueue).not.toHaveBeenCalled();
 		expect(host.textContent).not.toContain('This decision no longer needs you.');
 		expect(buttonNamed('Answer')).toBeTruthy();
 	});
@@ -197,12 +386,12 @@ describe('a decision leaf in its own lane', () => {
 	it('says the decision no longer needs you when it was settled while the person was away from its tab', async () => {
 		const instanceId = laneWithADocument();
 		answerQueue([decisionRow()]);
-		nextRead([]);
+		shared.byId = null;
 		mountLeaf(instanceId);
 		await settled();
 		await settled();
 
-		expect(reloadQueue).toHaveBeenCalledOnce();
+		expect(readsById()).toBe(1);
 		expect(host.textContent).toContain('This decision no longer needs you.');
 		expect(buttonNamed('Answer')).toBeUndefined();
 	});

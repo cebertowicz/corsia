@@ -20,7 +20,7 @@
 	import type { OperatorArtifactLink, OperatorNode, OperatorNodeAction } from '$lib/api/plans';
 	import type { OperatorKey } from '$lib/stores/planKeys';
 	import { registerNodeFocus } from '$lib/planNodeFocus';
-	import { openPlanAsk, openPlanQueueRow } from '$lib/planLeafReturn';
+	import { openPlanAsk, openPlanQueueRow, openPlanStepDecision } from '$lib/planLeafReturn';
 
 	let {
 		threadId,
@@ -151,7 +151,7 @@
 			return;
 		}
 		// A person step opens its document or browser, as its row and its chat chip do.
-		if (openStep(threadId, doTarget(node), node.title, () => { void openDecisions(); })) return;
+		if (openStep(threadId, doTarget(node), node.title, (id) => openPlanStepDecision(id, threadId, node.title, beforeDecisionOpens))) return;
 		const forThread = threadId;
 		drillRootId = null;
 		await tick();
@@ -171,7 +171,7 @@
 	}
 
 	function openAsk(artifact: OperatorArtifactLink, nodeTitle: string): void {
-		openPlanAsk(threadId, artifact, nodeTitle, () => { void openDecisions(); });
+		openPlanAsk(threadId, artifact, nodeTitle, (id) => openPlanStepDecision(id, threadId, nodeTitle, beforeDecisionOpens));
 	}
 
 	function showDecisionOutcome(outcome: DecisionCheck, slot: string, index: number): void {
