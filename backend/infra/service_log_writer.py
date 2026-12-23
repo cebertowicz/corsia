@@ -7,8 +7,12 @@ handler's lock. While the disk stalled, the whole server waited for that one lin
 ``write_line`` puts the line on a queue and one thread writes it. Before, after, and in every
 process that never calls ``start`` (the CLI, scripts, pool children), a line is written directly.
 ``stop`` returns once every queued line is written, so a normal quit or restart loses none, and a
-line logged while it waits is written after them. A process killed outright loses the lines still
+line logged while it waits is queued behind them. A process killed outright loses the lines still
 queued. Crash and stall stack dumps do not come through here: they go straight to stderr.
+
+No caller ever waits for the thread, and there is no lock here: a caller holds its log handler's
+lock, and garbage collection can run a finalizer that logs on any thread, this one included, so a
+wait or a lock could deadlock. ``SimpleQueue.put`` is safe to call from a finalizer.
 
 The queue has no limit: while the disk is stalled, lines wait in memory.
 """
@@ -17,9 +21,10 @@ from __future__ import annotations
 
 import atexit
 import threading
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from queue import SimpleQueue
+import traceback
+from collections.abc import Callable, Iterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from queue import Empty, SimpleQueue
 from typing import Any, TextIO
 
 from infra import service_log_rotation
@@ -35,45 +40,59 @@ class _Writer:
 
     def __init__(self) -> None:
         self._lines: SimpleQueue[tuple[TextIO, str] | None] = SimpleQueue()
-        # Reentrant: garbage collection inside ``put`` can run a finalizer that logs.
-        self._lock = threading.RLock()
-        self._closed = False
+        self._done = False
+        self._lost, self._reason = 0, ""
         self._thread = threading.Thread(target=self._run, name="service-log-writer", daemon=True)
         self._thread.start()
 
     def put(self, stream: TextIO, text: str) -> bool:
-        """Queue one line. False once closed and emptied: the caller then writes it itself."""
-        with self._lock:
-            if not self._closed:
-                self._lines.put((stream, text))
-                return True
-        self._join()
+        """Queue one line. If the thread is done, write what is queued, this line included, and return False.
+
+        The line is queued before ``_done`` is read, and the thread empties the queue once more
+        after setting it, so one of the two always writes the line.
+        """
+        self._lines.put((stream, text))
+        if not self._done:
+            return True
+        for line in self._queued():
+            _write(*line)
         return False
 
     def close(self) -> None:
         """Return when every queued line is written."""
-        with self._lock:
-            if not self._closed:
-                self._closed = True
-                self._lines.put(None)
-        self._join()
+        self._lines.put(None)
+        self._thread.join()
 
-    def _join(self) -> None:
-        if threading.current_thread() is not self._thread:
-            self._thread.join()
+    def _queued(self) -> Iterator[tuple[TextIO, str]]:
+        with suppress(Empty):
+            while True:
+                if (line := self._lines.get_nowait()) is not None:
+                    yield line
 
     def _run(self) -> None:
-        failed = 0
         while (line := self._lines.get()) is not None:
-            stream, text = line
-            try:
-                if failed:
-                    _write(stream, f"service log: {failed} earlier write(s) failed; lines may be missing\n")
-                    failed = 0
-                _write(stream, text)
-                service_log_rotation.check()
-            except Exception:  # a full disk or a closed stream must not end the thread; reported above
-                failed += 1
+            self._write_line(*line)
+        for done in (False, True):
+            self._done = done
+            for line in self._queued():
+                self._write_line(*line)
+
+    def _write_line(self, stream: TextIO, text: str) -> None:
+        """Write one line and run the size check. A failure is reported, never raised: it would end the thread."""
+        try:
+            if self._lost:
+                _write(stream, f"service log: {self._lost} earlier write(s) failed, the last with "
+                               f"{self._reason}; lines may be missing\n")
+                self._lost = 0
+            _write(stream, text)
+        except Exception as error:  # a full disk or a closed stream: said before the next line that can be written
+            self._lost, self._reason = self._lost + 1, f"{type(error).__name__}: {error}"
+            return
+        try:
+            service_log_rotation.check()
+        except Exception:
+            with suppress(Exception):  # the log itself cannot be written, which the next line reports
+                _write(stream, f"service log: the size check failed\n{traceback.format_exc()}")
 
 
 _writer: _Writer | None = None
@@ -82,8 +101,8 @@ _writer: _Writer | None = None
 def write_line(stream: TextIO, text: str) -> bool:
     """Queue ``text`` for ``stream``, or write it now when no writer runs; True if written now."""
     writer = _writer
-    if writer is not None and writer.put(stream, text):
-        return False
+    if writer is not None:
+        return not writer.put(stream, text)
     _write(stream, text)
     return True
 

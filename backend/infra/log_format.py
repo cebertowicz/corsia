@@ -32,8 +32,10 @@ def enable_crash_stack_dumps() -> None:
 
 
 def uvicorn_log_config() -> dict:
-    """Preserve Uvicorn's handlers and levels while making its lines traceable."""
+    """Uvicorn's handlers and levels, with traceable lines written by the log writer thread."""
     config = deepcopy(LOGGING_CONFIG)
+    config["handlers"]["default"]["stream"] = LogStream(sys.stderr)
+    config["handlers"]["access"]["stream"] = LogStream(sys.stdout)
     config["formatters"]["default"].update(fmt=_LOG_FORMAT, datefmt=_DATE_FORMAT)
     config["formatters"]["access"].update(
         fmt="%(asctime)s.%(msecs)03d | %(levelname)s | pid %(process)d | uvicorn.access - %(client_addr)s - \"%(request_line)s\" %(status_code)s",
