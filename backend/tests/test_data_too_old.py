@@ -13,6 +13,7 @@ import pytest
 from infra import data_version, database_migrations, startup_progress
 from infra.migration_plan import DataTooOldError, MigrationError, plan_steps
 from infra.schema import SCHEMA_VERSION
+from service_script_fixtures import fake_checkout
 
 REPO = Path(__file__).resolve().parents[2]
 FLOOR = min(database_migrations.MIGRATIONS)
@@ -172,3 +173,53 @@ def test_a_restart_goes_on_when_the_data_is_current_or_unreadable(tmp_path, comm
         (state / "corsia.db").write_bytes(content)
     result, trace = _restart(command, state, tmp_path, "false")
     assert trace.read_text() == effects, result.stdout + result.stderr
+
+
+def _service_restart(tmp_path: Path, system: str, version: int) -> tuple[subprocess.CompletedProcess, Path]:
+    """Run the real command in a copied checkout whose service functions only record that they ran."""
+    checkout, trace = fake_checkout(tmp_path / "checkout"), tmp_path / "effects.log"
+    for route in ("service.sh", "systemd.sh"):
+        with (checkout / "scripts/corsia.d" / route).open("a") as script:
+            for effect in ("service_restart", "service_stop", "service_install", "drain_and_wait"):
+                script.write(f"\n{effect}() {{ echo {route}:{effect} >> '{trace}'; }}\n")
+    binary, state = tmp_path / "bin", tmp_path / "state"
+    binary.mkdir()
+    state.mkdir()
+    for name, body in {"uname": f"echo {system}", "launchctl": "exit 1", "systemctl": "exit 1"}.items():
+        (binary / name).write_text(f"#!/bin/sh\n{body}\n")
+        (binary / name).chmod(0o755)
+    _database(state / "corsia.db", version)
+    result = subprocess.run(
+        ["/bin/bash", str(checkout / "scripts/corsia"), "service", "restart"],
+        text=True, capture_output=True, timeout=60, check=False,
+        env={
+            "PATH": f"{binary}:/usr/bin:/bin", "HOME": str(tmp_path / "home"), "BACKEND_PORT": "3999",
+            "CORSIA_PYTHON": sys.executable, "CORSIA_WORKSPACE": str(tmp_path / "workspace"), "CORSIA_STATE_DIR": str(state),
+            "CORSIA_ENV_FILE": str(tmp_path / "missing.env"),
+        },
+    )
+    return result, trace
+
+
+@pytest.mark.parametrize("system, route", [("Darwin", "service.sh"), ("Linux", "systemd.sh")])
+def test_a_service_restart_refuses_old_data_before_any_effect(tmp_path, system, route):
+    (tmp_path / "old").mkdir()
+    result, trace = _service_restart(tmp_path / "old", system, FLOOR - 1)
+    assert result.returncode != 0
+    assert (result.stdout + result.stderr).count("This data is from before CORSIA") == 1, result.stdout + result.stderr
+    assert not trace.exists()
+    (tmp_path / "current").mkdir()
+    result, trace = _service_restart(tmp_path / "current", system, SCHEMA_VERSION)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert trace.read_text() == f"{route}:service_restart\n"
+
+
+def test_an_app_managed_install_never_prints_the_source_checkout_steps(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    _database(state / "corsia.db", FLOOR - 1)
+    command = "source scripts/corsia.d/app_mode.sh; app_mode_install_overrides; restart_current_release"
+    result, trace = _restart(command, state, tmp_path, "false")
+    assert (result.stdout, trace.read_text()) == ("", "bounce\n"), result.stderr
+    result, _ = _restart(command.replace("restart_current_release", "refuse_update_of_data_too_old"), state, tmp_path, "false")
+    assert (result.returncode, result.stdout) == (0, ""), result.stderr
