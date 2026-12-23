@@ -260,11 +260,21 @@ test.describe('@flow:measurement-placement-p2 @surface:navigation place Measurem
 		await serveMeasurement(page, project, agentId, agentTitle);
 		await loginByUrl(page, { waitForComposer: false });
 
-		// The Activity continue row is the reader's route from the rail to a lane.
-		await openRail(page);
-		await page.getByRole('button', { name: 'Activity', exact: true }).click();
-		// The rail closed itself when its destination was chosen.
-		railDismissed(page);
+		// Activity no longer lists continue rows; the reader reaches the lane from the project
+		// scope's own sidebar row. loginByUrl leaves a phone's sidebar closed, and choosing a
+		// project closes it again (pickProject resets the surface), so open it by width at each
+		// step — the pattern agents-nav-management's openProjectScope uses.
+		if ((page.viewportSize()?.width ?? 0) <= 768) {
+			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+		}
+		await page.getByRole('button', { name: /Jump to/ }).click();
+		const projectRow = page.locator('.palette .res', { has: page.locator('.proj-dot') }).filter({ hasText: project.name });
+		await expect(projectRow).toBeVisible({ timeout: 10_000 });
+		await projectRow.click();
+		await expect(page.getByRole('button', { name: 'Back to workspace' })).toBeVisible({ timeout: 10_000 });
+		if ((page.viewportSize()?.width ?? 0) <= 768) {
+			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+		}
 		await page.getByRole('button', { name: new RegExp(agentTitle) }).first().click();
 		await expect(page.locator('.chat-col')).toBeVisible();
 		await expect(page.locator('.shell-header')).toContainText(agentTitle);
