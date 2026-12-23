@@ -29,9 +29,9 @@ class CumulativeTurnVolume:
     releasing those turns: there is deliberately no second release path at the
     out-of-band terminal seam, because a turn ending there writes no ledger
     row, so its entry has nothing to contribute and eviction is the simpler
-    owner. The oldest entries go first; a session holds a handful of live
+    owner. The oldest entries go first; a thread holds a handful of live
     turns, so the bound sits far above normal use and exists solely to stop a
-    long-lived session growing without limit.
+    long-lived thread growing without limit.
     """
 
     #: Turns retained before the oldest is evicted. Generous by design: this

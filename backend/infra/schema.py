@@ -436,7 +436,7 @@ SCHEMA_SQL = f"""
         ON artifact_registration_events(affected_thread_id, created_at DESC);
 
     -- Idempotent receipts for artifact_reconcile apply: one row per
-    -- (artifact, identity version, owner session) action so a replayed apply
+    -- (artifact, identity version, owner thread) action so a replayed apply
     -- never double-mutates lifecycle.
     CREATE TABLE IF NOT EXISTS artifact_reconcile_receipts (
         id TEXT PRIMARY KEY,
