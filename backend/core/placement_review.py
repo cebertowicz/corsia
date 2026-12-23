@@ -84,15 +84,9 @@ def _skip(
     checkpoint_id: str, thread_id: str, reason: str, bootloader: str | None = None,
 ) -> None:
     if bootloader is None:
-        logger.info(
-            "placement.review_skipped thread={} checkpoint={} reason={}",
-            thread_id, checkpoint_id, reason,
-        )
-        return
-    logger.info(
-        "placement.review_skipped thread={} checkpoint={} reason={} bootloader={}",
-        thread_id, checkpoint_id, reason, bootloader,
-    )
+        logger.info("placement.review_skipped thread={} checkpoint={} reason={}", thread_id, checkpoint_id, reason)
+    else:
+        logger.info("placement.review_skipped thread={} checkpoint={} reason={} bootloader={}", thread_id, checkpoint_id, reason, bootloader)
 
 
 def review_block(
@@ -112,7 +106,7 @@ def review_block(
 
     ``warm`` says the fork continues from exactly what the thread was last sent,
     so it already holds the delivered bootloader; the block may then leave that
-    copy out on the proof ``_bootloader_state`` asks for, and says so on its lines.
+    copy out on the two-record proof ``_bootloader_state`` asks for.
     """
     from core.token_estimation import _text_tokens
     from infra.placement_marks import OUTSTANDING_CAP, REVIEW_BATCH_TOKENS, outstanding_count
@@ -162,13 +156,17 @@ def _bootloader_state(
     """Whether the block may leave the bootloader out, and why it may not.
 
     A warm fork continues from exactly what the thread was last sent, so it
-    already holds the delivered bootloader. The block may leave that copy out
-    only when the thread's latest recorded delivery lists the bootloader file
-    at the hash its bytes have on disk now: the copy then holds exactly those
-    bytes. A cold fork, an edit since the delivery, no recorded delivery, an
-    entry that is not a versioned full delivery, or no bootloader file at all
-    each keep it as today. Out only on that proof, never on a guess; the reason
-    returned is ``edited``, ``no-record`` or ``none`` when not left out.
+    already holds the delivered bootloader. Either record of that delivery can
+    disagree with the disk alone: a same-harness model switch keeps the live
+    session while a provider-resume send records a fresh manifest and writes no
+    boundary (``core.installed_context``); a cache warm persists a fresh
+    boundary without sending a turn (``api.thread_cache_warm``). So the block
+    leaves the copy out only when BOTH the latest delivery manifest and the
+    retained row for the path in the install boundary hold the file's hash
+    now, each a versioned full delivery. Cold, a differing hash in either
+    record, a missing record or row, an unreadable version, or no bootloader
+    file each keep it as today. Out only on that proof, never on a guess; the
+    reason is ``edited``, ``no-record`` or ``none`` when not left out.
     """
     if not warm:
         return False, "cold"
@@ -177,16 +175,33 @@ def _bootloader_state(
         return False, "none"
     from core.correction_learning import manifest_entries
     from core.guidance_manifest import _sha256_bytes
+    from core.installed_context import read_boundary, restore_sources
     from core.lesson_delivery import latest_manifest_id
-
-    manifest_id = latest_manifest_id(connection, thread_id)
-    if manifest_id is None:
-        return False, "no-record"
     from infra.config import WORKSPACE
     from tools.filesystem_gate import canonical_target_path
 
+    _, stored = read_boundary(thread_id, connection)
+    rows = (stored or {}).get("sources")
+    if not isinstance(rows, list):
+        return False, "no-record"
     target = canonical_target_path(str(context), workspace=WORKSPACE)
+    retained = next(
+        (row for row in restore_sources(rows)
+         if isinstance((row.metadata or {}).get("path"), str)
+         and canonical_target_path(row.metadata["path"], workspace=WORKSPACE) == target),
+        None,
+    )
+    if retained is None:
+        return False, "no-record"
+    version = retained.raw_version or {}
+    if version.get("status") != "read":
+        return False, "no-record"
     digest = _sha256_bytes(context.read_bytes())
+    if version.get("raw_sha256") != digest:
+        return False, "edited"
+    manifest_id = latest_manifest_id(connection, thread_id)
+    if manifest_id is None:
+        return False, "no-record"
     for entry in manifest_entries(connection, manifest_id):
         if not isinstance(entry, dict) or entry.get("path") != target:
             continue
@@ -358,8 +373,9 @@ async def attach_review(request):
         ) - _part_tokens(request.instruction + "\n\n")
         block = await run_in_db(
             review_block, request.fork_id, request.thread_id, room,
-            # A warm fork continues from exactly the thread's last send; a cold
-            # fallback carrying both sources is not one (see _bootloader_state).
+            # Only a pure warm fork skips the bootloader: a corrected cold
+            # attempt is a new request with its own review block, and a request
+            # carrying both sources stays cold (see _bootloader_state).
             warm=request.warm_source is not None and request.cold_source is None,
         )
         if block is None:

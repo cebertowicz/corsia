@@ -678,45 +678,70 @@ def _bootloader(tmp_path, text: str) -> Path:
     return responsibility
 
 
-def _active_turn(db) -> None:
+def _set_model(db, model: str, **fields) -> None:
+    assignments = ",".join(f"{name}=?" for name in fields)
     db.execute(
-        "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,"
-        "started_at,boot_epoch) VALUES ('turn-1','thread-1',0,'m','running','t0','b')"
+        f"UPDATE threads SET model=?{',' if fields else ''}{assignments} WHERE id='thread-1'",
+        (model, *fields.values()),
     )
     db.commit()
 
 
-def _deliver(db_path, responsibility: Path, monkeypatch) -> str:
-    """Record one real delivery manifest through the production recorder."""
-    from core.effective_context import (
-        ContextSourceEntry, build_effective_context_snapshot,
-    )
-    from core.guidance_manifest import (
-        ManifestHeader, record_turn_manifest, stamp_raw_versions,
-    )
+def _prepared_dispatch(db_path, *, model: str, harness: str, mode: str = "cold"):
+    """A prepared dispatch built by the production collector, versions stamped."""
+    from core.dynamic_context_registry import collect_context_sources
+    from core.effective_context import build_effective_context_snapshot
+    from infra.config import WORKSPACE
 
-    text = responsibility.read_text()
-    source = ContextSourceEntry(
-        source_id="thread:bootloader", origin_section="thread",
-        label="RESPONSIBILITY.md", stable_reference=str(responsibility),
-        freshness="fresh", inclusion="included", reason="file",
-        owner_surface="document-viewer",
-        prompt_content=f"## RESPONSIBILITY.md\n\n{text}",
-        metadata={"path": str(responsibility)},
-    )
-    stamp_raw_versions([source])
+    connection = _connect(str(db_path))
+    try:
+        collection = collect_context_sources(
+            thread_id="thread-1", project_id=None, workspace=WORKSPACE,
+            db=connection, selected_model=model,
+        )
+    finally:
+        connection.close()
     snapshot = build_effective_context_snapshot(
         thread_id="thread-1", reason="test", scope_facts={}, agent_facts={},
-        harness_model_facts={"harness": "native", "model": "m"},
-        cwd=None, source_root=None, sources=[source], history=[],
+        harness_model_facts={"harness": harness, "model": model},
+        cwd=None, source_root=None, sources=collection.sources, history=[],
         current_user_content="hi",
     )
+    return SimpleNamespace(
+        mode=mode,
+        reconstruction=SimpleNamespace(installed=collection.installed, snapshot=snapshot),
+    )
+
+
+def _deliver(
+    db_path, monkeypatch, *, model: str = "claude-code/sonnet",
+    harness: str = "claude-code", mode: str = "cold",
+    turn_id: str = "turn-1", started: str = "2026-01-01T00:00:00+00:00",
+) -> str:
+    """Record one dispatch through the production persist and manifest recorders."""
+    from core.guidance_manifest import ManifestHeader, record_turn_manifest
+    from core.installed_context import persist_prepared_installed_context
+
     monkeypatch.setattr("infra.config.DB_PATH", str(db_path))
     monkeypatch.setattr("infra.database.DB_PATH", str(db_path))
-    manifest_id = record_turn_manifest(
-        "thread-1", "turn-1", SimpleNamespace(snapshot=snapshot),
-        ManifestHeader("native", None, None, None),
+    prepared = _prepared_dispatch(db_path, model=model, harness=harness, mode=mode)
+    persist_prepared_installed_context("thread-1", prepared)
+    turns = _connect(str(db_path))
+    turns.execute(
+        "UPDATE active_turns SET status='completed', ended_at=? "
+        "WHERE thread_id='thread-1' AND status IN ('running','waiting_retry')",
+        (started,),
     )
+    turns.execute(
+        "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,"
+        "started_at,boot_epoch) VALUES (?,?,0,?,'running',?,'b')",
+        (turn_id, "thread-1", model, started),
+    )
+    turns.commit()
+    manifest_id = record_turn_manifest(
+        "thread-1", turn_id, prepared, ManifestHeader(harness, model, None, None),
+    )
+    turns.close()
     assert manifest_id is not None
     return manifest_id
 
@@ -727,13 +752,10 @@ def test_warm_and_unchanged_leaves_the_bootloader_out_and_offers_entries(
     from core.placement_review import review_block
 
     path, db = setup
-    responsibility = _bootloader(
-        path.parent, "# Responsibility\n\nA bootloader rule that stayed.\n",
-    )
+    _bootloader(path.parent, "# Responsibility\n\nA bootloader rule that stayed.\n")
     fact = _add(db, "facts", _lesson("a fact"))
     _open(db)
-    _active_turn(db)
-    _deliver(path, responsibility, monkeypatch)
+    _deliver(path, monkeypatch)
     messages, sink = _logs()
     try:
         block = review_block("cp-1", "thread-1", 20_000, db=db, warm=True)
@@ -749,15 +771,14 @@ def test_warm_and_unchanged_leaves_the_bootloader_out_and_offers_entries(
 
 
 def test_warm_after_an_edit_keeps_the_bootloader(setup, monkeypatch) -> None:
-    """The manifest is recorded through the production recorder, then the file changes."""
+    """The dispatch is recorded through the production recorders, then the file changes."""
     from core.placement_review import review_block
 
     path, db = setup
     responsibility = _bootloader(path.parent, "# Responsibility\n\nThe old rule.\n")
     fact = _add(db, "facts", _lesson("a fact"))
     _open(db)
-    _active_turn(db)
-    _deliver(path, responsibility, monkeypatch)
+    _deliver(path, monkeypatch)
     responsibility.write_text("# Responsibility\n\nA rule edited since delivery.\n")
     messages, sink = _logs()
     try:
@@ -798,11 +819,10 @@ def test_cold_keeps_the_bootloader_even_after_a_matching_delivery(
     from core.placement_review import review_block
 
     path, db = setup
-    responsibility = _bootloader(path.parent, "# Responsibility\n\nA rule.\n")
+    _bootloader(path.parent, "# Responsibility\n\nA rule.\n")
     fact = _add(db, "facts", _lesson("a fact"))
     _open(db)
-    _active_turn(db)
-    _deliver(path, responsibility, monkeypatch)
+    _deliver(path, monkeypatch)
     messages, sink = _logs()
     try:
         block = review_block("cp-1", "thread-1", 20_000, db=db)
@@ -813,6 +833,152 @@ def test_cold_keeps_the_bootloader_even_after_a_matching_delivery(
     assert "A rule." in block
     assert any(
         "placement.review_batch" in m and "bootloader=cold" in m for m in messages
+    )
+
+
+def test_a_live_model_switch_keeps_the_bootloader_until_it_is_sent(
+    setup, monkeypatch
+) -> None:
+    """A same-harness live switch keeps the provider session: the resume sends
+    no sources, so its manifest can match the edited file while the session
+    still holds the old text. Only the retained boundary proves otherwise."""
+    from core.placement_review import review_block
+
+    path, db = setup
+    responsibility = _bootloader(
+        path.parent, "# Responsibility\n\nThe rule as first sent.\n",
+    )
+    fact = _add(db, "facts", _lesson("a fact"))
+    _open(db)
+    _set_model(db, "claude-code/sonnet")
+    _deliver(path, monkeypatch, model="claude-code/sonnet")
+    responsibility.write_text("# Responsibility\n\nThe rule edited after the switch.\n")
+    _set_model(
+        db, "claude-code/opus",
+        execution_epoch=1, runtime_context_epoch=1,
+    )
+    _deliver(
+        path, monkeypatch, model="claude-code/opus", mode="provider_resume",
+        turn_id="turn-2", started="2026-01-01T00:01:00+00:00",
+    )
+    messages, sink = _logs()
+    try:
+        block = review_block("cp-1", "thread-1", 20_000, db=db, warm=True)
+    finally:
+        logger.remove(sink)
+
+    assert [item["entry_id"] for item in _offered(block)] == [fact]
+    assert "The rule edited after the switch." in block
+    assert '"bootloader"' in block
+    assert any(
+        "placement.review_batch" in m and "bootloader=edited" in m for m in messages
+    )
+
+
+def test_a_live_model_switch_without_an_edit_still_leaves_the_copy_out(
+    setup, monkeypatch
+) -> None:
+    from core.placement_review import review_block
+
+    path, db = setup
+    _bootloader(path.parent, "# Responsibility\n\nA rule that stayed.\n")
+    fact = _add(db, "facts", _lesson("a fact"))
+    _open(db)
+    _set_model(db, "claude-code/sonnet")
+    _deliver(path, monkeypatch, model="claude-code/sonnet")
+    _set_model(db, "claude-code/opus", execution_epoch=1, runtime_context_epoch=1)
+    _deliver(
+        path, monkeypatch, model="claude-code/opus", mode="provider_resume",
+        turn_id="turn-2", started="2026-01-01T00:01:00+00:00",
+    )
+    messages, sink = _logs()
+    try:
+        block = review_block("cp-1", "thread-1", 20_000, db=db, warm=True)
+    finally:
+        logger.remove(sink)
+
+    assert [item["entry_id"] for item in _offered(block)] == [fact]
+    assert "A rule that stayed." not in block
+    assert '"bootloader"' not in block
+    assert any(
+        "placement.review_batch" in m and "bootloader=left-out" in m for m in messages
+    )
+
+
+def test_a_boundary_without_retained_sources_keeps_the_bootloader(
+    setup, monkeypatch
+) -> None:
+    """A manifest with no retained sources to compare proves nothing the
+    session holds; the copy stays."""
+    from core.guidance_manifest import ManifestHeader, record_turn_manifest
+    from core.placement_review import review_block
+
+    path, db = setup
+    _bootloader(path.parent, "# Responsibility\n\nA rule.\n")
+    fact = _add(db, "facts", _lesson("a fact"))
+    _open(db)
+    monkeypatch.setattr("infra.config.DB_PATH", str(path))
+    monkeypatch.setattr("infra.database.DB_PATH", str(path))
+    prepared = _prepared_dispatch(path, model="claude-code/sonnet", harness="claude-code")
+    turns = _connect(str(path))
+    turns.execute(
+        "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,"
+        "started_at,boot_epoch) VALUES ('turn-1','thread-1',0,'m','running',"
+        "'2026-01-01T00:00:00+00:00','b')"
+    )
+    turns.commit()
+    record_turn_manifest(
+        "thread-1", "turn-1", prepared,
+        ManifestHeader("claude-code", "claude-code/sonnet", None, None),
+    )
+    turns.close()
+    messages, sink = _logs()
+    try:
+        block = review_block("cp-1", "thread-1", 20_000, db=db, warm=True)
+    finally:
+        logger.remove(sink)
+
+    assert [item["entry_id"] for item in _offered(block)] == [fact]
+    assert "A rule." in block
+    assert '"bootloader"' in block
+    assert any(
+        "placement.review_batch" in m and "bootloader=no-record" in m for m in messages
+    )
+
+
+def test_a_boundary_newer_than_the_last_send_keeps_the_bootloader(
+    setup, monkeypatch
+) -> None:
+    """A cache warm prepares and retains a dispatch without sending a turn:
+    with a fresh disk read the boundary holds a copy the session never saw,
+    ahead of the last send, and only the manifest's hash still disagrees."""
+    from core.installed_context import persist_prepared_installed_context
+    from core.placement_review import review_block
+
+    path, db = setup
+    responsibility = _bootloader(path.parent, "# Responsibility\n\nThe old rule.\n")
+    fact = _add(db, "facts", _lesson("a fact"))
+    _open(db)
+    _deliver(path, monkeypatch)
+    responsibility.write_text("# Responsibility\n\nA rule edited after delivery.\n")
+    _set_model(db, "claude-code/sonnet", execution_epoch=1)
+    monkeypatch.setattr("infra.config.DB_PATH", str(path))
+    monkeypatch.setattr("infra.database.DB_PATH", str(path))
+    prepared = _prepared_dispatch(
+        path, model="claude-code/sonnet", harness="claude-code",
+    )
+    persist_prepared_installed_context("thread-1", prepared)
+    messages, sink = _logs()
+    try:
+        block = review_block("cp-1", "thread-1", 20_000, db=db, warm=True)
+    finally:
+        logger.remove(sink)
+
+    assert [item["entry_id"] for item in _offered(block)] == [fact]
+    assert "A rule edited after delivery." in block
+    assert '"bootloader"' in block
+    assert any(
+        "placement.review_batch" in m and "bootloader=edited" in m for m in messages
     )
 
 
@@ -833,7 +999,7 @@ async def test_the_measured_capacity_case_offers_entries_once_warm(
     monkeypatch.setattr("core.placement_answer.history", lambda *_: [])
     path, db = setup
     marker = "Capacity bootloader marker. "
-    responsibility = _bootloader(
+    _bootloader(
         path.parent, marker + "x" * (15_900 - len(marker)),
     )
     for number in range(25):
@@ -863,8 +1029,7 @@ async def test_the_measured_capacity_case_offers_entries_once_warm(
             body = {**body, "rationale": "a reason"}
         _add(db, field, body)
     _open(db)
-    _active_turn(db)
-    _deliver(path, responsibility, monkeypatch)
+    _deliver(path, monkeypatch)
     db.close()
     request = _checkpoint_request(262_144)
     messages, sink = _logs()
@@ -881,4 +1046,4 @@ async def test_the_measured_capacity_case_offers_entries_once_warm(
     assert marker not in warm.instruction
     assert '"bootloader"' not in warm.instruction
     offered = _offered(warm.instruction[len(request.instruction):])
-    assert 0 < len(offered) <= 12
+    assert len(offered) == 12
