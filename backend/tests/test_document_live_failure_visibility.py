@@ -8,7 +8,9 @@ from tests.test_document_live_publisher import setup, owe, owed
 from tests.test_document_live_shared_lane import opened
 from tests.test_shared_document_ownership import ownership_scope as ownership_scope, _write
 
-_HANG_GUARD_SECONDS = 30  # Ends a hung wait; not a speed limit.
+# Ends a hung wait; not a speed limit. Half of the 60 s after which CI dumps a stuck test's
+# stacks (faulthandler_timeout in unit-tests.yml), so the test names the missing frame first.
+_HANG_GUARD_SECONDS = 30
 
 
 @pytest.mark.asyncio

@@ -46,8 +46,10 @@ assert not unbuilt, f'response classes left unbuilt by the startup import: {{unb
 # inherits the operator's setting, never CORSIA's.
 assert os.environ.get('DEFER_PYDANTIC_BUILD') == {operator_value!r}
 """
+    # Ends a hung import. One import took 8 to 11 s on a Mac at load 85; the limit is the one
+    # test_startup_litellm_cost_map.py gives two imports in a row.
     result = subprocess.run(
         [sys.executable, "-c", code],
-        env=env, capture_output=True, text=True, timeout=180,
+        env=env, capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
