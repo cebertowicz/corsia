@@ -157,6 +157,17 @@ async def test_agent_import_install_is_failed_only_when_no_pick_is_held(wired, m
     (_failed if failed else _done)(out)
 
 
+@pytest.mark.asyncio
+async def test_agent_import_install_after_the_other_tools_are_gone_is_failed(wired, monkeypatch):
+    decision_id = _consent(wired)
+    item_id = json.loads(await _execute(consent_decision_id=decision_id))["skills"][0]["item_id"]
+    monkeypatch.setattr("tools.agent_import._card_facts", lambda _tid: NO_TOOLS)
+    out = await _execute(consent_decision_id=decision_id, mode="install", item_ids=[item_id])
+    assert json.loads(out) == {"error": NO_TOOLS}
+    _failed(out)
+    _done(await _execute(consent_decision_id=decision_id))
+
+
 # get_thread_history, search_history, get_checkpoints: a refused read is failed and
 # its text is unchanged; a read, an empty read and a found checkpoint are done.
 

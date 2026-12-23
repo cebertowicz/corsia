@@ -129,8 +129,9 @@ class AgentImportTool(Tool):
             return ToolResultText(f"❌ {NOT_HERE}", failed=True)
         facts = await run_in_db(_card_facts, thread_id)
         if isinstance(facts, str):
-            # No tools found is an empty answer, as a read's nothing_found; an unresolved model stops the card.
-            return ToolResultText(json.dumps({"error": facts}), failed=facts == NO_MODEL)
+            # No tools found is an empty answer, as a read's nothing_found, except to an install, which then
+            # brings nothing over; an unresolved model stops the card.
+            return ToolResultText(json.dumps({"error": facts}), failed=facts == NO_MODEL or kwargs.get("mode") == "install")
         decision_id = str(kwargs.get("consent_decision_id") or "").strip()
         if not decision_id:
             return json.dumps(_consent_fields(facts, kwargs.get("tools"), thread_id=thread_id), sort_keys=True)
