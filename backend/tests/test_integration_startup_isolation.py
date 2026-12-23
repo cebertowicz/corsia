@@ -1,6 +1,7 @@
-"""The session integration app must not drive recovery against per-test databases."""
+"""The session integration app must not change what a later test in the process sees."""
 
 import asyncio
+import io
 import threading
 
 
@@ -34,3 +35,12 @@ def test_session_startup_recovery_cannot_reach_a_later_isolated_db(request, monk
     release.set()
     assert not queried.wait(1), f"startup recovery accessed {paths}, including {isolated_path}"
     assert not recovery_queried.wait(1), "comment recovery outlived integration startup"
+
+
+def test_the_session_app_leaves_log_lines_written_directly(integration_client):
+    """A test that logs and then reads its own stream must not race the server's log writer thread."""
+    from infra import service_log_writer
+
+    stream = io.StringIO()
+    assert service_log_writer.write_line(stream, "a log line\n") is True
+    assert stream.getvalue() == "a log line\n"
