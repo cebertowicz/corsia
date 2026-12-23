@@ -33,7 +33,7 @@
 	 * through the call its own surface already uses; the list then re-reads, and the item leaves only when the server
 	 * stops returning it. Every outcome of a press is reported here; nothing here writes the attention queue's state.
 	 */
-	let { item, phone = false, shown = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, surface = 'activity', onActed, onKeep, onOpenChat, onLeaf }: {
+	let { item, phone = false, shown = true, draft, onDraft, onClearDraft, noLonger = false, stale = false, allRead = false, surface = 'activity', onActed, onKeep, onOpenChat, onLeaf, onOpenLightbox }: {
 		item: ActivityQueueItem;
 		phone?: boolean;
 		/** Off while a phone shows the list instead: an item not on screen opens nothing in its chat. */
@@ -54,12 +54,15 @@
 		onOpenChat: (threadId: string) => void;
 		/** Whether the chat's tabs are what this pane shows now. */
 		onLeaf?: (showing: boolean) => void;
+		onOpenLightbox?: (url: string) => void;
 	} = $props();
 
 	// Every band here, the document's own review band included, names the agent asking at rest.
 	setContext(ASKER_AT_REST, true);
-	setContext(REVIEW_ANSWERED, () => void onActed());
-	setContext(EMAIL_DRAFT_SETTLED, untrack(() => item.kind === 'draft') ? () => void onActed() : undefined);
+	// The strip also holds the chat's other documents, so each bar says which one it answers for.
+	const answeredOn = (artifactId: string | null) => { if (own.owns(artifactId)) void onActed(); };
+	setContext(REVIEW_ANSWERED, answeredOn);
+	setContext(EMAIL_DRAFT_SETTLED, untrack(() => item.kind === 'draft') ? answeredOn : undefined);
 
 	const decision = $derived(decisionOf(item));
 	const held = $derived(heldOf(item));
@@ -196,7 +199,7 @@
 		repliesRead ? 'All replies read.' : position.of === 1 ? '1 reply to your comment' : `${positionLabel} to your comments`,
 	);
 	// A review with unread replies says where the person is in them beside its ask.
-	setContext(REVIEW_REPLIES, () => (total > 0 && !repliesRead && (item.kind === 'review' || item.kind === 'draft') ? positionLabel : ''));
+	setContext(REVIEW_REPLIES, (artifactId: string | null) => (own.owns(artifactId) && total > 0 && !repliesRead && (item.kind === 'review' || item.kind === 'draft') ? positionLabel : ''));
 
 	/** The button whose press failed reads Try again; after a refusal or a final outcome, every button keeps its name. */
 	const labelFor = (action: PressAction, label: string) => (failure?.retry === action ? 'Try again' : label);
@@ -252,7 +255,7 @@
 {#snippet taskBottom()}{@render taskBand(true)}{/snippet}
 
 {#if own.browserShown}
-	<div class="doc-pane"><ArtifactLeaf threadId={thread} notice={own.inFront && (noLonger || stale) ? itemNotice : undefined} bottom={own.inFront && task ? taskBottom : undefined} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
+	<div class="doc-pane"><ArtifactLeaf threadId={thread} notice={own.inFront && (noLonger || stale) ? itemNotice : undefined} bottom={own.inFront && task ? taskBottom : undefined} {onOpenLightbox} collapsible={false} mode={phone ? 'compact' : 'expanded'} /></div>
 {:else if doc}
 	{#if lookupFailed}
 		<ActivityKindPanel notice={noLonger || stale ? itemNotice : undefined} label={item.title}>
@@ -264,7 +267,7 @@
 		<div class="doc-pane" aria-busy="true"></div>
 	{:else}
 		<div class="doc-pane">
-			<ArtifactLeaf threadId={thread} notice={own.inFront && (document || noLonger || stale) ? documentNotice : undefined} protectReplyLanding={landsOnReplies} collapsible={false} mode={phone ? 'compact' : 'expanded'} />
+			<ArtifactLeaf threadId={thread} notice={own.inFront && (document || noLonger || stale) ? documentNotice : undefined} protectReplyLanding={landsOnReplies} {onOpenLightbox} collapsible={false} mode={phone ? 'compact' : 'expanded'} />
 		</div>
 	{/if}
 {:else if decision}

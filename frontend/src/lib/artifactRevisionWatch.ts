@@ -32,6 +32,9 @@ function resetProbes(): void {
 	resetProbeSlots();
 }
 
+/** The chat whose tabs Activity is showing. It can belong to any project, whatever scope is loaded. */
+let shownChat: string | null = null;
+
 /** A tab identity and baseline are the guard against a late probe re-dirtying a save. */
 interface ProbeTarget {
 	path: string;
@@ -62,8 +65,8 @@ function checkKey(threadId: string, instanceId: string): string {
 	return `${threadId}\u0000${instanceId}`;
 }
 
-function fileKey(target: ProbeTarget): string {
-	return `${target.path}\u0000${target.artifactId ?? ''}`;
+function fileKey(target: ProbeTarget, projectId: string | null): string {
+	return `${projectId ?? ''}\u0000${target.path}\u0000${target.artifactId ?? ''}`;
 }
 
 function sameProbeTarget(tab: ProbeTarget | undefined, target: ProbeTarget): boolean {
@@ -72,9 +75,9 @@ function sameProbeTarget(tab: ProbeTarget | undefined, target: ProbeTarget): boo
 		&& tab.loadedRevision === target.loadedRevision;
 }
 
-/** The tab the person is looking at: the active tab of the active thread. */
+/** The tab the person is looking at: the active tab of the chat on screen, in Activity or its own view. */
 function visibleTabId(): { threadId: string; instanceId: string } | null {
-	const threadId = get(activeThreadId);
+	const threadId = shownChat ?? get(activeThreadId);
 	const instanceId = threadId ? get(threadWorkspaces)[threadId]?.activeTabId : null;
 	return threadId && instanceId ? { threadId, instanceId } : null;
 }
@@ -86,12 +89,12 @@ function isVisibleFile(target: ProbeTarget): boolean {
 	return tab?.path === target.path && tab.artifactId === target.artifactId;
 }
 
-function startProbe(target: ProbeTarget, sweep: SweepProbes | null): Probe {
-	const shared = sweep?.get(fileKey(target));
+function startProbe(threadId: string, target: ProbeTarget, sweep: SweepProbes | null): Probe {
+	// The chat's own project: the server answers only for files that project can reach.
+	const projectId = chatOf(threadId)?.project_id ?? null;
+	const shared = sweep?.get(fileKey(target, projectId));
 	if (shared) return shared;
 	const probe = { started: false } as Probe;
-	// The scope the tab was checked against when scheduled, not whichever is loaded when a slot frees.
-	const projectId = get(uiScope)?.id ?? null;
 	const { owner, wait } = takeProbeSlot(() => isVisibleFile(target));
 	const send = () => {
 		probe.started = true;
@@ -102,19 +105,22 @@ function startProbe(target: ProbeTarget, sweep: SweepProbes | null): Probe {
 		return result;
 	};
 	probe.result = wait ? wait.then(send) : send();
-	sweep?.set(fileKey(target), probe);
+	sweep?.set(fileKey(target, projectId), probe);
 	return probe;
 }
 
-/** Persisted tabs are global, but probes must stay within the loaded UI scope. */
-function isCurrentScopeThread(threadId: string): boolean {
-	const projectId = get(uiScope)?.id ?? null;
+/** The listed chat a thread belongs to: itself, or its parent's when it is an agent's. */
+function chatOf(threadId: string) {
 	// `||`, not `??`: a ref whose parent is not known yet carries an empty
 	// string, and scoping to "" matches no thread at all.
 	const parentId = get(subagentMeta).get(threadId)?.parentThreadId || threadId;
-	return get(threads).some((thread) => (
-		thread.id === parentId && (thread.project_id ?? null) === projectId
-	));
+	return get(threads).find((thread) => thread.id === parentId);
+}
+
+/** Persisted tabs are global, but probes stay within the loaded UI scope and the chat Activity shows. */
+function isCheckedThread(threadId: string): boolean {
+	const chat = chatOf(threadId);
+	return !!chat && (threadId === shownChat || (chat.project_id ?? null) === (get(uiScope)?.id ?? null));
 }
 
 function scheduleTabCheck(threadId: string, instanceId: string, sweep: SweepProbes | null = null): void {
@@ -150,7 +156,7 @@ async function runTabChecks(
 				path: tab.path, artifactId: tab.artifactId, loadedRevision: tab.loadedRevision,
 			};
 			// Only the first look shares the sweep's answer; a trailing look is newer.
-			pending.probe = startProbe(target, sweep);
+			pending.probe = startProbe(threadId, target, sweep);
 			sweep = null;
 			try {
 				const result = await pending.probe.result;
@@ -192,7 +198,7 @@ function tabsToCheck(threadIds: string[]): Array<{ threadId: string; instanceId:
 	const all = get(threadWorkspaces);
 	const found: Array<{ threadId: string; instanceId: string }> = [];
 	for (const threadId of threadIds) {
-		if (!isCurrentScopeThread(threadId)) continue;
+		if (!isCheckedThread(threadId)) continue;
 		for (const tab of all[threadId]?.tabs ?? []) {
 			if (tab.kind === 'document') found.push({ threadId, instanceId: tab.instanceId });
 		}
@@ -210,7 +216,7 @@ function checkArtifact(artifactId: string | null | undefined): void {
 	if (!artifactId) return;
 	const all = get(threadWorkspaces);
 	for (const [threadId, ws] of Object.entries(all)) {
-		if (!isCurrentScopeThread(threadId)) continue;
+		if (!isCheckedThread(threadId)) continue;
 		for (const tab of ws.tabs) {
 			if (tab.kind === 'document' && tab.artifactId === artifactId) scheduleTabCheck(threadId, tab.instanceId);
 		}
@@ -229,6 +235,13 @@ export function checkAllRevisions(): void {
 export function checkThreadRevisions(threadId: string | null): void {
 	if (!threadId) return;
 	for (const entry of tabsToCheck([threadId])) scheduleTabCheck(entry.threadId, entry.instanceId);
+}
+
+/** Checks the tabs of the chat Activity shows, and keeps them checked until the returned stop. */
+export function watchShownChat(threadId: string): () => void {
+	shownChat = threadId;
+	checkThreadRevisions(threadId);
+	return () => { if (shownChat === threadId) shownChat = null; };
 }
 
 export function startArtifactRevisionWatch(): () => void {

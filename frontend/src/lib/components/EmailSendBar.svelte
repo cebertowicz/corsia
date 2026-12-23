@@ -15,7 +15,7 @@
 		readState?: () => Promise<EmailDraftState | null>;
 		onReread?: () => void; onRefused?: (reason: ConversationFailure) => void;
 	} = $props();
-	const onSettled = getContext<(() => void) | undefined>(EMAIL_DRAFT_SETTLED);
+	const onSettled = getContext<((artifactId: string) => void) | undefined>(EMAIL_DRAFT_SETTLED);
 	const review = getContext<ActivityEmailReview | undefined>(ACTIVITY_EMAIL_REVIEW);
 	let requestButton = $state<HTMLButtonElement>();
 	$effect(() => review?.registerRequest(() => requestButton?.focus()));
@@ -34,7 +34,7 @@
 		acknowledging = true; acknowledgeError = '';
 		try {
 			await acknowledgeEmailDraft(draftId);
-			acknowledged = true; onSettled?.();
+			acknowledged = true; onSettled?.(artifactId);
 		} catch {
 			acknowledgeError = 'Couldn’t mark this done. Try again.';
 		} finally { acknowledging = false; }
@@ -58,9 +58,9 @@
 			case 'sent':
 				rememberState('sent');
 				notDeliveredTo = result.not_delivered_to ?? []; step = 'sent';
-				if (!notDeliveredTo.length) onSettled?.();
+				if (!notDeliveredTo.length) onSettled?.(artifactId);
 				break;
-			case 'discarded': rememberState('discarded'); step = 'declined'; onSettled?.(); break;
+			case 'discarded': rememberState('discarded'); step = 'declined'; onSettled?.(artifactId); break;
 			case 'sending': rememberState('sending'); step = 'unconfirmed'; break;
 			case 'unconfirmed': step = 'unconfirmed'; break;
 			case 'failed': step = 'failed'; break;

@@ -27,9 +27,9 @@
 	} = $props();
 
 	const emailActions = getContext<ActivityEmailReview | undefined>(ACTIVITY_EMAIL_REVIEW);
-	const activityAnswered = getContext<(() => void) | undefined>(REVIEW_ANSWERED);
-	const activityReplies = getContext<(() => string) | undefined>(REVIEW_REPLIES);
-	function answered() { onAnswered?.(); activityAnswered?.(); }
+	const activityAnswered = getContext<((artifactId: string | null) => void) | undefined>(REVIEW_ANSWERED);
+	const activityReplies = getContext<((artifactId: string | null) => string) | undefined>(REVIEW_REPLIES);
+	function answered() { onAnswered?.(); activityAnswered?.(artifactId); }
 
 	const ACCEPT_FAILED = 'Couldn’t accept the suggestions. Try again.';
 	let noteInput = $state<HTMLTextAreaElement>();
@@ -43,7 +43,7 @@
 
 	const read = $derived(bar.read);
 	const asker = $derived(read?.asker?.name ?? 'An agent');
-	const ask = $derived([read?.ask_reason ?? '', activityReplies?.() ?? ''].filter(Boolean).join(' · '));
+	const ask = $derived([read?.ask_reason ?? '', activityReplies?.(artifactId) ?? ''].filter(Boolean).join(' · '));
 	const holdIds = $derived(read?.hold_ids ?? []);
 	const others = $derived(read?.other_askers ?? []);
 	const round = $derived(read?.round_feedback_count ?? 0);

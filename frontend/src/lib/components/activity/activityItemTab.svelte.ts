@@ -1,6 +1,6 @@
 import { untrack } from 'svelte';
 import { fromStore, get } from 'svelte/store';
-import { checkThreadRevisions } from '$lib/artifactRevisionWatch';
+import { watchShownChat } from '$lib/artifactRevisionWatch';
 import type { ArtifactTab, OpenArtifactInput } from '$lib/artifactTabs';
 import { findDocument, type DocumentLookup } from '$lib/findDocument';
 import { getActiveTab, openArtifactTab, openBrowserPane, threadWorkspaces } from '$lib/stores/artifactWorkspace';
@@ -44,6 +44,9 @@ export function createItemTab(port: ItemTabPort) {
 	// the task.
 	const browserShown = $derived(!!browserThread && port.shown() && !!workspace?.tabs.some(isOwn));
 
+	/** The pane is showing the chat's tabs, not a panel of its own. */
+	const leafShown = $derived(browserShown || (!browserThread && lookup?.status === 'found'));
+
 	function openDocument(chat: string, input: OpenArtifactInput) {
 		openArtifactTab(chat, input);
 		ownTab = get(threadWorkspaces)[chat]?.activeTabId ?? null;
@@ -59,11 +62,11 @@ export function createItemTab(port: ItemTabPort) {
 
 	$effect(() => { if (port.shown()) seen = true; });
 	$effect(() => { if (browserThread && port.shown()) untrack(show); });
+	// Its files are checked for changes made outside, as when the chat itself is opened.
+	$effect(() => { if (thread && leafShown && port.shown()) return untrack(() => watchShownChat(thread)); });
 	$effect(() => {
 		if (browserThread || !seen || (!artifactId && !path)) return;
 		if (!thread) { lookup = { status: 'missing' }; return; }
-		// Changes made while the person was elsewhere, as opening the chat itself checks.
-		checkThreadRevisions(thread);
 		if (!artifactId && path) {
 			const title = path.split('/').pop() ?? path;
 			lookup = { status: 'found', path, title };
@@ -92,8 +95,10 @@ export function createItemTab(port: ItemTabPort) {
 		/** The strip also holds the chat's other tabs, so the item's own bars belong over its own tab only. */
 		get inFront() { return inFront; },
 		get browserShown() { return browserShown; },
-		/** The pane is showing the chat's tabs, not a panel of its own. */
-		get leafShown() { return browserShown || (!browserThread && lookup?.status === 'found'); },
+		get leafShown() { return leafShown; },
+		/** This document is the item's, not another of the chat's: an answer can land after its tab leaves the front. */
+		owns: (id: string | null) => id !== null
+			&& (id === artifactId || !!workspace?.tabs.some((tab) => isOwn(tab) && tab.artifactId === id)),
 		show,
 	};
 }

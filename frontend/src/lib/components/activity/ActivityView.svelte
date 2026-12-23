@@ -30,11 +30,14 @@
 		projectId = null,
 		onSelectThread,
 		onHeaderInset = () => {},
+		onOpenLightbox,
 	}: {
 		projectId?: string | null;
 		onSelectThread: (threadId: string) => void | Promise<void>;
 		/** The item pane's width, published as the chat's document column is, so the app header gives that segment to the pane's tab and tools. */
 		onHeaderInset?: (width: number | null) => void;
+		/** Shows an attachment pressed in one of the chat's agent tabs. */
+		onOpenLightbox?: (url: string) => void;
 	} = $props();
 
 	let paneWidth = $state(0);
@@ -329,7 +332,7 @@
 			{#key paneInstance}
 				{@const mountedInstance = paneInstance}
 				{@const mountedKey = openItem.key}
-				<ActivityItemPane bind:this={itemPane} item={openItem} phone={$isMobile} shown={!$isMobile || phoneOpen} onLeaf={(showing) => { leafShown = showing; }} draft={decisionDrafts.get(mountedKey)} onDraft={(draft) => decisionDrafts.set(mountedKey, draft)} onClearDraft={() => decisionDrafts.delete(mountedKey)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} />
+				<ActivityItemPane bind:this={itemPane} item={openItem} phone={$isMobile} shown={!$isMobile || phoneOpen} onLeaf={(showing) => { leafShown = showing; }} draft={decisionDrafts.get(mountedKey)} onDraft={(draft) => decisionDrafts.set(mountedKey, draft)} onClearDraft={() => decisionDrafts.delete(mountedKey)} allRead={allReadKey !== null} stale={$isMobile && phoneOpen && store.failure !== null} noLonger={openGone && kept?.kind !== 'document'} onActed={() => acted(mountedInstance)} onKeep={() => { if (mountedInstance === paneInstance) { kept = openItem; refusedKeep = true; } }} onOpenChat={openChat} {onOpenLightbox} />
 			{/key}
 		{:else if !loading && store.status === 'ready'}
 			<div class="nothing">{paneLine(tab, (tab === 'tasks' ? tasks : notifications).length, tab === 'tasks' ? todayCount : undefined)}</div>

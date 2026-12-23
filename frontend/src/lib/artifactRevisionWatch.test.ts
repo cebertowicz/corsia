@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({ fetchRevision: vi.fn() }));
 
 vi.mock('$lib/api/docs', () => ({ fetchRevision: mocks.fetchRevision }));
 
-import { checkThreadRevisions, startArtifactRevisionWatch } from './artifactRevisionWatch';
+import { checkThreadRevisions, startArtifactRevisionWatch, watchShownChat } from './artifactRevisionWatch';
 import { emit } from '$lib/ws/events';
 import { COMMENT_POST_TIMEOUT_MS } from '$lib/api/boundedRequest';
 import { token } from '$lib/stores/auth';
@@ -138,6 +138,30 @@ describe('artifact revision watch', () => {
 			await vi.waitFor(() => expect(mocks.fetchRevision).toHaveBeenCalledTimes(1));
 			expect(mocks.fetchRevision).toHaveBeenCalledWith('/a.md', 'project-1', 'art-1', COMMENT_POST_TIMEOUT_MS);
 		} finally {
+			stop();
+		}
+	});
+
+	it('checks the chat Activity shows in its own project, whatever scope is loaded, until it is left', async () => {
+		openLoaded('thread-a', 'art-1', '/a.md');
+		openLoaded('thread-b', 'art-1', '/a.md');
+		uiScope.set(null);
+		mocks.fetchRevision.mockResolvedValue(revision('r0'));
+		const stop = startArtifactRevisionWatch();
+		const leave = watchShownChat('thread-a');
+		try {
+			await vi.waitFor(() => expect(mocks.fetchRevision).toHaveBeenCalledTimes(1));
+			expect(mocks.fetchRevision).toHaveBeenCalledWith('/a.md', 'project-1', 'art-1', COMMENT_POST_TIMEOUT_MS);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			emit('artifacts_changed', { artifact_id: 'art-1' });
+			await vi.waitFor(() => expect(mocks.fetchRevision).toHaveBeenCalledTimes(2));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			leave();
+			emit('artifacts_changed', { artifact_id: 'art-1' });
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(mocks.fetchRevision).toHaveBeenCalledTimes(2);
+		} finally {
+			leave();
 			stop();
 		}
 	});
