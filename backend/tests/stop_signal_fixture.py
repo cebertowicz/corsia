@@ -179,7 +179,9 @@ def main(case: str) -> None:
     say(f"DB {config.DB_PATH.resolve()}")
     say(f"PORT {sock.getsockname()[1]}")
     # No timeout_graceful_shutdown: CORSIA's server has none, and it would end the open call itself.
-    asyncio.run(uvicorn.Server(uvicorn.Config(app, log_level="info", lifespan="on")).serve(sockets=[sock]))
+    # run() picks the event loop as `python -m uvicorn` does. On asyncio's own loop, Python 3.12 and later
+    # wait for open connections even after a forced quit (Server.wait_closed); uvloop does not.
+    uvicorn.Server(uvicorn.Config(app, log_level="info", lifespan="on")).run(sockets=[sock])
 
 
 if __name__ == "__main__":
