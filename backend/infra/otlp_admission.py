@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from infra.database import get_db, write_transaction
-from infra.measure_admission import _KIND_RULES, UNNAMED_LINE, admit, refuse_line
+from infra.measure_admission import _KIND_RULES, UNNAMED_LINE, _shown, admit, refuse_line
 from infra.measure_registry import REGISTRY
 from infra.otlp_decode import WireRecord
 from infra.outcome_event_attributes import AttributeSpec
@@ -102,11 +102,11 @@ def workflow_stamps(agent: str, records: list[WireRecord]) -> dict[str, tuple[st
 
 
 def _mismatch(name: str, what: str) -> Item:
-    return Item(name, ("identity_mismatch", f"{name}: {what}; the record was dropped. Remove it: the key already says who sends."))
+    return Item(name, ("identity_mismatch", f"{_shown(name)}: {what}; the record was dropped. Remove it: the key already says who sends."))
 
 
 def _refused(name: str, what: str) -> Item:
-    return Item(name, ("record_refused", f"{name}: {what}; the record was dropped."))
+    return Item(name, ("record_refused", f"{_shown(name)}: {what}; the record was dropped."))
 
 
 def prepare(agent: str, records: list[WireRecord], lookup: Lookup, workflows: dict[str, Any]) -> list[Item]:
