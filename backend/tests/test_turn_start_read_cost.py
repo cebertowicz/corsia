@@ -45,7 +45,7 @@ def _turn(db, name: str, second: int) -> None:
 def _steps(db, run) -> int:
     """SQLite work done by ``run``, in units of 20 virtual-machine steps."""
     ticks = []
-    db.set_progress_handler(lambda: ticks.append(1) and None, 20)
+    db.set_progress_handler(lambda: ticks.append(1), 20)
     try:
         run()
     finally:
