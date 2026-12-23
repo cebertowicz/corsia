@@ -18,6 +18,7 @@ from infra.turn_volume import CumulativeTurnVolume
 from codex_process_fixtures import bind_process_group
 
 from codex_runtime_fixtures import (
+    _active_live,
     _admit_active_turn,
     _codex_target,
     _make_mock_app_session,
@@ -668,6 +669,44 @@ class TestStopSerialization:
             ]
 
         _run(_scenario())
+
+    def test_stop_with_a_failed_kill_keeps_the_turn_and_starts_no_other(self, main_db):
+        """When terminate() raises, Stop reports failure and the turn keeps its
+        handle, so the next input cannot start a second turn beside it."""
+        from subagents import codex_runtime
+
+        session = _make_mock_app_session()
+        session.wait_dynamic_tool_requests_idle = AsyncMock()
+        session.terminate = AsyncMock(side_effect=RuntimeError("kill failed"))
+        live = _active_live("s1", session, pending_tool=False)
+        identity = live.corsia_turn
+
+        async def _scenario():
+            stopped = await codex_runtime.stop("s1", expected_turn_id=identity.turn_id)
+            fed = await codex_runtime.ensure_live_then_feed(
+                "s1", "next", allow_fresh=True,
+                target=_codex_target(),
+                successor_turn_id="turn-successor",
+                bind_input_turn=AsyncMock(),
+            )
+            return stopped, fed
+
+        with patch.object(codex_runtime, "_restore_thread_id",
+                          new=AsyncMock(return_value=None)), \
+                patch.object(codex_runtime, "_working_dir_for_reconstruction",
+                             return_value="/tmp"), \
+                patch.object(codex_runtime, "_spawn_turn", new=AsyncMock()) as spawn:
+            assert _run(_scenario()) == (False, None)
+
+        session.terminate.assert_awaited_once_with()
+        spawn.assert_not_awaited()
+        session.start_turn.assert_not_awaited()
+        assert codex_runtime._LIVE.get("s1") is live
+        assert live.corsia_turn == identity
+        assert codex_runtime._APP_SESSIONS["s1"] is session
+        assert main_db.execute(
+            "SELECT status FROM active_turns WHERE id=?", (identity.turn_id,),
+        ).fetchone()[0] == "running"
 
     @pytest.mark.parametrize("stale_by", ["turn_id", "live"])
     def test_stale_stop_cannot_wait_for_locked_successor(self, stale_by):
