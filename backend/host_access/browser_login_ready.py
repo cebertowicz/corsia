@@ -63,7 +63,8 @@ async def ready_login(thread_id: str, runtime: Any, command: Any, endpoint: str,
 
     Ready means every check the fill itself would make passes now: an approval that may fill, one login saved
     by this thread's person for the password field's own site over https, an unfenced profile, a clean document
-    and the form the fill accepts. A fill already tried on this visit is never ready again. Any exception is
+    and the form the fill accepts. One check is the lookup's own: a field that declares it takes a new
+    password is never ready. A fill already tried on this visit is never ready again. Any exception is
     None — the page keeps its own decision — and only the exception's type name is logged.
     """
     try:
@@ -112,4 +113,5 @@ async def _ready(thread_id: str, runtime: Any, command: Any, endpoint: str, visi
         # Chrome reports a page's frames once per connection, and listing_origin used that one: the form is read on its own.
         async with browser_cdp.CdpClient(endpoint) as cdp:
             form = await page.find_form(cdp, saved_logins.normalized_site(site), saved_logins.normalized_site)
-        return (login.site, login.username) if not isinstance(form, str) else None
+        # A field that asks for a new password is a sign-up or a password change, so the page stays the person's.
+        return (login.site, login.username) if not isinstance(form, str) and not form.new_password else None

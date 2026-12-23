@@ -158,6 +158,12 @@ async def test_a_form_the_fill_itself_refuses_is_not_ready(ready, refusal):
 
 
 @pytest.mark.asyncio
+async def test_a_field_that_asks_for_a_new_password_is_not_ready(ready):
+    ready.form = page.SignInForm(7, True, new_password=True)
+    assert await _lookup(ready) is None
+
+
+@pytest.mark.asyncio
 async def test_a_fill_tried_on_this_visit_is_not_ready_until_the_page_is_another_visit(ready):
     browser_saved_fills.mark_tried_fill(THREAD, "s1", "L1")
     assert await _lookup(ready) is None

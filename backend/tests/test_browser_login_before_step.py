@@ -6,8 +6,10 @@ write: _open_step, the only door to the person's Needs you list, is recorded and
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from functools import partial
+from types import SimpleNamespace
 
 import pytest
 
@@ -242,3 +244,74 @@ async def test_run_action_wires_the_ready_lookup_into_the_guard(ready, monkeypat
     await commands._run_action(ready.owner, ready.owner.runtime, FILL_THREAD, ("snapshot",), None, 30.0, False)
     assert captured["login_ready"] is not None
     assert await captured["login_ready"]("visit-one") == (SITE, USER)
+
+
+async def _check_while(monkeypatch, during) -> str:
+    """One snapshot whose real lookup reaches its browser command, where `during(command_lock)` runs.
+
+    The command lock is taken as browser_sessions takes it: by each command, and by a close around end_session.
+    """
+    command_lock = asyncio.Lock()
+
+    async def command():
+        await during(command_lock)
+        async with command_lock:
+            return "ws://127.0.0.1:9/devtools/browser/B"
+
+    async def endpoint(run, _message):
+        return await run()
+
+    async def probe(_known):
+        return _probe(visit="L1")
+
+    monkeypatch.setattr(browser_cdp, "browser_endpoint", endpoint)
+    runtime = SimpleNamespace(record=SimpleNamespace(session="s1", site_profile=None))
+    lookup = partial(browser_login_ready.ready_login, FILL_THREAD, runtime, command, ENDPOINT)
+    with pytest.raises(BrowserSessionError) as refused:
+        async with asyncio.timeout(5):  # far under the lookup's own limit: waiting on each other's lock fails here
+            await browser_control.check_page_access(FILL_THREAD, probe, ("snapshot",), session="s1", login_ready=lookup)
+    assert lifecycle._lookups == {}
+    return str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_a_close_during_the_lookup_isnt_held_up_and_opens_no_step(ready, monkeypatch, opened):
+    closing: list[asyncio.Task] = []
+
+    async def closes(command_lock):
+        holds = asyncio.Event()
+
+        async def close():
+            async with command_lock:
+                holds.set()
+                await commands.end_session(FILL_THREAD, "s1")
+
+        closing.append(asyncio.create_task(close()))
+        await holds.wait()
+
+    assert await _check_while(monkeypatch, closes) == browser_control.BROWSER_CLOSED
+    await closing[0]
+    assert opened == [] and not lifecycle.has_step(FILL_THREAD) and FILL_THREAD not in lifecycle._sessions
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_whose_own_command_ends_the_session_opens_no_step(ready, monkeypatch, opened):
+    async def fails(command_lock):  # _run_admitted: a failed command reaps its browser under the command lock
+        async with command_lock:
+            await commands.end_session(FILL_THREAD, "s1")
+        raise BrowserSessionError("reaped")
+
+    assert await _check_while(monkeypatch, fails) == browser_control.BROWSER_CLOSED
+    assert opened == [] and not lifecycle.has_step(FILL_THREAD)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("visit", ["L1", "L2"])
+async def test_a_step_opened_during_the_lookup_is_kept_and_refuses_as_today(ready, monkeypatch, opened, visit):
+    """A pane's re-probe can open the step meanwhile, on this page or on a newer one this check never saw."""
+    async def reprobes(_command_lock):
+        await lifecycle.step_event(FILL_THREAD, lifecycle.Event("probe", _probe(visit=visit), session="s1"))
+
+    assert (await _check_while(monkeypatch, reprobes)).startswith(browser_control.PASSWORD_PAGE)
+    assert [step.visit for step in opened] == [visit]
+    assert lifecycle._steps[FILL_THREAD] is opened[0]

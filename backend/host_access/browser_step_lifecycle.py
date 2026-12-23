@@ -25,6 +25,8 @@ _steps = open_steps
 _answers: dict[str, dict[tuple[Kind, str], Answer]] = {}
 _sessions: dict[str, str | None] = {}
 _probe_locks: dict[str, asyncio.Lock] = {}
+# The saved-login lookup under way for a thread, only while it runs; the browser closing takes it away.
+_lookups: dict[str, object] = {}
 
 
 async def step_event(thread_id: str, event: Event, *,
@@ -37,66 +39,96 @@ async def step_event(thread_id: str, event: Event, *,
     re-probe its page while no pane can (AR6).
 
     ``login_ready`` is the caller's saved-login lookup for this page's visit; it runs only where today's
-    decision would open a password step for the agent's own probe, and its answer decides again.
+    decision would open a password step for the agent's own probe, and its answer decides again. It runs with
+    the lock released: it waits for the browser's own command lock, which a closing browser holds while it
+    sends session_ended here. So the second decision reads the state as it is then.
     """
-    async with _probe_locks.setdefault(thread_id, asyncio.Lock()):
-        step = _steps.get(thread_id)
-        current_state = StepState(step, _answers.get(thread_id, {}), session=_sessions.get(thread_id))
-        # R1/R2 never use a row answer; teardown and replacement must not depend on plans.
-        if (step is not None and event.name not in {"session_ended", "pane_probe_available", "pane_probe_gone"}
-                and not _session_changed(current_state, event)):
-            current_state = replace(current_state, row_state=await asyncio.to_thread(_step_row_state, step.node_id))
-        decision = decide(current_state, event)
-        result = event.result
-        if login_ready is not None and event.name == "probe" and decision.open_kind == "password":
-            decision = decide(current_state, replace(event, ready_login=await login_ready(result.visit)))
-        if observer is not None:
-            observer(result, decision.clear_answers, decision.guard_present)
-        if decision.clear_answers:
-            _answers.pop(thread_id, None)
-        if event.session is not None:
-            _sessions[thread_id] = event.session
-        if decision.end is not None and step is not None:
-            if decision.end == "settle":
-                await _settle_step(thread_id, step)
-            _stop_reprobe(step)
-            _steps.pop(thread_id, None)
-            step.ended(thread_id)
-            if decision.end == "unsettled":
-                await _close_unfinished(step)
-            elif decision.end == "interrupted":
-                await _wake_interrupted(thread_id, step, shutdown=event.shutdown)
-            if decision.answer is not None:
-                _answers.setdefault(thread_id, {})[(_kind(step), step.visit)] = decision.answer
-            if decision.end == "declined":
-                await _emit(f"{step.event_prefix}_declined", thread_id)
-        browser_login_capture.step_decided(thread_id, result, decision.end, decision.open_kind)
-        if decision.forget_done is not None:
-            answers = _answers.get(thread_id, {})
-            if (done := answers.get(("password", decision.forget_done))) is not None and done.nodes:
-                answers[("password", decision.forget_done)] = replace(done, nodes=frozenset())
-        if decision.open_kind is not None:
-            assert result is not None
-            if decision.open_kind == "password":
-                opened: BrowserStep = PasswordStep(result.visit, result.host, result.target,
-                                                  session=event.session, occurrence=decision.occurrence,
-                                                  nodes=result.shown_nodes, page=page)
-            else:
-                opened = PersonStep(result.visit, result.host, result.target, instruction=event.instruction,
-                                    session=event.session, occurrence=decision.occurrence, page=page)
-            await _open_step(thread_id, opened)
-        if (current := _steps.get(thread_id)) is not None:
-            if decision.step_nodes is not None and isinstance(current, PasswordStep):
-                current.nodes = decision.step_nodes
-            if decision.monitor is False and current.page is None:
-                _stop_reprobe(current)
-            elif decision.monitor is True and (current.reprobe is None or current.reprobe.done()):
-                _start_reprobe(thread_id, current)
-            if isinstance(current, PasswordStep) and decision.refusal == "password" and result is not None and result.shown_nodes:
-                current.shown(thread_id)
-        if event.name == "session_ended":
-            _sessions.pop(thread_id, None)
-        return decision
+    if event.name == "session_ended":
+        _lookups.pop(thread_id, None)
+    lock = _probe_locks.setdefault(thread_id, asyncio.Lock())
+    async with lock:
+        state = await _step_state(thread_id, event)
+        decision = decide(state, event)
+        if login_ready is None or event.name != "probe" or decision.open_kind != "password":
+            return await _apply(thread_id, state.open, event, decision, observer, page)
+        looking = _lookups[thread_id] = object()
+    assert event.result is not None
+    try:
+        event = replace(event, ready_login=await login_ready(event.result.visit))
+        async with lock:
+            if _lookups.get(thread_id) is not looking:  # The browser closed: a step would be for a page that is gone.
+                return Decision(refusal="session_ended")
+            before, state = state.open, await _step_state(thread_id, event)
+            if state.open is not None and state.open is not before and state.open.visit != event.result.visit:
+                event = replace(event, result=None)  # A re-probe opened it on a newer page than this probe saw.
+            return await _apply(thread_id, state.open, event, decide(state, event), observer, page)
+    finally:
+        if _lookups.get(thread_id) is looking:
+            del _lookups[thread_id]
+
+
+async def _step_state(thread_id: str, event: Event) -> StepState:
+    """What this event is decided against. Hold the thread's lock."""
+    step = _steps.get(thread_id)
+    state = StepState(step, _answers.get(thread_id, {}), session=_sessions.get(thread_id))
+    # R1/R2 never use a row answer; teardown and replacement must not depend on plans.
+    if (step is not None and event.name not in {"session_ended", "pane_probe_available", "pane_probe_gone"}
+            and not _session_changed(state, event)):
+        state = replace(state, row_state=await asyncio.to_thread(_step_row_state, step.node_id))
+    return state
+
+
+async def _apply(thread_id: str, step: BrowserStep | None, event: Event, decision: Decision,
+                 observer: browser_pane_state.Observer | None, page: browser_pane_state.PageProbe | None) -> Decision:
+    """Notify the caller once, then carry out the decision. Hold the thread's lock."""
+    result = event.result
+    if observer is not None:
+        observer(result, decision.clear_answers, decision.guard_present)
+    if decision.clear_answers:
+        _answers.pop(thread_id, None)
+    if event.session is not None:
+        _sessions[thread_id] = event.session
+    if decision.end is not None and step is not None:
+        if decision.end == "settle":
+            await _settle_step(thread_id, step)
+        _stop_reprobe(step)
+        _steps.pop(thread_id, None)
+        step.ended(thread_id)
+        if decision.end == "unsettled":
+            await _close_unfinished(step)
+        elif decision.end == "interrupted":
+            await _wake_interrupted(thread_id, step, shutdown=event.shutdown)
+        if decision.answer is not None:
+            _answers.setdefault(thread_id, {})[(_kind(step), step.visit)] = decision.answer
+        if decision.end == "declined":
+            await _emit(f"{step.event_prefix}_declined", thread_id)
+    browser_login_capture.step_decided(thread_id, result, decision.end, decision.open_kind)
+    if decision.forget_done is not None:
+        answers = _answers.get(thread_id, {})
+        if (done := answers.get(("password", decision.forget_done))) is not None and done.nodes:
+            answers[("password", decision.forget_done)] = replace(done, nodes=frozenset())
+    if decision.open_kind is not None:
+        assert result is not None
+        if decision.open_kind == "password":
+            opened: BrowserStep = PasswordStep(result.visit, result.host, result.target,
+                                              session=event.session, occurrence=decision.occurrence,
+                                              nodes=result.shown_nodes, page=page)
+        else:
+            opened = PersonStep(result.visit, result.host, result.target, instruction=event.instruction,
+                                session=event.session, occurrence=decision.occurrence, page=page)
+        await _open_step(thread_id, opened)
+    if (current := _steps.get(thread_id)) is not None:
+        if decision.step_nodes is not None and isinstance(current, PasswordStep):
+            current.nodes = decision.step_nodes
+        if decision.monitor is False and current.page is None:
+            _stop_reprobe(current)
+        elif decision.monitor is True and (current.reprobe is None or current.reprobe.done()):
+            _start_reprobe(thread_id, current)
+        if isinstance(current, PasswordStep) and decision.refusal == "password" and result is not None and result.shown_nodes:
+            current.shown(thread_id)
+    if event.name == "session_ended":
+        _sessions.pop(thread_id, None)
+    return decision
 
 
 def discard_session(thread_id: str) -> None:

@@ -41,6 +41,8 @@ PASSWORD_SAVED_LOGIN = ("This page asks for a password, and you may use the save
                         "here. Call browser_fill with saved_login set to that site and username; don't ask the "
                         "person to sign in.")
 PAGE_CHECK_FAILED = "This page couldn't be checked"
+# The browser closed while the page was being checked; the words a command gets when none is open (browser_sessions).
+BROWSER_CLOSED = "the browser is no longer open"
 # The agent's refusal when its own page check fails: every command re-checks the same page, so it names the way out.
 # Session teardown passes a failed check (browser_session_commands.guard_close).
 PAGE_CHECK_REFUSED = (
@@ -261,7 +263,7 @@ async def _guarded_probe(thread_id: str, probe: browser_pane_state.Probe, *, ses
         return result, STEP_NOT_RECORDED
     messages = {"password": PASSWORD_PAGE + _ending(thread_id), "person": PERSON_STEP + seen_by_person(thread_id),
                 "password_declined": PASSWORD_DECLINED, "person_declined": PERSON_STEP_DECLINED,
-                "password_no_step": PASSWORD_PAGE_NO_STEP}
+                "password_no_step": PASSWORD_PAGE_NO_STEP, "session_ended": BROWSER_CLOSED}
     if decision.refusal == "password_saved_login":
         assert decision.ready_login is not None
         raise BrowserSessionError(PASSWORD_SAVED_LOGIN.format(site=decision.ready_login[0], username=decision.ready_login[1]))
