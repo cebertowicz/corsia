@@ -30,7 +30,7 @@
 	// External endpoint billing has no section of its own: the link opens Providers, where each External provider's Advanced tab holds it.
 	function openExternalBilling(): void { requestSettingsSection('providers', null); }
 	const actualTitle = $derived(`What you actually paid${costState.data?.period ? `, ${periodName(costState.data.period.latest)}` : ''}`);
-	const headline = $derived(costState.data?.period ? costView({ ...costState.data, period: costState.data.period }, costState.data.notCompared ?? null) : null);
+	const headline = $derived(costState.data?.period ? costView({ ...costState.data, period: costState.data.period }) : null);
 	const rate = $derived(headline ? headline.current.perHour : null);
 	/** The served series already opens at the first period with size-rated accepted work. */
 	const served = $derived(costState.data?.series ?? []);

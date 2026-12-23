@@ -25,12 +25,12 @@ const served = (window: CostWindowFigures): CostWindow => ({ dollars: window.dol
  * is the one every headline prints (`periodChange`): a previous window the served series covers only in part reads new. With a
  * served `notCompared` mark the change is replaced: the windows are not compared, and the mark says why.
  */
-export function costView(data: { series: CostPeriod[]; latest: CostWindowFigures | null; previous: CostWindowFigures | null; period: MeasurementPeriod }, notCompared?: CostMark | null): CostView | null {
+export function costView(data: { series: CostPeriod[]; latest: CostWindowFigures | null; previous: CostWindowFigures | null; period: MeasurementPeriod; notCompared?: CostMark | null }): CostView | null {
 	if (!data.latest || !data.series.length) return null;
 	const current = served(data.latest), previous = data.previous ? served(data.previous) : null;
 	const figure = (w: CostWindow | null) => ({ value: w?.perHour ?? null, n: w?.sized ?? 0 });
 	const pair = windowPair(data.series.map((w) => w.period), data.period, { latest: figure(current), previous: figure(previous) });
-	const { latest, previous: before } = data.period;
+	const { period: { latest, previous: before }, notCompared } = data;
 	// Weeks names the period the mark falls in, Days the day it happened; the server decides, the browser never works it out.
 	const change = notCompared
 		? data.period.grain === 'days' ? `not compared: ${notCompared.reason}, ${shortDate(notCompared.date)}` : `not compared: ${notCompared.reason}, week of ${shortDate(notCompared.period)}`
