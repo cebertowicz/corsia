@@ -18,9 +18,18 @@ export interface BarPoint {
 	empty?: boolean;
 }
 
+/** A counted-differently boundary the server serves: values on either side do not compare. `before` is the period whose bar the line stands ahead of. */
+export interface ChartBreak { before: string; date: string; reason: string }
+
+/** The breaks whose line has a gap to stand in: its period must be a drawn point, and not the first one, where there is no bar before it. */
+export function drawnBreaks(points: BarPoint[], breaks: ChartBreak[]): ChartBreak[] {
+	return breaks.filter((mark) => points.findIndex((point) => point.start === mark.before) > 0);
+}
+
 export type ChartItem =
 	| { kind: 'text'; cls: string; x: number; y: number; anchor: 'start' | 'middle' | 'end'; text: string; rotate?: { x: number; y: number; deg?: number }; size?: number }
 	| { kind: 'line'; cls: string; x1: number; x2: number; y: number }
+	| { kind: 'vline'; cls: string; x: number; y1: number; y2: number }
 	| { kind: 'rect'; cls: string; x: number; y: number; width: number; height: number }
 	| { kind: 'path'; cls: string; d: string }
 	| { kind: 'polyline'; cls: string; points: string }
@@ -38,6 +47,8 @@ export interface ChartSpec {
 	percent100?: boolean;
 	showN?: boolean;
 	scaleMax?: number;
+	/** Boundaries where the series changes meaning; a dotted line is drawn before each drawn bar it names. */
+	breaks?: ChartBreak[];
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -122,8 +133,11 @@ export function chartGeometry(spec: ChartSpec, W: number, ML: number, MR: number
 	// The latest highlight is the last completed period; a running one is outlined instead.
 	let latest = N - 1;
 	while (latest > 0 && pts[latest].partial) latest--;
+	const markAt = new Map(drawnBreaks(pts, spec.breaks ?? []).map((mark) => [mark.before, mark]));
 	pts.forEach((p, i) => {
 		const cx = ML + slot * (i + 0.5);
+		// The break line stands in the gap before its bar, from the plot top to the baseline; the moving average is not broken at it.
+		if (markAt.has(p.start)) items.push({ kind: 'vline', cls: 'cmp-break', x: Number(f1(ML + slot * i)), y1: MT, y2: y0 });
 		const cur = i === latest ? ' cur' : '';
 		const low = isLow(p, minN);
 		if (p.value !== null) {

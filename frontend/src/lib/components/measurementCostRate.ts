@@ -1,7 +1,8 @@
 import type { BarPoint } from './measurementBarChart';
 import { periodChange, windowPair } from './measurementPeriodView';
+import { shortDate } from './measurementSize';
 import { periodName, type MeasurementPeriod } from '$lib/stores/measurementPeriod';
-import type { CostPeriod, CostWindowFigures } from '$lib/stores/measurementCost';
+import type { CostMark, CostPeriod, CostWindowFigures } from '$lib/stores/measurementCost';
 
 /** One comparison window of the all-in cost per hour of delivered work; `perHour` is the served rate, withheld by the server under the minimum n. */
 export interface CostWindow { dollars: number | null; hours: number; sized: number; perHour: number | null }
@@ -21,16 +22,21 @@ const served = (window: CostWindowFigures): CostWindow => ({ dollars: window.dol
 
 /**
  * The grain's two comparison windows exactly as the cost payload serves them; the client never picks a window of its own. The change
- * is the one every headline prints (`periodChange`): a previous window the served series covers only in part reads new.
+ * is the one every headline prints (`periodChange`): a previous window the served series covers only in part reads new. With a
+ * served `notCompared` mark the change is replaced: the windows are not compared, and the mark says why.
  */
-export function costView(data: { series: CostPeriod[]; latest: CostWindowFigures | null; previous: CostWindowFigures | null; period: MeasurementPeriod }): CostView | null {
+export function costView(data: { series: CostPeriod[]; latest: CostWindowFigures | null; previous: CostWindowFigures | null; period: MeasurementPeriod }, notCompared?: CostMark | null): CostView | null {
 	if (!data.latest || !data.series.length) return null;
 	const current = served(data.latest), previous = data.previous ? served(data.previous) : null;
 	const figure = (w: CostWindow | null) => ({ value: w?.perHour ?? null, n: w?.sized ?? 0 });
 	const pair = windowPair(data.series.map((w) => w.period), data.period, { latest: figure(current), previous: figure(previous) });
 	const { latest, previous: before } = data.period;
+	// Weeks names the period the mark falls in, Days the day it happened; the server decides, the browser never works it out.
+	const change = notCompared
+		? data.period.grain === 'days' ? `not compared: ${notCompared.reason}, ${shortDate(notCompared.date)}` : `not compared: ${notCompared.reason}, week of ${shortDate(notCompared.period)}`
+		: periodChange(pair, true);
 	return {
-		current, previous, change: periodChange(pair, true),
+		current, previous, change,
 		nowText: periodName(latest), prevText: previous ? periodName(before) : '',
 	};
 }
