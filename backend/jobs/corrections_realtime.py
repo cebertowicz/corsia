@@ -341,7 +341,6 @@ class CorrectionsWorker:
 
     def startup(self) -> None:
         self.stopping = False
-        cleanup_staging(asset_root())
         self._release_hold()
         self.scan = "owed"
         self._start_task(_startup_worker())
@@ -363,6 +362,12 @@ WORKER = CorrectionsWorker()
 
 
 async def _startup_worker() -> None:
+    # Staging cleanup is disk work: first step of the worker, off the loop,
+    # and a failure here must not stop the scan.
+    try:
+        await asyncio.to_thread(cleanup_staging, asset_root())
+    except Exception:
+        logger.exception("corrections staging cleanup failed; the scan runs anyway")
     try:
         await retry_pending_activation_notice()
     except Exception:
