@@ -11,6 +11,7 @@ from infra.background_tasks import track_background_task
 
 _CLASSIFIER_FAILURE_NOTICE = "update_failure_notice:classifier_failure_notice"
 _CLASSIFIER_LOAD_CRASH_NOTICE = "update_failure_notice:classifier_load_crash_notice"
+_RELAY_STUCK_NOTICE = "update_failure_notice:relay_stuck_notice"
 _FAILED_UPDATE_NOTICE = "update_failure_notice:failed_update_notice"
 _SCHEDULE_LAPSE_NOTICE = "update_failure_notice:schedule_lapse_notice"
 
@@ -179,6 +180,20 @@ def tell_corrections_classifier_load_crash_detached(
         name=_CLASSIFIER_LOAD_CRASH_NOTICE,
     )
     track_background_task(task)
+
+
+def tell_relay_stuck_detached(owner_id: str, summary: str, *, delivery_id: str) -> None:
+    """Tell the CORSIA agent that the relay connection needs someone, without holding the connection's task.
+
+    Detached because the agent's own answer may be to change that connection, which cancels its task.
+    """
+    track_background_task(asyncio.create_task(
+        _tell_conductor_about_owner_notice(
+            owner_id, summary, event_type="system.relay_connection_stuck", delivery_id=delivery_id,
+            notice_name="relay connection",
+        ),
+        name=_RELAY_STUCK_NOTICE,
+    ))
 
 
 def tell_conductor_detached(operation_id: str) -> None:

@@ -236,11 +236,11 @@ def test_a_failed_adoption_restore_leaves_no_temp_database_behind(tmp_path, monk
         def __init__(self, connection):
             self._connection = connection
 
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
         def backup(self, *_args, **_kwargs):
             raise OSError(28, "No space left on device")
-
-        def close(self):
-            self._connection.close()
 
     def connect_with_a_failing_backup(target, *args, **kwargs):
         connection = real_connect(target, *args, **kwargs)
@@ -248,6 +248,10 @@ def test_a_failed_adoption_restore_leaves_no_temp_database_behind(tmp_path, monk
             return _BrokenBackup(connection)
         return connection
 
+    def cannot_clone(*_args, **_kwargs):
+        raise snapshots.CloneUnsupported("no clone here")
+
+    monkeypatch.setattr(snapshots, "clone_database", cannot_clone)
     monkeypatch.setattr(sqlite3, "connect", connect_with_a_failing_backup)
 
     with pytest.raises(OSError):

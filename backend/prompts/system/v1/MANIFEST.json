@@ -280,10 +280,10 @@
       "sha256": "d549a33e89f04a5a7b5c888874d71910e01316bbd518973778b719b02f1f5c3d"
     },
     {
-      "bytes": 10676,
+      "bytes": 10814,
       "kind": "skill",
       "path": "skills/coordination-api/SKILL.md",
-      "sha256": "1bb6d3faedc194ef9e49fc25f7d520543a2c736d5270cb0e49c9f00e862deea1"
+      "sha256": "516f1a2262ac7154c465c4319589627d049d3946dc1f403a404d8c644a2e29f5"
     },
     {
       "bytes": 4165,

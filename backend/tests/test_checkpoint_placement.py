@@ -1029,7 +1029,7 @@ def test_placement_save_inside_an_enclosing_repository_writes_nothing(tmp_path) 
 
 
 @pytest.fixture
-def worker_env(tmp_path, monkeypatch):
+def worker_env(tmp_path, monkeypatch, use_database):
     from core import placement_worker
     from infra.placement_marks import set_mark
 
@@ -1039,7 +1039,7 @@ def worker_env(tmp_path, monkeypatch):
     _seed_thread(db)
     db.execute("UPDATE threads SET title='Lane', agent_enabled=1 WHERE id='thread-1'")
     db.commit()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(path)))
+    use_database(path)
     monkeypatch.setattr("infra.config.WORKSPACE", workspace)
     tray = workspace / ".threads" / "thread-1"
     monkeypatch.setattr(
@@ -1236,7 +1236,7 @@ async def test_worker_with_an_invalid_answer_leaves_it_for_the_next_checkpoint(
     "Alex's lane needs this every turn",
 ])
 def test_commit_message_screens_the_thread_owners_name(
-    tmp_path, monkeypatch, rationale,
+    tmp_path, use_database, rationale,
 ) -> None:
     from core.placement_outcomes import _message
 
@@ -1244,7 +1244,7 @@ def test_commit_message_screens_the_thread_owners_name(
     _seed_thread(db)
     db.execute("UPDATE threads SET user_id='Alex' WHERE id='thread-1'")
     db.commit()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(tmp_path / "msg.db")))
+    use_database(tmp_path / "msg.db")
     entry = {"thread_id": "thread-1", "entry_id": 1, "revision": 1,
              "body": _lesson("small commits")}
 
@@ -1254,13 +1254,13 @@ def test_commit_message_screens_the_thread_owners_name(
     assert "lex" not in message
 
 
-def test_commit_message_keeps_a_clean_rationale(tmp_path, monkeypatch) -> None:
+def test_commit_message_keeps_a_clean_rationale(tmp_path, use_database) -> None:
     from core.placement_outcomes import _message
 
     db = _db(str(tmp_path / "msg.db"))
     _seed_thread(db)
     db.commit()
-    monkeypatch.setattr("infra.database.get_db", lambda: _connect(str(tmp_path / "msg.db")))
+    use_database(tmp_path / "msg.db")
     entry = {"thread_id": "thread-1", "entry_id": 1, "revision": 1,
              "body": _lesson("small commits")}
 
