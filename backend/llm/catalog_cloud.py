@@ -113,13 +113,23 @@ def _openai_discovered(api_models: list[dict]) -> list[dict]:
     return discovered
 
 
+def _anthropic_second_names() -> list[str]:
+    """Names the price list gives only as ``alias_of`` a listed model: no window, no price, no row of their own."""
+    import litellm
+
+    return [key for key, entry in litellm.model_cost.items()
+            if key.startswith("claude-") and "alias_of" in entry]
+
+
 def _anthropic_discovered() -> list[dict]:
     import litellm
 
     discovered: list[dict] = []
+    second_names = set(_anthropic_second_names())
     for key in litellm.model_cost:
         if (
             not key.startswith("claude-")
+            or key in second_names
             or "-202" in key
             or "instant" in key
             or "claude-2" in key
@@ -250,6 +260,14 @@ def _persist_cloud_models(provider: str, discovered: list[dict], now: str) -> li
             _upsert_cloud_model(db, provider, model, now, shape)
             for model, shape in zip(discovered, shapes)
         ]
+        if provider == "anthropic":
+            # Earlier versions saved these as models of their own.
+            for name in _anthropic_second_names():
+                db.execute(
+                    "UPDATE models SET available = 0, updated_at = ? "
+                    "WHERE provider = ? AND provider_model_id = ? AND available = 1",
+                    (now, provider, name),
+                )
     log.info("Refreshed cloud catalog: %s (%d models)", provider, len(models))
     return models
 
