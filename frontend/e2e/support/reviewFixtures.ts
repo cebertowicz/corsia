@@ -50,20 +50,15 @@ export async function seedImage(request: APIRequestContext, baseTitle: string, e
 }
 
 /**
- * A comment on the real text of "Step <n>", anchored the way the editor anchors a selection. A fixture whose text
- * the spec does not control (a seeded read-only file) passes the passage's first word to anchor on instead;
- * a caller passing neither gets the plain unanchored comment.
+ * A comment anchored the way the editor anchors a selection: on the "Step" of "Step <n>:" for a step number, or on
+ * the given words for a file whose text the spec does not control (a seeded read-only file).
  */
-export async function comment(request: APIRequestContext, doc: Doc, body: string, step?: number, anchorWord?: string) {
-	const anchored: Record<string, unknown> = {};
-	const passage = step !== undefined ? 'Step' : anchorWord;
-	if (passage !== undefined) {
-		const from = doc.text.indexOf(passage), to = from + passage.length;
-		expect(from, `the document holds "${passage}"`).toBeGreaterThan(-1);
-		Object.assign(anchored, { anchor_text: passage, from_off: from, to_off: to });
-	}
+export async function comment(request: APIRequestContext, doc: Doc, body: string, at: number | string) {
+	const passage = typeof at === 'number' ? 'Step' : at;
+	const from = doc.text.indexOf(typeof at === 'number' ? `Step ${at}:` : at), to = from + passage.length;
+	expect(from, `the document holds ${typeof at === 'number' ? `step ${at}` : `"${at}"`}`).toBeGreaterThan(-1);
 	const created = await request.post(`/api/artifacts/${doc.artifactId}/comments`, {
-		params: { token: TEST_TOKEN }, data: { body, delivery_policy: 'immediate', ...anchored },
+		params: { token: TEST_TOKEN }, data: { body, anchor_text: passage, from_off: from, to_off: to, delivery_policy: 'immediate' },
 	});
 	expect(created.ok(), await created.text()).toBeTruthy();
 	return (await created.json()).comment.id as string;
@@ -96,16 +91,16 @@ export async function open(page: Page, doc: Doc, mode: Mode, theme: 'light' | 'd
 		await expect(page.locator('.pane')).toHaveClass(/\bcollapsed\b/);
 	}
 }
+/** The first line of a document that is prose: no heading, list, quote or code marker at its start. */
+const firstProseLine = (text: string) => text.split('\n').map((entry) => entry.trim()).find((entry) => entry && !/^[#>*`\-\d]/.test(entry)) ?? text;
 /** A plain line of the document's own text the editor renders: the seeded plan's "Step 1:", or, for a seeded read-only file the fixture never writes, the first prose line. */
 function loadMarker(text: string): string {
 	if (text.includes('Step 1:')) return 'Step 1:';
-	const line = text.split('\n').map((entry) => entry.trim()).find((entry) => entry && !/^[#>*`\-\d]/.test(entry));
-	return (line ?? text).replace(/[*_`#\[\]()]/g, '').slice(0, 60);
+	return firstProseLine(text).replace(/[*_`#\[\]()]/g, '').slice(0, 60);
 }
 /** The first word of the document's first prose line: an anchor passage for a fixture file the caller does not write. */
 export function anchorPassage(text: string): string {
-	const line = text.split('\n').map((entry) => entry.trim()).find((entry) => entry && !/^[#>*`\-\d]/.test(entry));
-	return (line ?? text).split(/\s+/)[0];
+	return firstProseLine(text).split(/\s+/)[0];
 }
 export async function selectThread(page: Page, doc: Doc, mode: Mode) {
 	const image = doc.name.endsWith('.png');

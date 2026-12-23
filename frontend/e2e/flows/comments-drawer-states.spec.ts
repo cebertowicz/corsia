@@ -212,7 +212,7 @@ journey('with nothing resolved the drawer shows an empty Resolved view and no fi
 journey('a read-only document lists comments without writing controls', [['1440 light pane closed', 'closed', 'light'], ['393 light', 'phone', 'light']], async ({ page, request, info, mode, theme }) => {
 	const doc = await seedReadOnly(request, `Drawer read only ${mode} ${theme}`);
 	// The comment anchors into a passage that is really in the projection file.
-	const first = await comment(request, doc, 'Ring two should wait.', undefined, anchorPassage(doc.text));
+	const first = await comment(request, doc, 'Ring two should wait.', anchorPassage(doc.text));
 	await reply(request, doc, first, 'Agreed, ring two waits for the canary.');
 	await open(page, doc, mode, theme);
 	await openComments(page);
