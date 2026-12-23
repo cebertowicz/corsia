@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 
 STATE_PREFIX = "pr_quiet:"
 #: The fields a row carries only while GitHub answers not found for its PR.
-_UNFOUND_FIELDS = ("unfound", "unfound_until", "unfound_ends")
+_UNFOUND_FIELDS = ("unfound", "unfound_until")
 
 
 def wake_committed(message_id: str) -> bool:
@@ -114,15 +114,12 @@ def record_review_hold(
 def unfound_until(external_id: str) -> datetime | None:
     """When to ask GitHub again about a PR it last answered not found for.
 
-    ``None`` when it is due now: no not-found answer is stored, or the wait was
-    set before a second not-found could end a gone PR (no ``unfound_ends``
-    mark). Such an older wait is due once, so a PR already gone is read and
-    ended at the next sweep instead of at the end of a doubled wait.
+    ``None`` when it is due now: no not-found answer is stored.
     """
     from infra.settings import get_setting
 
     state = get_setting(f"{STATE_PREFIX}{external_id}") or {}
-    return parse_time(state.get("unfound_until")) if state.get("unfound_ends") else None
+    return parse_time(state.get("unfound_until"))
 
 
 def unfound_answers(external_id: str) -> int:
@@ -153,7 +150,7 @@ def record_unfound(external_id: str, now: datetime, sweep_interval_s: float) -> 
         answers = state.get("unfound")
         answers = answers + 1 if isinstance(answers, int) and answers > 0 else 1
         until = now + timedelta(seconds=sweep_interval_s) * 2 ** answers
-        state.update({"unfound": answers, "unfound_until": until.isoformat(), "unfound_ends": True})
+        state.update({"unfound": answers, "unfound_until": until.isoformat()})
         set_setting(key, state, db=connection)
     log.info(
         "pr-quiet-watch: %s not found on GitHub; next read at %s", external_id, until.isoformat(),
