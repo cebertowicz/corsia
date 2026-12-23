@@ -10,6 +10,7 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from tools import shell_guard  # noqa: E402
+from tools import repo_sandbox_profile  # noqa: E402
 from tools import git_command_shape  # noqa: E402
 from tools.workspace_git_paths import workspace_git_rules  # noqa: E402
 from tools.sandbox_git import worktree_folder_rules  # noqa: E402
@@ -35,7 +36,7 @@ def _set_pinned_repo(monkeypatch, tmp_path):
     marker.write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
     (gitdir / "gitdir").write_text(f"{marker}\n", encoding="utf-8")
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
     )
@@ -193,7 +194,7 @@ def test_repository_profile_keeps_pin_and_checkout_protection_independent(
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [
             RepoPolicy(
@@ -224,7 +225,7 @@ def test_protected_unpinned_base_gets_only_literal_configured_fetch_exception(
     (repo / ".git").mkdir(parents=True)
     policy = RepoPolicy("p1", "app", repo.resolve(), None, True)
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [policy],
     )
@@ -331,7 +332,7 @@ def test_repository_enforcement_error_gets_no_shell_write_exception(
         "current branch mismatch",
     )
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [policy],
     )
