@@ -4,6 +4,10 @@ The ``audit_read`` tool and the HTTP route both call :func:`read_restart_report`
 is its own job on the bulk lane with its own connection, so between pieces the report holds
 no worker and no database snapshot, and other report scans take their turn. Every piece goes
 through ``infra.audit_reads``, which checks again that the caller may read this project.
+
+The read deadline cuts each piece, except while the disk itself holds up one page: SQLite
+cannot be interrupted inside a file read. On a heavily loaded Mac a piece was held up for as
+long as 6 s with almost no CPU used, and one plain 4 KB file read, without SQLite, for 2 s.
 """
 
 from __future__ import annotations

@@ -153,7 +153,7 @@ class _Tail(NamedTuple):
     """The kept messages counted so far, and the last one counted."""
 
     seq: int
-    count: int = 0
+    messages: int = 0
     chars: int = 0
     bytes: int = 0
 
@@ -173,8 +173,7 @@ class RestartHolds:
         #: The thread being read, and the kept messages of its checkpoint counted so far.
         self.reading: str | None = None
         self.tail: _Tail | None = None
-        self._scope: tuple[str, str] | None = None
-        self._window = ("", "")
+        self._scope = self._window = ("", "")  # named by the first piece
         self._kinds: dict[str, str] = {}
         self._accs: dict[str, dict] = {}
         self._lives: dict[str, list[int]] = {}
@@ -191,7 +190,7 @@ class RestartHolds:
     def advance(self, db: sqlite3.Connection, user_id: str, project_id: str,
                 since: str, until: str, _limit: int) -> list[dict]:
         """Read for about ``PIECE_SECONDS``: the report's rows once it is done, else none yet."""
-        if self._scope is None:
+        if self._scope == ("", ""):
             self._scope, self._window = (user_id, project_id), (since, until)
         elif self._scope != (user_id, project_id):
             raise AuditReadError("scope_denied", "This thread changed project while the report ran; call again.")
@@ -267,11 +266,11 @@ class RestartHolds:
             if row["past"]:
                 break
             tail = self.tail = _Tail(
-                row["seq"], tail.count + 1, tail.chars + row["chars"], tail.bytes + row["bytes"])
+                row["seq"], tail.messages + 1, tail.chars + row["chars"], tail.bytes + row["bytes"])
             self.progress += 1
             if time.monotonic() >= stop:
                 return False
-        _record_kept(part, tail.count, tail.chars, tail.bytes)
+        _record_kept(part, tail.messages, tail.chars, tail.bytes)
         return True
 
     def _read_instructions(self, db: sqlite3.Connection, _stop: float, thread_id: str, order: int) -> bool:
