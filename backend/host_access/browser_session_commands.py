@@ -220,8 +220,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
             # The saved-login lookup runs only where the guard would open a password step for this probe.
             login_ready=partial(browser_login_ready.ready_login, thread_id, runtime, command, endpoint))
         note, filled_field_visit, saved_fill = access.note, access.filled_field_visit, access.saved_fill
-        if filled_field_visit and tuple(args[:2]) == ("get", "text") and len(args) > 2:
-            await browser_editable_text.refuse_editable_text(command, endpoint, args[2])
+        timeout = await browser_editable_text.time_for_read(thread_id, command, endpoint, args, timeout) if filled_field_visit else timeout
         # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
         await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
     # A command the guard let through marks against a saved-login fill; capture marks each document typing passes through.

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,9 +20,9 @@ class Page:
 
     session_id = None
 
-    def __init__(self, at_place: object = True, broken: str | None = None, silent: str | None = None,
-                 elements: int = 1) -> None:
-        self.at_place, self.broken, self.silent, self.elements = at_place, broken, silent, elements
+    def __init__(self, at_place: object = "plain", broken: str | None = None, silent: str | None = None,
+                 attaches: dict | None = None) -> None:
+        self.at_place, self.broken, self.silent, self.attaches = at_place, broken, silent, attaches
         self.attached: list[dict] = []
         self.asked: list[tuple[str, dict]] = []
 
@@ -33,15 +35,17 @@ class Page:
     async def call(self, method: str, **params: object) -> dict:
         self.asked.append((method, params))
         if method == self.broken:
-            raise BrowserSessionError("This page couldn't be checked")
+            raise BrowserSessionError("SECRET page text")
         if method == self.silent:
             await asyncio.Event().wait()
+        if method == "Runtime.callFunctionOn" and self.attaches:  # a frame that turns up while the page is being read
+            self.attached.append(self.attaches)
         answers: dict[str, dict] = {
             "Page.getFrameTree": {"frameTree": {"frame": {"id": "main"}}},
             "Page.createIsolatedWorld": {"executionContextId": 7},
             # The first piece of the page ends at element 3; the rest holds the closed root.
-            "DOM.getDocument": {"root": {"children": [{"nodeType": 1, "backendNodeId": 3, "childNodeCount": self.elements}]}},
-            "DOM.describeNode": {"node": {"nodeType": 1, "children": [{"nodeType": 1}] * (self.elements - 1), "shadowRoots": [
+            "DOM.getDocument": {"root": {"children": [{"nodeType": 1, "backendNodeId": 3, "childNodeCount": 1}]}},
+            "DOM.describeNode": {"node": {"nodeType": 1, "shadowRoots": [
                 {"shadowRootType": "user-agent", "backendNodeId": 1}, {"shadowRootType": "closed", "backendNodeId": 2}]}},
             "DOM.resolveNode": {"object": {"objectId": "closed-root"}},
             "Runtime.callFunctionOn": {"result": {"value": self.at_place}},
@@ -49,45 +53,69 @@ class Page:
         return answers.get(method, {})
 
 
-async def _check(monkeypatch, page: Page, *boxes: dict | None) -> None:
+async def _check(monkeypatch, page: Page, *boxes: dict | None, args: tuple[str, ...] = ("get", "text", "@e1"),
+                 timeout: float = 30) -> float:
     answers = list(boxes)
 
-    async def run(args, _timeout):
-        assert args == ("get", "box", "@e1")
+    async def run(asked, _timeout):
+        assert asked == ("get", "box", "@e1")
         return CommandResult(0, json.dumps({"success": True, "data": answers.pop(0)}), "")
 
     monkeypatch.setattr(browser_editable_text, "CdpClient", lambda _endpoint, **_: page)
-    await browser_editable_text.refuse_editable_text(run, "ws://page", "@e1")
+    return await browser_editable_text.time_for_read("thread-1", run, "ws://page", args, timeout)
 
 
-async def test_plain_text_that_was_found_is_read(monkeypatch):
-    await _check(monkeypatch, Page(elements=browser_editable_text._ELEMENT_LIMIT), BOX, BOX)
-    await _check(monkeypatch, page := Page(), BOX, BOX)
+async def test_plain_text_that_was_found_is_read_in_the_time_that_is_left(monkeypatch):
+    clock = iter((100.0, 112.0))
+    # Only this module's clock: the event loop reads the real one.
+    monkeypatch.setattr(browser_editable_text, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    assert await _check(monkeypatch, page := Page(), BOX, BOX) == 18
     assert [params["backendNodeId"] for method, params in page.asked if method == "DOM.resolveNode"] == [2]
     asked = next(params for method, params in page.asked if method == "Runtime.callFunctionOn")
     assert asked["arguments"][-1] == {"objectId": "closed-root"}  # Chrome is asked to look inside it
 
 
+async def test_another_command_is_not_checked_and_keeps_its_time(monkeypatch):
+    for args in (("get", "title"), ("get", "text"), ("snapshot",)):
+        assert await _check(monkeypatch, page := Page("editable"), args=args) == 30
+        assert not page.asked
+
+
+async def test_an_editable_target_is_refused_without_a_warning(monkeypatch, caplog):
+    with pytest.raises(BrowserSessionError) as refused:
+        await _check(monkeypatch, Page("editable"), BOX, BOX)
+    assert str(refused.value) == browser_editable_text.EDITABLE_TEXT_REFUSED
+    assert not caplog.records
+
+
 @pytest.mark.parametrize("page, boxes", [
-    (Page("refused"), (BOX, BOX)),
-    (Page(False), (BOX, BOX)),
-    (Page(None), (BOX, BOX)),
+    (Page("nothing"), (BOX, BOX)),
     (Page(), (None,)),
     (Page(), ({"x": 0, "y": 0, "width": 0, "height": 0},)),
     (Page(), (BOX, {**BOX, "y": 60})),
-    (Page(broken="Page.getFrameTree"), (BOX, BOX)),
-    (Page(broken="DOM.getDocument"), (BOX, BOX)),
-    (Page(broken="DOM.describeNode"), (BOX, BOX)),
-    (Page(silent="DOM.getDocument"), (BOX, BOX)),
-    (Page(silent="Runtime.callFunctionOn"), (BOX, BOX)),
-    (Page(elements=browser_editable_text._ELEMENT_LIMIT + 1), (BOX, BOX)),
-    (Page(broken="DOM.resolveNode"), (BOX, BOX)),
-    (Page(broken="Runtime.callFunctionOn"), (BOX, BOX)),
-], ids=["editable", "not-found", "script-error", "no-box", "no-layout", "moved", "no-tree", "no-document", "no-piece", "silent-document",
-        "silent-check", "too-many", "no-root", "failed-check"])
-async def test_a_target_that_is_editable_or_cant_be_checked_is_refused(monkeypatch, page, boxes):
-    if page.silent:
-        monkeypatch.setattr(browser_editable_text, "COMMAND_TIMEOUT", 0.1)
+], ids=["not-found", "no-box", "no-layout", "moved"])
+async def test_a_target_that_isnt_there_is_refused_as_unchecked_without_a_warning(monkeypatch, caplog, page, boxes):
     with pytest.raises(BrowserSessionError) as refused:
         await _check(monkeypatch, page, *boxes)
-    assert str(refused.value) == browser_editable_text.EDITABLE_TEXT_REFUSED
+    assert str(refused.value) == browser_editable_text.TEXT_UNCHECKED
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("page, kind", [
+    (Page(None), "BrowserSessionError"),
+    (Page(broken="Page.getFrameTree"), "BrowserSessionError"),
+    (Page(broken="DOM.getDocument"), "BrowserSessionError"),
+    (Page(broken="DOM.describeNode"), "BrowserSessionError"),
+    (Page(broken="DOM.resolveNode"), "BrowserSessionError"),
+    (Page(broken="Runtime.callFunctionOn"), "BrowserSessionError"),
+    (Page(silent="DOM.getDocument"), "TimeoutError"),
+    (Page(silent="Runtime.callFunctionOn"), "TimeoutError"),
+    (Page(attaches={"sessionId": "late", "targetInfo": {"type": "iframe"}}), "BrowserSessionError"),
+    (Page(attaches={"sessionId": "late", "targetInfo": None}), "BrowserSessionError"),
+], ids=["script-error", "no-tree", "no-document", "no-piece", "no-root", "failed-check", "silent-document", "silent-check",
+        "late-frame", "unknown-target"])
+async def test_a_check_that_fails_is_refused_and_logged_by_kind_only(monkeypatch, caplog, page, kind):
+    with caplog.at_level(logging.WARNING), pytest.raises(BrowserSessionError) as refused:
+        await _check(monkeypatch, page, BOX, BOX, timeout=0.1 if page.silent else 30)
+    assert str(refused.value) == browser_editable_text.TEXT_UNCHECKED
+    assert [record.getMessage() for record in caplog.records] == [f"browser get text check failed for thread thread-1: {kind}"]

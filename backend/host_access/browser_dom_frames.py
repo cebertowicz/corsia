@@ -118,13 +118,7 @@ async def _walk_frames(page: CdpClient) -> FrameWalk:
         parent = documents[parent_key][0]
         viewport = owners[(parent.session_id, owner)]
         frames.append(ChildFrame(child, None, parent, owner, viewport, parent is page, True))
-    processed = {frame.session.session_id for frame in frames if frame.cross_process}
-    for target in page.attached:
-        info = target.get("targetInfo")
-        if not isinstance(info, dict) or not isinstance(info.get("type"), str):
-            raise BrowserSessionError(PAGE_CHECK_FAILED)
-        if info["type"] == "iframe" and target.get("sessionId") not in processed:
-            raise BrowserSessionError(PAGE_CHECK_FAILED)
+    browser_cdp_frames.require_every_frame(page, {frame.session.session_id for frame in frames if frame.cross_process})
     return FrameWalk(frames, len(page.attached), trees)
 
 

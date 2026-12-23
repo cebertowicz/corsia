@@ -115,6 +115,16 @@ async def search_page(page: Page, find: Callable[[Session], Awaitable[set[int]]]
     return found, documents
 
 
+def require_every_frame(client: Attaching, read: set[str | None]) -> None:
+    """Fail the page check when a frame attached to this connection isn't among the sessions `read`, or can't be told."""
+    for target in client.attached:
+        info = target.get("targetInfo")
+        if not isinstance(info, dict) or not isinstance(info.get("type"), str):
+            raise BrowserSessionError(PAGE_CHECK_FAILED)
+        if info["type"] == "iframe" and target.get("sessionId") not in read:
+            raise BrowserSessionError(PAGE_CHECK_FAILED)
+
+
 async def shown_keys(documents: Documents, keys: set[int] | frozenset[int],
                      visible: Callable[[Session, int], Awaitable[bool]]) -> frozenset[int]:
     """The keys whose node shows, in a document still in the page whose frame elements all show."""

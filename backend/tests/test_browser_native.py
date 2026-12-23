@@ -127,8 +127,11 @@ async def test_a_filled_pages_snapshot_hides_each_value_and_name_that_repeats_it
 
 
 async def test_get_text_on_a_filled_page_reads_a_heading_and_refuses_editable_areas_in_chrome(native_owner, monkeypatch):
-    """The area, an element in it, a cell around it, one in a frame, four in closed shadow roots, and design mode."""
-    framed = b'<h2>Framed title</h2><div contenteditable><h3>Framed note</h3></div>'
+    """The area, an element in it, a cell around it, one in a frame, four in closed shadow roots, and design mode.
+
+    A textarea counts when it has text of its own: alone, held by a cell or a hidden section, in a frame, in a closed root.
+    """
+    framed = b'<h2>Framed title</h2><div contenteditable><h3>Framed note</h3></div><textarea aria-label="Framed area">Typed</textarea>'
 
     async def serve(reader, writer):
         body = framed if b' /framed ' in await reader.readuntil(b'\r\n\r\n') else b'<p>Page</p>'
@@ -156,14 +159,21 @@ async def test_get_text_on_a_filled_page_reads_a_heading_and_refuses_editable_ar
               <section style="position: relative; width: 300px; height: 60px"><p-2 style="display: contents"></p-2></section>
               <section style="position: relative; width: 300px; height: 60px"><p-3 style="position: absolute; left: 0; top: 0"></p-3></section>
               <p-0></p-0>
+              <textarea aria-label="Kept area" class="kept"></textarea>
+              <table border="1"><tr><td aria-label="Holder"><textarea class="kept"></textarea></td>
+              <td aria-label="Form"><form>Sign in <textarea id="token" style="display: none"></textarea></form></td></tr></table>
+              <section aria-label="Hidden later"><textarea class="kept"></textarea></section>
               <iframe width="400" height="200"></iframe><div style="height: 3000px"></div><h2>Far title</h2>`;
               document.querySelector('p-0').attachShadow({mode: 'open'}).innerHTML = '<div><p-4 style="display: contents"></p-4></div>';
               for (const at of [1, 2, 3, 4]) {
                 const host = (at === 4 ? document.querySelector('p-0').shadowRoot : document).querySelector(`p-${at}`);
                 const place = at === 2 || at === 3 ? 'position: absolute; left: 0; top: 0; width: 300px; height: 60px' : '';
                 host.attachShadow({mode: 'closed'}).innerHTML =
-                  `<div contenteditable role="textbox" aria-label="Closed ${at}" style="${place}">Typed</div><h2>Beside ${at}</h2>`;
+                  `<div contenteditable role="textbox" aria-label="Closed ${at}" style="${place}">Typed</div><h2>Beside ${at}</h2>`
+                  + (at === 1 ? '<textarea aria-label="Closed area">Typed</textarea>' : '');
               }
+              for (const area of document.querySelectorAll('.kept')) area.value = area.defaultValue = 'Typed';
+              document.querySelector('#token').value = 'Set by the page';
               const frame = document.querySelector('iframe');
               frame.onload = () => done(true);
               frame.src = 'http://localhost:%d/framed';
@@ -172,12 +182,15 @@ async def test_get_text_on_a_filled_page_reads_a_heading_and_refuses_editable_ar
         shown = await native_owner.run(thread_id, ['snapshot'], session='existing', notice=False)
         # A page that isn't restricted reads them all.
         assert 'Typed' in await get_text(shown, 'textbox "Note"')
+        async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread_id)) as cdp:
+            await cdp.call('Runtime.evaluate', expression="document.querySelector('[aria-label=\"Hidden later\"]').style.visibility = 'hidden'")
         monkeypatch.setattr(browser_control.browser_step_lifecycle, 'finished_visit', lambda *_: True)
-        for line, text in (('heading "Page title"', 'Page title'), ('rowheader "Plain"', 'Plain'),
+        for line, text in (('heading "Page title"', 'Page title'), ('rowheader "Plain"', 'Plain'), ('cell "Form"', 'Sign in'),
                            ('heading "Framed title"', 'Framed title'), ('heading "Far title"', 'Far title'),
                            *((f'heading "Beside {at}"', f'Beside {at}') for at in range(1, 5))):
             assert text in await get_text(shown, line)
         for line in ('textbox "Note"', 'heading "Inner"', '- cell ', r'paragraph (?=.*editable)', 'heading "Framed note"',
+                     'textbox "Kept area"', 'cell "Holder"', 'region "Hidden later"', 'textbox "Framed area"', 'textbox "Closed area"',
                      *(f'textbox "Closed {at}"' for at in range(1, 5))):
             with pytest.raises(BrowserSessionError, match='get text is refused'):
                 await get_text(shown, line)
