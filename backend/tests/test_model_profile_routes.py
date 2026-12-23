@@ -74,11 +74,11 @@ def test_model_profile_routes_capture_full_model_id_and_store_context_cap(
     assert saved.json()["context_window"] == 262_144
     # Discovery fills context_window; only a saved value is reported as the
     # override. Nothing is saved at first, so an ordinary row reports the CORSIA
-    # default and only a selector that names the bigger window by name keeps the
-    # provider's own value.
-    extended = "[1m]" in model_id
-    assert initial.json()["context_window"] == (1_000_000 if extended else 262_144)
-    assert initial.json()["context_window_source"] == ("provider" if extended else "default")
+    # default; a selector that names the bigger window, and a local oMLX model,
+    # keep the provider's own value.
+    uncapped = "[1m]" in model_id or model_id.startswith("omlx@")
+    assert initial.json()["context_window"] == (1_000_000 if uncapped else 262_144)
+    assert initial.json()["context_window_source"] == ("provider" if uncapped else "default")
     assert initial.json()["context_window_override"] is None
     assert saved.json()["context_window_override"] == 262_144
     assert saved.json()["context_window_source"] == "saved"

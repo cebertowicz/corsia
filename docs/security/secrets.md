@@ -12,6 +12,7 @@ Where CORSIA keeps keys, who can read them, how credential values are kept away 
 | The agents' GitHub account token, if you set that account up | `hosts.yml` in the account's own folder, under `~/.config/corsia-gh-agent` by default (`CORSIA_GH_AGENT_CONFIG_DIR` moves it). Not in the key store | **Agent shells, read only**, so agents can use `gh` and `git` as that account; anything else running as your user |
 | Your session and API tokens | Only a SHA-256 digest is stored; see [Accounts and access](accounts-and-access.md) | — |
 | Measure keys, which let an outside tool send measurements for one agent | Only a SHA-256 digest is stored; the key is shown once, when an agent makes it for that tool's settings (`backend/infra/measure_keys.py`) | Whoever holds the tool's settings file. A key can only add measurements for its one agent |
+| The private key of a measurement relay connection, only if one was set up | `keys/relay-connection.pem` in CORSIA's state folder, beside the key store. Only its public half is ever shown or sent (`backend/infra/relay_key.py`) | The CORSIA server process, and anything else running as your user outside CORSIA |
 
 The key store file is created with mode `0600` in a `0700` folder. **It is not encrypted.** Any program running as your user outside CORSIA can read it, as can anyone who can read your disk while you're signed in. Source: `backend/infra/key_store.py`, `backend/infra/key_store_values.py`.
 

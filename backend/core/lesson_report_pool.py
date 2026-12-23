@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 import time
+from threading import Event
 from typing import Any
 
 
@@ -32,13 +33,38 @@ def report_in_worker(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": {"result": result, "counts": _collection_counts(collected[-1]), "stages": dict(phases)}}
 
 
+async def _server_report(**kwargs: Any) -> dict[str, Any]:
+    """``report_for_identity`` here, interrupted the moment its caller gives up.
+
+    ``db_async._run_shielded`` waits for a running DB worker before it lets a
+    cancellation through, so an event set after a plain await only fires once the
+    slow query has already ended. Running the report as its own task lets the event
+    be set first, which ends a running query; the cancellation then follows into the
+    task, which withdraws a job still waiting for a lane worker.
+    """
+    from core.lesson_report_access import report_for_identity
+    from subagents.runtime_guard import join_task_through_cancellation
+
+    cancellation = Event()
+    report = asyncio.create_task(report_for_identity(cancellation_event=cancellation, **kwargs))
+    try:
+        return await asyncio.shield(report)
+    except asyncio.CancelledError:
+        cancellation.set()
+        report.cancel()
+        await join_task_through_cancellation(report)
+        if not report.cancelled():
+            report.exception()  # Read, so it is not reported later as never retrieved.
+        raise
+
+
 async def report_for_tool(**kwargs: Any) -> dict[str, Any]:
     """The tool adapter: a helper when one is free, else ``report_for_identity`` here."""
-    from core.lesson_report_access import _log_call, report_for_identity
+    from core.lesson_report_access import _log_call
     from infra import agent_pool_route
 
     if not agent_pool_route.enabled():
-        return await report_for_identity(**kwargs)
+        return await _server_report(**kwargs)
     caller = kwargs.get("caller_thread_id")
     arguments = {key: value for key, value in kwargs.items() if key != "workspace"}
     payload = agent_pool_route.target_payload(report_workspace=str(kwargs["workspace"]), arguments=arguments)
@@ -50,7 +76,7 @@ async def report_for_tool(**kwargs: Any) -> dict[str, Any]:
         _log_call(kwargs, {}, "cancelled", time.perf_counter() - started, None, route="pool")
         raise
     if answer is agent_pool_route.FALLBACK:
-        return await report_for_identity(**kwargs)
+        return await _server_report(**kwargs)
     seconds = time.perf_counter() - started
     if "refused" in answer:
         _log_call(kwargs, answer["stages"], "refused", seconds, None, counts=answer["counts"], route="pool")
