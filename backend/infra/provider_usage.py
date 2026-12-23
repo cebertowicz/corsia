@@ -107,7 +107,9 @@ class TokenUsage:
         """Difference two readings of a cumulative counter.
 
         Clamped at zero per field: a provider that resets or reorders its
-        counter must not produce negative usage.
+        counter must not produce negative usage. A difference carries no
+        ``cache_write_split``: clamped halves need not add up to the clamped
+        write total, and no cumulative counter reports a split.
         """
         if not isinstance(other, TokenUsage):
             return NotImplemented
@@ -117,12 +119,6 @@ class TokenUsage:
             cache_write=max(0, self.cache_write - other.cache_write),
             output=max(0, self.output - other.output),
             unreported=self.unreported | other.unreported,
-            cache_write_split=(
-                (max(0, self.cache_write_split[0] - other.cache_write_split[0]),
-                 max(0, self.cache_write_split[1] - other.cache_write_split[1]))
-                if self.cache_write_split is not None and other.cache_write_split is not None
-                else None
-            ),
         )
 
     def ledger_row(self) -> dict[str, int | None]:

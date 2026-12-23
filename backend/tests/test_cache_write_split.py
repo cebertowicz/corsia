@@ -184,16 +184,13 @@ class TestSplitArithmetic:
         assert (TokenUsage() + zero).cache_write_split == (0, 0)  # type: ignore[operator]
         assert (zero + zero).cache_write_split == (0, 0)  # type: ignore[operator]
 
-    def test_subtraction_needs_both_splits(self):
-        with_split = TokenUsage(cache_write=10, cache_write_split=(6, 4))
-        without = TokenUsage(cache_write=3)
-        assert (with_split - without).cache_write_split is None
-        assert (without - with_split).cache_write_split is None
-
-    def test_subtraction_of_known_splits_is_clamped_per_number(self):
+    def test_a_difference_carries_no_split(self):
         a = TokenUsage(cache_write=10, cache_write_split=(6, 4))
         b = TokenUsage(cache_write=10, cache_write_split=(8, 1))
-        assert (a - b).cache_write_split == (0, 3)
+        difference = a - b
+        assert difference.cache_write_split is None
+        assert not set(CACHE_WRITE_SPLIT_FIELDS) & set(difference.ledger_row())
+
 
 class TestMigration230To231:
     def _version_230(self) -> sqlite3.Connection:
