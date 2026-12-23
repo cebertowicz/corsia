@@ -196,6 +196,7 @@ class TestMigration230To231:
     def _version_230(self) -> sqlite3.Connection:
         db = sqlite3.connect(":memory:")
         initialize_schema(db)
+        db.execute("DROP INDEX idx_llm_usage_cache_write_split_start")
         db.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_5m_tokens")
         db.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_1h_tokens")
         db.execute(

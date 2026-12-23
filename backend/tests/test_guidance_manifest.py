@@ -487,6 +487,7 @@ def test_migration_adds_the_tables_and_columns_once(tmp_path):
         db.execute("ALTER TABLE llm_usage DROP COLUMN context_manifest_id")
         # The split columns would stay behind while the ladder re-adds the dropped
         # ones at the tail; drop them too so step 230 re-adds all in declared order.
+        db.execute("DROP INDEX idx_llm_usage_cache_write_split_start")
         db.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_5m_tokens")
         db.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_1h_tokens")
         db.execute("ALTER TABLE active_turns DROP COLUMN context_manifest_id")

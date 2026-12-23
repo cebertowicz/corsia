@@ -242,6 +242,7 @@ def test_the_migration_matches_a_fresh_install() -> None:
         old.execute("ALTER TABLE llm_usage DROP COLUMN reasoning_effort")
         # The split columns move to the tail when step 98 re-adds the dropped one,
         # so drop them here and let step 230 re-add them in declared order.
+        old.execute("DROP INDEX idx_llm_usage_cache_write_split_start")
         old.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_5m_tokens")
         old.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_1h_tokens")
         old.execute("DROP TABLE limit_observations")

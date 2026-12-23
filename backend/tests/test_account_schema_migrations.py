@@ -384,7 +384,8 @@ def test_full_startup_78_to_current_parity_once_and_r1_usage_survives(tmp_path):
         # idx_active_turns_session, a fresh one as idx_active_turns_thread, on thread_id.
         db.execute("DROP INDEX idx_active_turns_session")
         fresh.execute("DROP INDEX idx_active_turns_thread")
-        # Nor the cache-write split columns step 230 adds after this ladder end.
+        # Nor the cache-write split index and columns added after this ladder end.
+        fresh.execute("DROP INDEX idx_llm_usage_cache_write_split_start")
         fresh.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_5m_tokens")
         fresh.execute("ALTER TABLE llm_usage DROP COLUMN cache_creation_1h_tokens")
         billing_objects = {
