@@ -70,7 +70,7 @@
   --image-region-edge: #000;
 }
 
-@media (max-width: 768px), (pointer: coarse) {
+@media (max-width: 768px), (any-pointer: coarse) {
   :root { --notice-gap: var(--space-2); --notice-action-height: var(--touch-target); }
 }
 
