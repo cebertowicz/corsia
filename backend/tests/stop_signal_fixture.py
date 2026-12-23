@@ -234,10 +234,10 @@ def main(case: str) -> None:
         return {"outcome": receipt.outcome}
 
     async def never(request):
-        """Open until its client leaves."""
+        """Open until its client leaves. Polling ``is_disconnected`` can swallow the cancel a forced quit sends."""
         say("HELD")
-        while not await request.is_disconnected():
-            await asyncio.sleep(0.01)
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
         return Response()
 
     app.add_route("/__never", never)
