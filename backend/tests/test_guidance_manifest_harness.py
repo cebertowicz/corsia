@@ -3,6 +3,8 @@ even after a checkpoint dropped the bytes it was installed with (#2274)."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 from contextlib import closing
 from types import SimpleNamespace
 
@@ -12,6 +14,7 @@ from core.guidance_manifest import ManifestHeader, git_blob_oid, record_turn_man
 from test_installed_context_parity import (  # noqa: F401 - fixture import
     HARNESS_MODELS,
     THREAD,
+    _collect,
     _db,
     _install_checkpoint,
     _set_model,
@@ -169,3 +172,180 @@ async def test_usage_names_the_installed_version_across_a_checkpoint(parity, har
             )
         }
     assert statuses == {"recorded"}
+
+
+def _turn_row(turn_id: str, model: str) -> None:
+    with closing(_db()) as db:
+        db.execute(
+            "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,"
+            "started_at,boot_epoch) VALUES (?,?,0,?,'completed',"
+            "'2099-01-01T00:00:00','b')",
+            (turn_id, THREAD, model),
+        )
+        db.commit()
+
+
+def _dispatch(harness: str, model: str, mode: str, turn_id: str) -> str:
+    """One send dispatch the way ``_dispatch_prepared`` runs it: collect,
+    retain as the mode says, then record the list through the real entry."""
+    from core.effective_context import build_effective_context_snapshot
+    from core.guidance_manifest import record_dispatch_manifest
+    from core.installed_context import persist_prepared_installed_context
+
+    collection = _collect(model)
+    snapshot = build_effective_context_snapshot(
+        thread_id=THREAD, reason="manifest-test", scope_facts={}, agent_facts={},
+        harness_model_facts={"harness": harness, "model": model},
+        cwd=None, source_root=None, sources=collection.sources, history=[],
+        current_user_content="go",
+    )
+    prepared = SimpleNamespace(
+        mode=mode,
+        reconstruction=SimpleNamespace(
+            installed=collection.installed, snapshot=snapshot),
+    )
+    persist_prepared_installed_context(THREAD, prepared)
+    _turn_row(turn_id, model)
+    batch = SimpleNamespace(
+        thread_id=THREAD, turn_id=turn_id, prepared_context=prepared,
+        target=SimpleNamespace(
+            harness=harness, catalog_id=model,
+            expected_reported_model=None, transport_model=model,
+        ),
+    )
+    listed = record_dispatch_manifest(THREAD, turn_id, batch)
+    assert listed is not None
+    return listed
+
+
+def _manifest_entries(manifest_id: str) -> list[dict]:
+    with closing(_db()) as db:
+        return json.loads(db.execute(
+            "SELECT entries_json FROM context_manifests WHERE id=?",
+            (manifest_id,),
+        ).fetchone()[0])
+
+
+def _bound_manifest_id(turn_id: str) -> str:
+    with closing(_db()) as db:
+        return db.execute(
+            "SELECT context_manifest_id FROM active_turns WHERE id=?",
+            (turn_id,),
+        ).fetchone()[0]
+
+
+def _note_versions(entries: list[dict]) -> list[str | None]:
+    return [
+        entry["raw_sha256"] for entry in entries
+        if str(entry.get("path", "")).endswith("PARITY.md")
+    ]
+
+
+@pytest.mark.parametrize("harness", ["claude-code", "codex"])
+def test_live_switch_resume_manifest_keeps_held_version(parity, harness):
+    """A switch that keeps the live session records what the session holds,
+    not what disk now says, until the next install delivers the new file."""
+    model = HARNESS_MODELS[harness]
+    _set_model(model)
+    first = _dispatch(harness, model, "cold", "switch-1")
+    alpha = hashlib.sha256(parity.note.read_bytes()).hexdigest()
+    assert _note_versions(_manifest_entries(first)) == [alpha]
+
+    # A new agent joins the scope: the live session never saw this map row.
+    with closing(_db()) as db:
+        db.execute(
+            "INSERT INTO threads (id,user_id,title,model,agent_enabled,"
+            "agent_responsibility,next_message_seq,created_at,updated_at) "
+            "VALUES (?,?,?,?,1,?,4,'t0','t0')",
+            ("roster-agent", "steve", "Roster", HARNESS_MODELS["native"],
+             "Keeps the record."),
+        )
+        db.commit()
+
+    parity.note.write_text("Parity marker: BETA", encoding="utf-8")
+    beta = hashlib.sha256(parity.note.read_bytes()).hexdigest()
+    # The same provider session goes on: the switch keeps it and its text.
+    _set_model(f"{model}-next", execution_epoch=1, runtime_context_epoch=1)
+    second = _dispatch(harness, f"{model}-next", "provider_resume", "switch-2")
+    held = _manifest_entries(_bound_manifest_id("switch-2"))
+    assert _note_versions(held) == [alpha]
+
+    # Every later resume send repeats the same truth until the next install.
+    _dispatch(harness, f"{model}-next", "provider_resume", "switch-3")
+    assert _note_versions(_manifest_entries(_bound_manifest_id("switch-3"))) == [alpha]
+
+    # The resume list is the pre-switch list apart from model-dependent
+    # token counts.
+    strip = lambda entries: [
+        {key: value for key, value in entry.items() if key != "prompt_tokens"}
+        for entry in entries
+    ]
+    assert strip(held) == strip(_manifest_entries(first))
+
+    # A cold send after the switch is the first delivery of the new file.
+    _dispatch(harness, f"{model}-next", "cold", "switch-4")
+    assert _note_versions(_manifest_entries(_bound_manifest_id("switch-4"))) == [beta]
+
+
+def test_provider_resume_relaunch_rebinds_turn_to_what_the_launch_reads(parity):
+    """A Claude Code relaunch reads the seed file, so the Turn ends bound to
+    the list the launch itself delivers, through the real recorder."""
+    from subagents.cc_startup_context import (
+        CCStartupContext,
+        _ManifestRebind,
+        record_cc_startup_context,
+    )
+
+    model = HARNESS_MODELS["claude-code"]
+    _set_model(model)
+    first = _dispatch("claude-code", model, "cold", "relaunch-1")
+    alpha = hashlib.sha256(parity.note.read_bytes()).hexdigest()
+    assert _note_versions(_manifest_entries(first)) == [alpha]
+
+    parity.note.write_text("Parity marker: BETA", encoding="utf-8")
+    beta = hashlib.sha256(parity.note.read_bytes()).hexdigest()
+    _set_model(f"{model}-next", execution_epoch=1, runtime_context_epoch=1)
+    resumed = _dispatch(
+        "claude-code", f"{model}-next", "provider_resume", "relaunch-2")
+    assert _note_versions(_manifest_entries(resumed)) == [alpha]
+
+    # The relaunch reads the seed file: it delivers what is on disk now.
+    with closing(_db()) as db:
+        from subagents.cc_context_frame import build_cc_user_frame_reconstruction
+        from subagents.cc_context_seed import build_cc_context_reconstruction
+
+        seed = build_cc_context_reconstruction(
+            thread_id=THREAD, base_seed="BASE", catalog_model_id=f"{model}-next",
+            model_alias="sonnet", working_dir=None, project_id=None,
+            is_subagent=False, provider_handle_opaque=True, db=db,
+        )
+        frame = build_cc_user_frame_reconstruction(
+            thread_id=THREAD, user_text="go", catalog_model_id=f"{model}-next",
+            model_alias="sonnet", working_dir=None, project_id=None,
+            is_subagent=False, provider_handle_opaque=True, db=db,
+        )
+    prepared = SimpleNamespace(
+        mode="provider_resume", seed_reconstruction=seed,
+        frame_reconstruction=frame,
+    )
+    context = CCStartupContext(
+        row=None, is_subagent=False, model_alias="sonnet",
+        target_context_window=200_000, expected_reported_model=None,
+        working_dir=str(parity.workspace), cc_session_id="cc-relaunch",
+        prior_cc_session_id=None, resume_session_id="cc-relaunch",
+        reconstructed_transcript=None, reconstruction=seed, tool_registry=None,
+        tool_definitions=(), synthetic_resume=True, launch_identity=None,
+        manifest_rebind=_ManifestRebind(
+            turn_id="relaunch-2",
+            header=ManifestHeader.for_selector(
+                harness="claude-code", selector=f"{model}-next",
+                expected_reported_model=None, transport_model="sonnet",
+            ),
+            prepared=prepared,
+        ),
+    )
+    record_cc_startup_context(THREAD, context, db=None)
+
+    bound = _bound_manifest_id("relaunch-2")
+    assert bound != resumed
+    assert _note_versions(_manifest_entries(bound)) == [beta]

@@ -262,7 +262,7 @@ class ReadFileTool(Tool):
 
         if outcome.data is None or not is_skill_file(resolved):
             return
-        from core.guidance_manifest import record_guidance_load
+        from core.guidance_loads import record_guidance_load
         from infra import state as runtime_state
 
         identity = runtime_state._current_turn_identity.get(None)

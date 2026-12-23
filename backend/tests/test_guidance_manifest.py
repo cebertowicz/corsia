@@ -13,12 +13,12 @@ from types import SimpleNamespace
 import pytest
 
 from core.effective_context import ContextSourceEntry, build_effective_context_snapshot
+from core.guidance_loads import record_guidance_load
 from core.guidance_manifest import (
     ManifestHeader,
     build_guidance_manifest,
     git_blob_oid,
     prepared_snapshot,
-    record_guidance_load,
     record_turn_manifest,
     stamp_raw_versions,
 )

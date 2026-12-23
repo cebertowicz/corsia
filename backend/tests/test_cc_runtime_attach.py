@@ -3350,3 +3350,98 @@ class TestContextUsage:
             (thread_id,),
         ).fetchone()[0] == 1
         rt._LIVE.reset()
+
+
+class TestLaunchManifestRebind:
+    @pytest.mark.asyncio
+    async def test_turn_id_travels_from_feed_to_launch(
+        self, child_db, fake_claude, tmp_path, monkeypatch,
+    ):
+        """The admitted Turn's id reaches the launch, and the cold launch's
+        rebinding names exactly the list the dispatch recorded."""
+        from core.guidance_manifest import (
+            ManifestHeader,
+            record_dispatch_manifest,
+        )
+        from subagents import cc_destination, cc_feed_transition, cc_runtime as rt
+        from subagents import cc_runtime_resume
+
+        _seed_parent(child_db, sid="travel", user="steve")
+        working_dir = lambda *_a: str(tmp_path.resolve())
+        monkeypatch.setattr(cc_destination, "_main_working_dir", working_dir)
+        monkeypatch.setattr(cc_feed_transition, "_main_working_dir", working_dir)
+        monkeypatch.setattr(
+            "subagents.cc_runtime_helpers._validate_working_dir", lambda *_a: None)
+        monkeypatch.setattr("infra.thread_execution.drive_thread", AsyncMock())
+        target = cc_target("sonnet")
+        prepared = await prepared_cc_input("travel", "carry on", target)
+        listed = record_dispatch_manifest(
+            "travel", "turn-travel",
+            SimpleNamespace(
+                thread_id="travel", turn_id="turn-travel",
+                prepared_context=prepared, target=target,
+            ),
+        )
+        assert listed is not None
+
+        captured = []
+        real = cc_runtime_resume.record_cc_startup_context
+
+        def spy(thread_id, context, *, db):
+            captured.append(context)
+            return real(thread_id, context, db=db)
+
+        monkeypatch.setattr(cc_runtime_resume, "record_cc_startup_context", spy)
+        assert await ensure_live_with_persisted_input(
+            "travel", "carry on", target=target, turn_id="turn-travel",
+            binary=fake_claude, prepared_context=prepared,
+        ) is not None
+
+        assert len(captured) == 1
+        rebind = captured[0].manifest_rebind
+        assert rebind is not None
+        assert rebind.turn_id == "turn-travel"
+        assert rebind.header == ManifestHeader.from_target(target)
+        assert rebind.prepared is prepared
+        bound = child_db.execute(
+            "SELECT context_manifest_id FROM active_turns WHERE id='turn-travel'"
+        ).fetchone()[0]
+        assert bound == listed
+        await rt.retire("travel")
+        rt._LIVE.reset()
+
+    @pytest.mark.asyncio
+    async def test_continuing_identity_turn_id_wins_for_same_turn_launch(
+        self, child_db, tmp_path, monkeypatch,
+    ):
+        """A same-Turn replacement launch rebinds to its own Turn, not the
+        Turn id threaded in from the feed."""
+        from core.turn_core import TurnIdentity
+        from subagents import cc_runtime_resume
+
+        _seed_parent(child_db, sid="identity", user="steve")
+        captured: dict = {}
+
+        def fake_build(thread_id, current_user_text, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace()
+
+        async def fake_launch(*args, **kwargs):
+            return SimpleNamespace()
+
+        monkeypatch.setattr(cc_runtime_resume, "build_cc_startup_context", fake_build)
+        monkeypatch.setattr(
+            cc_runtime_resume, "record_cc_startup_context",
+            lambda *_args, **_kwargs: ("seed", []),
+        )
+        monkeypatch.setattr(cc_runtime_resume, "launch_cc_process", fake_launch)
+        await cc_runtime_resume.start_cc_for_row(
+            "identity", target=cc_target("sonnet"),
+            current_user_text="carry on", claude_dir=str(tmp_path),
+            broadcast=lambda *_args: None,
+            surface_exit_error_fn=lambda *_args: None,
+            finalize_fn=lambda *_args: None, held_lock=asyncio.Lock(),
+            turn_id="turn-feed",
+            continuing_identity=TurnIdentity("turn-identity", 1),
+        )
+        assert captured["manifest_turn_id"] == "turn-identity"

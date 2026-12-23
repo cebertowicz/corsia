@@ -91,7 +91,7 @@ def _generated_source():
 
 def _record_skill_read(db: sqlite3.Connection, monkeypatch, path: Path) -> None:
     import infra.database
-    from core.guidance_manifest import record_guidance_load
+    from core.guidance_loads import record_guidance_load
 
     monkeypatch.setattr(infra.database, "write_transaction", lambda *_args, **_kwargs: nullcontext(db))
     record_guidance_load(

@@ -31,6 +31,7 @@ async def resume_child(
     *,
     target: ExecutionTarget,
     effort: str | None = None,
+    turn_id: str | None = None,
     claude_dir: str | None = None,
     binary: str | None = None,
     broadcast: Broadcast | None = None,
@@ -61,7 +62,8 @@ async def resume_child(
         )
 
     return await start_cc_for_row(
-        thread_id, target=target, effort=effort, claude_dir=claude_dir,
+        thread_id, target=target, effort=effort, turn_id=turn_id,
+        claude_dir=claude_dir,
         binary=binary, broadcast=broadcast, is_subagent=is_subagent,
         current_user_text=current_user_text, prepared_context=prepared_context,
         db=db, surface_exit_error_fn=finish_process_exit,
