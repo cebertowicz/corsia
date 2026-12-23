@@ -145,6 +145,17 @@ _PINNED_BODIES = {
         rename_active_turns_thread_index(conn)
         rename_messages_thread_indexes(conn)
     ''',
+    230: '''
+    def step(db):
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "llm_usage" not in tables:
+            return
+        columns = {row[1] for row in db.execute("PRAGMA table_info(llm_usage)")}
+        if "cache_creation_5m_tokens" not in columns:
+            db.execute("ALTER TABLE llm_usage ADD COLUMN cache_creation_5m_tokens INTEGER")
+        if "cache_creation_1h_tokens" not in columns:
+            db.execute("ALTER TABLE llm_usage ADD COLUMN cache_creation_1h_tokens INTEGER")
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -464,4 +475,8 @@ def test_metadata_guarded_steps_only_issue_safe_actions():
                     (sqlite3.SQLITE_DROP_INDEX, 'idx_messages_id_session', 'messages'),
                     (sqlite3.SQLITE_CREATE_INDEX, 'idx_messages_id_thread', 'messages'),
                 } or event[:2] == (sqlite3.SQLITE_DELETE, 'sqlite_master'))
+            ) or (
+                # Adding a nullable column rewrites no row: the ALTER on the
+                # usage ledger is the whole of step 230.
+                version == 230 and event[:3] == (sqlite3.SQLITE_ALTER_TABLE, 'main', 'llm_usage')
             ) for event in events), events

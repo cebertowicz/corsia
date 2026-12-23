@@ -82,7 +82,7 @@ IDLE_HOURS_SQL = idle_hours_sql("u")
 # (``core.fork_cc_io`` through ``core.fork_usage.bind_usage``); the
 # host-access reviewer has copied the CLI's input, cache-creation and cache-read
 # counts field for field since its first row (2026-07-21,
-# ``llm.isolated_structured._capture_claude_telemetry``). Codex rows before the 2026-08-20
+# ``llm.isolated_contract._capture_claude_telemetry``). Codex rows before the 2026-08-20
 # disjoint contract (#1056) may be thread-cumulative or cache-inclusive,
 # which neither a zero cache nor a matching total disproves. A Codex row is
 # priced only when its id is a 24-hex receipt id: ``_receipt_id`` (turn usage,
