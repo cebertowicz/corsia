@@ -4,8 +4,14 @@ A Request changes that a rejection then recorded, or whose own comment already c
 """
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
+from doc_feedback_helpers import seed_document
+from plans import service
+from plans.boundary import PlanActor, mutate
+from plans.public import changes_requested
 from tests.test_measurement_workflows import (  # noqa: F401  (fixtures)
     V4, db, end_run, gate_answer, measured_owners, phase, read, rows_by_id, seed, send_back, step, table,
 )
@@ -40,7 +46,6 @@ def comment_correction(db, comment_id: str, node_id: str) -> None:
     from core.corrections_recording import (
         ACTIVE_VERSION_SETTING, ClassifierVersion, CorrectionCandidate, SOURCE_KIND_DOC_COMMENT, version_key,
     )
-    from doc_feedback_helpers import seed_document
     from infra.settings import set_setting
     from jobs.corrections_recording import _record_fact
 
@@ -98,6 +103,41 @@ def test_an_answer_on_a_task_under_a_step_counts_for_the_run(db) -> None:
     gate_answer(db, "table", verdict=CHANGES, at="2026-10-12T09:40:00Z")
     end_run(db, "draft", "accepted")
     assert rows_by_id(read())["run"]["corrections"] == 1
+
+
+def test_the_review_bars_own_answers_are_read_with_their_comments(db) -> None:
+    """The product's own writers, so the read meets what they record rather than this file's seed."""
+    from doceditor import comments
+    from registry import attention
+
+    db.commit()
+    artifact = seed_document(db, "root", name="report.md")
+    node = service.add_node("plan-root", kind="task", title="Draft report", acceptance_criteria="Read", db=db)
+    db.commit()
+
+    def act(operation: str, **params) -> None:
+        mutate("plan-root", operation,
+               {"node_id": node.id, "expected_revision": service._node_row(db, node.id)["revision"], **params},
+               actor=PlanActor("root", "steve", "alpha"), provenance="test.request_changes",
+               mutation_id=uuid.uuid4().hex, db=db)
+        db.commit()
+
+    def ask_and_answer(verdict: str, comment: str | None = None) -> str | None:
+        act("block_node", reason_key="review", reason="Please read the report", owner_kind="user", owner_id=None,
+            ask_artifact_id=artifact)
+        left = comments.create(artifact, body=comment, db=db)["id"] if comment else None
+        attention.clear_attention(artifact, outcome="answer", verdict=verdict, note="See the last page", db=db)
+        db.commit()
+        return left
+
+    act("start")
+    comment = ask_and_answer(CHANGES, "Two accounts are missing.")
+    ask_and_answer(CHANGES)
+    ask_and_answer(APPROVED)
+    act("request_review", evidence="The report as answered")
+    act("reject", feedback="One account is still missing.")
+    assert [(asked.node_id, asked.comments, asked.rejected) for asked in changes_requested(db, [node.id])] == [
+        (node.id, frozenset({comment}), False), (node.id, frozenset(), True)]
 
 
 def test_the_table_counts_what_the_opened_workflow_counts(db) -> None:
