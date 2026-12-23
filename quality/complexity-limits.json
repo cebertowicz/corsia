@@ -94,7 +94,7 @@
     "backend/automation/worker_settings.py::settings_for": 16,
     "backend/automation/worker_settle.py::_end": 15,
     "backend/automation/worker_start_repair.py::repair_worker_start_dirs": 18,
-    "backend/cli.py::cmd_init": 15,
+    "backend/cli.py::cmd_init": 13,
     "backend/cli_github.py::main": 17,
     "backend/connections/__init__.py::refresh_github_connection": 19,
     "backend/connections/account_controls.py::_hold": 18,

@@ -32,5 +32,5 @@
 		display: flex; align-items: center; justify-content: center; gap: 8px;
 		padding: 12px; color: var(--text-muted); font-size: var(--text-footnote);
 	}
-	.older-error { color: var(--red); }
+	.older-error { color: var(--red-text); }
 </style>

@@ -16,8 +16,9 @@ presence that the Turn was measured.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Callable, Collection, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from infra.retained_usage import HeldUsage, held_turn_usage
 from infra.turn_usage_receipts import _decode_receipts, _receipt_id
@@ -60,10 +61,17 @@ _RECEIPT_THREAD = "turns.thread_id"
 SETTLED_TURNS = ("completed", "error")
 
 
+class CallModel(NamedTuple):
+    """What says which model a call ran on: the model it names and the context manifest it ran under."""
+
+    model: str
+    manifest_id: str | None
+
+
 def pending_measurement_counts(
     db: Any, commitment_ids: Sequence[str],
-) -> dict[str, dict[str, int]]:
-    """How many measurements each commitment is owed but has not projected.
+) -> dict[str, dict[str, Counter[CallModel]]]:
+    """How many measurements each commitment is owed but has not projected, by the model each ran on.
 
     A receipt is committed on its Turn before the ledger row it becomes, so
     one still pending is one measurement no total can include -- the exact
@@ -94,37 +102,47 @@ def pending_thread_measurement_counts(
     """The measurements each thread is owed but has not projected, keyed by thread id, then Turn id.
 
     The same ledger knowledge as ``pending_measurement_counts``, owed to the thread whose Turn
-    holds the receipt or the held call, whatever plan task each call bills.
+    holds the receipt or the held call, whatever plan task each call bills and model it ran on.
     """
-    return _owed_counts(db, thread_ids, _RECEIPT_THREAD, lambda _entry, turn: turn["thread_id"])
+    owed = _owed_counts(db, thread_ids, _RECEIPT_THREAD, lambda _entry, turn: turn["thread_id"])
+    return {thread: {turn: calls.total() for turn, calls in turns.items()} for thread, turns in owed.items()}
 
 
 def _owed_counts(
     db: Any, owners: Sequence[str], receipt_owner: str, held_owner: Callable[[HeldUsage, Any], str | None],
-) -> dict[str, dict[str, int]]:
+) -> dict[str, dict[str, Counter[CallModel]]]:
     """Owed measurements for ``owners``, counted by ``receipt_owner`` (SQL) and ``held_owner`` (held calls)."""
     if not owners:
         return {}
     wanted = set(owners)
-    owed: dict[str, dict[str, int]] = {}
+    owed: dict[str, dict[str, Counter[CallModel]]] = {}
+
+    def add(owner: str, turn_id: str, model: Any, manifest_id: Any, calls: int) -> None:
+        call = CallModel(str(model or ""), str(manifest_id) if manifest_id else None)
+        owed.setdefault(owner, {}).setdefault(turn_id, Counter())[call] += calls
+
     # Left to choose, SQLite walked every Turn in id order for the GROUP BY
     # rather than the few the partial index holds.
     for row in db.execute(
-        f"""SELECT {receipt_owner} AS owner, turns.id AS turn_id, COUNT(*) AS pending
+        f"""SELECT {receipt_owner} AS owner, turns.id AS turn_id,
+                   json_extract(receipts.value,'$.model') AS call_model,
+                   json_extract(receipts.value,'$.context_manifest_id') AS call_manifest,
+                   COUNT(*) AS pending
             FROM active_turns AS turns INDEXED BY idx_active_turns_pending_usage,
                  json_each(turns.usage_receipts_json) AS receipts
             WHERE turns.usage_receipts_json <> '{{}}'
               AND {receipt_owner} IN (SELECT value FROM json_each(?))
-            GROUP BY owner, turns.id""",
+            GROUP BY owner, turns.id, call_model, call_manifest""",
         (json.dumps(sorted(wanted)),),
     ).fetchall():
-        owed.setdefault(str(row["owner"]), {})[str(row["turn_id"])] = int(row["pending"])
+        add(str(row["owner"]), str(row["turn_id"]), row["call_model"], row["call_manifest"], int(row["pending"]))
     for entry in held_turn_usage():
         turn = _held_owed_turn(db, entry)
-        owner = held_owner(entry, turn) if turn is not None else None
+        if turn is None:
+            continue
+        owner = held_owner(entry, turn)
         if owner in wanted:
-            turns = owed.setdefault(owner, {})
-            turns[str(entry.turn_id)] = turns.get(str(entry.turn_id), 0) + 1
+            add(owner, str(entry.turn_id), entry.model, turn["context_manifest_id"], 1)
     return owed
 
 
@@ -167,7 +185,7 @@ def _held_owed_turn(db: Any, entry: HeldUsage) -> Any | None:
     if db.execute("SELECT 1 FROM llm_usage WHERE id=?", (entry.identity,)).fetchone():
         return None
     turn = db.execute(
-        "SELECT usage_receipts_json,plan_commitment_id,thread_id FROM active_turns WHERE id=?",
+        "SELECT usage_receipts_json,plan_commitment_id,thread_id,context_manifest_id FROM active_turns WHERE id=?",
         (entry.turn_id,),
     ).fetchone()
     if turn is None or entry.identity in _decode_receipts(str(turn["usage_receipts_json"])):
