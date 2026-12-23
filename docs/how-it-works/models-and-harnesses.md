@@ -21,7 +21,7 @@ People have different subscriptions, hardware and tolerance for sending data off
 
 The catalog is built from discovery of cloud providers, servers on the local network, a locally managed oMLX server, and the Claude Code and Codex harnesses (`backend/llm/catalog.py`, `backend/llm/catalog_cloud.py`, `backend/llm/catalog_network_models.py`, `backend/llm/harness_catalog.py`). It is served at `/api/models`. For harness models, the row's model status and the selected account's status are distinct: `runs_on` shows the decision for each permitted account. Discovery, project policy and usage evidence all affect that decision. The selected account's discovery supplies its identity and context window when available; other capabilities may be retained for display when that account does not offer the model (`backend/llm/account_catalog.py`).
 
-**Context window.** The window used for checkpointing is resolved afresh. By default, a known provider window is capped at 262,144 tokens, unless the model id names a larger one (such as an explicit `[1m]` suffix). A saved native model window replaces the discovered value; a saved Claude Code or Codex window caps it (`backend/llm/context_window.py`).
+**Context window.** The window used for checkpointing is resolved afresh. By default, a known provider window is capped at 262,144 tokens, unless the model id names a larger one (such as an explicit `[1m]` suffix) or oMLX serves the model. An oMLX model counts against its own window; when oMLX refuses a prompt for lack of memory, CORSIA counts the rest of that turn against what fits (`backend/llm/memory_fit.py`). A saved native model window replaces the discovered value; a saved Claude Code or Codex window caps it (`backend/llm/context_window.py`).
 
 ### No silent fallback
 
