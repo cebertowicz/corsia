@@ -33,30 +33,39 @@ _STAMP = "metadata=json_set(metadata, '$.recovered', json('true'))"
 
 
 def stamp_at_turn_start(
-    db: sqlite3.Connection, thread_id: str, claimed: Iterable[sqlite3.Row],
+    db: sqlite3.Connection, thread_id: str, turn_id: str, claimed: Iterable[sqlite3.Row],
 ) -> list[str]:
     """Stamp the thread's open errors when a turn starts; returns their ids.
 
-    `claimed` are the inputs the turn starts with. If any of them is a row Focus
-    shows on its own (a message from the user), the user was addressed after the
-    error and nothing is stamped. The caller publishes the stamped rows, so a live
-    client reads `recovered` without a reload.
+    `turn_id` is the turn now starting and `claimed` the inputs it starts with. If any
+    of them is a row Focus shows on its own (a message from the user), the user was
+    addressed after the error and nothing is stamped. The caller publishes the stamped
+    rows, so a live client reads `recovered` without a reload.
     """
     if any(is_focus_visible(dict(row), hide_usage_limit=False) for row in claimed):
         return []
-    # An error at or before the newest blocking row can never be stamped, so find that
-    # row walking back from the tail and touch only the rows after it. Cost follows the
-    # rows since the user was last addressed, not the thread's length.
-    newest_blocking = db.execute(
+    # Walk back from the tail to the newest blocking row: an error at or before it can never
+    # be stamped. Stop sooner at a row written before the previous turn started: that start
+    # settled every error up to there. Without this stop the walk read a whole thread that
+    # never addresses the user, under the write lock. An input's `created_at` is when it was
+    # queued, not when it took its place, so inputs never stop the walk; nor does an open
+    # error, whose `created_at` can predate a wait for this lock. Compared to the second, as
+    # `turn_errors` does: naive and '+00:00' stamps stay comparable.
+    previous = db.execute(
+        "SELECT substr(started_at, 1, 19) FROM active_turns WHERE thread_id=? AND id<>? "
+        "ORDER BY rowid DESC LIMIT 1", (thread_id, turn_id),
+    ).fetchone()
+    settled = db.execute(
         f"""SELECT seq FROM messages
-             WHERE thread_id=? AND seq IS NOT NULL AND ({_BLOCKING})
+             WHERE thread_id=? AND seq IS NOT NULL
+               AND ((input_order IS NULL AND created_at < ? AND ({_OPEN_ERROR}) IS NOT TRUE) OR ({_BLOCKING}))
              ORDER BY seq DESC LIMIT 1""",
-        (thread_id,),
+        (thread_id, previous[0] if previous else ""),
     ).fetchone()
     return [str(row[0]) for row in db.execute(
         f"""UPDATE messages SET {_STAMP}
              WHERE thread_id=? AND seq > ? AND {_OPEN_ERROR} RETURNING id""",
-        (thread_id, newest_blocking[0] if newest_blocking else 0),
+        (thread_id, settled[0] if settled else 0),
     )]
 
 
