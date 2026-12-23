@@ -49,12 +49,19 @@ export async function seedImage(request: APIRequestContext, baseTitle: string, e
 	return { threadId, title, name, docPath, text: '', artifactId: artifact.id as string };
 }
 
-/** A comment on the real text of "Step <n>", anchored the way the editor anchors a selection. */
-export async function comment(request: APIRequestContext, doc: Doc, body: string, step: number) {
-	const from = doc.text.indexOf(`Step ${step}:`), to = from + 'Step'.length;
-	expect(from).toBeGreaterThan(-1);
+/**
+ * A comment on the real text of "Step <n>", anchored the way the editor anchors a selection. A fixture whose text
+ * the spec does not control (a seeded read-only file) passes no step and gets the plain unanchored comment.
+ */
+export async function comment(request: APIRequestContext, doc: Doc, body: string, step?: number) {
+	const anchored: Record<string, unknown> = {};
+	if (step !== undefined) {
+		const from = doc.text.indexOf(`Step ${step}:`), to = from + 'Step'.length;
+		expect(from, `the document holds "Step ${step}:"`).toBeGreaterThan(-1);
+		Object.assign(anchored, { anchor_text: 'Step', from_off: from, to_off: to });
+	}
 	const created = await request.post(`/api/artifacts/${doc.artifactId}/comments`, {
-		params: { token: TEST_TOKEN }, data: { body, anchor_text: 'Step', from_off: from, to_off: to, delivery_policy: 'immediate' },
+		params: { token: TEST_TOKEN }, data: { body, delivery_policy: 'immediate', ...anchored },
 	});
 	expect(created.ok(), await created.text()).toBeTruthy();
 	return (await created.json()).comment.id as string;
@@ -87,12 +94,20 @@ export async function open(page: Page, doc: Doc, mode: Mode, theme: 'light' | 'd
 		await expect(page.locator('.pane')).toHaveClass(/\bcollapsed\b/);
 	}
 }
+/** A plain line of the document's own text the editor renders: the seeded plan's "Step 1:", or, for a seeded read-only file the fixture never writes, the first prose line. */
+function loadMarker(text: string): string {
+	if (text.includes('Step 1:')) return 'Step 1:';
+	const line = text.split('\n').map((entry) => entry.trim()).find((entry) => entry && !/^[#>*`\-\d]/.test(entry));
+	return (line ?? text).replace(/[*_`#\[\]()]/g, '').slice(0, 60);
+}
 export async function selectThread(page: Page, doc: Doc, mode: Mode) {
 	const image = doc.name.endsWith('.png');
 	if (mode === 'phone') await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.locator('.thread-item').filter({ hasText: doc.title }).click();
 	if (image) await expect(page.getByRole('img', { name: doc.name })).toBeVisible();
-	else await expect(page.locator('.cm-content')).toContainText('Step 1:');
+	// The load wait reads the document's own text: the seeded plan's "Step 1:", or for a seeded read-only
+	// file whose text the fixture does not write, a plain line of that file.
+	else await expect(page.locator('.cm-content')).toContainText(loadMarker(doc.text));
 }
 
 export const shot = (page: Page, name: string, info: TestInfo) => page.screenshot({ path: info.outputPath(`${name}.png`), animations: 'disabled' });
