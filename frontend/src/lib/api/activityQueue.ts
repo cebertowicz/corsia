@@ -210,12 +210,26 @@ async function post(url: string, body: unknown): Promise<Response> {
 /** What a move replaced; sending it back to `restoreAsk` is the Undo. */
 export type ReplacedSide = Record<string, unknown>;
 
+/** The latest read of each plan row's ask that hasn't answered, by node. `current`: no move was sent or saved since. */
+const askReads = new Map<string, { answer: Promise<NodeAsk>; revision?: number; current: boolean }>();
+
+/** Sends a change to where an ask sits. A read that began before it was saved may answer with the old place. */
+async function postPlace(url: string, body: unknown): Promise<Response> {
+	const outdate = () => askReads.forEach((read) => { read.current = false; });
+	outdate();
+	try {
+		return await post(url, body);
+	} finally {
+		outdate();
+	}
+}
+
 /**
  * The person moves one ask: `later` (with `until`, a `YYYY-MM-DD` day in their zone), `today`, or null to follow the
  * other sides again. Throws `ActivityMoveError` with the server's message on a refusal.
  */
 export async function moveAsk(key: string, place: ActivityPlace | null, until?: string): Promise<ReplacedSide> {
-	const res = await post('/api/attention/places', { key, place, ...(until ? { until } : {}) });
+	const res = await postPlace('/api/attention/places', { key, place, ...(until ? { until } : {}) });
 	if (!res.ok) throw await refusal(res);
 	const data: unknown = await res.json().catch(() => null);
 	return isObject(data) && isObject(data.replaced) ? data.replaced : {};
@@ -223,7 +237,7 @@ export async function moveAsk(key: string, place: ActivityPlace | null, until?: 
 
 /** Undo: writes back exactly the side a move replaced. */
 export async function restoreAsk(key: string, side: ReplacedSide): Promise<void> {
-	const res = await post('/api/attention/places/restore', { key, side });
+	const res = await postPlace('/api/attention/places/restore', { key, side });
 	if (!res.ok) throw await refusal(res);
 }
 
@@ -235,8 +249,23 @@ export interface NodeAsk {
 	timeZone: string | null;
 }
 
-/** Reads a plan row's ask as its menu opens: only the server names the key, and a move changes no plan revision. */
-export async function readNodeAsk(nodeId: string): Promise<NodeAsk> {
+/**
+ * Reads a plan row's ask as its menu opens: only the server names the key, and a move changes no plan revision. One read
+ * per row runs at a time: asking again joins it, or reads once more after it when a move or a new `revision` of the row
+ * may have changed the answer. Nothing is kept once it answers.
+ */
+export function readNodeAsk(nodeId: string, revision?: number): Promise<NodeAsk> {
+	const running = askReads.get(nodeId);
+	if (running?.current && running.revision === revision) return running.answer;
+	const send = () => fetchNodeAsk(nodeId);
+	const answer = (running ? running.answer.then(send, send) : send()).finally(() => {
+		if (askReads.get(nodeId)?.answer === answer) askReads.delete(nodeId);
+	});
+	askReads.set(nodeId, { answer, revision, current: true });
+	return answer;
+}
+
+async function fetchNodeAsk(nodeId: string): Promise<NodeAsk> {
 	const res = await apiFetch(`/api/attention/places/nodes/${encodeURIComponent(nodeId)}`);
 	const data: unknown = res.ok ? await res.json().catch(() => null) : null;
 	if (!isObject(data)) throw new ActivityQueueError(res.status);

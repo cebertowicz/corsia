@@ -376,7 +376,7 @@ describe('A plan row that waits on the person', () => {
 		rightClick(mountTree(own(), vi.fn()));
 		await drain();
 
-		expect(readNodeAsk).toHaveBeenCalledWith('task');
+		expect(readNodeAsk).toHaveBeenCalledWith('task', 1);
 		expect(groups()).toEqual([
 			['later', 'tomorrow', 'next-week', 'pick'], ['move_up', 'move_down', 'move_top'], ['mark_done', 'close_node'],
 		]);

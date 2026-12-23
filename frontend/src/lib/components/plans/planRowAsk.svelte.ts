@@ -26,7 +26,7 @@ export function createPlanRowAsk(node: OperatorNode) {
 	let ready = $state(!asks);
 	let items = $state<MenuItem[]>([]);
 	let day = todayIn({ zone: null, skewMs: 0 });
-	const read = asks ? readNodeAsk(node.id) : Promise.resolve(NOTHING);
+	const read = asks ? readNodeAsk(node.id, node.revision) : Promise.resolve(NOTHING);
 
 	function draw(found: NodeAsk | null) {
 		if (ready) return;
@@ -45,7 +45,7 @@ export function createPlanRowAsk(node: OperatorNode) {
 		get ready() { return ready; },
 		get items() { return items; },
 		async place(choice: SetAsideChoice): Promise<void> {
-			const found = await read.catch(() => readNodeAsk(node.id)).catch(() => null);
+			const found = await read.catch(() => readNodeAsk(node.id, node.revision)).catch(() => null);
 			if (!found) toasts.show(moveFailed(choice), 'error');
 			else if (!found.ask) toasts.show('This isn’t waiting on you anymore.', 'error');
 			else await placeAsk(found.ask.key, choice, day, () => {});
