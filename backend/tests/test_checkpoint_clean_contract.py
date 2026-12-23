@@ -287,7 +287,7 @@ async def test_hard_wall_takes_one_newer_fold_when_installed_tail_no_longer_fits
         record.status = "installed"
         return record
 
-    async def request_checkpoint(request, _provider_request):
+    async def request_checkpoint(request, _provider_request, *, owned):
         assert request.id != old.id
         new.id = request.id
         return new
