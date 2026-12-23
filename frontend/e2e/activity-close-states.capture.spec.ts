@@ -27,10 +27,11 @@ const tasks = titles.map((title, index) => ({
 
 /**
  * The queue and the settle, answered here: the mock instance holds no such plan. `gate` holds a settle open. `fail`
- * is the server's own failure, which comes with a reference; `'reset'` drops the connection, which comes with none.
+ * is the server's own failure, which comes with a reference (`reference`, which a case may change between presses);
+ * `'reset'` drops the connection, which comes with none.
  */
 async function serve(page: Page, items = [...tasks]) {
-	const state = { fail: false as boolean | 'reset', gate: null as Promise<void> | null };
+	const state = { fail: false as boolean | 'reset', gate: null as Promise<void> | null, reference };
 	let remaining = items;
 	await page.route('**/api/attention/queue**', async (route) => {
 		if (!route.request().url().includes('view=activity')) return route.fallback();
@@ -41,7 +42,7 @@ async function serve(page: Page, items = [...tasks]) {
 		if (state.gate) await state.gate;
 		if (state.fail === 'reset') return route.abort('connectionreset');
 		// What the server answers a failure of its own with: the generic line and the reference it logged it under.
-		if (state.fail) return route.fulfill({ status: 500, json: { detail: 'Something went wrong in CORSIA. Try again.', reference } });
+		if (state.fail) return route.fulfill({ status: 500, json: { detail: 'Something went wrong in CORSIA. Try again.', reference: state.reference } });
 		remaining = remaining.filter((item) => item.detail.node_id !== body?.params?.node_id);
 		await route.fulfill({ json: { ok: true } });
 	});
@@ -73,11 +74,13 @@ const close = (page: Page, name: string) => page.locator('.rb-actions').getByRol
 /**
  * The band on every frame drawn for `ms` after the close named `press` is pressed (no press: the band now). Each
  * frame reads the band's top edge and, for each close, its left edge, its width and how far it sits below that top,
- * so a close that moves sideways, changes size or changes row shows up whether or not the band is growing.
+ * so a close that moves sideways, changes size or changes row shows up whether or not the band is growing. `fades`
+ * is every opacity animation started on a drawn reference after the press (`0>1 120ms` is one fading in).
  */
 async function bandFrames(page: Page, press: string | null, ms = 900) {
-	return page.evaluate(({ press, ms }) => new Promise<{ top: number; closes: string }[]>((resolve) => {
+	return page.evaluate(({ press, ms }) => new Promise<{ top: number; closes: string; fades: string[] }[]>((resolve) => {
 		const dock = document.querySelector('.rb-dock')!;
+		const fades: string[] = [];
 		const edge = (value: number) => Math.round(value * 100) / 100;
 		const read = () => {
 			const top = dock.getBoundingClientRect().top;
@@ -85,14 +88,25 @@ async function bandFrames(page: Page, press: string | null, ms = 900) {
 				const box = button.getBoundingClientRect();
 				return `${button.textContent?.trim()} left ${edge(box.left)} width ${edge(box.width)} below top ${edge(box.top - top)}`;
 			});
-			return { top: edge(top), closes: closes.join('; ') };
+			return { top: edge(top), closes: closes.join('; '), fades };
 		};
 		if (press === null) return resolve([read()]);
+		// The fade is read where it is started, so a frame that falls between two samples cannot hide it.
+		const animate = Element.prototype.animate;
+		Element.prototype.animate = function (this: Element, keyframes: Keyframe[] | PropertyIndexedKeyframes | null, options?: number | KeyframeAnimationOptions) {
+			const steps = Array.isArray(keyframes) ? keyframes : [];
+			if (this.matches('.reference .shown') && steps.length > 1 && 'opacity' in steps[0]) {
+				fades.push(`${steps[0].opacity}>${steps[steps.length - 1].opacity} ${typeof options === 'number' ? options : options?.duration}ms`);
+			}
+			return animate.call(this, keyframes, options);
+		};
 		const seen = [read()];
 		const from = performance.now();
 		const frame = () => {
 			seen.push(read());
-			if (performance.now() - from < ms) requestAnimationFrame(frame); else resolve(seen);
+			if (performance.now() - from < ms) { requestAnimationFrame(frame); return; }
+			Element.prototype.animate = animate;
+			resolve(seen);
 		};
 		[...document.querySelectorAll<HTMLButtonElement>('.rb-actions button')].find((button) => button.textContent?.trim() === press)!.click();
 		requestAnimationFrame(frame);
@@ -389,39 +403,98 @@ for (const motion of ['no-preference', 'reduce'] as const) {
 }
 
 // A retry can end another way than the press before it: the server's own failure comes with a reference, a dropped
-// connection with none. Either order, the band's top and both closes are where they were on every drawn frame.
-const orders = [['reference-then-none', true, 'reset'], ['none-then-reference', 'reset', true]] as const;
-for (const motion of ['no-preference', 'reduce'] as const) for (const [order, first, second] of orders) for (const pressed of ['Won’t do', 'Done']) {
-	test(`@surface:attention the band holds still when Try again ends another way (${pressed}, ${order}, motion ${motion})`, async ({ page }, info) => {
+// connection with none, and two failures of the server's own come with two references. Whichever way, the band's top
+// and both closes are where they were on every drawn frame, and the reference fades in its room. The room is as tall
+// as the widest reference at that pane width, so each width is walked with a reference of ordinary letters and with
+// the widest there is: in the 188 px pane an 1100 px window leaves (#4524) `WWWWWW` takes two lines and `HX5SR7` one.
+const widest = 'WWWWWW';
+/** What a press ends in: the reference the server's own failure comes with, or none (a dropped connection). */
+type Ending = string | null;
+const retries: { width: number; order: string; first: Ending; second: Ending }[] = [];
+for (const [width, codes] of [[1440, [reference, widest]], [1100, ['HX5SR7', widest, 'WKW6WF']], [1025, ['HX5SR7', widest]]] as const) for (const code of codes) {
+	retries.push({ width, order: `${code}-then-none`, first: code, second: null }, { width, order: `none-then-${code}`, first: null, second: code });
+}
+retries.push({ width: 1100, order: `HX5SR7-then-${widest}`, first: 'HX5SR7', second: widest }, { width: 1100, order: `${widest}-then-HX5SR7`, first: widest, second: 'HX5SR7' });
+for (const motion of ['no-preference', 'reduce'] as const) for (const { width, order, first, second } of retries) for (const pressed of ['Won’t do', 'Done']) {
+	test(`@surface:attention the band holds still when Try again ends another way (${pressed}, ${order}, ${width}, motion ${motion})`, async ({ page }, info) => {
 		test.skip(info.project.name !== 'chromium-desktop');
-		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.setViewportSize({ width, height: 900 });
 		await page.emulateMedia({ colorScheme: 'light', reducedMotion: motion });
 		const state = await serve(page);
-		state.fail = first;
+		const end = (ending: Ending) => { state.fail = ending === null ? 'reset' : true; state.reference = ending ?? reference; };
+		const shown = (ending: Ending) => (ending === null ? '' : `Reference: ${ending}`);
+		const room = () => page.locator('.act-failure-in > .reference').evaluate((line) => Math.round(line.getBoundingClientRect().height * 100) / 100);
+		end(first);
 		await open(page, false);
 		const [atRest] = await bandFrames(page, null);
 		await close(page, pressed).click();
 		const line = pressed === 'Done' ? 'Couldn’t mark this task done. Try again.' : 'Couldn’t close this task. Try again.';
 		await expect(page.locator('.act-failure')).toHaveText(line);
-		await expect(page.locator('.act-failure-in > .reference')).toHaveCount(first === true ? 1 : 0);
+		await expect(page.locator('.act-failure-in > .reference')).toHaveText(shown(first));
 		await page.waitForTimeout(700); // the line's own arrival has finished
-		state.fail = second;
+		const roomBefore = await room();
+		end(second);
 		const frames = await bandFrames(page, 'Try again');
 		await expect(close(page, 'Try again')).not.toHaveAttribute('aria-busy', 'true');
 		await expect(page.locator('.act-failure')).toHaveText(line);
-		await expect(page.locator('.act-failure-in > .reference')).toHaveCount(second === true ? 1 : 0);
+		await expect(page.locator('.act-failure-in > .reference')).toHaveText(shown(second));
 		await page.waitForTimeout(400);
 		const [settled] = await bandFrames(page, null);
+		const roomAfter = await room();
+		const pane = await page.locator('.rb-dock').evaluate((dock) => Math.round(dock.getBoundingClientRect().width * 100) / 100);
 		const tops = [...new Set([...frames, settled].map((frame) => frame.top))];
 		const where = places([...frames, settled]);
-		console.info('RETRY_OTHER_WAY', JSON.stringify({ pressed, order, motion, atRest, frames: frames.length, tops, where }));
-		info.annotations.push({ type: 'retry-other-way', description: `${pressed}, ${order}, ${motion}: at rest top ${atRest.top}; ${frames.length} frames from the retry’s press, tops ${JSON.stringify(tops)}, closes ${JSON.stringify(where)}` });
+		const fades = frames[0].fades;
+		console.info('RETRY_OTHER_WAY', JSON.stringify({ pressed, order, width, pane, motion, atRest, frames: frames.length, tops, where, roomBefore, roomAfter, fades }));
+		info.annotations.push({ type: 'retry-other-way', description: `${pressed}, ${order}, ${width} (pane ${pane}), ${motion}: at rest top ${atRest.top}; ${frames.length} frames from the retry’s press, tops ${JSON.stringify(tops)}, closes ${JSON.stringify(where)}, reference room ${roomBefore} then ${roomAfter}, fades ${JSON.stringify(fades)}` });
 		expect(frames.length, 'frames were drawn across the retry').toBeGreaterThan(5);
 		expect(tops, 'the band’s top is where the first failure left it on every frame, and after').toHaveLength(1);
 		expect(where, 'neither close moves or changes size').toHaveLength(1);
-		await capture(page, info, `task-band-retry-${order}-${pressed === 'Done' ? 'done' : 'wont-do'}-1440-${motion === 'reduce' ? 'reduced' : 'motion'}`);
+		expect(roomAfter, 'the reference’s room is as tall after the retry as before it').toBe(roomBefore);
+		// The reference that left fades out and the one that came fades in, each for longer than nothing, in either motion setting.
+		const faded = (from: number, to: number) => fades.some((fade) => fade.startsWith(`${from}>${to} `) && Number.parseFloat(fade.split(' ')[1]) > 0);
+		expect(faded(1, 0), `what was shown fades out (${JSON.stringify(fades)})`).toBe(true);
+		expect(faded(0, 1), `what is shown now fades in (${JSON.stringify(fades)})`).toBe(true);
+		await capture(page, info, `task-band-retry-${order}-${pressed === 'Done' ? 'done' : 'wont-do'}-${width}-${motion === 'reduce' ? 'reduced' : 'motion'}`);
 	});
 }
+
+// The room's height comes from six of the letter `W`. That holds only while no letter a reference can carry is wider
+// than `W` in the font the band draws it in, so every letter of the alphabet (`failure_reference._SPOKEN_ALPHABET`)
+// is measured there, six at a time, as the reference line draws it.
+test('@surface:attention no letter a reference can carry is wider than the room’s W', async ({ page }, info) => {
+	test.skip(info.project.name !== 'chromium-desktop');
+	await page.setViewportSize({ width: 1100, height: 900 });
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	const state = await serve(page);
+	state.fail = true;
+	await open(page, false);
+	await close(page, 'Done').click();
+	await expect(page.locator('.act-failure-in > .reference')).toHaveText(`Reference: ${reference}`);
+	const widths = await page.locator('.act-failure-in > .reference .shown').evaluate((shown) => {
+		const probe = document.createElement('span');
+		probe.style.cssText = 'position:absolute; visibility:hidden; white-space:nowrap;';
+		shown.parentElement!.append(probe);
+		const measured = [...'0123456789ABCDEFGHJKMNPQRSTVWXYZ'].map((letter) => {
+			probe.textContent = letter.repeat(6);
+			return [letter, Math.round(probe.getBoundingClientRect().width * 100) / 100] as const;
+		});
+		probe.remove();
+		return { font: getComputedStyle(shown).fontFamily, measured };
+	});
+	const byWidth = [...widths.measured].sort((a, b) => b[1] - a[1]);
+	console.info('REFERENCE_LETTERS', JSON.stringify({ font: widths.font, widest: byWidth.slice(0, 4), narrowest: byWidth.slice(-2) }));
+	info.annotations.push({ type: 'reference-letters', description: `six of each letter in ${widths.font}: widest ${JSON.stringify(byWidth.slice(0, 4))}, narrowest ${JSON.stringify(byWidth.slice(-2))}` });
+	expect(byWidth[0][0], 'W is the widest letter a reference can carry').toBe('W');
+	// The hidden line lies under the reference, not over it: a pointer on the reference's letters meets the reference, so it can be selected to quote.
+	const met = await page.locator('.act-failure-in > .reference .shown').evaluate((shown) => {
+		const letters = document.createRange();
+		letters.selectNodeContents(shown);
+		const box = letters.getBoundingClientRect();
+		return document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2) === shown;
+	});
+	expect(met, 'a pointer on the reference meets the reference').toBe(true);
+});
 
 // A failed press renames its close Try again, the widest label. Near the pane width where the two closes stop
 // fitting on one row, that must not move either of them: both share a row, or both are stacked, at rest and after.

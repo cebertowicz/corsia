@@ -806,7 +806,8 @@ describe('Activity list', () => {
 	);
 
 	// A retry can end another way than the press before it: the server's own failure carries a reference, a dropped
-	// connection carries none. The block holds one line for it either way, so its height never follows the outcome.
+	// connection carries none. The block holds the same room for it either way (the hidden widest reference decides the
+	// room's height; the reference is drawn over it), so its height follows neither the outcome nor the reference's letters.
 	it.each([['a reference, then none', 'K7Q2MX', undefined], ['none, then a reference', undefined, 'K7Q2MX']] as const)(
 		'keeps the reference line’s room when a retry ends another way (%s)', async (_order, first, second) => {
 			const outcomes = [first, second].map((reference) => ({ status: 'error', message: 'x', ...(reference ? { reference } : {}) }));
@@ -814,13 +815,13 @@ describe('Activity list', () => {
 			twoTasks();
 			render();
 			await settle();
-			const lines = () => [...pane().querySelectorAll('.act-failure-in > :not(.act-failure)')].map((line) => `${line.className.split(' ')[0]}:${line.textContent}`);
+			const lines = () => [...pane().querySelectorAll('.act-failure-in > :not(.act-failure)')].map((line) => `${[...line.classList].filter((name) => !name.startsWith('svelte-')).join('.')}:${line.querySelectorAll('.widest[aria-hidden="true"]').length}:${line.textContent}`);
 			buttonNamed('Won’t do')!.click();
 			await settle();
-			expect(lines()).toEqual([first ? `reference:Reference: ${first}` : 'reference-space:']);
+			expect(lines()).toEqual([`reference.room:1:${first ? `Reference: ${first}` : ''}`]);
 			buttonNamed('Try again')!.click();
 			await settle();
-			expect(lines()).toEqual([second ? `reference:Reference: ${second}` : 'reference-space:']);
+			expect(lines()).toEqual([`reference.room:1:${second ? `Reference: ${second}` : ''}`]);
 		},
 	);
 
