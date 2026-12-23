@@ -6,6 +6,7 @@ from tests.schema_rewind import rewind_to_v88_policy
 
 from contextlib import closing
 import json
+import pytest
 import sqlite3
 
 from infra.database import initialize_schema
@@ -13,6 +14,7 @@ from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
 from plans import closure, decision_lifecycle, dependencies, service
 from tests.plan_writer_authorizer import raw_plan_seed
+from tests.v041_database import fresh_database, upgraded_v041
 
 _ARCHIVED = "2026-09-20T10:00:00.000000+00:00"
 
@@ -170,36 +172,23 @@ def _held(db, node_id: str) -> tuple[int, int]:
     return edges, armed
 
 
-def test_a_migrated_close_holds_what_a_runtime_withdrawal_holds(tmp_path):
-    """The migrated close and today's withdrawal share one release."""
-    path = tmp_path / "parity.db"
-    with closing(sqlite3.connect(path)) as db:
-        db.row_factory = sqlite3.Row
-        initialize_schema(db)
+@pytest.mark.parametrize("build", [fresh_database, upgraded_v041])
+def test_a_withdrawal_releases_the_dependent_and_the_armed_watch(build):
+    with closing(build()) as db:
         db.execute(
             "INSERT INTO threads (id,user_id,title,created_at,updated_at)"
             " VALUES ('owner','user','Owner','t','t')"
         )
         plan = service.ensure_plan("thread", "owner", db=db)
-        legacy = _holding(db, plan.id, "Legacy review")
-        runtime = _holding(db, plan.id, "Runtime review")
-        _withdrawn_before_2589(db, legacy, actor_id="agent", provenance="tool.plans")
-        assert _held(db, legacy) == (1, 1)
-        rewind_to_v88_policy(db)
+        review = _holding(db, plan.id, "Review")
+        assert _held(db, review) == (1, 1)
 
-        db.execute('ALTER TABLE project_vendor_accounts DROP COLUMN switch_on_limit')
-        db.execute("DROP TABLE system_bulletins")
-        db.execute("DROP TABLE system_bulletin_identity")
-        db.execute("PRAGMA user_version=49")
-        db.commit()
-
-        migrate_to_current(db, SCHEMA_VERSION)
         closure.close_node(
-            runtime, reason=decision_lifecycle.WITHDRAWN, actor_id="agent",
+            review, reason=decision_lifecycle.WITHDRAWN, actor_id="agent",
             provenance="tool.plans", db=db,
         )
 
-        assert _held(db, legacy) == _held(db, runtime) == (0, 0)
-        assert _last_transition(db, legacy) == _last_transition(db, runtime) == (
+        assert _held(db, review) == (0, 0)
+        assert _last_transition(db, review) == (
             "state_transition", "closed", {"reason": decision_lifecycle.WITHDRAWN},
         )

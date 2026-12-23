@@ -7,6 +7,8 @@ import sqlite3
 from infra.database_migrations import MIGRATIONS
 from infra.migration_112_to_113_retype_upload_images import migrate_112_to_113
 from infra.schema import ARTIFACT_IDENTITY_SCHEMA_SQL, SCHEMA_VERSION
+from tests.v041_database import fresh_database, upgraded_v041
+import pytest
 
 
 def _insert(
@@ -66,20 +68,9 @@ def test_twin_image_identity_keeps_legacy_upload_unchanged():
     assert _type_for(db, "typed") == "image"
 
 
-def test_upload_path_index_is_added_and_used_for_canonical_lookup():
-    db = sqlite3.connect(":memory:")
-    before_index, _separator, _after_index = ARTIFACT_IDENTITY_SCHEMA_SQL.partition(
-        "CREATE INDEX IF NOT EXISTS idx_artifact_identities_upload_path"
-    )
-    db.executescript(before_index)
-    _insert(
-        db, identity_id="image", type_="image", external_id="image-id",
-        path="/workspace/.threads/main/uploads/image-id/photo.png",
-    )
-
-    migrate_112_to_113(db)
-
-    plan = db.execute(
+@pytest.mark.parametrize("build", [fresh_database, upgraded_v041])
+def test_the_upload_lookup_searches_by_path(build):
+    plan = build().execute(
         "EXPLAIN QUERY PLAN "
         "SELECT integration, type, external_id FROM artifact_identities "
         "WHERE integration='upload' AND type IN (?, ?) AND path=? "
@@ -87,4 +78,5 @@ def test_upload_path_index_is_added_and_used_for_canonical_lookup():
         ("upload", "image", "/workspace/.threads/main/uploads/image-id/photo.png"),
     ).fetchall()
 
-    assert any("idx_artifact_identities_upload_path" in row[-1] for row in plan)
+    # Two indexes hold the path; either one keeps the lookup off a full scan.
+    assert plan[0][-1].startswith("SEARCH artifact_identities USING INDEX") and "(path=?)" in plan[0][-1]

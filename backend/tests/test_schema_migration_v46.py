@@ -12,6 +12,7 @@ from infra.database import initialize_schema
 from infra.database_migrations import migrate_to_current
 from infra.migration_45_to_46_placement_answers import migrate_45_to_46
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import v041_database
 
 _ANSWER = json.dumps({"checkpoint": "checkpoint:cp-1",
                       "answer": {"placement": {"q1": "agent"}, "room": None}})
@@ -99,24 +100,18 @@ def test_retired_worker_model_setting_is_dropped_and_others_kept():
         assert json.loads(value) == {"defaults": {"model": "m"}, "other": 1}
 
 
-def test_startup_migration_runs_from_45(tmp_path):
+def test_an_upgrade_keeps_an_entrys_placement_answer(tmp_path):
     path = tmp_path / "placement-answers.db"
-    with closing(sqlite3.connect(path)) as db:
-        initialize_schema(db)
+    with closing(v041_database(path)) as db:
         db.execute(
             "INSERT INTO threads (id, user_id, created_at, updated_at) VALUES ('t', 'u', 'x', 'x')"
         )
         _entry(db, 1, "selected", "checkpoint:cp-0")
-        rewind_to_v88_policy(db)
-
-        db.execute('ALTER TABLE project_vendor_accounts DROP COLUMN switch_on_limit')
-        db.execute("DROP TABLE system_bulletins")
-        db.execute("DROP TABLE system_bulletin_identity")
-        db.execute("PRAGMA user_version=45")
+        _entry(db, 2, None, None)
         db.commit()
 
     with closing(sqlite3.connect(path)) as db:
-        result = migrate_to_current(db, SCHEMA_VERSION)
-        assert (result.migrated, result.from_version, result.to_version) == (True, 45, SCHEMA_VERSION)
-        assert _mark(db, 1) == (None, None, None)
+        assert migrate_to_current(db, SCHEMA_VERSION).migrated
+        assert _mark(db, 1) == ("selected", 1, "checkpoint:cp-0")
+        assert _mark(db, 2) == (None, None, None)
         assert not migrate_to_current(db, SCHEMA_VERSION).migrated

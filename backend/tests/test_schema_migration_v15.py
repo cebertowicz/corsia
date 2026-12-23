@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from tests.v041_database import fresh_database
 
 _ROLLOUT = {"rollout_path": "/rollouts/codex-live.jsonl", "reasoning_effort": "high"}
 
@@ -110,15 +111,22 @@ def test_schema_fourteen_archives_each_active_codex_thread_handle_and_nothing_el
         db.close()
 
 
-def test_the_archived_handle_is_no_longer_found_for_resume() -> None:
-    from infra.database_migrations import migrate_to_current
+def test_an_archived_handle_is_not_found_for_resume() -> None:
     from subagents.codex_runtime_support import codex_thread_registration
 
-    db = _schema_fourteen_database()
+    db = fresh_database()
     try:
-        assert codex_thread_registration("codex-worker", db)[0] == "provider-live"
+        db.execute(
+            "INSERT INTO threads (id,user_id,created_at,updated_at) VALUES ('codex-worker','user-1','t0','t0')"
+        )
+        _identity(db, "live-codex", "codex", "thread", "provider-live", "active", _ROLLOUT)
+        _registration(db, "live-owner", "live-codex", "codex-worker", "owner-active")
+        assert codex_thread_registration("codex-worker", db) == (
+            "provider-live", _ROLLOUT["rollout_path"], _ROLLOUT["reasoning_effort"],
+        )
 
-        migrate_to_current(db, 15)
+        db.execute("UPDATE artifact_identities SET state='archived' WHERE id='live-codex'")
+        db.execute("UPDATE artifact_registrations SET relationship_state='subscriber-archived' WHERE id='live-owner'")
 
         assert codex_thread_registration("codex-worker", db) == (None, None, None)
     finally:

@@ -13,6 +13,7 @@ import json
 import sqlite3
 
 import pytest
+from tests.v041_database import fresh_database, upgraded_v041
 
 _QUEUED = (
     "INSERT INTO messages "
@@ -67,9 +68,11 @@ def test_an_already_queued_input_keeps_its_row_and_gains_no_condition() -> None:
         db.close()
 
 
-def test_the_column_holds_a_condition_object_and_refuses_anything_else() -> None:
-    db = _migrated()
+@pytest.mark.parametrize("build", [fresh_database, upgraded_v041])
+def test_the_column_holds_a_condition_object_and_refuses_anything_else(build) -> None:
+    db = build()
     try:
+        db.execute("INSERT INTO threads (id,user_id,created_at,updated_at) VALUES ('owner','user-1','t','t')")
         db.execute(_QUEUED, ("input-2", 2))
         db.execute(
             "UPDATE messages SET continuation_condition=? WHERE id='input-2'",

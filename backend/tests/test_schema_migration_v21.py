@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from tests.v041_database import fresh_database, v041_database
 
 
 INDEX_NAME = "idx_messages_checkpoint_hold"
@@ -42,34 +43,33 @@ def _schema_twenty_database() -> sqlite3.Connection:
     return db
 
 
-def test_fresh_and_migrated_schema_share_the_checkpoint_hold_index() -> None:
+def test_fresh_and_upgraded_schema_share_the_checkpoint_hold_index() -> None:
     from infra.database_migrations import migrate_to_current
-    from infra.schema import SCHEMA_SQL, SCHEMA_VERSION
+    from infra.schema import SCHEMA_VERSION
 
-    fresh = sqlite3.connect(":memory:")
-    migrated = _schema_twenty_database()
+    fresh, upgraded = fresh_database(), v041_database()
     try:
-        fresh.executescript(SCHEMA_SQL)
-        result = migrate_to_current(migrated, 21)
+        upgraded.execute(
+            "INSERT INTO messages "
+            "(id,thread_id,role,content,created_at,delivery_state,input_order,"
+            "target_execution_epoch,target_model,write_outcome) "
+            "VALUES ('input-1','thread-1','user','keep me','t1','queued',1,7,"
+            "'codex/luna','proved_no_write')"
+        )
+        upgraded.commit()
+        migrate_to_current(upgraded, SCHEMA_VERSION)
 
-        assert SCHEMA_VERSION == 230
-        assert result.migrated is True
-        assert (result.from_version, result.to_version) == (20, 21)
-        assert _index_sql(migrated) == _index_sql(fresh)
-        definition = _index_sql(migrated)
+        assert _index_sql(upgraded) == _index_sql(fresh)
+        definition = _index_sql(upgraded)
         assert "(thread_id, target_model, target_execution_epoch)" in definition
         assert "delivery_state='queued'" in definition
         assert "write_outcome='proved_no_write'" in definition
         assert "active_turn_id is null" in definition
         assert "write_started_at is null" in definition
-        assert tuple(migrated.execute(
+        assert tuple(upgraded.execute(
             "SELECT content,target_model,target_execution_epoch,write_outcome "
             "FROM messages WHERE id='input-1'"
         ).fetchone()) == ("keep me", "codex/luna", 7, "proved_no_write")
-
-        repeated = migrate_to_current(migrated, 21)
-        assert repeated.migrated is False
-        assert (repeated.from_version, repeated.to_version) == (21, 21)
     finally:
         fresh.close()
-        migrated.close()
+        upgraded.close()

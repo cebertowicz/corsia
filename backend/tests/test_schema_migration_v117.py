@@ -13,6 +13,7 @@ from infra.migration_46_to_47_guidance_manifests import _GUIDANCE_47_DDL
 from infra.schema import SCHEMA_SQL, SCHEMA_VERSION
 from infra.settings_schema import SETTINGS_SCHEMA_SQL
 from keep_migration_fixture import add_registry_tables
+from tests.v041_database import assert_upgrade_matches_fresh, fresh_database, upgraded_v041
 
 _V116_TABLE = """
     CREATE TABLE automation_schedules (
@@ -41,56 +42,29 @@ def _indexes(db: sqlite3.Connection) -> set[str]:
     return {row[1] for row in db.execute("PRAGMA index_list(automation_schedules)")}
 
 
-def test_v117_registers_and_widens_kind_keeping_rows(tmp_path) -> None:
-    assert SCHEMA_VERSION == 230 and MIGRATIONS[116] is migrate_116_to_117
-    path = tmp_path / "old.db"
-    with sqlite3.connect(path) as db:
-        db.executescript(SETTINGS_SCHEMA_SQL + DOC_FEEDBACK_SCHEMA_SQL + _V116_TABLE + """
-            CREATE TABLE threads (id TEXT PRIMARY KEY);
-            INSERT INTO threads VALUES ('t');
-            INSERT INTO automation_schedules VALUES
-              ('s1','t','__workspace__','cadence','60','n',NULL,2,5,'active',
-               '{}','t','c','u');
-            PRAGMA user_version=116;
-        """)
-    with sqlite3.connect(path) as db:
-        add_registry_tables(db)
-        result = migrate_to_current(db, SCHEMA_VERSION)
-        row = db.execute(
-            "SELECT id,kind,runs,max_runs,script_path,running_since,noted_at "
-            "FROM automation_schedules"
-        ).fetchone()
-        db.execute(
+def test_an_upgrade_keeps_schedules_and_admits_a_script() -> None:
+    db = upgraded_v041()
+    row = db.execute(
+        "SELECT id,kind,runs,max_runs,script_path,running_since,noted_at FROM automation_schedules"
+    ).fetchone()
+    assert tuple(row) == ("schedule-1", "clock", 0, 1, None, None, None)
+    db.execute(
+        "INSERT INTO automation_schedules (id,thread_id,scope_id,kind,spec,"
+        "next_run_at,max_runs,created_by_actor,created_at,updated_at) "
+        "VALUES ('s2','t','w','script','300','n',1,'t','c','u')"
+    )
+    assert {"idx_automation_schedules_due", "idx_automation_schedules_scope"} <= _indexes(db)
+
+
+def test_migrated_table_matches_a_fresh_database() -> None:
+    assert_upgrade_matches_fresh("automation_schedules")
+
+
+@pytest.mark.parametrize("build", [fresh_database, upgraded_v041])
+def test_a_schedule_rejects_an_unknown_kind(build) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match="kind"):
+        build().execute(
             "INSERT INTO automation_schedules (id,thread_id,scope_id,kind,spec,"
             "next_run_at,max_runs,created_by_actor,created_at,updated_at) "
-            "VALUES ('s2','t','w','script','300','n',1,'t','c','u')"
+            "VALUES ('x','t','w','weekly','1','n',1,'t','c','u')"
         )
-        indexes = _indexes(db)
-    assert (result.migrated, result.from_version, result.to_version) == (True, 116, 230)
-    assert row == ("s1", "cadence", 2, 5, None, None, None)
-    assert {"idx_automation_schedules_due", "idx_automation_schedules_scope"} <= indexes
-
-
-def test_migrated_table_matches_a_fresh_database(tmp_path) -> None:
-    path = tmp_path / "old.db"
-    with sqlite3.connect(path) as db:
-        db.executescript(SETTINGS_SCHEMA_SQL + DOC_FEEDBACK_SCHEMA_SQL + _V116_TABLE + "PRAGMA user_version=116;")
-    with sqlite3.connect(path) as migrated, sqlite3.connect(":memory:") as fresh:
-        add_registry_tables(migrated)
-        migrate_to_current(migrated, SCHEMA_VERSION)
-        fresh.executescript(SCHEMA_SQL)
-        assert _columns(migrated) == _columns(fresh)
-        assert _indexes(migrated) == _indexes(fresh)
-
-
-def test_script_kind_rejects_unknown_kinds_after_migration(tmp_path) -> None:
-    path = tmp_path / "old.db"
-    with sqlite3.connect(path) as db:
-        db.executescript(_V116_TABLE + "PRAGMA user_version=116;")
-        migrate_116_to_117(db)
-        with pytest.raises(sqlite3.IntegrityError):
-            db.execute(
-                "INSERT INTO automation_schedules (id,thread_id,scope_id,kind,spec,"
-                "next_run_at,max_runs,created_by_actor,created_at,updated_at) "
-                "VALUES ('x','t','w','weekly','1','n',1,'t','c','u')"
-            )

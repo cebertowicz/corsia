@@ -16,6 +16,7 @@ from infra.schema import SCHEMA_SQL, SCHEMA_VERSION
 from plans import closure, mutations, rejection, service
 from plans.aggregates_recount import stored_mismatches
 from tests.schema_rewind import rewind_plan_aggregates
+from tests.v041_database import upgraded_v041
 
 #: The revision trigger as schemas before 106 created it: any node update bumps the plan.
 _OLD_TRIGGER = (
@@ -103,17 +104,12 @@ def test_the_step_is_registered_and_106_is_current() -> None:
 
 
 def test_a_migrated_database_has_the_shape_of_a_fresh_one() -> None:
-    db, _ = _legacy()
+    db = upgraded_v041()
     fresh = _fresh()
-    assert "sub_open" not in _columns(db, "plan_nodes")
-
-    result = migrate_to_current(db, SCHEMA_VERSION)
-
-    assert (result.migrated, result.from_version, result.to_version) == (True, 105, SCHEMA_VERSION)
+    assert "sub_open" in _columns(db, "plan_nodes")
     for table in ("plan_nodes", "plans"):
         assert _columns(db, table) == _columns(fresh, table), table
         assert _objects(db, table) == _objects(fresh, table), table
-    assert not migrate_to_current(db, SCHEMA_VERSION).migrated
 
 
 def test_every_node_column_is_either_before_the_aggregates_or_one_of_them() -> None:
@@ -150,15 +146,20 @@ def test_the_migration_computes_aggregates_equal_to_the_recount_and_moves_no_pla
 
 
 def test_a_plan_write_after_the_migration_still_bumps_the_plan_but_the_hook_does_not() -> None:
-    db, ids = _legacy()
-    migrate_to_current(db, SCHEMA_VERSION)
-    before = _thread_plan_revision(db)
+    db = upgraded_v041()
+    plan = service.ensure_plan("thread", "thread-2", db=db)
+    phase = _task(db, plan.id, "Phase", kind="phase")
+    task = _task(db, plan.id, "open", parent_id=phase.id)
+    db.commit()
 
-    service.transition_node(ids["open"], "active", db=db)
-    after = _thread_plan_revision(db)
+    def revision() -> int:
+        return db.execute("SELECT revision FROM plans WHERE id=?", (plan.id,)).fetchone()[0]
+
+    before = revision()
+    service.transition_node(task.id, "active", db=db)
 
     # One node write, one plan bump; the aggregate UPDATEs on the ancestors added none.
-    assert after == before + 1
+    assert revision() == before + 1
 
 
 def test_the_plans_service_runs_before_the_columns_exist() -> None:

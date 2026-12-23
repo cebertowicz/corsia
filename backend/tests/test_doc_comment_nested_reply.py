@@ -79,18 +79,15 @@ def test_reply_to_a_reply_notifies_the_root_comment_author(isolated_db):
     assert recipients == ("middle-author", "owner", "root-author")
 
 
-def test_migrated_legacy_reply_is_reported_as_new_on_its_root_thread(isolated_db):
+def test_a_reply_to_a_reply_is_reported_as_new_on_its_root_thread(isolated_db):
     db = get_db()
     try:
         artifact_id, root, reply = _thread(db)
-        legacy, _ = add_comment(db, artifact_id, author_id="owner", author="Owner", parent_id=root["id"])
-        db.execute("UPDATE doc_comments SET parent_id=? WHERE id=?", (reply["id"], legacy["id"]))
-        migrate_141_to_142(db)
-        migrated = comments.get_comment(legacy["id"], db=db)
+        nested, _ = add_comment(db, artifact_id, author_id="owner", author="Owner", parent_id=reply["id"])
         threads = comments.list_for_artifact(artifact_id, db=db)
         feedback_state.annotate_thread_attention(db, "reader-user", artifact_id, threads)
     finally:
         db.close()
 
-    assert migrated is not None and migrated["parent_id"] == root["id"]
-    assert threads[0]["new_reply_ids"] == [legacy["id"]]
+    assert nested["parent_id"] == root["id"]
+    assert threads[0]["new_reply_ids"] == [nested["id"]]

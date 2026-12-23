@@ -10,6 +10,7 @@ from infra.database_migrations import MIGRATIONS, MigrationError, migrate_to_cur
 from infra.migration_146_to_147_measure_breaks import migrate_146_to_147
 from infra.schema import SCHEMA_VERSION
 from tests.plan_writer_authorizer import raw_plan_seed
+from tests.v041_database import assert_upgrade_matches_fresh, fresh_database, upgraded_v041
 
 
 def _breaks(db):
@@ -42,13 +43,8 @@ def _accepted(db, when: str) -> None:
         )
 
 
-def test_v147_fresh_schema_has_no_install_history_rows() -> None:
-    assert SCHEMA_VERSION == 230
-    assert MIGRATIONS[146] is migrate_146_to_147
-    db = sqlite3.connect(":memory:")
-    db.row_factory = sqlite3.Row
-    initialize_schema(db)
-    assert _breaks(db) == []
+def test_fresh_schema_has_no_install_history_rows() -> None:
+    assert _breaks(fresh_database()) == []
 
 
 def test_v147_failure_after_the_step_rolls_back_every_v147_object(monkeypatch) -> None:
@@ -71,10 +67,9 @@ def test_v147_failure_after_the_step_rolls_back_every_v147_object(monkeypatch) -
         db.close()
 
 
-def test_v147_upgrade_leaves_a_history_free_install_empty() -> None:
-    db = _legacy_db()
+def test_an_upgrade_leaves_a_history_free_install_empty() -> None:
+    db = upgraded_v041()
     try:
-        assert migrate_to_current(db, SCHEMA_VERSION).to_version == 230
         assert _breaks(db) == []
         assert migrate_to_current(db, SCHEMA_VERSION).migrated is False
     finally:
@@ -146,16 +141,8 @@ def _shape(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
     return [(kind, name, " ".join((sql or "").split())) for kind, name, sql in rows]
 
 
-def test_v147_upgrade_matches_today_fresh_install() -> None:
-    fresh = sqlite3.connect(":memory:")
-    db = _legacy_db()
-    try:
-        initialize_schema(fresh)
-        migrate_to_current(db, SCHEMA_VERSION)
-        assert _shape(db) == _shape(fresh)
-    finally:
-        db.close()
-        fresh.close()
+def test_upgraded_measure_breaks_match_a_fresh_install() -> None:
+    assert_upgrade_matches_fresh("measure_breaks")
 
 
 def test_v147_step_keeps_its_shape_when_the_live_definition_changes(monkeypatch) -> None:

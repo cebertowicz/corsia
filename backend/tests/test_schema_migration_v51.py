@@ -21,6 +21,8 @@ from infra.database import get_db
 from infra.database_migrations import migrate_to_current
 from infra.fresh_threads import create_fresh_thread
 from infra.schema import SCHEMA_SQL, SCHEMA_VERSION
+from tests.plan_writer_authorizer import raw_plan_seed
+from tests.v041_database import upgraded_v041
 from tools.agent_roster_update import AgentRosterEntryTool, AgentRosterUpdateTool
 
 
@@ -80,20 +82,22 @@ def test_fresh_threads_start_with_a_roster_revision():
         ).fetchone()[0]
 
 
+@pytest.fixture
+def upgraded_install(isolated_db):
+    """This install's own database, replaced by an upgraded v0.4.1 one."""
+    db = get_db()
+    with raw_plan_seed(db):
+        upgraded_v041().backup(db._conn)
+
+
 @pytest.mark.asyncio
-async def test_migrated_database_gives_new_threads_a_usable_roster_revision(isolated_db):
+async def test_an_upgraded_database_gives_new_threads_a_usable_roster_revision(upgraded_install):
     db = get_db()
     try:
-        db.execute("ALTER TABLE threads DROP COLUMN agent_roster_updated_at")
-        rewind_to_v88_policy(db)
-
-        db.execute('ALTER TABLE project_vendor_accounts DROP COLUMN switch_on_limit')
-        db.execute("PRAGMA user_version=50")
-        db.commit()
-        migrate_to_current(db, SCHEMA_VERSION)
-        conductor = create_fresh_thread(user_id="user", thread_id="conductor", db=db)["id"]
-        target = create_fresh_thread(user_id="user", thread_id="target", db=db)["id"]
+        conductor = create_fresh_thread(user_id="person", thread_id="conductor", db=db)["id"]
+        target = create_fresh_thread(user_id="person", thread_id="target", db=db)["id"]
         assert set_corsia_agent(conductor, db=db)
+        db.commit()
     finally:
         db.close()
 

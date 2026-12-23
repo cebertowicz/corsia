@@ -10,6 +10,7 @@ from infra.database import initialize_schema
 from infra.database_migrations import MIGRATIONS, migrate_to_current
 from infra.migration_154_to_155_thread_confinement import migrate_154_to_155
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import assert_upgrade_matches_fresh, upgraded_v041, v041_database
 
 
 def _legacy_db() -> sqlite3.Connection:
@@ -28,25 +29,29 @@ def _columns(db: sqlite3.Connection) -> list[tuple[str, str]]:
     return [(row[1], row[2]) for row in db.execute("PRAGMA table_info(threads)")]
 
 
+def _upgraded_with_confinement(mode, dirs) -> sqlite3.Connection:
+    """An upgrade of a database whose second thread stores this confinement."""
+    db = v041_database()
+    db.execute("UPDATE threads SET spawned_by='thread-1',confinement=?,confined_read_dirs=? WHERE id='thread-2'", (mode, dirs))
+    db.commit()
+    migrate_to_current(db, SCHEMA_VERSION)
+    return db
+
+
 def test_v155_is_registered() -> None:
     assert SCHEMA_VERSION == 230
     assert MIGRATIONS[154] is migrate_154_to_155
 
 
-def test_v155_upgrade_leaves_existing_threads_unconfined_and_matches_fresh() -> None:
-    fresh = sqlite3.connect(":memory:")
-    db = _legacy_db()
+def test_an_upgrade_leaves_existing_threads_unconfined_and_matches_fresh() -> None:
+    assert_upgrade_matches_fresh("threads", "event_route_decisions")
+    db = upgraded_v041()
     try:
-        initialize_schema(fresh)
-        assert migrate_to_current(db, SCHEMA_VERSION).to_version == 230
-        assert sorted(_columns(db)) == sorted(_columns(fresh))
-        assert thread_confinement.read_dirs("old", db) is None
-        assert {r[1] for r in db.execute("PRAGMA index_list(event_route_decisions)")} == {
-            r[1] for r in fresh.execute("PRAGMA index_list(event_route_decisions)")}
+        assert thread_confinement.read_dirs("thread-1", db) is None
+        assert thread_confinement.read_dirs("thread-2", db) is None
         assert migrate_to_current(db, SCHEMA_VERSION).migrated is False
     finally:
         db.close()
-        fresh.close()
 
 
 def _cc_session(db, thread_id: str, record_id: str, invocation: dict, updated: str) -> None:
@@ -93,44 +98,30 @@ def test_damaged_top_level_session_stays_unconfined() -> None:
         db.close()
 
 
-def test_damaged_legacy_session_refuses_launch() -> None:
+def test_a_damaged_confinement_still_refuses_launch_after_an_upgrade() -> None:
     from subagents.cc_confinement import ConfinementRefused, launch_confinement
 
-    db = _legacy_db()
+    db = _upgraded_with_confinement("untrusted", "not json")
     try:
-        db.execute("INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES ('parent','u','t','t','t')")
-        db.execute("UPDATE threads SET spawned_by='parent' WHERE id='old'")
-        _cc_session(db, "old", "broken", {}, "1")
-        db.execute("UPDATE artifact_identities SET metadata='not json' WHERE id='broken'")
-        db.commit()
-        migrate_to_current(db, SCHEMA_VERSION)
-        db.row_factory = sqlite3.Row
         with pytest.raises(ConfinementRefused):
-            launch_confinement("old", None, db)
+            launch_confinement("thread-2", None, db)
     finally:
         db.close()
 
 
-@pytest.mark.parametrize("invocation", [
-    {"confinement": "admin"},
-    {"confinement": 1},
-    {"confinement": "none", "add_dirs": ["/x"]},
-    {"confinement": "none", "add_dirs": None},
+@pytest.mark.parametrize(("mode", "dirs"), [
+    ("admin", '["/x"]'),
+    ("1", '["/x"]'),
+    ("untrusted", "[]"),
+    ("untrusted", None),
 ])
-def test_unknown_or_malformed_legacy_confinement_refuses_launch(invocation) -> None:
+def test_an_unknown_or_malformed_confinement_refuses_launch(mode, dirs) -> None:
     from subagents.cc_confinement import ConfinementRefused, launch_confinement
 
-    db = _legacy_db()
+    db = _upgraded_with_confinement(mode, dirs)
     try:
-        db.execute("INSERT INTO threads (id,user_id,title,created_at,updated_at) VALUES ('parent','u','t','t','t')")
-        db.execute("UPDATE threads SET spawned_by='parent' WHERE id='old'")
-        _cc_session(db, "old", "odd", invocation, "2")
-        _cc_session(db, "old", "plain", {"confinement": "none", "add_dirs": []}, "1")
-        db.commit()
-        migrate_to_current(db, SCHEMA_VERSION)
-        db.row_factory = sqlite3.Row
         with pytest.raises(ConfinementRefused):
-            launch_confinement("old", None, db)
+            launch_confinement("thread-2", None, db)
     finally:
         db.close()
 

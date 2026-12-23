@@ -11,20 +11,24 @@ from infra.database import initialize_schema
 from infra.migration_90_to_91_plan_node_size import migrate_90_to_91
 from plans import service
 from tests.plan_writer_authorizer import raw_plan_seed
+from tests.v041_database import fresh_database, upgraded_v041
 
 
-def test_v91_adds_nullable_size_with_the_canonical_check():
-    with closing(sqlite3.connect(":memory:")) as db:
-        db.execute("CREATE TABLE plan_nodes (id TEXT PRIMARY KEY)")
-        migrate_90_to_91(db)
-        migrate_90_to_91(db)
-
+@pytest.mark.parametrize("build", [fresh_database, upgraded_v041])
+def test_a_task_size_is_optional_and_checked(build):
+    insert = (
+        "INSERT INTO plan_nodes (id,plan_id,order_key,kind,title,acceptance_criteria,commitment_id,created_at,updated_at,size) "
+        "VALUES (?,'p',0,'task','T','Done',?,'t','t',?)"
+    )
+    with closing(build()) as db:
+        db.execute("PRAGMA foreign_keys=OFF")
         with raw_plan_seed(db):
-            db.execute("INSERT INTO plan_nodes (id,size) VALUES ('sized','XL')")
-            db.execute("INSERT INTO plan_nodes (id,size) VALUES ('unsized',NULL)")
-        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO plans (id,owner_kind,owner_id,created_at,updated_at) VALUES ('p','thread','o','t','t')")
+            db.execute(insert, ("sized", "sized", "XL"))
+            db.execute(insert, ("unsized", "unsized", None))
+        with pytest.raises(sqlite3.IntegrityError, match="size"):
             with raw_plan_seed(db):
-                db.execute("INSERT INTO plan_nodes (id,size) VALUES ('invalid','huge')")
+                db.execute(insert, ("invalid", "invalid", "huge"))
 
 
 def test_pre_v51_node_creation_refuses_size_and_workflow_fields():

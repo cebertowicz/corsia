@@ -11,6 +11,7 @@ from infra.database_migrations import migrate_to_current
 from infra.event_rule_schema import EVENT_RULE_SCHEMA_SQL
 from infra.migration_135_to_136_event_rules import migrate_135_to_136
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import database_shape, fresh_database, upgraded_v041
 
 _TABLES = ("event_rules", "event_route_decisions")
 _OBJECTS = (
@@ -35,27 +36,28 @@ def _dev_135() -> sqlite3.Connection:
     return db
 
 
-def test_upgrade_from_135_matches_a_fresh_install_and_seeds_only_shipped_rules(tmp_path):
-    fresh = _fresh()
-    upgraded = _dev_135()
-    result = migrate_to_current(upgraded, SCHEMA_VERSION)
-    assert (result.migrated, result.from_version, result.to_version) == (True, 135, 230)
+def test_an_upgrade_matches_a_fresh_install_and_seeds_only_shipped_rules():
+    fresh, upgraded = fresh_database(), upgraded_v041()
+    assert database_shape(upgraded, *_TABLES) == database_shape(fresh, *_TABLES)
+    kept = [tuple(row) for row in upgraded.execute("SELECT id,kind,origin FROM event_rules")]
+    assert kept == [("rule-1", "route", "agent")]
     sync_shipped_rules(upgraded)
     sync_shipped_rules(fresh)
-    assert [tuple(r) for r in upgraded.execute(_OBJECTS)] == [tuple(r) for r in fresh.execute(_OBJECTS)]
-    shipped = {"event_rules": 2}  # the shipped rule set's observe rows, never an agent's
-    for table in _TABLES:
-        for db in (upgraded, fresh):
-            assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == shipped.get(table, 0)
+    shipped = {row[0] for row in fresh.execute("SELECT id FROM event_rules")}
+    assert len(shipped) == 2  # the shipped rule set's observe rows, never an agent's
+    assert {row[0] for row in upgraded.execute("SELECT id FROM event_rules")} == shipped | {"rule-1"}
+    for db in (upgraded, fresh):
+        assert db.execute("SELECT COUNT(*) FROM event_route_decisions").fetchone()[0] == 0
 
 
-def test_the_migration_is_guarded_and_repeatable():
-    db = sqlite3.connect(":memory:")
-    migrate_135_to_136(db)
-    migrate_135_to_136(db)
+def test_the_event_rule_schema_is_guarded_and_repeatable():
+    db = upgraded_v041()
+    before = database_shape(db, *_TABLES)
+    db.executescript(EVENT_RULE_SCHEMA_SQL)
+    assert database_shape(db, *_TABLES) == before
     plain = sqlite3.connect(":memory:")
     plain.executescript(EVENT_RULE_SCHEMA_SQL)
-    assert db.execute(_OBJECTS).fetchall() == plain.execute(_OBJECTS).fetchall()
+    assert database_shape(plain, *_TABLES) == before
 
 
 _INSERT = ('INSERT INTO event_rules (id,created_at,updated_at,scope,connector,event_type,"match",'

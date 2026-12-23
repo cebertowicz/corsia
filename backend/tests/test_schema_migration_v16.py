@@ -14,6 +14,9 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
+from infra.database_migrations import migrate_to_current
+from infra.schema import SCHEMA_VERSION
+from tests.v041_database import upgraded_v041, v041_database
 
 _CHECKS = "github.check_suite.completed"
 _ARMED = (
@@ -73,21 +76,28 @@ def test_fresh_schema_is_current_version() -> None:
 
 
 def test_a_settled_condition_can_be_waited_on_again_and_a_live_one_still_cannot() -> None:
-    db = _migrated()
+    # The key names the artifact in full: SQLite never counts two empty columns as equal.
+    armed = _ARMED.replace("(id,", "(artifact_integration,artifact_type,id,").replace("VALUES (", "VALUES ('github','pull_request',")
+    db = v041_database()
     try:
-        # The settled watch's condition is free again.
-        db.execute(_ARMED, ("watch-again", "pr-7", _CHECKS, "armed"))
-        # A different terminating event on the same artifact is its own wait.
-        db.execute(_ARMED, ("watch-deploy", "pr-8", "github.deployment_status", "armed"))
+        db.execute(armed, ("watch-done", "pr-7", _CHECKS, "resolved"))
+        db.execute(armed, ("watch-open", "pr-8", _CHECKS, "armed"))
+        db.commit()
+        migrate_to_current(db, SCHEMA_VERSION)
 
-        with pytest.raises(sqlite3.IntegrityError):
-            db.execute(_ARMED, ("watch-duplicate", "pr-8", _CHECKS, "armed"))
+        # The settled watch's condition is free again.
+        db.execute(armed, ("watch-again", "pr-7", _CHECKS, "armed"))
+        # A different terminating event on the same artifact is its own wait.
+        db.execute(armed, ("watch-deploy", "pr-8", "github.deployment_status", "armed"))
+
+        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+            db.execute(armed, ("watch-duplicate", "pr-8", _CHECKS, "armed"))
     finally:
         db.close()
 
 
 def test_the_wait_reads_have_their_indexes() -> None:
-    db = _migrated()
+    db = upgraded_v041()
     try:
         names = {row["name"] for row in db.execute("PRAGMA index_list('plan_nodes')")}
 

@@ -9,6 +9,7 @@ from infra.database import initialize_schema
 from infra.database_migrations import MIGRATIONS, MigrationError, migrate_to_current
 from infra.migration_147_to_148_correction_learning import migrate_147_to_148
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import fresh_database, v041_database
 
 _INDEXES = ("idx_learning_loop_outcome_subject", "idx_learning_loop_triage_subject")
 
@@ -40,12 +41,8 @@ def _fact(db, event_name: str, subject: str, key: str) -> None:
     )
 
 
-def test_v148_fresh_schema_has_both_indexes() -> None:
-    assert SCHEMA_VERSION == 230
-    assert MIGRATIONS[147] is migrate_147_to_148
-    db = sqlite3.connect(":memory:")
-    initialize_schema(db)
-    assert _indexes(db) == sorted(_INDEXES)
+def test_fresh_schema_has_both_indexes() -> None:
+    assert _indexes(fresh_database()) == sorted(_INDEXES)
 
 
 def test_v148_failure_after_the_step_rolls_back_the_indexes_and_version(monkeypatch) -> None:
@@ -69,15 +66,16 @@ def test_v148_failure_after_the_step_rolls_back_the_indexes_and_version(monkeypa
         db.close()
 
 
-def test_v148_upgrade_matches_a_fresh_install_and_enforces_one_fact_per_subject() -> None:
-    db = _legacy_db()
+def test_an_upgrade_keeps_correction_facts_and_enforces_one_per_subject() -> None:
+    db = v041_database()
     try:
         _fact(db, "learning_loop.correction_triage", "message:one", "a")
         _fact(db, "learning_loop.correction_outcome", "message:one", "b")
         _fact(db, "measurement.correction", "message:one", "c")
         db.commit()
-        assert migrate_to_current(db, SCHEMA_VERSION).to_version == 230
+        migrate_to_current(db, SCHEMA_VERSION)
         assert _indexes(db) == sorted(_INDEXES)
+        assert [row[0] for row in db.execute("SELECT id FROM outcome_events ORDER BY id")] == ["a", "b", "c"]
         with pytest.raises(sqlite3.IntegrityError):
             _fact(db, "learning_loop.correction_triage", "message:one", "d")
         with pytest.raises(sqlite3.IntegrityError):

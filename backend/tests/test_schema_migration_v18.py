@@ -11,6 +11,9 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
+from infra.database_migrations import migrate_to_current
+from infra.schema import SCHEMA_VERSION
+from tests.v041_database import assert_upgrade_matches_fresh, v041_database
 
 _NARROW_KEY = (
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_watches_dedupe ON expected_event_watches"
@@ -66,9 +69,13 @@ def test_the_old_key_refused_a_second_holder_and_a_twin_in_another_integration()
         db.close()
 
 
-def test_the_new_key_keeps_the_watch_and_admits_both_while_one_thread_still_waits_once() -> None:
-    db = _migrated()
+def test_an_upgrade_keeps_the_watch_and_one_thread_still_waits_once() -> None:
+    assert_upgrade_matches_fresh("expected_event_watches")
+    db = v041_database()
     try:
+        db.execute(_ARMED, ("w-1", "github", "pull_request", "thread-a"))
+        db.commit()
+        migrate_to_current(db, SCHEMA_VERSION)
         kept = db.execute(
             "SELECT COUNT(*) FROM expected_event_watches WHERE id='w-1' AND status='armed'",
         ).fetchone()[0]

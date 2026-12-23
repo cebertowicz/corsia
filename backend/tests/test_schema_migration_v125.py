@@ -9,6 +9,7 @@ from infra.database import initialize_schema
 from infra.database_migrations import MIGRATIONS, migrate_to_current
 from infra.migration_124_to_125_reviewer_gate_approval import migrate_124_to_125
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import v041_database
 
 
 def _columns(db: sqlite3.Connection) -> list[tuple[str, str]]:
@@ -54,11 +55,10 @@ def test_the_step_is_safe_to_run_again() -> None:
         assert len(_columns(db)) == 2
 
 
-def test_the_runner_takes_a_124_database_to_current_and_stays_there() -> None:
-    with closing(_wound_back_to_v124()) as db:
-        result = migrate_to_current(db, SCHEMA_VERSION)
+def test_an_upgrade_drops_the_reviewer_gate_tables_and_their_rows() -> None:
+    with closing(v041_database()) as db:
+        assert db.execute("SELECT COUNT(*) FROM reviewer_gate_approval").fetchone()[0] == 1
+        migrate_to_current(db, SCHEMA_VERSION)
 
-        assert (result.migrated, result.from_version, result.to_version) == (True, 124, SCHEMA_VERSION)
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-        assert _columns(db) == []  # schema 191 drops the table this step created
+        assert db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'reviewer_gate%'").fetchall() == []
         assert not migrate_to_current(db, SCHEMA_VERSION).migrated

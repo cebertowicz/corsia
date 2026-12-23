@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from tests.plan_writer_authorizer import raw_plan_seed
+from tests.v041_database import assert_upgrade_matches_fresh
 
 
 
@@ -398,34 +399,11 @@ def test_migration_is_idempotent_at_current(legacy_db: Path) -> None:
         db.close()
 
 
-def test_migrated_plan_tables_match_a_fresh_schema(legacy_db: Path) -> None:
-    """The invariant the version bump exists to protect.
-
-    The step builds its tables from the live schema, so a later edit to
-    ``infra.plan_schema`` without a new step is caught here, not in production.
-    """
-    from infra.schema import SCHEMA_SQL
-
-    _migrate(legacy_db)
-    fresh = sqlite3.connect(":memory:")
-    migrated = _open(legacy_db)
-    try:
-        fresh.executescript(SCHEMA_SQL)
-        names = [
-            row[0]
-            for row in fresh.execute(
-                """SELECT name FROM sqlite_master
-                   WHERE sql IS NOT NULL AND tbl_name IN (
-                     'plan_nodes','active_turns','llm_usage',
-                     'plan_node_attempts','plan_tool_dispatches','plan_node_holds')"""
-            )
-        ]
-        assert names
-        for name in names:
-            assert _shape(migrated, name) == _shape(fresh, name), name
-    finally:
-        fresh.close()
-        migrated.close()
+def test_upgraded_plan_tables_match_a_fresh_schema() -> None:
+    """A later edit to ``infra.plan_schema`` without a new step is caught here, not in production."""
+    assert_upgrade_matches_fresh(
+        "plan_nodes", "active_turns", "llm_usage", "plan_node_attempts", "plan_tool_dispatches", "plan_node_holds",
+    )
 
 
 @pytest.fixture

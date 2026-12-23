@@ -4,6 +4,10 @@ from __future__ import annotations
 import sqlite3
 
 from infra.migration_145_to_146_doc_feedback_delivery_policy import migrate_145_to_146
+from infra.database_migrations import migrate_to_current
+from infra.schema import SCHEMA_VERSION
+from tests.v041_database import assert_upgrade_matches_fresh, v041_database
+import pytest
 
 
 def _legacy_batches_sql() -> str:
@@ -53,58 +57,29 @@ def _open_batch_columns(connection: sqlite3.Connection) -> list[str]:
     return [row[2] for row in connection.execute("PRAGMA index_info(idx_doc_feedback_batches_open)")]
 
 
-def test_v146_migrates_a_v145_batch_table_to_the_fresh_lane_shape() -> None:
-    from infra.database import initialize_schema
-    from infra.database_migrations import MIGRATIONS, migrate_to_current
-    from infra.schema import SCHEMA_VERSION
+_BATCH = """INSERT INTO doc_feedback_batches
+    (id, artifact_id, author_kind, author_id, recipient_id, delivery_policy, state,
+     opened_at, last_item_at, closes_at, created_at, updated_at)
+    VALUES (?, 'document-1', 'user', 'user', 'thread-1', ?, 'open', 't', 't', 't', 't', 't')"""
 
-    assert SCHEMA_VERSION == 230 and MIGRATIONS[145] is migrate_145_to_146
-    fresh = sqlite3.connect(":memory:")
-    db = sqlite3.connect(":memory:")
+
+def test_an_upgraded_batch_table_takes_one_open_batch_per_delivery_policy() -> None:
+    assert_upgrade_matches_fresh("doc_feedback_batches")
+    db = v041_database()
     try:
-        initialize_schema(fresh)
-        initialize_schema(db)
-        db.executescript(_legacy_batches_sql())
-        db.execute(
-            """INSERT INTO artifact_identities
-               (id, integration, type, external_id, created_at, updated_at)
-               VALUES ('document-1', 'local', 'document', 'document-1', 't', 't')"""
-        )
-        db.execute(
-            """INSERT INTO doc_feedback_batches
-               (id, artifact_id, author_kind, author_id, recipient_id, state,
-                opened_at, last_item_at, closes_at, created_at, updated_at)
-               VALUES ('batch-1', 'document-1', 'user', 'user', 'owner', 'open',
-                       't', 't', 't', 't', 't')"""
-        )
-        db.execute("PRAGMA user_version=145")
+        db.execute(_BATCH, ("batch-open", "immediate"))
         db.commit()
-
-        result = migrate_to_current(db, SCHEMA_VERSION)
-
-        assert (result.migrated, result.from_version, result.to_version) == (True, 145, 230)
-        assert db.execute("SELECT delivery_policy FROM doc_feedback_batches WHERE id='batch-1'").fetchone() == (
-            "immediate",
-        )
-        assert _open_batch_columns(db) == _open_batch_columns(fresh) == [
+        migrate_to_current(db, SCHEMA_VERSION)
+        assert db.execute("SELECT delivery_policy FROM doc_feedback_batches WHERE id='batch-open'").fetchone()[0] == "immediate"
+        assert _open_batch_columns(db) == [
             "author_kind",
             "author_id",
             "artifact_id",
             "recipient_id",
             "delivery_policy",
         ]
-        assert [
-            row[2] for row in db.execute("PRAGMA index_info(idx_doc_feedback_batches_recipient_open)")
-        ] == [
-            row[2] for row in fresh.execute("PRAGMA index_info(idx_doc_feedback_batches_recipient_open)")
-        ]
-        db.execute(
-            """INSERT INTO doc_feedback_batches
-               (id, artifact_id, author_kind, author_id, recipient_id, delivery_policy, state,
-                opened_at, last_item_at, closes_at, created_at, updated_at)
-               VALUES ('batch-2', 'document-1', 'user', 'user', 'owner', 'document-held', 'open',
-                       't', 't', 't', 't', 't')"""
-        )
+        db.execute(_BATCH, ("batch-held", "document-held"))
+        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+            db.execute(_BATCH, ("batch-again", "immediate"))
     finally:
-        fresh.close()
         db.close()

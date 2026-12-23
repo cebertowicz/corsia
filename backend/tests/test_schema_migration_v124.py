@@ -9,6 +9,7 @@ from infra.database import initialize_schema
 from infra.database_migrations import MIGRATIONS, migrate_to_current
 from infra.migration_123_to_124_drop_title_source import migrate_123_to_124
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import upgraded_v041
 
 
 def _threads_columns(db: sqlite3.Connection) -> list[tuple[str, str]]:
@@ -39,14 +40,11 @@ def test_the_step_is_registered_at_123() -> None:
     assert MIGRATIONS[123] is migrate_123_to_124
 
 
-def test_the_step_matches_a_fresh_schema_and_keeps_every_thread() -> None:
-    with closing(_fresh()) as fresh, closing(_wound_back_to_v123()) as db:
-        assert _threads_columns(db) != _threads_columns(fresh)
-
-        migrate_123_to_124(db)
-
-        assert _threads_columns(db) == _threads_columns(fresh)
-        assert db.execute("SELECT id,title FROM threads").fetchall() == [("t1", "Fixing the picker")]
+def test_an_upgrade_keeps_every_thread_and_its_title() -> None:
+    with closing(upgraded_v041()) as db:
+        assert [tuple(row) for row in db.execute("SELECT id,title FROM threads ORDER BY id")] == [
+            ("thread-1", "Conversation 1"), ("thread-2", "Conversation 2"),
+        ]
 
 
 def test_the_step_is_safe_to_run_again() -> None:
@@ -56,11 +54,9 @@ def test_the_step_is_safe_to_run_again() -> None:
         assert _threads_columns(db) == _threads_columns(fresh)
 
 
-def test_the_runner_takes_a_123_database_to_current_and_stays_there() -> None:
-    with closing(_fresh()) as fresh, closing(_wound_back_to_v123()) as db:
-        result = migrate_to_current(db, SCHEMA_VERSION)
-
-        assert (result.migrated, result.from_version, result.to_version) == (True, 123, SCHEMA_VERSION)
+def test_an_upgraded_threads_table_has_the_fresh_columns_and_stays_there() -> None:
+    with closing(_fresh()) as fresh, closing(upgraded_v041()) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-        assert _threads_columns(db) == _threads_columns(fresh)
+        assert sorted(_threads_columns(db)) == sorted(_threads_columns(fresh))
+        assert "title_source" not in dict(_threads_columns(db))
         assert not migrate_to_current(db, SCHEMA_VERSION).migrated

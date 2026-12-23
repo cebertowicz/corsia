@@ -6,21 +6,17 @@ import sqlite3
 
 from infra.database_migrations import MIGRATIONS
 from infra.migration_130_to_131_local_only_threads import migrate_130_to_131
+from tests.v041_database import assert_upgrade_matches_fresh, upgraded_v041
 
 
 def test_v130_registers_local_only_thread_scope() -> None:
     assert MIGRATIONS[130] is migrate_130_to_131
 
 
-def test_v130_adds_the_local_only_column() -> None:
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY)")
-
-    migrate_130_to_131(db)
-
-    columns = {row[1] for row in db.execute("PRAGMA table_info(threads)")}
-    assert columns == {"id", "local_only"}
-    assert db.execute("SELECT local_only FROM threads").fetchone() is None
+def test_an_upgraded_threads_table_has_the_local_only_column() -> None:
+    columns = {row[1] for row in upgraded_v041().execute("PRAGMA table_info(threads)")}
+    assert "local_only" in columns
+    assert_upgrade_matches_fresh("threads")
 
 
 def test_v130_skips_a_fixture_with_no_threads_table() -> None:

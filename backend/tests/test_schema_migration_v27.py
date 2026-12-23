@@ -8,6 +8,7 @@ import pytest
 
 from infra.migration_26_to_27_node_closed import _PLAN_NODES_27, _SECONDARY
 from tests.plan_writer_authorizer import raw_plan_seed
+from tests.v041_database import assert_upgrade_matches_fresh, v041_database
 
 
 #: Schema 26's ``plan_nodes``: the v27 copy without the one state it added, so
@@ -94,77 +95,40 @@ def test_schema_twenty_two_refuses_the_closed_outcome() -> None:
         db.close()
 
 
-def test_migrating_admits_closed_and_preserves_every_row() -> None:
+def test_an_upgrade_admits_closed_and_preserves_every_row() -> None:
     from infra.database_migrations import migrate_to_current
-    from infra.schema import SCHEMA_SQL, SCHEMA_VERSION
+    from infra.schema import SCHEMA_VERSION
 
-    fresh = sqlite3.connect(":memory:")
-    migrated = _schema_twenty_two_database()
+    assert_upgrade_matches_fresh("plan_nodes", "plan_node_dependencies")
+    db = v041_database()
     try:
-        fresh.executescript(SCHEMA_SQL)
-        result = migrate_to_current(migrated, 27)
+        db.execute(
+            "INSERT INTO plan_node_dependencies (node_id,depends_on_node_id,created_at) VALUES ('node-2','node-1','t0')"
+        )
+        db.commit()
+        revision = db.execute("SELECT revision FROM plans WHERE id='plan-1'").fetchone()[0]
+        migrate_to_current(db, SCHEMA_VERSION)
 
-        assert SCHEMA_VERSION == 230
-        assert result.migrated is True
-        assert (result.from_version, result.to_version) == (26, 27)
-
-        # The indexes and triggers match a fresh schema, except the objects schema 101
-        # added or narrowed (#731), and the schema-134 intent and schema-211 open person task
-        # index adds, which a migration to 27 cannot carry. The table itself gained later workflow fields,
-        # so this v27 regression checks its own state transition without pinning later
-        # columns out of the current schema.
-        from infra.plan_aggregates_schema import NODE_AGGREGATE_INDEXES, TOUCH_INDEXES
-
-        skipped = {
-            "plan_nodes", "bump_plan_revision_node_update", "idx_plan_nodes_intent_node", "idx_plan_nodes_workflow_ref",
-            "idx_plan_nodes_user_open",
-            *NODE_AGGREGATE_INDEXES, *TOUCH_INDEXES,
-        }
-        fresh_objects = _plan_nodes_objects(fresh)
-        migrated_objects = _plan_nodes_objects(migrated)
-        assert {
-            key: value for key, value in migrated_objects.items() if key not in skipped
-        } == {
-            key: value for key, value in fresh_objects.items() if key not in skipped
-        }
-        assert "'closed'" in _object_sql(migrated, "plan_nodes")
-
-        # Every row survives, and the copy did not fire the revision triggers:
-        # a bump here would invalidate every expected_revision in flight.
+        # Every row survives, and no step bumped the plan: a bump here would
+        # invalidate every expected_revision in flight.
         assert [
             (row["id"], row["title"], row["state"], row["revision"])
-            for row in migrated.execute("SELECT * FROM plan_nodes ORDER BY id")
-        ] == [("node-1", "Kept", "active", 3), ("node-2", "Dropped", "active", 3)]
-        assert migrated.execute(
-            "SELECT revision FROM plans WHERE id='plan-1'"
-        ).fetchone()["revision"] == 9
-
-        # The dependency's foreign key still names plan_nodes, not the
-        # temporary table the rebuild renamed through.
-        assert tuple(migrated.execute(
+            for row in db.execute("SELECT * FROM plan_nodes ORDER BY id")
+        ] == [("node-1", "Task 1", "active", 1), ("node-2", "Task 2", "pending", 1)]
+        assert db.execute("SELECT revision FROM plans WHERE id='plan-1'").fetchone()[0] == revision
+        assert tuple(db.execute(
             "SELECT node_id,depends_on_node_id FROM plan_node_dependencies"
         ).fetchone()) == ("node-2", "node-1")
-        assert migrated.execute("PRAGMA foreign_key_check").fetchall() == []
-        assert "plan_nodes_v26" not in _object_sql(
-            migrated, "plan_node_dependencies"
-        )
+        assert db.execute("PRAGMA foreign_key_check(plan_node_dependencies)").fetchall() == []
 
-        # The outcome the step exists for is now accepted.
-        with raw_plan_seed(migrated):
-            migrated.execute("UPDATE plan_nodes SET state='closed' WHERE id='node-2'")
-        assert migrated.execute(
-            "SELECT state FROM plan_nodes WHERE id='node-2'"
-        ).fetchone()["state"] == "closed"
+        with raw_plan_seed(db):
+            db.execute("UPDATE plan_nodes SET state='closed' WHERE id='node-2'")
+        assert db.execute("SELECT state FROM plan_nodes WHERE id='node-2'").fetchone()["state"] == "closed"
         with pytest.raises(sqlite3.IntegrityError):
-            with raw_plan_seed(migrated):
-                migrated.execute("UPDATE plan_nodes SET state='abandoned' WHERE id='node-1'")
-
-        repeated = migrate_to_current(migrated, 27)
-        assert repeated.migrated is False
-        assert (repeated.from_version, repeated.to_version) == (27, 27)
+            with raw_plan_seed(db):
+                db.execute("UPDATE plan_nodes SET state='abandoned' WHERE id='node-1'")
     finally:
-        fresh.close()
-        migrated.close()
+        db.close()
 
 
 def test_a_partial_conversion_is_refused_rather_than_guessed_at() -> None:

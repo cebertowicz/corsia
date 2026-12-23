@@ -59,10 +59,6 @@ def test_places_each_comment_on_its_target_and_ignores_missing_targets(isolated_
         place_comments(db, 'thread', 'user', metadata, 't')
         rows = db.execute('SELECT target_message_id,user_message_id,cid FROM chat_comments').fetchall()
         assert [tuple(row) for row in rows] == [('target', 'user', 'c1.1')]
-        db.execute('DROP TABLE chat_comments')
-        migrate_155_to_156(db)
-        rows = db.execute('SELECT target_message_id,user_message_id,cid FROM chat_comments').fetchall()
-        assert [tuple(row) for row in rows] == [('target', 'user', 'c1.1')]
     finally:
         db.close()
 

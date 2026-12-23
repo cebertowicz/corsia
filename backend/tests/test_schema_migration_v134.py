@@ -7,6 +7,7 @@ import sqlite3
 from infra.database_migrations import MIGRATIONS
 from infra.migration_133_to_134_doc_stranded_suggestions import migrate_133_to_134
 from infra.schema import SCHEMA_SQL, SCHEMA_VERSION
+from tests.v041_database import upgraded_v041
 
 
 def _columns(db: sqlite3.Connection) -> list[str]:
@@ -18,16 +19,9 @@ def test_registered_as_its_step():
     assert MIGRATIONS[133] is migrate_133_to_134
 
 
-def test_adds_the_nullable_column_once_and_keeps_rows():
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE doc_comments (id TEXT PRIMARY KEY, body TEXT)")
-    db.execute("INSERT INTO doc_comments VALUES ('c1','text')")
-
-    migrate_133_to_134(db)
-    migrate_133_to_134(db)  # a second start changes nothing
-
-    assert _columns(db)[-1] == "stranded_notified_at"
-    assert db.execute("SELECT body, stranded_notified_at FROM doc_comments").fetchone() == ("text", None)
+def test_an_upgraded_comment_was_never_notified_as_stranded():
+    row = upgraded_v041().execute("SELECT body, stranded_notified_at FROM doc_comments WHERE id='comment-1'").fetchone()
+    assert tuple(row) == ("Why here?", None)
 
 
 def test_a_fresh_schema_lists_the_same_column():

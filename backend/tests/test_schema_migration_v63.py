@@ -11,6 +11,7 @@ from infra.database import initialize_schema
 from infra.database_migrations import MIGRATIONS, migrate_to_current
 from infra.migration_62_to_63_thread_updates import migrate_62_to_63
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import assert_upgrade_matches_fresh, upgraded_v041
 
 _OBJECTS = (
     "thread_updates",
@@ -56,21 +57,13 @@ def test_fresh_schema_is_the_current_version_with_the_update_index():
         assert set(_shape(db)) == set(_OBJECTS)
 
 
-def test_startup_migration_adds_the_fresh_shape_and_keeps_existing_rows(tmp_path):
-    path = tmp_path / "v62.db"
-    _legacy_62(path)
-
-    with closing(sqlite3.connect(path)) as db:
-        result = migrate_to_current(db, SCHEMA_VERSION)
-        assert (result.migrated, result.from_version, result.to_version) == (True, 62, SCHEMA_VERSION)
-        assert not migrate_to_current(db, SCHEMA_VERSION).migrated
-        migrated = _shape(db)
-        assert db.execute("SELECT id FROM threads").fetchall() == [("kept",)]
-        assert db.execute("SELECT COUNT(*) FROM thread_updates").fetchone()[0] == 0
-
-    with closing(sqlite3.connect(":memory:")) as fresh:
+def test_an_upgrade_has_the_fresh_update_index_and_keeps_its_rows():
+    assert_upgrade_matches_fresh("thread_updates")
+    with closing(upgraded_v041()) as db, closing(sqlite3.connect(":memory:")) as fresh:
         initialize_schema(fresh)
-        assert migrated == _shape(fresh)
+        assert set(_shape(db)) == set(_shape(fresh)) == set(_OBJECTS)
+        rows = db.execute("SELECT thread_id, kind, source_id FROM thread_updates").fetchall()
+        assert [tuple(row) for row in rows] == [("thread-1", "marked", "message-2")]
 
 
 def test_the_step_is_idempotent_on_its_own(tmp_path):

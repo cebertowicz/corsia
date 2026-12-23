@@ -11,6 +11,7 @@ from infra.database import initialize_schema
 from infra.database_migrations import MIGRATIONS, migrate_to_current
 from infra.migration_131_to_132_microsoft_accounts import _AUDIT_V132_SQL, _CONNECTED_ACCOUNTS_V132_SQL, migrate_131_to_132
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import upgraded_v041, v041_database
 
 
 def _v131() -> sqlite3.Connection:
@@ -52,8 +53,11 @@ def test_account_cause_checks_match_the_canonical_cause_sets() -> None:
     assert schema_sql_values(STATE_CAUSES) in CONNECTED_ACCOUNTS_SCHEMA_SQL
     assert schema_sql_values(REVOCATION_CAUSES) in AUDIT_TABLE_SQL
     assert REVOCATION_CAUSES.isdisjoint(STATE_CAUSES)
-    assert _literal_check_values(_CONNECTED_ACCOUNTS_V132_SQL, "state_cause") == STATE_CAUSES
-    assert _literal_check_values(_AUDIT_V132_SQL, "revocation_cause") == REVOCATION_CAUSES
+    with closing(upgraded_v041()) as db:
+        stored = {row["name"]: row["sql"] for row in db.execute(
+            "SELECT name,sql FROM sqlite_master WHERE name IN ('connected_accounts','connected_account_audit')")}
+    assert _literal_check_values(stored["connected_accounts"], "state_cause") == STATE_CAUSES
+    assert _literal_check_values(stored["connected_account_audit"], "revocation_cause") == REVOCATION_CAUSES
 
 
 def test_v131_registers_microsoft_account_step() -> None:
@@ -61,26 +65,19 @@ def test_v131_registers_microsoft_account_step() -> None:
     assert MIGRATIONS[131] is migrate_131_to_132
 
 
-def test_migration_adds_metadata_and_accepts_manual_only_audit() -> None:
-    with closing(_v131()) as db:
-        db.execute(
-            "INSERT INTO connected_account_audit(created_at,account_id,actor_kind,actor_id,action,revocation_cause) "
-            "VALUES ('before','account','person','person','sign_out','not_signed_in')"
-        )
+def test_an_upgrade_keeps_the_audit_and_accepts_a_manual_only_removal() -> None:
+    audit = (
+        "INSERT INTO connected_account_audit(created_at,account_id,actor_kind,actor_id,action,revocation_cause) "
+        "VALUES (?,'account','person','person',?,?)"
+    )
+    with closing(v041_database()) as db:
+        db.execute(audit, ("before", "sign_out", "not_signed_in"))
         db.commit()
-        result = migrate_to_current(db, 132)
-        assert (result.migrated, result.from_version, result.to_version) == (True, 131, 132)
-        columns = {row["name"] for row in db.execute("PRAGMA table_info(connected_accounts)")}
-        assert {"account_kind", "state_cause"} <= columns
+        migrate_to_current(db, SCHEMA_VERSION)
         assert db.execute(
             "SELECT revocation_cause FROM connected_account_audit WHERE created_at='before'"
         ).fetchone()[0] == "not_signed_in"
-        db.execute(
-            "INSERT INTO connected_account_audit(created_at,account_id,actor_kind,actor_id,action,revocation_cause) "
-            "VALUES ('now','account','person','person','remove','manual_only')"
-        )
-        db.commit()
-        assert not migrate_to_current(db, 132).migrated
+        db.execute(audit, ("now", "remove", "manual_only"))
 
 
 def _snapshot(db: sqlite3.Connection, table: str, columns: str = "*") -> list[tuple]:

@@ -6,7 +6,9 @@ import functools
 import random
 import re
 from datetime import datetime, timedelta, timezone
+from infra.usage_rollup_schema import invalidate_rollup
 from pathlib import Path
+from tests.v041_database import v041_database
 
 import pytest
 
@@ -205,10 +207,9 @@ def test_refresh_writes_in_chunks_that_each_move_built_through(isolated_db, monk
     assert _served(db) == _raw(db)
 
 
-def test_a_migration_that_changes_usage_reads_raw_until_it_is_rebuilt(isolated_db):
+def test_a_step_that_changes_usage_reads_raw_until_it_is_rebuilt(isolated_db):
     from api.usage_rollup import rollup_through
     from infra.database import get_db
-    from infra.migration_92_to_93_host_access_subscription_costs import migrate_92_to_93
 
     db = get_db()
     _seed(db, random.Random(9))
@@ -217,7 +218,9 @@ def test_a_migration_that_changes_usage_reads_raw_until_it_is_rebuilt(isolated_d
     _build(db)
     before = rollup_through(db)
     assert before
-    migrate_92_to_93(db)
+    # What a step that rewrites old usage does.
+    db.execute("UPDATE llm_usage SET cost_usd=NULL WHERE model GLOB 'claude-code/*'")
+    invalidate_rollup(db)
     expected = _raw(db)
     assert rollup_through(db) == ""
     assert _served(db) == expected
@@ -226,30 +229,18 @@ def test_a_migration_that_changes_usage_reads_raw_until_it_is_rebuilt(isolated_d
     assert _served(db) == expected
 
 
-def test_a_plan_only_migration_keeps_the_rollup_covered(isolated_db):
+def test_an_upgrade_that_leaves_usage_alone_keeps_the_rollup_covered():
     from api.usage_rollup import rollup_through
-    from infra.database import get_db
-    from infra.migration_93_to_94_turn_usage_binding_backfill import migrate_93_to_94
+    from infra.database_migrations import migrate_to_current
+    from infra.schema import SCHEMA_VERSION
 
-    db = get_db()
+    db = v041_database()
     _seed(db, random.Random(9))
-    bound, unbound = [row[0] for row in db.execute("SELECT id FROM llm_usage LIMIT 2")]
-    db.execute(
-        """UPDATE llm_usage
-           SET thread_id='migration-thread', turn_id='migration-turn',
-               plan_id='plan', plan_node_id='node', plan_attempt_id='attempt',
-               plan_commitment_id='commitment', plan_usage_role='execution'
-           WHERE id=?""",
-        (bound,),
-    )
-    db.execute(
-        "UPDATE llm_usage SET thread_id='migration-thread', turn_id='migration-turn' WHERE id=?",
-        (unbound,),
-    )
     _build(db)
     before = rollup_through(db)
-    migrate_93_to_94(db)
-    assert db.execute("SELECT plan_id FROM llm_usage WHERE id=?", (unbound,)).fetchone()[0] == "plan"
+    assert before
+    db.commit()
+    migrate_to_current(db, SCHEMA_VERSION)
     assert rollup_through(db) == before
     assert _served(db) == _raw(db)
 

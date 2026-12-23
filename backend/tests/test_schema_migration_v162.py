@@ -5,6 +5,8 @@ import pytest
 
 from infra.database_migrations import MIGRATIONS, MigrationError, migrate_to_current
 from infra.migration_161_to_162_trial_receipts import migrate_161_to_162
+from infra.schema import SCHEMA_VERSION
+from tests.v041_database import v041_database
 
 
 def _old_database():
@@ -16,14 +18,18 @@ def _old_database():
     return db
 
 
-def test_receipt_migration_preserves_existing_rows():
-    db = _old_database()
+def test_an_upgrade_keeps_guidance_receipts_with_and_without_a_trial():
+    db = v041_database()
     try:
-        assert MIGRATIONS[161] is migrate_161_to_162
-        migrate_to_current(db, 162)
-        assert db.execute("SELECT id, variant, omission_reason FROM guidance_loads").fetchall() == [("receipt", None, None)]
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 162
-        assert not migrate_to_current(db, 162).migrated
+        db.execute(
+            "INSERT INTO guidance_loads (id,thread_id,path,raw_sha256,git_blob_oid,delivered_sha256,byte_count,partial,created_at) "
+            "VALUES ('plain','thread-1','p','r','g','d',1,0,'t')"
+        )
+        db.commit()
+        migrate_to_current(db, SCHEMA_VERSION)
+        rows = db.execute("SELECT id, variant, omission_reason FROM guidance_loads ORDER BY id").fetchall()
+        assert [tuple(row) for row in rows] == [("made-up-id", "with", None), ("plain", None, None)]
+        assert not migrate_to_current(db, SCHEMA_VERSION).migrated
     finally:
         db.close()
 

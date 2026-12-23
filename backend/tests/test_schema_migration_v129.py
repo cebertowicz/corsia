@@ -16,6 +16,7 @@ from infra.database_migrations import MIGRATIONS, MigrationError, migrate_to_cur
 from infra.migration_128_to_129_connected_accounts import migrate_128_to_129
 from infra.schema import SCHEMA_VERSION
 from infra.settings import get_setting, set_setting
+from tests.v041_database import upgraded_v041
 
 
 ACCOUNT = "person@example.test"
@@ -269,21 +270,19 @@ def test_screens_without_a_legacy_account_are_dropped() -> None:
         assert db.execute("SELECT COUNT(*) FROM email_screens").fetchone()[0] == 0
 
 
-def test_dev_128_upgrades_to_the_complete_connected_accounts_schema() -> None:
-    with closing(_dev_128()) as db:
-        migrate_to_current(db, 129)
-
+def test_an_upgraded_database_has_the_complete_connected_accounts_schema() -> None:
+    with closing(upgraded_v041()) as db:
         expected_columns = {
             "connected_accounts": {
                 "id", "provider", "provider_subject", "address", "capabilities_json", "state",
                 "reach_mode", "outside_projects", "credential_key", "cursor_json", "created_by_kind",
                 "created_by_id", "signed_in_by_kind", "signed_in_by_id", "created_at", "updated_at",
+                "account_kind", "state_cause", "endpoints_json",
             },
             "connected_account_reach": {"account_id", "project_id"},
             "connected_account_audit": {
                 "id", "created_at", "account_id", "actor_kind", "actor_id", "action", "revocation_cause",
             },
-
         }
         for table, columns in expected_columns.items():
             actual = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
@@ -294,14 +293,15 @@ def test_account_history_survives_remove_with_foreign_keys_enabled() -> None:
     """Remove deletes the account row; its audit record must outlive it."""
     from connections import account_actions
 
-    with closing(_dev_128()) as db:
-        _seed_legacy(db)
-        migrate_to_current(db, 129)
-        account = google_account(db=db)
-        assert account is not None
-        account_id = str(account["id"])
-
-        migrate_to_current(db, SCHEMA_VERSION)  # Remove runs on the current schema.
+    with closing(upgraded_v041()) as db:
+        account_id = "account-google"
+        db.execute(
+            "INSERT INTO connected_accounts (id,provider,provider_subject,address,capabilities_json,state,reach_mode,"
+            "outside_projects,credential_key,cursor_json,created_by_kind,created_by_id,created_at,updated_at) "
+            "VALUES (?,?,'sub',?,'[\"mail\"]','connected','all',0,'connected-account--google--account-google',?,'person','p','t','t')",
+            (account_id, GOOGLE_PROVIDER, ACCOUNT, json.dumps(CURSOR)),
+        )
+        db.commit()
         db.execute("PRAGMA foreign_keys=ON")
         account_actions._remove_locally(account_id, ("person", "owner"), db=db)
 

@@ -23,6 +23,7 @@ from infra.database_migrations import MIGRATIONS, migrate_to_current
 
 from infra.migration_77_to_78_measurement_query_indexes import migrate_77_to_78
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import upgraded_v041, v041_database
 
 #: sqlite records an index's own statement text, minus its ``IF NOT EXISTS``,
 #: and otherwise verbatim; each value here is one flattened line of that text.
@@ -198,22 +199,12 @@ def test_v77_to_v78_lands_only_the_frozen_index_set(tmp_path) -> None:
         ).fetchone()[0] == 0
 
 
-def test_v77_upgrade_through_v147_lands_the_same_indexes_a_fresh_install_has(tmp_path) -> None:
-    path = tmp_path / "measurement-indexes-v77.db"
-    _build_existing_v77_database(path)
-    fresh = _fresh_all_indexes()
-
-    with closing(sqlite3.connect(path)) as db:
-        result = migrate_to_current(db, SCHEMA_VERSION)
-
-        assert (result.migrated, result.from_version, result.to_version) == (
-            True, 77, SCHEMA_VERSION,
+def test_an_upgrade_lands_the_same_measurement_indexes_a_fresh_install_has() -> None:
+    with closing(upgraded_v041()) as db:
+        assert _all_measurement_indexes(db) == _fresh_all_indexes()
+        assert tuple(db.execute("SELECT role, content FROM messages WHERE id = 'message-1'").fetchone()) == (
+            "user", "Plan the garden.",
         )
-        assert _all_measurement_indexes(db) == fresh
-        assert db.execute(
-            "SELECT role, content FROM messages WHERE id = 'm-1'"
-        ).fetchone() == ("user", "body")
-        assert not migrate_to_current(db, SCHEMA_VERSION).migrated
 
 
 def test_the_step_skips_tables_a_database_lacks() -> None:
@@ -227,28 +218,20 @@ def test_the_step_skips_tables_a_database_lacks() -> None:
         }
 
 
-def test_the_step_repeats_cleanly_and_preserves_existing_indexes(tmp_path) -> None:
-    """A half-applied v77 -> v78 must be safe to run again on the next startup."""
-    path = tmp_path / "measurement-indexes-retry.db"
-    _build_existing_v77_database(path)
-
-    with closing(sqlite3.connect(path)) as db:
-        migrate_77_to_78(db)
-        once = _measurement_indexes(db)
-        migrate_77_to_78(db)
+def test_the_measurement_event_step_repeats_cleanly_and_never_claims_the_version() -> None:
+    """A half-applied step must be safe to run again on the next startup."""
+    with closing(v041_database(version=188)) as db:
+        before = _all_measurement_indexes(db)
+        MIGRATIONS[188](db)
+        once = _all_measurement_indexes(db)
+        MIGRATIONS[188](db)
         db.commit()
 
-        assert once == _EXPECTED_INDEXES
-        assert _measurement_indexes(db) == once
-        assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
+        assert set(before) < set(once)
+        assert _all_measurement_indexes(db) == once
         # The step itself never claims the version; only the ladder does.
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 77
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 188
 
         result = migrate_to_current(db, SCHEMA_VERSION)
-        # The ladder still reports the upgrade after a retried step, and lands
-        # exactly where a fresh install does: no extra index, no lost row.
-        assert (result.migrated, result.from_version, result.to_version) == (
-            True, 77, SCHEMA_VERSION,
-        )
-        assert _measurement_indexes(db) == _fresh_indexes()
-        assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
+        assert (result.migrated, result.from_version, result.to_version) == (True, 188, SCHEMA_VERSION)
+        assert _all_measurement_indexes(db) == _fresh_all_indexes()

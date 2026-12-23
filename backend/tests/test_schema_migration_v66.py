@@ -16,6 +16,7 @@ from infra.migration_46_to_47_guidance_manifests import _GUIDANCE_47_DDL
 from infra.schema import SCHEMA_VERSION
 from infra.settings_schema import SETTINGS_SCHEMA_SQL
 from keep_migration_fixture import add_registry_tables
+from tests.v041_database import v041_database
 
 _TABLES = (
     "checkpoint_staged_edits",
@@ -116,29 +117,11 @@ def test_migration_deletes_deleted_threads_rows_keeps_live_ones(
         assert not migrate_to_current(db, SCHEMA_VERSION).migrated
 
 
-def test_startup_migration_adds_comment_context_columns_idempotently() -> None:
-    with closing(sqlite3.connect(":memory:")) as db:
-        db.executescript("""
-            CREATE TABLE doc_comments (
-                id TEXT PRIMARY KEY,
-                artifact_id TEXT NOT NULL,
-                anchor_text TEXT,
-                from_off INTEGER,
-                to_off INTEGER,
-                author_kind TEXT NOT NULL DEFAULT 'user',
-                created_at TEXT NOT NULL
-            );
-            PRAGMA user_version=66;
-        """)
-        db.execute(_GUIDANCE_47_DDL[1])
-        db.execute(SETTINGS_SCHEMA_SQL)
-        add_registry_tables(db)
+def test_an_upgrade_keeps_a_comments_anchor_context() -> None:
+    with closing(v041_database()) as db:
+        db.execute("UPDATE doc_comments SET anchor_prefix='before', anchor_suffix='after' WHERE id='comment-1'")
         db.commit()
-
-        result = migrate_to_current(db, SCHEMA_VERSION)
-
-        columns = {row[1] for row in db.execute("PRAGMA table_info(doc_comments)")}
-        assert SCHEMA_VERSION == 230
-        assert (result.migrated, result.from_version, result.to_version) == (True, 66, SCHEMA_VERSION)
-        assert {"anchor_prefix", "anchor_suffix"} <= columns
+        migrate_to_current(db, SCHEMA_VERSION)
+        rows = db.execute("SELECT id, anchor_prefix, anchor_suffix FROM doc_comments ORDER BY id").fetchall()
+        assert [tuple(row) for row in rows] == [("comment-1", "before", "after"), ("comment-2", None, None)]
         assert not migrate_to_current(db, SCHEMA_VERSION).migrated

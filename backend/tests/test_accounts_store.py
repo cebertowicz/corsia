@@ -30,6 +30,7 @@ from infra.passwords import (  # noqa: E402
     verify_password,
 )
 from infra.time import utc_now, utc_now_iso  # noqa: E402
+from tests.v041_database import assert_upgrade_matches_fresh
 
 GOOD_PASSWORD = "a-long-enough-secret"
 
@@ -465,28 +466,5 @@ class TestAccountsMigration:
         assert SCHEMA_VERSION == 230
         assert MIGRATIONS[25] is migrate_25_to_26
 
-    def test_migrated_shape_matches_a_freshly_created_one(self, tmp_path):
-        from infra.migration_25_to_26_accounts import migrate_25_to_26
-
-        migrated = self._at_25(tmp_path / "old.db")
-        migrate_25_to_26(migrated)
-        migrated.commit()
-
-        fresh = sqlite3.connect(str(tmp_path / "new.db"))
-        fresh.row_factory = sqlite3.Row
-        fresh.executescript(ACCOUNTS_SCHEMA_SQL)
-        fresh.commit()
-
-        def shape(conn: sqlite3.Connection) -> set:
-            return {
-                (row["type"], row["name"], " ".join((row["sql"] or "").split()))
-                for row in conn.execute(
-                    "SELECT type, name, sql FROM sqlite_master"
-                    " WHERE name IN ('users', 'auth_tokens')"
-                    "    OR name LIKE 'idx_auth_tokens%'"
-                )
-            }
-
-        assert shape(migrated) == shape(fresh)
-        migrated.close()
-        fresh.close()
+    def test_migrated_shape_matches_a_freshly_created_one(self):
+        assert_upgrade_matches_fresh("users", "auth_tokens")
