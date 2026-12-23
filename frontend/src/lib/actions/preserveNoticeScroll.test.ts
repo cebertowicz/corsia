@@ -305,6 +305,27 @@ describe('preserveNoticeScroll', () => {
 		expect(inset()).toBe(70);
 	});
 
+	it('leaves a pane beside the chat alone, and makes room in the chat even while a card is in use', () => {
+		const chat = scroller(240);
+		const document_ = scroller(180);
+		const pane = document.createElement('div');
+		pane.setAttribute('data-notice-clear', '');
+		shell.append(pane);
+		pane.append(document_);
+		const update = mount().update;
+		floatingCard().field.focus();
+		// The pane is scrolling: nothing in it changes, so the chat needn't wait for it.
+		fire(document_, 'scroll');
+		update(NOTICE);
+		expect(inset()).toBe(70);
+		expect(chat.scrollTop).toBe(310);
+		expect(document_.scrollTop).toBe(180);
+		expect(document_.hasAttribute(ROOM)).toBe(false);
+		update(EMPTY);
+		expect(chat.scrollTop).toBe(240);
+		expect(document_.scrollTop).toBe(180);
+	});
+
 	it('makes room when the card goes with the focus still in it', async () => {
 		scroller(240);
 		const { card, field } = floatingCard();

@@ -2,7 +2,10 @@ const SCROLLERS = '[data-reading-scroller], [data-notice-scroll]';
 const INSET = '--status-reading-height';
 const ROOM = 'data-notice-room';
 const SHIFTING = 'data-notice-shifting';
-// A floating card: it is placed by what lies under it, so moving that moves the card and what is being typed in it.
+// A pane beside the chat or list. The notice isn't over it, so it takes no room and nothing in it moves.
+const CLEAR = '[data-notice-clear]';
+// A floating card is placed by what lies under it: moving that moves the card and what is being typed in it. Only a
+// document with the whole view moves under a card. Beside the chat or list it takes no room, and chat text keeps its place.
 const CARD = '[data-popover]';
 
 // The view is at rest once no scroll event has come for this long. scrollend can't say so: browsers send none when
@@ -30,7 +33,7 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 	function apply(viewChanged = false) {
 		if (!viewChanged && (touched.size || press || stopWaiting || applied === wanted.height)) return;
 		if (!viewChanged && inCard()) return waitForCard();
-		const scrollers = Array.from(shell.querySelectorAll<HTMLElement>(SCROLLERS));
+		const scrollers = Array.from(shell.querySelectorAll<HTMLElement>(SCROLLERS)).filter(node => !node.closest(CLEAR));
 		const readers = scrollers.filter(node => node.clientHeight > 0 && /^(auto|scroll)$/.test(getComputedStyle(node).overflowY));
 		const delta = wanted.height - applied;
 		if (!viewChanged && wanted.holdOnShrink && delta < 0) {
@@ -72,7 +75,7 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 
 	function onScroll(event: Event) {
 		const mark = event.target instanceof Element && event.target.closest<HTMLElement>(SCROLLERS);
-		if (!mark) return;
+		if (!mark || mark.closest(CLEAR)) return;
 		lastReader = mark;
 		waitForQuiet();
 	}
@@ -89,7 +92,7 @@ export function preserveNoticeScroll(shell: HTMLElement, wanted: Layout) {
 		stopWaiting = () => clearTimeout(timer);
 	}
 
-	const inCard = () => !!document.activeElement?.closest(CARD);
+	const inCard = () => !shell.querySelector(CLEAR) && !!document.activeElement?.closest(CARD);
 
 	/** Try again once focus is out of the card. An element removed with the focus in it may send no focus event, so the page is watched too. */
 	function waitForCard() {

@@ -310,6 +310,8 @@
 	.app { position: fixed; inset: 0; display: flex; overflow: hidden; background: transparent; }
 	.app-content { flex: 1; display: flex; min-width: 0; transition-property: --status-notices-height; transition-duration: var(--dur-tight); transition-timing-function: var(--ease-entrance); }
 	.app-content :global([data-notice-shifting]) { overflow-anchor: none; }
+	/* A pane beside the chat or list: the notice isn't over it, so it takes no room. */
+	.app-content :global([data-notice-clear]) { --status-notices-height: 0px; --status-reading-height: 0px; }
 	/* Short views need enough scroll room to absorb an arriving notice's inset. */
 	.app-content :global([data-notice-room]) { position: relative; }
 	.app-content :global([data-notice-room])::after {

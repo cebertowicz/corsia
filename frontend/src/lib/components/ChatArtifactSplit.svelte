@@ -177,6 +177,7 @@
 	{#if leafMode}
 		<div
 			class="leaf-col"
+			data-notice-clear={leafMode === 'expanded' ? '' : undefined}
 			class:rail={leafMode === 'rail'}
 			class:full={leafMode === 'compact'}
 			style={leafMode === 'expanded' ? `width:${artifactWidth}px` : ''}

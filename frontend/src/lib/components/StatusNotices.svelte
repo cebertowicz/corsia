@@ -205,11 +205,12 @@
 </div>
 
 <style>
-	/* The strip floats above the column and feeds its live height to the header band.
+	/* The strip floats above the column and feeds its live height to the header band. With a document or item open
+	   beside the chat or list, it stays over the chat or list and that pane takes no room for it ([data-notice-clear]).
 	   The capsule takes taps. Strip padding supplies the gaps above and below the active capsule. */
 	.status-notices {
 		position: absolute; z-index: 10;
-		top: var(--header-bottom); left: 0; right: 0;
+		top: var(--header-bottom); left: 0; right: var(--artifact-header-inset, 0px);
 		pointer-events: none;
 	}
 	.status-notices.shown { padding: var(--space-2) 0; }
