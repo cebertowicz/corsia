@@ -211,7 +211,8 @@ def open_position(db, sibling, *, after: bool) -> int:
 
     A stored key is not a position: settled siblings keep their keys and open ones are
     not renumbered, so the two part once a sibling above has settled. A caller placing a
-    node beside another passes this as ``order_key``. ``sibling`` need not be open.
+    node beside another passes this as ``order_key``. ``sibling`` need not be open, but a
+    node placed before one that is not still sorts after it: creation shifts open rows only.
     """
     return int(db.execute(
         "SELECT COUNT(*) FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
