@@ -1291,10 +1291,22 @@ fn proxy_failure(error: proxy::ProxyError) -> classify::ConnectFailure {
 /// the window is left on a page whose service is gone, so the startup shell takes over with a card and its action.
 fn restore_local_service<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let service = app.state::<AppServiceState>();
-    let restored = run_service_command("register").and_then(|()| start_service(app, &service).map(drop));
-    if let Err(error) = restored {
-        log::error!("could not bring the local service back after a failed connect: {error}");
-        show_shell_failure(app, &error);
+    show_restored_service(app, run_service_command("register").and_then(|()| start_service(app, &service)));
+}
+
+/// A start that failed or refused old data leaves no service, so the startup shell shows which it was.
+fn show_restored_service<R: tauri::Runtime>(app: &tauri::AppHandle<R>, restored: Result<ServiceStartup, String>) {
+    match restored {
+        Ok(refused @ ServiceStartup::DataTooOld(_)) => {
+            if let Err(error) = show_disconnected_startup(app, false, &refused) {
+                log::error!("could not show why the local service did not come back: {error}");
+            }
+        }
+        Ok(_) => {}
+        Err(error) => {
+            log::error!("could not bring the local service back after a failed connect: {error}");
+            show_shell_failure(app, &error);
+        }
     }
 }
 
@@ -3695,6 +3707,26 @@ mod tests {
         show_disconnected_startup(app.handle(), false, &ServiceStartup::RequiresApproval).unwrap();
         assert_eq!(launch_state(&app), shell_state::LaunchState::LocalStartup { startup: ServiceStartup::RequiresApproval });
         assert!(is_shell_origin(app.get_webview_window("main").unwrap().url().unwrap().as_str()), "the window did not return to the startup shell");
+    }
+
+    #[test]
+    fn a_failed_connect_shows_why_the_local_service_did_not_come_back() {
+        let refused = ServiceStartup::DataTooOld(DataTooOld {
+            message: "This data is too old.".into(),
+            release: startup_failure::Release { version: "1.0".into(), url: "https://example.test/1.0".into() },
+        });
+        let remote = shell_state::LaunchState::Remote { name: "Studio".into() };
+        for (restored, shown) in [
+            (Ok(refused.clone()), shell_state::LaunchState::LocalStartup { startup: refused }),
+            (Err("it exited".to_owned()), shell_state::LaunchState::ServiceFailed { reason: "it exited".into() }),
+            (Ok(ServiceStartup::RequiresApproval), remote.clone()),
+            (Ok(ServiceStartup::Ready { url: "http://127.0.0.1:1".into() }), remote),
+        ] {
+            let app = launch_app();
+            app.state::<RemoteRuntime>().shell.lock().unwrap().connected("Studio");
+            show_restored_service(app.handle(), restored);
+            assert_eq!(launch_state(&app), shown);
+        }
     }
 
     #[test]
