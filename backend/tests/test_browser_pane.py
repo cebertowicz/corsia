@@ -112,18 +112,24 @@ def test_open_url_accepts_http_and_https_only():
         assert error.value.status_code == 422
 
 
-def test_open_rejects_missing_auth():
+@pytest.mark.asyncio
+async def test_open_rejects_missing_auth():
     with pytest.raises(HTTPException) as error:
-        browser._owned_thread("thread-1")
+        await browser._owned_thread("thread-1")
     assert error.value.status_code == 401
 
 
-def test_open_rejects_foreign_thread(monkeypatch):
-    monkeypatch.setattr(browser, "authenticate", lambda _token: {"id": "user-1"})
+@pytest.mark.asyncio
+async def test_open_rejects_foreign_thread(monkeypatch):
+
+    async def signed_in(_token):
+        return {"id": "user-1"}
+
+    monkeypatch.setattr(browser, "authenticate_async", signed_in)
     monkeypatch.setattr(browser, "get_thread_for_user", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(browser, "get_db", lambda: SimpleNamespace(close=lambda: None))
     with pytest.raises(HTTPException) as error:
-        browser._owned_thread("thread-1", "Bearer valid")
+        await browser._owned_thread("thread-1", "Bearer valid")
     assert error.value.status_code == 404
 
 

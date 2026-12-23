@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from types import SimpleNamespace
 
 import pytest
 from auth_fixtures import OWNER_TOKEN
+from fastapi import HTTPException
 
 import infra.auth as auth
 from infra.auth import authenticate_async
@@ -59,6 +61,41 @@ async def test_a_blocked_token_lookup_does_not_hold_up_the_loop(isolated_db, mon
     assert companion_ran.is_set()
     assert released_by_companion == [True]  # the companion, not the guard, released it
     assert result["threads"] == []  # the request still got its answer
+
+
+def _clear_an_ask(signed_in):
+    from api import attention
+
+    return attention.post_clear("review.md", SimpleNamespace(token=signed_in))
+
+
+def _open_the_browser(signed_in):
+    from api import browser
+
+    return browser.open_url("thread-1", "https://example.com", authorization=signed_in)
+
+
+def _restart_this_instance(signed_in):
+    from api import system_admin
+
+    request = SimpleNamespace(query_params={system_admin._AUTH_QUERY_KEY: signed_in})
+    return system_admin.system_restart_self(request, background=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", [_clear_an_ask, _open_the_browser, _restart_this_instance])
+async def test_a_route_that_signs_in_through_a_helper_reads_off_the_loop(monkeypatch, call):
+    """These routes reach the lookup through a helper of their own module."""
+    threads: list[int] = []
+
+    def unknown(_credential, db=None):
+        threads.append(threading.get_ident())
+
+    monkeypatch.setattr(auth, "resolve_token", unknown)
+    with pytest.raises(HTTPException) as refused:
+        await call("no-such-session")
+    assert refused.value.status_code == 401
+    assert len(threads) == 1 and threads[0] != threading.get_ident()
 
 
 @pytest.mark.asyncio
