@@ -228,8 +228,9 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			await outsideClose(reader);
 			wire.release();
 			await beginComment(reader, quote);
-			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveValue(body);
-			await expect(submitButton(reader)).toBeEnabled();
+			// #3679: a selection made while a post is in flight opens a fresh, blank draft under its own key;
+			// the just-posted text never comes back, so a blank box has nothing to submit yet.
+			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveValue('');
 			expect(creates).toEqual([]);
 			await reader.locator('.composer').getByRole('button', { name: 'Cancel', exact: true }).click();
 			// On a narrow canvas the cancelled composer remains visible for its drawer outro.
