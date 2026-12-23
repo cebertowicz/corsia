@@ -25,9 +25,12 @@ const tasks = titles.map((title, index) => ({
 	} as { plan_id: string; node_id: string; revision: number; description: string; browser_thread_id?: string },
 }));
 
-/** The queue and the settle, answered here: the mock instance holds no such plan. `gate` holds a settle open. */
+/**
+ * The queue and the settle, answered here: the mock instance holds no such plan. `gate` holds a settle open. `fail`
+ * is the server's own failure, which comes with a reference; `'reset'` drops the connection, which comes with none.
+ */
 async function serve(page: Page, items = [...tasks]) {
-	const state = { fail: false, gate: null as Promise<void> | null };
+	const state = { fail: false as boolean | 'reset', gate: null as Promise<void> | null };
 	let remaining = items;
 	await page.route('**/api/attention/queue**', async (route) => {
 		if (!route.request().url().includes('view=activity')) return route.fallback();
@@ -36,6 +39,7 @@ async function serve(page: Page, items = [...tasks]) {
 	await page.route('**/api/plans/*/mutations**', async (route) => {
 		const body = route.request().postDataJSON() as { params?: { node_id?: string } };
 		if (state.gate) await state.gate;
+		if (state.fail === 'reset') return route.abort('connectionreset');
 		// What the server answers a failure of its own with: the generic line and the reference it logged it under.
 		if (state.fail) return route.fulfill({ status: 500, json: { detail: 'Something went wrong in CORSIA. Try again.', reference } });
 		remaining = remaining.filter((item) => item.detail.node_id !== body?.params?.node_id);
@@ -65,6 +69,38 @@ async function closeBoxes(page: Page) {
 }
 
 const close = (page: Page, name: string) => page.locator('.rb-actions').getByRole('button', { name, exact: true });
+
+/**
+ * The band on every frame drawn for `ms` after the close named `press` is pressed (no press: the band now). Each
+ * frame reads the band's top edge and, for each close, its left edge, its width and how far it sits below that top,
+ * so a close that moves sideways, changes size or changes row shows up whether or not the band is growing.
+ */
+async function bandFrames(page: Page, press: string | null, ms = 900) {
+	return page.evaluate(({ press, ms }) => new Promise<{ top: number; closes: string }[]>((resolve) => {
+		const dock = document.querySelector('.rb-dock')!;
+		const edge = (value: number) => Math.round(value * 100) / 100;
+		const read = () => {
+			const top = dock.getBoundingClientRect().top;
+			const closes = [...dock.querySelectorAll('.rb-actions.closes button')].map((button) => {
+				const box = button.getBoundingClientRect();
+				return `${button.textContent?.trim()} left ${edge(box.left)} width ${edge(box.width)} below top ${edge(box.top - top)}`;
+			});
+			return { top: edge(top), closes: closes.join('; ') };
+		};
+		if (press === null) return resolve([read()]);
+		const seen = [read()];
+		const from = performance.now();
+		const frame = () => {
+			seen.push(read());
+			if (performance.now() - from < ms) requestAnimationFrame(frame); else resolve(seen);
+		};
+		[...document.querySelectorAll<HTMLButtonElement>('.rb-actions button')].find((button) => button.textContent?.trim() === press)!.click();
+		requestAnimationFrame(frame);
+	}), { press, ms });
+}
+
+/** Where each close sits, with its label left out: the label changes when a press fails, and nothing else may. */
+const places = (frames: { closes: string }[]) => [...new Set(frames.map((frame) => frame.closes.replace(/(^|; )[^;]*? left /g, '$1left ')))];
 
 async function capture(page: Page, info: TestInfo, name: string) {
 	expect(execSync('git status --porcelain', { encoding: 'utf8' }).trim(), 'the checkout is clean').toBe('');
@@ -349,6 +385,70 @@ for (const motion of ['no-preference', 'reduce'] as const) {
 		await close(page, 'Try again').click();
 		await expect(page.getByRole('heading', { name: titles[1] })).toBeVisible();
 		await expect(page.locator('.act-failure')).toHaveCount(0);
+	});
+}
+
+// A retry can end another way than the press before it: the server's own failure comes with a reference, a dropped
+// connection with none. Either order, the band's top and both closes are where they were on every drawn frame.
+const orders = [['reference-then-none', true, 'reset'], ['none-then-reference', 'reset', true]] as const;
+for (const motion of ['no-preference', 'reduce'] as const) for (const [order, first, second] of orders) for (const pressed of ['Won’t do', 'Done']) {
+	test(`@surface:attention the band holds still when Try again ends another way (${pressed}, ${order}, motion ${motion})`, async ({ page }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: motion });
+		const state = await serve(page);
+		state.fail = first;
+		await open(page, false);
+		const [atRest] = await bandFrames(page, null);
+		await close(page, pressed).click();
+		const line = pressed === 'Done' ? 'Couldn’t mark this task done. Try again.' : 'Couldn’t close this task. Try again.';
+		await expect(page.locator('.act-failure')).toHaveText(line);
+		await expect(page.locator('.act-failure-in > .reference')).toHaveCount(first === true ? 1 : 0);
+		await page.waitForTimeout(700); // the line's own arrival has finished
+		state.fail = second;
+		const frames = await bandFrames(page, 'Try again');
+		await expect(close(page, 'Try again')).not.toHaveAttribute('aria-busy', 'true');
+		await expect(page.locator('.act-failure')).toHaveText(line);
+		await expect(page.locator('.act-failure-in > .reference')).toHaveCount(second === true ? 1 : 0);
+		await page.waitForTimeout(400);
+		const [settled] = await bandFrames(page, null);
+		const tops = [...new Set([...frames, settled].map((frame) => frame.top))];
+		const where = places([...frames, settled]);
+		console.info('RETRY_OTHER_WAY', JSON.stringify({ pressed, order, motion, atRest, frames: frames.length, tops, where }));
+		info.annotations.push({ type: 'retry-other-way', description: `${pressed}, ${order}, ${motion}: at rest top ${atRest.top}; ${frames.length} frames from the retry’s press, tops ${JSON.stringify(tops)}, closes ${JSON.stringify(where)}` });
+		expect(frames.length, 'frames were drawn across the retry').toBeGreaterThan(5);
+		expect(tops, 'the band’s top is where the first failure left it on every frame, and after').toHaveLength(1);
+		expect(where, 'neither close moves or changes size').toHaveLength(1);
+		await capture(page, info, `task-band-retry-${order}-${pressed === 'Done' ? 'done' : 'wont-do'}-1440-${motion === 'reduce' ? 'reduced' : 'motion'}`);
+	});
+}
+
+// A failed press renames its close Try again, the widest label. Near the pane width where the two closes stop
+// fitting on one row, that must not move either of them: both share a row, or both are stacked, at rest and after.
+for (const width of [878, 880, 882, 884, 886, 888, 890, 900]) for (const pressed of ['Won’t do', 'Done']) {
+	test(`@surface:attention a failed ${pressed} leaves both closes in place at the wrap width (${width})`, async ({ page }, info) => {
+		test.skip(info.project.name !== 'chromium-desktop');
+		await page.setViewportSize({ width, height: 900 });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
+		const state = await serve(page);
+		state.fail = true;
+		await open(page, false);
+		await page.waitForTimeout(400);
+		const rest = await tapAreas(page);
+		if (pressed === 'Done') await capture(page, info, `task-band-rest-${width}`);
+		const frames = await bandFrames(page, pressed);
+		await expect(close(page, 'Try again')).toBeVisible();
+		await page.waitForTimeout(400);
+		const [settled] = await bandFrames(page, null);
+		const failed = await tapAreas(page);
+		const where = places([...frames, settled]);
+		const pane = await page.locator('.rb-dock').evaluate((dock) => Math.round(dock.getBoundingClientRect().width * 100) / 100);
+		console.info('WRAP_WIDTH', JSON.stringify({ width, pane, pressed, sameRowAtRest: rest.sameRow, sameRowFailed: failed.sameRow, gapAtRest: rest.gap, gapFailed: failed.gap, frames: frames.length, where }));
+		info.annotations.push({ type: 'wrap-width', description: `${width} (band ${pane}), failed ${pressed}: ${rest.sameRow ? 'one row' : 'stacked'} at rest, ${failed.sameRow ? 'one row' : 'stacked'} after; ${frames.length} frames, closes ${JSON.stringify(where)}` });
+		expect(failed.sameRow, 'the closes share a row after the failure exactly when they did at rest').toBe(rest.sameRow);
+		expect(where, 'neither close moves sideways, changes size or changes row on any frame').toHaveLength(1);
+		expectApart(failed, `after a failed ${pressed} at ${width}`);
+		await capture(page, info, `task-band-failed-${pressed === 'Done' ? 'done' : 'wont-do'}-${width}`);
 	});
 }
 

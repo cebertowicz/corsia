@@ -195,7 +195,7 @@
 	setContext(REVIEW_REPLIES, () => (total > 0 && !repliesRead && (item.kind === 'review' || item.kind === 'draft') ? bar.count : ''));
 
 	/** The button whose press failed reads Try again; after a refusal or a final outcome, every button keeps its name. */
-	const labelFor = (action: PressAction, label: string) => (failure?.retry === action ? 'Try again' : label);
+	const RETRY = 'Try again', labelFor = (action: PressAction, label: string) => (failure?.retry === action ? RETRY : label);
 	/** An item the server has let go can't be acted on again. */
 	const settled = $derived(failure?.final ?? false);
 	const lookupFailed = $derived(lookup?.status === 'missing' || lookup?.status === 'failed');
@@ -217,8 +217,8 @@
 {/snippet}
 
 {#snippet failureLine()}
-	<!-- One flex item, so the reference sits under its line on the band's wrapping row, not beside the buttons. It grows in, so the band never jumps up over what the person is reading. The row stays across a retry, its line greyed while the retry runs; each new outcome's line is a new alert, so a second failure is announced and seen too. -->
-	{#if failure}<div class="act-failure-row"><div class="act-failure-in">{#key failure}<p class="act-failure" class:past={sending} role="alert">{failure.text}</p>{/key}{#if failure.reference}<ErrorReference reference={failure.reference} />{/if}</div></div>
+	<!-- One flex item, so the reference sits under its line on the band's wrapping row, not beside the buttons. It grows in, so the band never jumps up over what the person is reading. The row stays across a retry, its line greyed while the retry runs; each new outcome's line is a new alert, so a second failure is announced and seen too. The reference's room is kept whether or not this outcome has one, so a retry that ends another way leaves the band's height, and the buttons, where they were. -->
+	{#if failure}<div class="act-failure-row"><div class="act-failure-in">{#key failure}<p class="act-failure" class:past={sending} role="alert">{failure.text}</p>{/key}<ErrorReference reference={failure.reference} space /></div></div>
 	{:else if held?.error}<!-- Why the last Send didn't go, shown here until the next press. --><div class="act-failure-row"><div class="act-failure-in"><p class="act-failure">{held.error}</p>{#if held.error_ref}<ErrorReference reference={held.error_ref} />{/if}</div></div>{/if}
 {/snippet}
 
@@ -234,8 +234,8 @@
 	<ReviewBarShell view="ask" {who} full={browser ? item.title : 'A step only you can do'} askLabel="Task for you" detailsLabel="steps" docked placement={browser ? 'inline' : 'dock'} busy={sending} details={browser && task?.description ? stepsDetails : undefined}>
 		{#snippet actions()}
 			<div class="rb-actions closes">
-				<Button size="sm" variant="ghost" loading={sending && acting === 'wont_do'} disabled={sending || settled || offline} onclick={() => void wontDo()}>{labelFor('wont_do', 'Won’t do')}</Button>
-				<Button size="sm" variant="primary" loading={sending && acting === 'done'} disabled={sending || settled || offline} onclick={() => void markTaskDone()}>{labelFor('done', 'Done')}</Button>
+				<Button size="sm" variant="ghost" loading={sending && acting === 'wont_do'} disabled={sending || settled || offline} onclick={() => void wontDo()}><span class="close-label" data-widest={RETRY}><span>{labelFor('wont_do', 'Won’t do')}</span></span></Button>
+				<Button size="sm" variant="primary" loading={sending && acting === 'done'} disabled={sending || settled || offline} onclick={() => void markTaskDone()}><span class="close-label" data-widest={RETRY}><span>{labelFor('done', 'Done')}</span></span></Button>
 			</div>
 			{@render failureLine()}
 		{/snippet}
@@ -391,8 +391,8 @@
 	div.act-failure-row { display: grid; grid-template-rows: 1fr; animation: act-grow var(--dur-standard) var(--ease-entrance) backwards; } .act-failure-in { min-height: 0; animation: act-clip var(--dur-standard) step-end; }
 	@keyframes act-grow { from { grid-template-rows: 0fr; margin-top: calc(var(--space-1) * -1); opacity: 0; } }
 	@keyframes act-clip { from, to { overflow: hidden; } }
-	/* A task's two closes have different outcomes, so with any pointer they sit two targets apart: further than either close is wide, whichever label each shows (Won’t do, Done, Try again). Where the pane has no room for that they stack. On touch each is 44px tall and wider than that, so its tap area is its own box. */
-	:global(.rb-dock) .rb-actions.closes { column-gap: calc(2 * var(--touch-target)); }
+	/* A task's two closes have different outcomes, so with any pointer they sit two targets apart: further than either close is wide, whichever label each shows (Won’t do, Done, Try again). Where the pane has no room for that they stack. On touch each is 44px tall and wider than that, so its tap area is its own box. Each close is as wide as the wider of its own name and Try again, at rest too, so a failed press renames it in place: neither close moves, and the row wraps at the same pane width in every state. */
+	:global(.rb-dock) .rb-actions.closes { column-gap: calc(2 * var(--touch-target)); } .close-label { display: inline-grid; justify-items: center; } .close-label > span, .close-label::after { grid-area: 1 / 1; } .close-label::after { content: attr(data-widest); visibility: hidden; }
 	@media (any-pointer: coarse), (max-width: 48rem) { :global(.rb-dock) .rb-actions.closes :global(.btn::after) { left: 0; right: 0; } }
 	/* A pressed close keeps its size while it is pending, so nothing beside it moves: the spinner stands in for the label, at the button's centre, at once (the button's own fade would show the label through it). */ .rb-actions.closes :global(.btn.loading) { -webkit-text-fill-color: transparent; transition: none; } .rb-actions.closes :global(.btn.loading .spinner) { position: absolute; }
 	.offline-notice, .act-failure { margin: 0; font-size: var(--text-footnote); } .offline-notice, .act-failure.past { color: var(--text-secondary); } .act-failure { color: var(--red-text); }

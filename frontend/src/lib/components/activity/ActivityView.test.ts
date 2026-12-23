@@ -805,6 +805,32 @@ describe('Activity list', () => {
 		},
 	);
 
+	// A retry can end another way than the press before it: the server's own failure carries a reference, a dropped
+	// connection carries none. The block holds one line for it either way, so its height never follows the outcome.
+	it.each([['a reference, then none', 'K7Q2MX', undefined], ['none, then a reference', undefined, 'K7Q2MX']] as const)(
+		'keeps the reference line’s room when a retry ends another way (%s)', async (_order, first, second) => {
+			const outcomes = [first, second].map((reference) => ({ status: 'error', message: 'x', ...(reference ? { reference } : {}) }));
+			mutate.mockImplementation(async () => outcomes.shift()!);
+			twoTasks();
+			render();
+			await settle();
+			const lines = () => [...pane().querySelectorAll('.act-failure-in > :not(.act-failure)')].map((line) => `${line.className.split(' ')[0]}:${line.textContent}`);
+			buttonNamed('Won’t do')!.click();
+			await settle();
+			expect(lines()).toEqual([first ? `reference:Reference: ${first}` : 'reference-space:']);
+			buttonNamed('Try again')!.click();
+			await settle();
+			expect(lines()).toEqual([second ? `reference:Reference: ${second}` : 'reference-space:']);
+		},
+	);
+
+	it('gives each close the room of Try again at rest, so a failed press renames it in place', async () => {
+		twoTasks();
+		render();
+		await settle();
+		for (const name of ['Won’t do', 'Done']) expect(buttonNamed(name)!.querySelector('.close-label')?.getAttribute('data-widest')).toBe('Try again');
+	});
+
 	it('keeps the failed line where it is while Try again runs and when it fails again, and says the second failure anew', async () => {
 		const lands: Array<(outcome: { status: string; message?: string }) => void> = [];
 		mutate.mockImplementation(() => new Promise((resolve) => { lands.push(resolve); }));
