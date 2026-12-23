@@ -10,6 +10,7 @@ thing it repaired, or left out.
 
 _Changes merged since the last release. Each PR that changes what you see or do adds a line here in its alphabetical place, not simply at the top or the end._
 
+- A local model on oMLX with a context window above 262,144 tokens now uses all of it, as far as your computer's memory allows. Before, CORSIA condensed the chat as if the model stopped at 262,144 tokens. A model CORSIA installed earlier changes too, the next time CORSIA reads its list of local models. A window you saved for the model still applies. If you had set exactly 262,144 in oMLX for a model CORSIA installed, set it once more after the update.
 - A workflow step settled by a check script (`settle:`) now settles while the lead agent that registered the script is paused. The check waits only while the plan that holds the step is paused, and runs when that plan resumes. Before, pausing the lead agent held every such step, so a finished review of another agent's work wasn't posted until the lead agent resumed.
 - Agents on Claude Code now run Claude Code 2.1.356, its newest final release (up from 2.1.354).
 - An answer from a Claude model you use through an Anthropic API key can now be as long as the maximum listed for that model in the LiteLLM price list CORSIA uses. Before, CORSIA cut it off at 32,000 tokens, thinking included, even on models that allow more.
