@@ -212,7 +212,7 @@ def clone_database(source: Path, target: Path, *, expected_user_version: int) ->
             if has_wal:
                 # The fold makes no VM callbacks and writes only the clone's files, which no other
                 # observer watches; on a large database it can run for minutes inside the write hold.
-                with startup_progress.database_writes(snapshot):
+                with startup_progress.database_io(snapshot):
                     busy, _frames, _moved = snapshot.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 if busy:
                     raise sqlite3.OperationalError("could not fold the cloned WAL into the backup")
