@@ -168,13 +168,6 @@
 		cursor: pointer;
 	}
 	.pr-setup-summary { cursor: default; }
-	/* The button covers the head's padding, so the whole row takes the press and its tint fills the hover wash. */
-	.pr-expand {
-		align-self: stretch;
-		margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-2));
-		padding: var(--space-1) var(--space-2);
-		border-radius: var(--radius-sm);
-	}
 	.pr-expand:focus { outline: none; }
 	.pr-expand:focus-visible {
 		outline: 2px solid var(--accent);

@@ -138,7 +138,7 @@ for (const viewport of [
 			const arrow = (await card.locator('.chev').boundingBox())!;
 			await press(arrow.x + arrow.width / 2, arrow.y + arrow.height / 2);
 			await expect(expand, `${providerName} arrow`).toHaveAttribute('aria-expanded', 'true');
-			const row = (await card.locator(':scope > .pr-head').boundingBox())!;
+			const row = (await expand.boundingBox())!;
 			await press(row.x + 2, row.y + row.height / 2);
 			await expect(expand, `${providerName} left end`).toHaveAttribute('aria-expanded', 'false');
 		}
