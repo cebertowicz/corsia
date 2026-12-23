@@ -305,6 +305,32 @@ describe('PlanTree task context menu', () => {
 		expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: expect.any(String) }), 'pause_node');
 	});
 
+	it('keeps focus in the menu when the held finger lifts beside it, so Escape closes it', async () => {
+		vi.useFakeTimers();
+		const row = mountTree({ user_actions: ['pause_node', 'close_node'] }, vi.fn());
+		row.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true, clientX: 10, clientY: 10 }));
+		vi.advanceTimersByTime(501);
+		flushSync();
+		const backdrop = document.body.querySelector('.menu-backdrop') as HTMLElement;
+		const press = () => new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+
+		// The browser moves focus to what a mousedown lands on unless the event is cancelled.
+		row.dispatchEvent(new PointerEvent('pointerup', { pointerType: 'touch', bubbles: true }));
+		const lift = press();
+		backdrop.dispatchEvent(lift);
+		expect(lift.defaultPrevented).toBe(true);
+		backdrop.click();
+		expect(menu()!.contains(document.activeElement)).toBe(true);
+
+		const next = press();
+		backdrop.dispatchEvent(next);
+		expect(next.defaultPrevented).toBe(false);
+
+		document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(menu()).toBeNull();
+	});
+
 	it('cancels the long-press when the finger lifts early or moves', async () => {
 		vi.useFakeTimers();
 		const row = mountTree({ user_actions: ['pause_node', 'close_node'] }, vi.fn());

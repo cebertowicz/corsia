@@ -38,9 +38,10 @@ export function createRowMenu<T>(canAct: (item: T) => boolean) {
 	let marked: HTMLElement | null = null;
 
 	/**
-	 * The press that opened the menu still ends in a click wherever the finger lifts,
-	 * which is over the menu, since it opens under the finger. Swallow that one click
-	 * anywhere on the page, and nothing once the next press starts.
+	 * The press that opened the menu still ends in a mousedown and a click wherever the finger
+	 * lifts, which is over the menu or, at its rounded corner, the backdrop. Swallow that one click
+	 * anywhere on the page, keep its mousedown from taking focus out of the menu (its keys, Escape
+	 * included, need focus inside it), and touch nothing once the next press starts.
 	 */
 	function swallowEndingTap() {
 		disarmTap?.();
@@ -49,11 +50,14 @@ export function createRowMenu<T>(canAct: (item: T) => boolean) {
 			event.stopPropagation();
 			disarm();
 		};
+		const keepFocus = (event: MouseEvent) => event.preventDefault();
 		const disarm = () => {
+			window.removeEventListener('mousedown', keepFocus, true);
 			window.removeEventListener('click', swallow, true);
 			window.removeEventListener('pointerdown', disarm, true);
 			disarmTap = null;
 		};
+		window.addEventListener('mousedown', keepFocus, true);
 		window.addEventListener('click', swallow, true);
 		window.addEventListener('pointerdown', disarm, true);
 		disarmTap = disarm;
