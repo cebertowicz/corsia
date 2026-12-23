@@ -1,10 +1,14 @@
 """Poisoned publication and identity setup stop retrying and remain actionable."""
+import asyncio
+
 import pytest
 from doceditor.live_publisher import DocumentPublisher
 from doceditor.live_failure_record import FailureRecord
 from tests.test_document_live_publisher import setup, owe, owed
 from tests.test_document_live_shared_lane import opened
 from tests.test_shared_document_ownership import ownership_scope as ownership_scope, _write
+
+_HANG_GUARD_SECONDS = 30  # Ends a hung wait; not a speed limit.
 
 
 @pytest.mark.asyncio
@@ -171,11 +175,14 @@ async def test_blocked_flush_refusal_carries_the_blocking_broadcast_message(owne
             await entry.publisher.task
         entry.publisher.delay = 0.01
         await document_control.handle_frame(socket, user, {**frame, "request_id": "owes"})
-        assert (await socket.next("doc_saved"))["server_saved"]
-        # The broadcast comes only after the last attempt: the backoff between attempts
-        # (delay, doubling) plus the usual 2 s for the attempts' own work.
-        backoff = sum(0.01 * 2 ** n for n in range(live_publisher.PUBLICATION_ATTEMPTS - 1))
-        broadcast = await socket.next("doc_error", timeout=backoff + 2)
+        # The attempts run on their own once the save lands, so the broadcast can reach the
+        # socket before the save's own reply. Take the two in either order.
+        frames = {}
+        while not {"doc_saved", "doc_error"} <= frames.keys():
+            sent = await asyncio.wait_for(socket.sent.get(), _HANG_GUARD_SECONDS)
+            frames[sent["type"]] = sent
+        assert frames["doc_saved"]["server_saved"]
+        broadcast = frames["doc_error"]
         assert broadcast["blocking"] and "request_id" not in broadcast
         await document_control.handle_frame(socket, user, frame)
         refusal = await socket.next("doc_error")
