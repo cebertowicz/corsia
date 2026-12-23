@@ -58,7 +58,7 @@ This is the default on macOS: no lease, no settings changed. Linux differences a
 | Read the workspace's own Git history | Refused to every agent's shell and file tools, even under a lease; agents use the workspace history and commit tools instead | Operating system for the shell, CORSIA code for file tools |
 | Read another project's chats | Allowed | — |
 | Read the rest of your home folder (Documents, Desktop, Downloads, Pictures, shell history, Mail, browser data, `~/.ssh` keys, Keychains, cloud credential folders) | Refused | Operating system |
-| Read some tool settings in your home folder: `~/.gitconfig`, most of `~/.config` (your GitHub CLI login in `~/.config/gh` included; if an agents' GitHub account is set up, that account's token instead), `~/.cache`, `~/.npm`, `~/.cargo`; and system files such as `/etc` | Allowed | — |
+| Read some tool settings in your home folder: `~/.gitconfig`, most of `~/.config` (your GitHub CLI login included, if `gh` keeps it in a file there and not in your system's credential store; if an agents' GitHub account is set up, that account's token instead), `~/.cache`, `~/.npm`, `~/.cargo`; and system files such as `/etc` | Allowed | — |
 | Write outside the workspace and registered repositories | Refused, except temporary folders (`/tmp`, the system temp folder that holds per-chat package caches), `~/.ssh/known_hosts`, and some developer-tool caches Agent Safehouse allows (such as `~/.npm`, `~/.cargo`, `~/.rustup`) | Operating system |
 | Run `sudo`, `su`, `shutdown`, disk erase, `curl … \| sh` | Refused | CORSIA code, and the OS for the privileged binaries |
 | Use your loaded SSH keys through the SSH agent (for `git push`, `ssh`) | Allowed | — |
