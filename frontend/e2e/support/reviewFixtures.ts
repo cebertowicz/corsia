@@ -51,14 +51,16 @@ export async function seedImage(request: APIRequestContext, baseTitle: string, e
 
 /**
  * A comment on the real text of "Step <n>", anchored the way the editor anchors a selection. A fixture whose text
- * the spec does not control (a seeded read-only file) passes no step and gets the plain unanchored comment.
+ * the spec does not control (a seeded read-only file) passes the passage's first word to anchor on instead;
+ * a caller passing neither gets the plain unanchored comment.
  */
-export async function comment(request: APIRequestContext, doc: Doc, body: string, step?: number) {
+export async function comment(request: APIRequestContext, doc: Doc, body: string, step?: number, anchorWord?: string) {
 	const anchored: Record<string, unknown> = {};
-	if (step !== undefined) {
-		const from = doc.text.indexOf(`Step ${step}:`), to = from + 'Step'.length;
-		expect(from, `the document holds "Step ${step}:"`).toBeGreaterThan(-1);
-		Object.assign(anchored, { anchor_text: 'Step', from_off: from, to_off: to });
+	const passage = step !== undefined ? 'Step' : anchorWord;
+	if (passage !== undefined) {
+		const from = doc.text.indexOf(passage), to = from + passage.length;
+		expect(from, `the document holds "${passage}"`).toBeGreaterThan(-1);
+		Object.assign(anchored, { anchor_text: passage, from_off: from, to_off: to });
 	}
 	const created = await request.post(`/api/artifacts/${doc.artifactId}/comments`, {
 		params: { token: TEST_TOKEN }, data: { body, delivery_policy: 'immediate', ...anchored },
@@ -99,6 +101,11 @@ function loadMarker(text: string): string {
 	if (text.includes('Step 1:')) return 'Step 1:';
 	const line = text.split('\n').map((entry) => entry.trim()).find((entry) => entry && !/^[#>*`\-\d]/.test(entry));
 	return (line ?? text).replace(/[*_`#\[\]()]/g, '').slice(0, 60);
+}
+/** The first word of the document's first prose line: an anchor passage for a fixture file the caller does not write. */
+export function anchorPassage(text: string): string {
+	const line = text.split('\n').map((entry) => entry.trim()).find((entry) => entry && !/^[#>*`\-\d]/.test(entry));
+	return (line ?? text).split(/\s+/)[0];
 }
 export async function selectThread(page: Page, doc: Doc, mode: Mode) {
 	const image = doc.name.endsWith('.png');
