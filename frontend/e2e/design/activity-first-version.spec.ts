@@ -113,7 +113,7 @@ function item(w: World, key: string, kind: Kind, title: string, label: string, h
 	};
 }
 
-/** The seven items the approved frames draw, in their order. */
+/** The six task items the approved frames draw, in their order. A document reply is not a task (#3349): it lives in Notifications. */
 function frameItems(w: World) {
 	const review = (doc: string) => ({ open: { artifact_id: w.docs[doc] }, detail: { artifact_id: w.docs[doc] } });
 	return [
@@ -148,8 +148,6 @@ function frameItems(w: World) {
 				recipient: 'the public issue “Does CORSIA run on an Intel Mac?”', provider: 'GitHub', error: null,
 				raised_at: new Date(w.now - 4 * HOUR).toISOString(), source: source(w, 'Ecosystem'),
 			} }),
-		item(w, 'reply:later-row', 'reply', 'Structured Plans replied to your comment on the plan pane’s Later row.', 'Structured Plans', 26, 7,
-			'Nothing waits on it; it’s here so you see the reply.', { open: { artifact_id: w.docs.later }, detail: { artifact_id: w.docs.later, root_id: w.comment.rootId, reply_id: w.comment.replyId } }),
 	];
 }
 
@@ -191,10 +189,10 @@ function fortyItems(w: World) {
 }
 
 /** Serves Activity's read; the dock and sidebar keep reading the real default view. */
-async function serveActivity(page: Page, w: World, items: unknown[]) {
+async function serveActivity(page: Page, w: World, items: unknown[], notifications: unknown[] = []) {
 	await page.route(/\/api\/attention\/queue\?(.*&)?view=activity/, (route) => route.fulfill({
 		status: 200, contentType: 'application/json',
-		body: JSON.stringify({ count: items.length, items, ranker: { thread_id: w.ranker, label: 'CORSIA Conductor' } }),
+		body: JSON.stringify({ count: items.length, items, ranker: { thread_id: w.ranker, label: 'CORSIA Conductor' }, notifications: { count: notifications.length, items: notifications } }),
 	}));
 }
 
@@ -228,13 +226,17 @@ test('Activity first version: built frames', async ({ page, request }) => {
 	test.setTimeout(240_000);
 	const w = await seedWorld(request);
 	const items = frameItems(w);
-	// The reply item carries the seeded comment's ids.
+	// A document reply is served as a notification, never as a task (#3349). It carries the seeded comment's ids.
+	const reply = item(w, 'reply:later-row', 'reply', 'Structured Plans replied to your comment on the plan pane’s Later row.', 'Structured Plans', 26, 7,
+		'Nothing waits on it; it’s here so you see the reply.', { open: { artifact_id: w.docs.later }, detail: { artifact_id: w.docs.later, root_id: w.comment.rootId, reply_id: w.comment.replyId } });
 
 	// Desktop: the top item opens on arrival.
-	await serveActivity(page, w, items);
+	await serveActivity(page, w, items, [reply]);
 	await arrive(page, 1440, 900);
-	await expect(rows(page)).toHaveCount(7);
+	await expect(rows(page)).toHaveCount(6);
 	await expect(openRow(page)).toContainText('saved passwords');
+	// A reply never appears in Your tasks, even though the queue serves one.
+	await expect(rows(page).filter({ hasText: 'Structured Plans replied' })).toHaveCount(0);
 	await expect(page.locator('.pane-col').getByRole('button', { name: 'Approve', exact: true })).toBeVisible({ timeout: 15_000 });
 	await shot(page, 'a-list-doc-1440.png');
 
@@ -242,7 +244,6 @@ test('Activity first version: built frames', async ({ page, request }) => {
 		[1, 'b-decision-1440.png', 'Answer'],
 		[4, 'f-task-1440.png', 'Done'],
 		[5, 'g-message-1440.png', 'Send'],
-		[6, 'h-reply-1440.png', 'Done'],
 	] as const) {
 		await rows(page).nth(index).click();
 		await expect(rows(page).nth(index)).toHaveAttribute('aria-current', 'true');
@@ -278,7 +279,9 @@ test('Activity first version: built frames', async ({ page, request }) => {
 	await page.unroute(/\/api\/attention\/queue\?(.*&)?view=activity/);
 	await serveActivity(page, w, []);
 	await reload(page);
-	await expect(page.getByText('Nothing is waiting on you.')).toBeVisible();
+	// The approved design names the empty copy once for the list and once for the pane: 'Nothing needs you.' (#3349's design, option C).
+	await expect(page.locator('.empty-line')).toHaveText('Nothing needs you.');
+	await expect(page.locator('.nothing')).toHaveText('Nothing needs you.');
 	await shot(page, 'c-empty-1440.png');
 
 	// Phone: the list first with the top item marked, then one tap opens it.
@@ -286,13 +289,15 @@ test('Activity first version: built frames', async ({ page, request }) => {
 	await serveActivity(page, w, items);
 	await page.setViewportSize({ width: 393, height: 852 });
 	await reload(page);
-	await expect(rows(page)).toHaveCount(7);
+	await expect(rows(page)).toHaveCount(6);
 	await expect(openRow(page)).toContainText('saved passwords');
 	// The pointer is still on the sidebar toggle tapped to get here; move it off so the frame shows no hover.
 	await page.mouse.move(196, 840);
 	await shot(page, 'd-list-393.png');
 	await rows(page).first().click();
-	await expect(page.getByText(/1 of 7 · Next/)).toBeVisible();
+	// There's no Next any more: you move by picking a row, and the header's back takes you to the list (#3349's design, option C).
+	await expect(page.getByRole('button', { name: /Next/ })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: /^Your tasks/ })).toBeVisible();
 	await expect(page.locator('.pane-col').getByRole('button', { name: 'Approve', exact: true })).toBeVisible({ timeout: 15_000 });
 	await shot(page, 'e-item-393.png');
 });
