@@ -88,7 +88,12 @@ def affected_thread_ids(account_id: str, *, db) -> list[str]:
     Given the binding row it already read, the owner's answer for a candidate depends only on its
     project, its model and that binding, so each distinct combination is judged once and the
     answer applies to every candidate that shares it.
+
+    Where the owner ranks accounts it counts every thread assigned to each of them. This walk
+    writes nothing, so that count is read once and passed to every combination.
     """
+    from connections.account_spread import assignment_counts
+
     account = get_account(account_id, db=db)
     provider = account['provider']
     rows = db.execute("""SELECT t.id,t.model,t.project_id,b.account_id AS bound,b.pending_account_id AS pending
@@ -100,27 +105,29 @@ def affected_thread_ids(account_id: str, *, db) -> list[str]:
                OR EXISTS (SELECT 1 FROM messages m WHERE m.thread_id=t.id
                           AND m.input_order IS NOT NULL AND m.delivery_state='queued'
                           AND m.active_turn_id IS NULL))""", (provider, provider)).fetchall()
+    counts = assignment_counts(provider, user_id=None, db=db) if rows else {}
     judged: dict[tuple, bool] = {}
     affected = []
     for row in rows:
         key = (row['project_id'], str(row['model']), row['bound'], row['pending'])
         if key not in judged:
-            judged[key] = _is_subject(account_id, provider, *key, db=db)
+            judged[key] = _is_subject(account_id, provider, *key, counts=counts, db=db)
         if judged[key]:
             affected.append(str(row['id']))
     return affected
 
 
-def _is_subject(account_id: str, provider: str, project, model: str, bound, pending, *, db) -> bool:
+def _is_subject(account_id: str, provider: str, project, model: str, bound, pending, *, counts, db) -> bool:
     """Whether a candidate with this project, model and binding is a subject of ``account_id``'s change.
 
     The canonical selection reads nothing of the thread beyond these once its binding is given.
+    ``counts`` is the caller's one read of how many threads each account is assigned.
     """
     from connections.account_policy import scoped_turn_account
 
     binding = None if bound is None else {'account_id': bound, 'pending_account_id': pending}
     selected, _ = scoped_turn_account(provider, thread_id=None, project=project,
-                                       account_id=None, model=model, db=db, binding=binding)
+                                       account_id=None, model=model, db=db, binding=binding, counts=counts)
     if selected == account_id:
         return True
     if project != '' and bound is not None and str(bound) == account_id:

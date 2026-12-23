@@ -397,8 +397,9 @@ async def test_review_missing_fires_after_45_minutes(gh, wakes, parked, monkeypa
         "a fired reason is not re-read")
     summary = wakes.await_args.args[2]
     assert summary == (
-        f"PR o/r#4: CI passed for head {H[:7]} 46 min ago, but the reviewer has not "
-        "finished. CORSIA has reported it. Do other work; do not poll."
+        f"PR o/r#4: CI passed for head {H[:7]} 46 min ago, and no review result is on "
+        "that commit. If the review is yours to start and none is running, start it now. "
+        "Otherwise CORSIA has reported it: do other work; do not poll."
     )
     assert len(parked) == 1, "the pending-reviewer wording promises a report"
 

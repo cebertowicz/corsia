@@ -151,7 +151,6 @@ async function verifyComplete(operation: UpdateOperation): Promise<void> {
 			return;
 		}
 		if (versionHashesAgree(version)) {
-			versionMismatches = 0;
 			updateConfirmed.set({ operationId: operation.operation_id, version: operation.target_version ?? get(updateStatus)?.target_version ?? null });
 			// A success greets one device; a page that only follows it confirms its own screen quietly.
 			if (operation.outcome_seen_at) shownOutcomes.add(operation.operation_id);
@@ -201,6 +200,11 @@ export async function loadUpdateStatus(refresh = false): Promise<void> {
 		});
 		if (!response.ok) throw new Error(`Update check returned ${response.status}`);
 		const status = await response.json() as UpdateStatus;
+		// What the last update's versions said is not about this one. Clear it first: the screen reads it as the status lands.
+		if (status.operation?.operation_id !== get(updateStatus)?.operation?.operation_id) {
+			versionMismatches = 0;
+			updateFailureVerdict.set(null);
+		}
 		updateStatus.set(status);
 		const serverTime = status.server_time ? Date.parse(status.server_time) : Number.NaN;
 		if (!Number.isNaN(serverTime)) updateServerClockOffsetMs.set(serverTime - Date.now());

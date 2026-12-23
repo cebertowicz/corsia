@@ -24,7 +24,7 @@ from typing import Literal
 from loguru import logger
 
 from core.lesson_files import has_section
-from core.lesson_index import NON_SYSTEM_DESCRIPTION_LIMIT, line_for
+from core.lesson_index import line_for
 from core.skill_registry_types import SkillRow
 from core.skill_validation import is_skill_file
 from core.token_estimation import _text_tokens
@@ -111,7 +111,7 @@ def delivery_for_trial(trial, path: Path, data: bytes, binding: StepBinding | No
         target = target or str(path.resolve())
         return TrialDelivery(
             lesson.id, trial.behavioral_sha256, path.resolve(), data, target,
-            line_for(trial.name, trial.description[:NON_SYSTEM_DESCRIPTION_LIMIT], path, trial=True),
+            line_for(trial.name, trial.description, path, trial=True),
         )
     payload = (
         f"[Trial section for {target}; adds {metadata.get('target_section')}; "
