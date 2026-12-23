@@ -40,8 +40,9 @@
 		phone?: boolean;
 		showBrowser?: boolean;
 		draft?: DecisionDraft;
-		onDraft: (draft: DecisionDraft) => void;
-		onClearDraft: () => void;
+		/** Both name the item whose draft it is: an answer can land after the person moved on. */
+		onDraft: (draft: DecisionDraft, key: string) => void;
+		onClearDraft: (key: string) => void;
 		noLonger?: boolean;
 		stale?: boolean;
 		/** The open document's replies were all read while it stayed open (elsewhere, or by Mark all read). */
@@ -82,6 +83,8 @@
 	/** The decision answer's retry key: kept across Try again so a retry can't answer twice. */
 	let answerMutation: string | null = null;
 
+	/** The item this pane was opened on, read once: after the person moves on, the prop is another's. */
+	const ownKey = untrack(() => item.key);
 	// Decision draft: nothing is chosen until the person chooses, even where an agent recommends an option.
 	let selected = $state<string | null>(untrack(() => draft?.selected ?? null));
 	let picked = $state<string[]>(untrack(() => [...(draft?.picked ?? [])]));
@@ -90,7 +93,7 @@
 	const rationaleOptionId = $derived(decision?.options.find((option) =>
 		Array.isArray(decision.recommendation) ? decision.recommendation.includes(option.id) : decision.recommendation === option.id,
 	)?.id ?? null);
-	function saveDraft() { onDraft({ selected, picked: [...picked], other }); }
+	function saveDraft() { onDraft({ selected, picked: [...picked], other }, ownKey); }
 	let lookup = $state<DocumentLookup | { status: 'resolving' } | null>(null);
 
 	// A document item opens in Activity's workspace as its only tab; the item it replaces is closed through the
@@ -152,7 +155,7 @@
 				picked: isPickAny(d) ? [...picked] : null,
 				other,
 			}, answerMutation);
-			if (outcome.status === 'ok') onClearDraft();
+			if (outcome.status === 'ok') onClearDraft(ownKey);
 			if (outcome.status === 'ok' || outcome.status === 'gone') answerMutation = null;
 			return answerPressed(outcome);
 		});
