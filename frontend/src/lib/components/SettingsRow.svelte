@@ -73,7 +73,7 @@
 
 <div class="settings-row" class:stack={stackActions} class:with-chev={chevron} data-settings-row={rowName} {...menu.rowHandlers(rowName)}>
 	{#if onOpen}
-		<button type="button" class="face open" aria-label={ariaLabel} aria-expanded={expanded} onclick={onOpen}>{@render content()}</button>
+		<button type="button" class="face open press-tint" aria-label={ariaLabel} aria-expanded={expanded} onclick={onOpen}>{@render content()}</button>
 	{:else}
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 		<div class="face" tabindex={menuItems.length ? 0 : undefined}>{@render content()}</div>
@@ -89,6 +89,7 @@
 
 <style>
 	.settings-row {
+		position: relative;
 		display: flex; align-items: center; gap: var(--space-2);
 		min-height: var(--list-row-min-height);
 		border-radius: var(--radius-sm);
@@ -97,6 +98,8 @@
 	@media (hover: hover) {
 		.settings-row:hover { background: var(--bg-hover); }
 	}
+	/* The hover fill takes in the actions and the chevron, so the pressed one does too. */
+	.settings-row:has(> .face.open:active) { background: var(--press-bg); }
 	.face {
 		flex: 1; min-width: 0;
 		display: flex; align-items: center; gap: var(--space-3);
@@ -106,6 +109,8 @@
 		font: inherit; color: inherit; text-align: left;
 	}
 	.face.open { cursor: pointer; }
+	/* The press area is the whole hover fill, so a press on the chevron opens the row too. The row's own actions sit above it. */
+	.face.open::after { content: ''; position: absolute; inset: 0; }
 	/* The actions drop below the copy only when the row is too narrow for both, so the second line is never cut to make room.
 	   Dropped or not, they end on the row's content edge, in the same column as every other row's controls. */
 	.settings-row.stack { flex-wrap: wrap; }
@@ -138,6 +143,6 @@
 	/* Controls end on the row's content edge, with the trailing detail and chevron. A trailing
 	   text action keeps its symmetric hit area, so its fill runs out to the row edge instead. */
 	/* Never wider than the row: a control that sizes to its content (a select holding a long model name) is cut to the row instead of widening the pane. */
-	.actions { flex-shrink: 0; min-width: 0; max-width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: var(--space-1); padding-right: var(--space-2); }
+	.actions { position: relative; flex-shrink: 0; min-width: 0; max-width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: var(--space-1); padding-right: var(--space-2); }
 	.actions > :global(.btn.ghost:last-child) { margin-right: calc(-1 * var(--button-pad-x-sm)); }
 </style>
