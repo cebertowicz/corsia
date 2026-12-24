@@ -137,10 +137,10 @@ class ProcessMetadata:
     pid: int
     parent_pid: int
     name: str
-    executable: str
+    executable: str | None
     arguments: tuple[str, ...]
     create_time: float
-    executable_fingerprint: str
+    executable_fingerprint: str | None
 
 
 @dataclass(slots=True)
@@ -251,7 +251,7 @@ def validate_bound_process(
     *,
     pid: int,
     create_time: float,
-    executable_fingerprint: str,
+    executable_fingerprint: str | None,
 ) -> psutil.Process:
     if (
         isinstance(pid, bool)
@@ -292,7 +292,7 @@ def signal_bound_process(
     *,
     pid: int,
     create_time: float,
-    executable_fingerprint: str,
+    executable_fingerprint: str | None,
     signal_name: str,
 ) -> None:
     """Revalidate and signal exactly one PID from a discovery binding."""
