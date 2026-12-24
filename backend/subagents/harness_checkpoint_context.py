@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
+
 if TYPE_CHECKING:
     from history.types import AssistantStepBatch, PortableTurn
 
@@ -270,3 +272,20 @@ async def read_boundary_contexts(
     )
     checkpoint_context = await read(live, thread_id, harness)
     return (checkpoint_context if context is None else context), checkpoint_context
+
+
+async def newer_install_overtook(
+    thread_id: str, turn_id: str, refused_checkpoint_id: str | None,
+) -> bool:
+    """Whether a checkpoint installed after the one a refused swap was adopting."""
+    from infra.checkpoint_queries import current_installed
+    from infra.db_async import run_in_db
+
+    newer = await run_in_db(current_installed, thread_id)
+    if newer is None or newer.id == refused_checkpoint_id:
+        return False
+    logger.info(
+        "checkpoint.redecided thread={} turn={} refused_checkpoint={} newer_checkpoint={}",
+        thread_id, turn_id, refused_checkpoint_id, newer.id,
+    )
+    return True
