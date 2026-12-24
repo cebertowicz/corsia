@@ -66,16 +66,24 @@ export function dueMark(item: ActivityQueueItem): string | null {
 /**
  * A Later row's reason, under its title: "Set aside by you", "Set aside by you until Monday", "Due Monday",
  * "Set aside by Ecosystem: waiting on the release", "Set aside by CORSIA Conductor: <the lead's reason>".
- * The lead's name is the list's ranker; its reason is whole here, and the row clips it to two lines.
+ * The lead is the one who leads the item's own project, whichever list shows it, so its name comes with the reason.
+ * The reason is whole here, and the row clips it to two lines.
  */
-export function reasonLine(item: ActivityQueueItem, today: string, ranker: string | null): string {
+export function reasonLine(item: ActivityQueueItem, today: string): string {
 	const why = item.place_reason;
 	if (!why) return 'Set aside';
 	if (why.by === 'person') return why.reason === 'until' && why.date ? `Set aside by you until ${dayWord(why.date, today)}` : 'Set aside by you';
 	if (why.by === 'asker') return why.date ? `Due ${dayWord(why.date, today)}` : 'Set aside';
 	if (why.by === 'agent') return why.note ? `Set aside by ${why.note}` : 'Set aside';
-	if (why.by !== 'lead' || !ranker) return 'Set aside';
-	return why.note ? `Set aside by ${ranker}: ${why.note}` : `Set aside by ${ranker}`;
+	if (why.by !== 'lead' || !why.name) return 'Set aside';
+	return why.note ? `Set aside by ${why.name}: ${why.note}` : `Set aside by ${why.name}`;
+}
+
+/** Why an open Today row is there: "Brought forward by <lead>: <its reason>" for an item its asker dated ahead, else its rank's reason. */
+export function whyHere(item: ActivityQueueItem): string {
+	const why = item.place_reason;
+	if (why?.reason === 'pulled_up' && why.name && why.note) return `Brought forward by ${why.name}: ${why.note}`;
+	return item.rank ? `Why it’s here: ${item.rank.reason}` : 'Not ranked yet';
 }
 
 /** What the set-aside menu offers. */
