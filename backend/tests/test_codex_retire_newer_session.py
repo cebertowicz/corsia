@@ -357,6 +357,27 @@ async def test_session_whose_stop_failed_is_replaced_and_stopped_again_at_shutdo
     assert [session for _, session in codex_runtime_support._SET_ASIDE_SESSIONS.values()] == [old] * survives
 
 
+async def test_cancelled_shutdown_still_stops_every_session_that_was_set_aside():
+    from subagents import codex_runtime, codex_runtime_support
+
+    held, other = (_make_mock_app_session(name) for name in ("provider-held", "provider-other"))
+    for thread_id, session in ((THREAD, held), ("retire-other-thread", other)):
+        session.closing = True
+        codex_runtime._APP_SESSIONS[thread_id] = session
+        assert codex_runtime_support.set_aside_closing_session(thread_id) is True
+    stopping, _never_exits = _hold_terminate(held)
+
+    shutdown = asyncio.create_task(codex_runtime.shutdown_all())
+    async with asyncio.timeout(_HANG_LIMIT_SECONDS):
+        await stopping.wait()
+        shutdown.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await shutdown
+
+    other.terminate.assert_awaited_once()
+    assert list(codex_runtime_support._SET_ASIDE_SESSIONS.values()) == [(THREAD, held)]
+
+
 async def test_session_that_a_running_turn_still_owns_is_not_set_aside(isolated_db):
     from subagents import codex_runtime, codex_runtime_support
 

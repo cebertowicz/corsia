@@ -1218,7 +1218,7 @@ async def shutdown_all() -> None:
                 thread_id,
                 exc,
             )
-    failures += await _shutdown_set_aside_sessions()
+    pending_cancel = await _shutdown_set_aside_sessions(failures, pending_cancel)
     remaining_live = _LIVE.ids()
     remaining_app = tuple(_APP_SESSIONS)
     if remaining_live or remaining_app:

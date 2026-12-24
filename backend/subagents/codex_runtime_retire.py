@@ -300,15 +300,19 @@ async def _shutdown_idle_app_owner(thread_id: str) -> None:
     raise RuntimeError(f"{thread_id}: idle app-server session survived shutdown")
 
 
-async def _shutdown_set_aside_sessions() -> list[str]:
-    """Stop each set-aside app-server again; return a line for each whose exit is still unconfirmed."""
-    failures: list[str] = []
+async def _shutdown_set_aside_sessions(
+    failures: list[str], pending_cancel: asyncio.CancelledError | None,
+) -> asyncio.CancelledError | None:
+    """Stop each set-aside app-server again; add the survivors to failures and return the first cancel."""
     for key, (thread_id, session) in list(_SET_ASIDE_SESSIONS.items()):
         try:
             await session.terminate()
+        except asyncio.CancelledError as exc:
+            pending_cancel = pending_cancel or exc
+            log.warning("codex_runtime: stopping a replaced app-server of %s was cancelled; still tracked", thread_id)
         except Exception as exc:  # noqa: BLE001 — an unconfirmed exit stays tracked and is reported
             log.error("codex_runtime: a replaced app-server of %s survived shutdown: %s", thread_id, exc)
             failures.append(f"{thread_id}: a replaced app-server survived shutdown: {exc}")
         else:
             _SET_ASIDE_SESSIONS.pop(key, None)
-    return failures
+    return pending_cancel
