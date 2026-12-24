@@ -131,6 +131,68 @@ test('coming back to an item in Activity shows its tab among many', async ({ pag
 	await expect(openTab, 'the open document’s tab is whole in the strip').toBeInViewport({ ratio: 0.99 });
 });
 
+/** The bar a closed document had is kept for its return, but only while the ask is still open. */
+test('going back to a chat never moves the text, its ask still open or answered on another device meanwhile', async ({ page, request }, info) => {
+	test.skip(info.project.name === 'chromium-mobile', 'on a phone the ask sits below the text');
+	page.setDefaultTimeout(15_000);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const title = `ended-${Date.now()}`;
+	const chats = [];
+	for (const name of ['first', 'second']) {
+		const id = await createThread(request, `${title}-${name}`);
+		const doc = await createDocument(request, id, `${title}-${name}.md`);
+		raiseAsk(id, doc.artifactId, `Review the ${name}`);
+		chats.push({ id, name: `${title}-${name}`, doc });
+	}
+	await page.addInitScript((open) => {
+		localStorage.setItem('corsia:artifactWorkspace:v1', JSON.stringify({ threads: Object.fromEntries(open.map(({ id, doc }) => [id, {
+			tabs: [{ kind: 'document', instanceId: `doc-${id}`, artifactId: doc.artifactId, path: doc.docPath, title: doc.name, threadId: null, loadedRevision: null, latestRevision: null, status: 'ready' }],
+			activeTabId: `doc-${id}`, visible: true, activeSurface: 'artifact',
+		}])), splitWidth: null }));
+	}, chats);
+	await loginByUrl(page);
+	const [first, second] = chats;
+	const approve = page.getByRole('button', { name: /^Approve/ });
+	const open = async (chat: typeof first) => {
+		await sidebarThread(page, chat.name).click();
+		await expect(page.locator('.cm-content')).toContainText(chat.doc.body);
+	};
+	/** Every place the chat's text is drawn at, frame by frame, from the press until its bar's own read has long answered. */
+	const placesOnReturn = async (chat: typeof first) => {
+		await page.evaluate((body) => {
+			const tops: number[] = [];
+			(window as unknown as { tops: number[] }).tops = tops;
+			const read = () => {
+				const text = [...document.querySelectorAll<HTMLElement>('.cm-content')].find((node) => node.offsetParent !== null && node.textContent?.includes(body));
+				const top = text && Math.round(text.getBoundingClientRect().top);
+				if (top !== undefined && top !== tops.at(-1)) tops.push(top);
+				requestAnimationFrame(read);
+			};
+			requestAnimationFrame(read);
+		}, chat.doc.body);
+		const answered = page.waitForResponse((response) => response.url().includes(`/api/attention/${chat.doc.artifactId}/review`));
+		await open(chat);
+		await answered;
+		await page.waitForTimeout(800);
+		return page.evaluate(() => (window as unknown as { tops: number[] }).tops);
+	};
+
+	for (const chat of chats) { await open(chat); await expect(approve).toBeVisible(); }
+	expect(await placesOnReturn(first), 'the ask is still open: the text is drawn under its bar from the first frame').toHaveLength(1);
+	await expect(approve).toBeVisible();
+	await open(second);
+
+	const review = await (await request.get(`/api/attention/${first.doc.artifactId}/review`, { params: { token: TEST_TOKEN } })).json();
+	const sent = await request.post(`/api/attention/${first.doc.artifactId}/clear`, {
+		params: { token: TEST_TOKEN }, data: { token: TEST_TOKEN, outcome: 'answer', verdict: 'approved', note: null, hold_ids: review.hold_ids },
+	});
+	expect(sent.ok(), await sent.text()).toBeTruthy();
+	// Long enough for the page to hear of it and read the closed document's ask again.
+	await page.waitForTimeout(2_000);
+	expect(await placesOnReturn(first), 'the ask ended: the text is drawn at its own place from the first frame').toHaveLength(1);
+	await expect(approve).toBeHidden();
+});
+
 /** In a short row the other tabs give their room before the open one does, but never vanish while the row has room for both. */
 test('the open file keeps its name among many tabs', async ({ page, request }, info) => {
 	test.skip(info.project.name === 'chromium-mobile', 'a phone names the open document instead of showing a strip');
