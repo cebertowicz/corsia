@@ -8,6 +8,7 @@ tools that validate and signal a discovered process.
 from __future__ import annotations
 
 import math
+import os
 from typing import Sequence
 
 import psutil
@@ -96,14 +97,17 @@ def metadata_for_process(process: psutil.Process, values: frozenset[str] | None)
     """One process's metadata, its arguments with every saved value blanked as out of a command's output.
 
     ``values`` comes from :func:`saved_values`; when it is None (they couldn't be read) the arguments are empty.
-    A running process whose executable can't be read (macOS withholds a hardened app's) keeps its other fields, with
-    ``executable`` and ``executable_fingerprint`` None; nothing can signal it without a fingerprint.
+    When the system denies the executable of a process of CORSIA's own account (macOS withholds a hardened app's),
+    its other fields are kept, with ``executable`` and ``executable_fingerprint`` None; nothing can signal it without
+    a fingerprint. Any other process whose executable can't be read is unavailable, as Linux denies it for every
+    other account's process.
     """
     try:
         arguments = process.cmdline()
         parent_pid = process.ppid()
         name = process.name()
         create_time = process.create_time()
+        own_account = process.uids().real == os.getuid()
     except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
         raise ProcessBindingError("process metadata is unavailable") from exc
     if not math.isfinite(create_time):
@@ -113,7 +117,7 @@ def metadata_for_process(process: psutil.Process, values: frozenset[str] | None)
     try:
         executable, executable_fingerprint = fingerprint_executable(process)
     except ProcessBindingError as exc:
-        if isinstance(exc.__cause__, psutil.NoSuchProcess):
+        if not (own_account and isinstance(exc.__cause__, psutil.AccessDenied)):
             raise
         executable = executable_fingerprint = None
     return ProcessMetadata(

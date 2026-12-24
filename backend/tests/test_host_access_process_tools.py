@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -144,9 +145,13 @@ async def test_process_discover_consumes_permit_before_psutil_read(
 class _HostProcess:
     """A process as psutil shows it, where reading the executable fails with ``exe_error``."""
 
-    def __init__(self, pid: int, exe_error: Exception) -> None:
+    def __init__(self, pid: int, exe_error: Exception, uid: int | None = None) -> None:
         self.pid = pid
         self._exe_error = exe_error
+        self._uid = os.getuid() if uid is None else uid
+
+    def uids(self) -> SimpleNamespace:
+        return SimpleNamespace(real=self._uid)
 
     def cmdline(self) -> list[str]:
         return ["model-server", "--token", "literal-secret"]
@@ -220,6 +225,20 @@ def test_process_discovery_still_leaves_out_a_process_that_ended_mid_read(monkey
     monkeypatch.setattr(process_discovery.psutil, "Process", lambda _pid: ended)
 
     assert process_discovery.discover_processes(pid=4242) == ()
+
+
+def test_process_discovery_leaves_out_another_accounts_process_with_a_denied_executable(monkeypatch) -> None:
+    """Linux denies it for kernel threads and every other account; they must not fill the answer."""
+    import psutil
+
+    from host_access import process_discovery
+
+    others = [_HostProcess(pid, psutil.AccessDenied(pid), uid=os.getuid() + 1) for pid in range(100, 160)]
+    own = _HostProcess(4242, psutil.AccessDenied(4242))
+    monkeypatch.setattr(process_discovery, "saved_values", frozenset)
+    monkeypatch.setattr(process_discovery.psutil, "process_iter", lambda _attrs: iter([*others, own]))
+
+    assert [found.pid for found in process_discovery.discover_processes()] == [4242]
 
 
 def test_a_signal_target_whose_executable_becomes_unreadable_is_refused(monkeypatch) -> None:

@@ -251,7 +251,7 @@ def validate_bound_process(
     *,
     pid: int,
     create_time: float,
-    executable_fingerprint: str | None,
+    executable_fingerprint: str,
 ) -> psutil.Process:
     if (
         isinstance(pid, bool)
@@ -292,7 +292,7 @@ def signal_bound_process(
     *,
     pid: int,
     create_time: float,
-    executable_fingerprint: str | None,
+    executable_fingerprint: str,
     signal_name: str,
 ) -> None:
     """Revalidate and signal exactly one PID from a discovery binding."""
