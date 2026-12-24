@@ -7,7 +7,8 @@ import re
 from typing import Callable, Sequence
 
 from host_access import browser_dom_hit
-from host_access.browser_cdp import CdpClient, Rect, RunCommand, border_rect, protocol_int
+from host_access.browser_cdp import CdpClient, RunCommand, protocol_int
+from host_access.browser_cdp_box import Rect, border_rect
 from host_access.browser_cdp_frames import Session
 from host_access.browser_dom_frames import FrameWalk, locate_in_frames, moved, shifted, walk_frames
 from host_access.browser_dom_hit import (

@@ -61,7 +61,7 @@ async def _click_wrapped(run: RunCommand, endpoint: str, args: Sequence[str], ti
                 return None
             found = await browser_dom_write.locate_target(run, page, args[1], by_line=True, limited=False, walk=walk)
             if found is not None and not found.on_a_line:
-                return None  # no line is at the middle, but something else of the link's is, such as an image
+                return None  # the page has changed since the look, and the link is at the middle now
             if found is not None:
                 pressing = True
                 opened_box = await _press(run, found, args)

@@ -5,7 +5,8 @@ import re
 from dataclasses import dataclass
 
 from host_access import browser_cli
-from host_access.browser_cdp import RunCommand, border_rect, protocol_int
+from host_access.browser_cdp import RunCommand, protocol_int
+from host_access.browser_cdp_box import border_rect
 from host_access.browser_cdp_frames import PAGE_CHECK_FAILED, Session
 from host_access.browser_session_state import BrowserSessionError
 
@@ -14,8 +15,9 @@ from host_access.browser_session_state import BrowserSessionError
 # runs a box command and a hit test, so the wait is longer than reads times interval.
 SETTLE_INTERVAL = 0.05
 SETTLE_READS = 40
-# The boxes of a target's lines, when its text wraps and none of them holds the middle of its outline. Elements with
-# this outline that aren't nested in one another could each be the target, so they give no lines.
+# The boxes of a target's lines, when its text wraps and a press at the middle of its outline would miss it: neither a
+# line nor anything inside it that takes a press, such as an image, is there. Elements with this outline that aren't
+# nested in one another could each be the target, so they give no lines.
 _LINES = """function(box) {
   const near = (rect) => ['x', 'y', 'width', 'height'].every((key) => Math.abs(rect[key] - box[key]) <= 1);
   const roots = [document], outlined = [];
@@ -38,7 +40,13 @@ _LINES = """function(box) {
   const x = box.x + box.width / 2, y = box.y + box.height / 2;
   // Within a pixel of a line's edge the hit test, which rounds, may already miss the line.
   const holds = (rect) => x > rect.left + 1 && x < rect.right - 1 && y > rect.top + 1 && y < rect.bottom - 1;
-  if (outlined.some((element) => Array.from(element.getClientRects()).some(holds))) return [];
+  const atMiddle = (element) => Array.from(element.getClientRects()).some(holds);
+  const takesPress = (element) => {
+    const style = getComputedStyle(element);
+    return style.visibility === 'visible' && style.pointerEvents !== 'none';
+  };
+  if (outlined.some(atMiddle)) return [];
+  if (Array.from(chain[0].querySelectorAll('*')).some((inside) => atMiddle(inside) && takesPress(inside))) return [];
   const lines = Array.from(chain[0].getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0);
   return lines.length > 1 ? lines.map(({x, y, width, height}) => ({x, y, width, height})) : [];
 }"""
@@ -95,10 +103,10 @@ async def node_for_box(cdp: Session, box: dict, *, strict: bool = False, max_anc
 
 
 async def blank_centre_lines(cdp: Session, box: dict, frame_id: str | None = None) -> list[dict]:
-    """The line boxes of the wrapped element with this box, when the middle of the box is on none of them.
+    """The line boxes of the wrapped element with this box, when a press at the middle of the box would miss it.
 
     A link that wraps can be blank in the middle of its outline: the gap between two lines, or the empty end of a
-    short one. A click there misses the link. Anything else, a covered target included, gives no lines.
+    short one. Anything else gives no lines: a covered target, or a link with its own image at the middle.
     """
     result = await cdp.call(
         "Runtime.callFunctionOn", executionContextId=await isolated_context(cdp, frame_id), functionDeclaration=_LINES,

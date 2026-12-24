@@ -346,7 +346,10 @@ async def test_native_pane_open_writes_reach_targets_a_smooth_scroll_brings_into
 
 @pytest.mark.parametrize('pane', ['closed', 'open'])
 async def test_a_click_opens_a_link_that_wraps_around_a_blank_middle_in_chrome(native_owner, monkeypatch, pane):
-    """The middle of the link's outline is on neither of its lines, on the page and in a frame."""
+    """The middle of the link's outline is on neither of its lines, on the page and in a frame.
+
+    The page also has a frame that isn't displayed and a display: contents wrapper, neither of which has a box.
+    """
     from host_access import browser_control
     thread = f'native-wrapped-link-{pane}'
     monkeypatch.setattr(browser_pane.PROCESS_OWNER, 'browser_sessions', lambda: native_owner)
@@ -384,8 +387,10 @@ async def test_a_click_opens_a_wrapped_link_inside_a_frame_from_another_site_in_
         assert not (await native_owner.run(thread, ('open', f'{base}/wrapped-far'))).startswith('Error:')
         await title_becomes('blank middle true')
         async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread)) as cdp:
-            # A frame in the page's own process would prove nothing here, so it must attach as a target of its own.
-            assert [frame.cross_process for frame in (await walk_frames(cdp)).frames] == [True]
+            # Frames in the page's own process would prove nothing here, so each must attach as a target of its own:
+            # the one that isn't displayed, and the one with the link.
+            walk = await walk_frames(cdp)
+            assert sorted((frame.cross_process, frame.viewport is not None) for frame in walk.frames) == [(True, False), (True, True)]
         snapshot = await native_owner.run(thread, ('snapshot', '-i'), session='existing')
         ref = re.search(r'"See all" \[ref=(e\d+)\]', snapshot)
         assert ref, snapshot
@@ -406,12 +411,25 @@ async def test_a_click_on_a_wrapped_link_that_opens_a_confirm_box_says_so_and_re
 
 
 async def test_a_click_on_a_wrapped_link_with_its_own_image_at_the_middle_stays_a_real_press_in_chrome(native_owner):
-    """No line of the link holds its middle, but its image does, so the click must reach the page as the browser's own input."""
+    """No line of the link holds its middle, but its image does, so the click must reach the page as the browser's own input.
+
+    That is decided by the look at the page, before the link is searched for, so it holds when the link can't be found.
+    """
+    from host_access import browser_dom_hit
     thread = 'native-wrapped-image'
     with popup_fixture() as base:
         assert not (await native_owner.run(thread, ('open', f'{base}/wrapped-image'))).startswith('Error:')
         shape = await native_owner.run(thread, ('eval', 'imageMiddle()'), session='existing')
         assert 'true' in shape, shape
+        async with browser_cdp.CdpClient(await native_owner.page_endpoint(thread)) as cdp:
+            async def lines(style):
+                box = (await cdp.call('Runtime.evaluate', returnByValue=True, expression=f"""(() => {{
+                    document.querySelector('svg').style.cssText = 'background: #ccc; {style}';
+                    const {{x, y, width, height}} = document.querySelector('#pic').getBoundingClientRect();
+                    return {{x, y, width, height}}; }})()"""))['result']['value']
+                return bool(await browser_dom_hit.blank_centre_lines(cdp, box))
+            # An image that takes no press leaves the middle blank.
+            assert [await lines('visibility: hidden'), await lines('pointer-events: none'), await lines('')] == [True, True, False]
         said = await native_owner.run(thread, ('click', '#pic'), session='existing')
         assert 'trusted true' in await native_owner.run(thread, ('get', 'title'), session='existing'), said
 
@@ -724,8 +742,10 @@ def popup_fixture():
         '/wrapped': b'''<!doctype html><title>Wrapped</title>
             <p><span style="display: inline-block; width: 300px">Notice</span><a href="#" id="ask"
               onclick="if (location.hash) confirm('Open it?'); document.title = 'page link'; return false">Read <br>more</a></p>
-            <iframe style="width: 500px; height: 120px" srcdoc="<p><span style='display: inline-block; width: 200px'>List</span><a
-              href='#' onclick='top.document.title = &quot;frame link&quot;; return false'>See <br>all</a></p>"></iframe>
+            <iframe style="width: 500px; height: 120px" srcdoc="<div style='display: contents'><p><span
+              style='display: inline-block; width: 200px'>List</span><a href='#'
+              onclick='top.document.title = &quot;frame link&quot;; return false'>See <br>all</a></p></div>"></iframe>
+            <iframe style="display: none" srcdoc="<p>Helper</p>"></iframe>
             <script>function blankMiddle() {
               return [document, document.querySelector('iframe').contentDocument].every(page => {
                 const link = page.querySelector('a'), box = link.getBoundingClientRect();
@@ -733,12 +753,17 @@ def popup_fixture():
         # The same kind of link in a frame from another site, which Chrome runs in a process of its own.
         '/wrapped-far': b'''<!doctype html><title>Far</title><script>
             addEventListener('message', event => { document.title = event.data; });
-            const frame = document.createElement('iframe');
+            const far = location.origin.replace('127.0.0.1', 'localhost');
+            const helper = document.createElement('iframe'), frame = document.createElement('iframe');
+            helper.style = 'display: none';
+            helper.src = far + '/popup';
+            // The link's frame comes after the helper has loaded, so its message means both are in place.
+            helper.onload = () => document.documentElement.append(frame);
             frame.style = 'display: block; width: 500px; height: 120px';
-            frame.src = location.origin.replace('127.0.0.1', 'localhost') + '/wrapped-far-child';
-            document.documentElement.append(frame);</script>''',
-        '/wrapped-far-child': b'''<!doctype html><p><span style="display: inline-block; width: 200px">List</span><a href="#"
-            onclick="parent.postMessage('far link', '*'); return false">See <br>all</a></p>
+            frame.src = far + '/wrapped-far-child';
+            document.documentElement.append(helper);</script>''',
+        '/wrapped-far-child': b'''<!doctype html><div style="display: contents"><p><span style="display: inline-block; width: 200px">List</span><a href="#"
+            onclick="parent.postMessage('far link', '*'); return false">See <br>all</a></p></div>
             <script>const link = document.querySelector('a'), box = link.getBoundingClientRect();
               const middle = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
               parent.postMessage('blank middle ' + !link.contains(middle), '*');</script>''',

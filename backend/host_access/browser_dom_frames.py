@@ -18,7 +18,8 @@ from math import inf, isfinite
 from websockets.exceptions import WebSocketException
 
 from host_access import browser_cdp_frames, browser_dom_hit
-from host_access.browser_cdp import CdpClient, Rect, RunCommand, protocol_int
+from host_access.browser_cdp import CdpClient, RunCommand, protocol_int
+from host_access.browser_cdp_box import Rect, box_model
 from host_access.browser_cdp_frames import PAGE_CHECK_FAILED, Session
 from host_access.browser_dom_hit import (
     Located, cover_tag, in_viewport, is_empty, isolated_context, node_at_centre, node_for_box, page_viewport, read_box,
@@ -285,7 +286,11 @@ async def _hit_at_centre(page: CdpClient, frame: ChildFrame, box: dict,
 
 
 async def _owner_viewport(page: Session, owner: int) -> Rect | None:
-    content = (await page.call("DOM.getBoxModel", backendNodeId=owner)).get("model", {}).get("content")
+    """Where a frame's document shows, or None when nothing in it can be seen: no box, or an empty one."""
+    model = await box_model(page, backendNodeId=owner)
+    if model is None:
+        return None
+    content = model.get("content")
     if (not isinstance(content, list) or len(content) < 8
             or not all(_number(value) for value in content[:8])):
         raise BrowserSessionError(PAGE_CHECK_FAILED)
