@@ -212,7 +212,10 @@ def _prepare(row: Mapping[str, Any], run_input: Mapping[str, Any], shipped=None)
                                   "cloud model. Choose a local model, or allow cloud models for this project.")
     if model_row is None:
         raise inputs.StartRefused("refused: this model can't be found. Choose another model for this chat.")
-    if status_row is None:  # withdrawn: switched off or unavailable, so the chat can't run on it either
+    if status_row is None:  # withdrawn, so the chat can't run on it either
+        if not model_row["enabled"]:
+            raise inputs.StartRefused(f"refused: your model {name} is turned off. "
+                                      "Turn it on, or choose another model for this chat.")
         raise inputs.StartRefused(f"refused: your model {name} can't run now. "
                                   "Choose a model that is ready for this chat.")
     wait.check_runs(status_row, name, project, db)

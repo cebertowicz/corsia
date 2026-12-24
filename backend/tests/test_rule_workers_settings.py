@@ -200,18 +200,20 @@ async def test_a_rule_start_naming_another_switched_off_model_is_refused(world):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("state", "said"), [
     ("missing", "refused: this model can't be found. Choose another model for this chat."),
-    ("withdrawn", "can't run now. Choose a model that is ready for this chat."),
+    ("enabled", "is turned off. Turn it on, or choose another model for this chat."),
+    ("available", "can't run now. Choose a model that is ready for this chat."),
 ])
 async def test_an_own_model_the_chat_cannot_run_on_is_refused_with_its_fix(world, spawned, state, said):
-    """No catalog row, or a switched-off native model: the chat's own turns are refused too."""
+    """No catalog row, or a native model switched off or unavailable: the chat's own turns are refused too."""
     from automation import worker_runner
     from infra.database import get_db, write_transaction
     from llm.catalog import update_model
 
     model = "claude-code/no-such-model"
-    if state == "withdrawn":
-        model = get_db().execute("SELECT id FROM models WHERE harness='native' LIMIT 1").fetchone()[0]
-        assert update_model(model, {"enabled": 0})
+    if state != "missing":
+        model = get_db().execute("SELECT id FROM models WHERE harness='native' AND enabled=1 AND available=1 "
+                                 "LIMIT 1").fetchone()[0]
+        assert update_model(model, {state: 0})
     with write_transaction(None, scope="rule_worker_own_model") as db:
         db.execute("UPDATE threads SET model=? WHERE id=?", (model, OWNER))
     await make_rule()
