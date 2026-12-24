@@ -27,6 +27,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - The Biggest changes list on the Measurement screen, which agents can also ask for, now takes less work to put together. Before, CORSIA looked up evidence for every finished task, though only a task with a size rating needs it. With many finished tasks on a busy computer, the list could take too long and fail.
 - When agents' use of a saved login ends, a tab of that site that has already closed no longer makes the agents' browser close too.
 - When an agent adds a task in front of another one in its plan, or splits a task in two, the new task now lands right beside it. Before, it landed lower down whenever something above had already finished.
+- When an agent asks how many hours agents worked, or what each kind of work used, over the last hour or two, CORSIA now goes straight to the calls made in that time. Before, it checked every chat you have ever had for them, which with thousands of chats on a busy computer could take too long and fail.
 - When several chats start or resume together right after CORSIA starts, their first replies no longer fail because CORSIA was still setting up how it reads model answers. Before, a chat on a local model, or on a model used through an API key, could end in an error then, and CORSIA didn't try again.
 
 ## v0.5.3 — Steadier updates for large databases, fixes for several slow-disk freezes, and a shorter model list
