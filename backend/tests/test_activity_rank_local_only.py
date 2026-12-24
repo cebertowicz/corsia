@@ -147,6 +147,26 @@ def test_a_marked_chat_is_read_on_a_local_model_and_leaves_other_chats_alone(db,
     assert _items(rank) == before
 
 
+@pytest.mark.parametrize("status", ["preparing", "failed"])
+@pytest.mark.parametrize(("model", "pending", "withheld"), [
+    ("cloud", "local", True), ("local", "cloud", True), ("cloud", "cloud", True), ("local", "local", False)])
+def test_a_reader_switching_models_is_judged_by_both(
+    db, rank, monkeypatch, status, model, pending, withheld,  # noqa: F811
+):
+    from infra import local_only
+
+    monkeypatch.setattr(local_only, "_is_cloud", lambda selector, *, db: selector.startswith("cloud"))
+    hidden = _task_ask(db)["key"]
+    before = _items(rank)[hidden]
+    _mark(db, "owner")
+    db.execute("UPDATE threads SET model=?, pending_model=?, switch_status=? WHERE id='agent'",
+               (f"{model}/now", f"{pending}/next", status))
+    db.commit()
+    after = _items(rank)[hidden]
+    assert (after["title"] == WITHHELD_LOCAL_ONLY_CHAT) is withheld
+    assert (after == before) is not withheld
+
+
 def test_a_held_message_follows_the_chat_that_wrote_it(db, rank):  # noqa: F811
     from infra import held_replies
 

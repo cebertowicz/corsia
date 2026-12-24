@@ -66,7 +66,11 @@ def project(value: Any, key: str = "", *, words: str = WITHHELD_LOCAL_ONLY) -> A
 
 def withheld_projects(recipient: str | None, *, db) -> frozenset[str]:
     """The Local only projects whose text is withheld from recipient."""
-    local_only = frozenset(cloud_off_project_ids(db=db))
+    return _outside(recipient, frozenset(cloud_off_project_ids(db=db)), db=db)
+
+
+def _outside(recipient: str | None, local_only: frozenset[str], *, db) -> frozenset[str]:
+    """Those of these Local only projects that recipient is fenced from."""
     if not local_only:
         return local_only
     fenced = fenced_project_ids(read_caller(recipient, db=db), db=db)
@@ -86,9 +90,10 @@ def fences_thread(
     row = db.execute("SELECT project_id FROM threads WHERE id=?", (owner,)).fetchone()
     if row is None or row["project_id"] is None:
         return False
-    if withheld is None:
-        withheld = withheld_projects(recipient, db=db)
-    return str(row["project_id"]) in withheld
+    project_id = str(row["project_id"])
+    if withheld is None:  # only this project matters, so the reader is looked up only if it is Local only
+        withheld = _outside(recipient, frozenset(cloud_off_project_ids(db=db)) & {project_id}, db=db)
+    return project_id in withheld
 
 
 def for_thread(value: Any, *, recipient: str | None, owner: str | None, db) -> Any:
@@ -121,7 +126,7 @@ def _marked_rows(rows: list[dict], recipient: str | None, *, db) -> frozenset[st
     """The keys of rows whose words come from a chat marked Local only and may not reach recipient.
 
     A message from such a chat waits for the person when its reader is on a cloud model
-    (``send_needs_hold``); its ask's words follow the same rule. A held message is its sender's,
+    (``send_needs_hold``); its ask's words are withheld from one too. A held message is its sender's,
     which may be a worker under the chat the row names.
     """
     keys = {row["key"]: row["source"]["thread_id"] for row in rows}
@@ -133,14 +138,22 @@ def _marked_rows(rows: list[dict], recipient: str | None, *, db) -> frozenset[st
             WHERE t.local_only = 1 AND t.id IS NOT ?""",
         (json.dumps(keys), recipient),
     ).fetchall()
-    if not found:
-        return frozenset()
-    reader = db.execute("SELECT id, model, pending_model FROM threads WHERE id=?", (recipient,)).fetchone()
-    if reader is not None and not send_needs_hold(
-        {"local_only": True}, dict(reader), db=db, emit_hold_event=False,
-    ):
+    if not found or not _reads_on_cloud(recipient, db=db):
         return frozenset()
     return frozenset(str(row["key"]) for row in found)
+
+
+def _reads_on_cloud(recipient: str | None, *, db) -> bool:
+    """Whether words recipient reads now can reach a cloud model.
+
+    A queued message runs on the model a switch is moving to. A read's answer goes into the turn
+    already running, on the current model, and then moves with the chat, so either one decides.
+    """
+    reader = db.execute("SELECT model, pending_model FROM threads WHERE id=?", (recipient,)).fetchone()
+    return reader is None or any(
+        send_needs_hold({"local_only": True}, {"model": model}, db=db, emit_hold_event=False)
+        for model in {reader["model"], reader["pending_model"] or reader["model"]}
+    )
 
 
 def _withheld_row(row: dict, words: str) -> dict:
