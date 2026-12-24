@@ -521,6 +521,18 @@ describe('StatusNotices', () => {
 		expect(line).not.toMatch(/white-space:\s*nowrap|text-overflow:\s*ellipsis/);
 	});
 
+	// A taller notice on a wide window pushes the image viewer's toolbar under an open draft.
+	it('gives the action a full touch target beside a mouse without making the notice taller', () => {
+		const source = readFileSync(resolve(__dirname, 'StatusNotices.svelte'), 'utf8');
+		expect(source).toMatch(/\.notice-action \{\s*position: relative;/);
+		const area = source.match(/@media \(any-pointer: coarse\) \{ \.notice-action::after \{([^}]*)\}/)?.[1] ?? '';
+		expect(area).toContain('position: absolute;');
+		expect(area).toContain('inset: calc((var(--touch-target) - 100%) / -2) 0;');
+		const tokens = readFileSync(resolve(__dirname, '../../app-tokens.css'), 'utf8');
+		const query = tokens.match(/@media ([^{]*)\{\s*:root \{ --notice-gap/)?.[1].trim();
+		expect(query).toBe('(max-width: 768px)');
+	});
+
 	it('floats the notices over the column, above the header band that reaches down behind them', () => {
 		const source = readFileSync(resolve(__dirname, 'StatusNotices.svelte'), 'utf8');
 		const rule = source.match(/\.status-notices \{([^}]*)\}/)?.[1] ?? '';

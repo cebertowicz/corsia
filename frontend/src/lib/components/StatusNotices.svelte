@@ -256,13 +256,15 @@
 	}
 	.notice-path { flex: 0 1 auto; min-width: 0; display: flex; font-family: var(--font-mono); }
 	.notice-action {
-		flex-shrink: 0;
+		position: relative; flex-shrink: 0;
 		min-height: var(--notice-action-height); padding: 0 var(--space-3);
 		background: none; border: none; border-radius: var(--radius-pill);
 		color: var(--accent-text); font: inherit; font-weight: var(--fw-semibold);
 		cursor: pointer;
 	}
 	.notice-action:hover { background: var(--bg-hover); }
+	/* Where touch is present, the pressable area is a full touch target. It stays inside the strip, so the notice takes no more room. */
+	@media (any-pointer: coarse) { .notice-action::after { content: ''; position: absolute; inset: calc((var(--touch-target) - 100%) / -2) 0; } }
 	.notice-action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 	@media (max-width: 768px) {
 		/* The notices belong to the header band, so they move with the header on an empty chat. */
