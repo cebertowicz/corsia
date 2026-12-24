@@ -11,12 +11,12 @@ from urllib.parse import urlparse
 import websockets
 
 from host_access import browser_cli, browser_cdp_frames, browser_cdp_input, browser_own_open, browser_shown
+from host_access.browser_cdp_box import border_rect
 from host_access.browser_cdp_targets import page_targets
 from host_access.browser_domain import url_domain
 from host_access.browser_session_state import BrowserSessionError, CdpCallError
 
 RunCommand = Callable[[Sequence[str], float], Awaitable[browser_cli.CommandResult]]
-Rect = dict[str, float]
 log = logging.getLogger(__name__)
 # Every CDP socket's logger: outside the logging tree and above CRITICAL, so no frame ever reaches a log.
 SILENT = logging.Logger("corsia.cdp-socket", logging.CRITICAL + 1)
@@ -363,21 +363,6 @@ def _page_endpoint(browser_endpoint: str, expected_url: str | None = None, expec
         if isinstance(endpoint, str) and endpoint.startswith("ws"):
             return endpoint
     raise BrowserSessionError("This page couldn't be checked")
-
-
-async def border_rect(cdp: browser_cdp_frames.Session, *, strict: bool = False, **node: object) -> Rect | None:
-    """A node's border box in the viewport's CSS pixels, or None when it renders no box."""
-    try:
-        model = await cdp.call("DOM.getBoxModel", **node)
-        border = model.get("model", {}).get("border")
-        if not isinstance(border, list) or len(border) < 8:
-            raise BrowserSessionError(browser_cdp_frames.PAGE_CHECK_FAILED)
-        x, y = border[0], border[1]
-        return {"x": x, "y": y, "width": border[2] - x, "height": border[5] - y}
-    except BrowserSessionError:
-        if strict:
-            raise
-        return None
 
 
 async def _visible(cdp: browser_cdp_frames.Session, node: int) -> bool:
