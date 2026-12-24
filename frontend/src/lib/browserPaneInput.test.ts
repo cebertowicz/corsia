@@ -74,6 +74,16 @@ describe('pane pointer input', () => {
   input.release(pointer(), { x: 20, y: 200 }, true);
   expect(send).not.toHaveBeenCalled();
  });
+ it('sends a tap whole after a touch whose end never arrived, and ignores that end if it comes late', () => {
+  const send = vi.fn(); const input = new BrowserPaneInput(send);
+  input.press(pointer(), { x: 20, y: 200 });
+  const next = { ...pointer(), pointerId: 2 };
+  input.press(next, { x: 60, y: 300 });
+  input.release(pointer(), { x: 20, y: 200 });
+  expect(send).not.toHaveBeenCalled();
+  input.release(next, { x: 60, y: 300 });
+  expect(send.mock.calls.map(([message]) => [message.eventType, message.x, message.y])).toEqual([['mouseMoved', 60, 300], ['mousePressed', 60, 300], ['mouseReleased', 60, 300]]);
+ });
  it("tells the host with a tap's press only that its viewer asked for reduced motion", () => {
   let reduced = false;
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduced && query === '(prefers-reduced-motion: reduce)' }));

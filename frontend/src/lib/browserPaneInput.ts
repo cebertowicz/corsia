@@ -60,9 +60,10 @@ export class BrowserPaneInput {
 	}
 
 	press(event: PointerPosition, point: PanePoint): void {
-		if (this.pressed !== null || this.touch) return;
+		if (this.pressed !== null) return;
 		this.flush();
 		if (event.pointerType === 'touch') {
+			// The pane passes on only the primary finger, so a new one means the last has lifted, even if its end never arrived.
 			this.touch = { start: event, last: event, point, dragging: false };
 			return;
 		}
