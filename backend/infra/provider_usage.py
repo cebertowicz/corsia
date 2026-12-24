@@ -179,7 +179,7 @@ def from_codex(usage: Mapping[str, Any] | None) -> TokenUsage | None:
     ``inputTokens`` (the protocol's ``totalTokens`` is input plus output), so
     the uncached remainder is what is left after both. Codex reads the write
     count from the Responses API's ``input_tokens_details.cache_write_tokens``.
-    The pinned release's protocol schema (0.179.0) gives
+    The pinned release's protocol schema (0.180.0) gives
     ``cacheWriteInputTokens`` a default of 0, so an omitted write count is
     Codex's own zero. ``cachedInputTokens`` and ``outputTokens`` have no such
     default -- a payload that omits one has not measured it.

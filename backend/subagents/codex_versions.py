@@ -9,7 +9,7 @@ from __future__ import annotations
 CAPTURED_CODEX_VERSIONS = frozenset({
     "codex-cli 0.162.1", "codex-cli 0.163.0", "codex-cli 0.164.0", "codex-cli 0.165.0",
     "codex-cli 0.177.1", "codex-cli 0.177.3", "codex-cli 0.177.4",
-    "codex-cli 0.178.0", "codex-cli 0.179.0",
+    "codex-cli 0.178.0", "codex-cli 0.179.0", "codex-cli 0.180.0",
 })
 
 
