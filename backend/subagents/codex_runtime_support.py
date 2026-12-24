@@ -19,6 +19,8 @@ from subagents.codex_runtime_state import (
 
 log = logging.getLogger(__name__)
 
+# App-servers whose slot a newer turn needed before their exit was confirmed, by id(): (thread id, session).
+_SET_ASIDE_SESSIONS: dict[int, tuple[str, object]] = {}
 
 
 def require_owned_accept_db(db) -> None:
@@ -299,6 +301,20 @@ def request_exact_stop(thread_id: str, turn_id: str, expected_live=None):
     return live, session, wait_requests_idle
 
 
+def set_aside_closing_session(thread_id: str) -> bool:
+    """Free the thread's slot of an app-server that is being stopped, or whose stop failed.
+
+    A turn that is starting calls this instead of stopping that app-server again, which can hang or
+    fail. It stays tracked until its exit is confirmed: by the stop still waiting for it, or at shutdown.
+    """
+    session = _APP_SESSIONS.get(thread_id)
+    live = _LIVE.get(thread_id)
+    if not getattr(session, "closing", False) or (live is not None and live.session is session):
+        return False
+    _SET_ASIDE_SESSIONS[id(session)] = (thread_id, _APP_SESSIONS.pop(thread_id))
+    return True
+
+
 async def terminate_app_session(thread_id: str) -> bool:
     session = _APP_SESSIONS.get(thread_id)
     if session is None:
@@ -310,6 +326,7 @@ async def terminate_app_session(thread_id: str) -> bool:
     if terminate is None:
         return False
     await terminate()
+    _SET_ASIDE_SESSIONS.pop(id(session), None)
     if _APP_SESSIONS.get(thread_id) is not session:
         return False
     _APP_SESSIONS.pop(thread_id, None)

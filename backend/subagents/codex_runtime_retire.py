@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from infra.db_async import run_in_db, run_in_db_unless_owned
 from infra.database import write_transaction
@@ -10,7 +11,7 @@ from core.turn_core import TurnTerminalResult
 from subagents.codex_shutdown_error import record_and_broadcast_shutdown_marker
 from subagents.codex_runtime_state import _APP_SESSIONS, _CODEX_THREADS, _DEAD, _LIVE, _LiveCodex
 from subagents.codex_runtime_support import (
-    async_method as _async_method, terminate_app_session as _terminate_app_session,
+    _SET_ASIDE_SESSIONS, async_method as _async_method, terminate_app_session as _terminate_app_session,
 )
 from subagents.codex_runtime_broadcast import _default_broadcast
 from subagents.codex_turn_settlement import (
@@ -19,6 +20,8 @@ from subagents.codex_turn_settlement import (
 from subagents.codex_live_fence import (
     _finish_fenced_live, _quiesce_tool_turn, _terminate_exact_live,
 )
+
+log = logging.getLogger(__name__)
 
 
 def _retire_registered_thread_artifacts(
@@ -295,3 +298,17 @@ async def _shutdown_idle_app_owner(thread_id: str) -> None:
         _CODEX_THREADS.pop(thread_id, None)
         return
     raise RuntimeError(f"{thread_id}: idle app-server session survived shutdown")
+
+
+async def _shutdown_set_aside_sessions() -> list[str]:
+    """Stop each set-aside app-server again; return a line for each whose exit is still unconfirmed."""
+    failures: list[str] = []
+    for key, (thread_id, session) in list(_SET_ASIDE_SESSIONS.items()):
+        try:
+            await session.terminate()
+        except Exception as exc:  # noqa: BLE001 — an unconfirmed exit stays tracked and is reported
+            log.error("codex_runtime: a replaced app-server of %s survived shutdown: %s", thread_id, exc)
+            failures.append(f"{thread_id}: a replaced app-server survived shutdown: {exc}")
+        else:
+            _SET_ASIDE_SESSIONS.pop(key, None)
+    return failures

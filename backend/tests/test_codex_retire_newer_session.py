@@ -3,18 +3,20 @@
 Under its lock, a retirement stops whatever app-server the thread has stored. Once Stop has abandoned the
 lock, a newer turn may have stored its own and finished, leaving it warm for the turn after it. The
 retirement then stops only the app-server that it owned when it began. A turn that starts while that
-app-server is still being stopped gets a new one.
+app-server is still being stopped, or whose stop failed, gets a new one. The old one stays tracked until its
+exit is confirmed, so shutdown stops it again and reports it if it survives.
 """
 
 from __future__ import annotations
 
 import asyncio
 import threading
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from codex_runtime_fixtures import _admit_active_turn, _make_mock_app_session, _reset_runtime
+from codex_runtime_fixtures import _admit_active_turn, _codex_target, _make_mock_app_session, _reset_runtime
 from shared_send_fixtures import _insert_thread
 from vendor_account_fixtures import seed_signed_in_defaults
 
@@ -246,60 +248,123 @@ def _hold_terminate(session):
     return stopping, exited
 
 
-@pytest.mark.parametrize("stopped_by", ["retire", "compacted_context", "stale_login"])
-async def test_turn_starting_while_the_stored_session_is_stopping_gets_a_new_one(isolated_db, monkeypatch, stopped_by):
-    from subagents import codex_runtime, codex_turn_transitions, vendor_write_admission
+# What stops the stored app-server, except the last: there retire() stops it, and the next turn needs a cold start.
+STOPPED_BY = ["retire", "compacted_context", "stale_login", "retire_then_cold_start"]
+
+
+async def _stop_the_stored_session(route: str, monkeypatch, old) -> None:
+    from subagents import codex_runtime, vendor_write_admission
+
+    if route == "compacted_context":
+        codex_runtime._PROVIDER_CONTEXT_UNTRUSTED.add(THREAD)
+        await codex_runtime._retire_compacted_provider_context(
+            THREAD, codex_runtime._LIVE.lock(THREAD), db=None, broadcast=AsyncMock(),
+        )
+    elif route == "stale_login":
+        monkeypatch.setattr(vendor_write_admission, "session_login_stale", lambda session, *, db: session is old)
+        await _session_the_next_turn_reuses()
+    else:
+        await codex_runtime.retire(THREAD)
+
+
+async def _run_the_next_turn(route: str, monkeypatch):
+    """Send the next input through the real entry point; return the app-server that the turn stored."""
+    from subagents import codex_runtime
+
+    started = []
+
+    def start(*_args, **_kwargs):
+        started.append(_make_mock_app_session("provider-newer"))
+        return started[-1]
+
+    monkeypatch.setattr("subagents.codex_app_server.CodexAppServerSession", start)
+    monkeypatch.setattr("connections.models.get_connection", lambda *_a, **_k: {
+        "status": "available", "config": {"binary": "codex", "app_server": True},
+    })
+    if route == "retire_then_cold_start":
+        monkeypatch.setattr(codex_runtime, "_resolve_prepared_codex_context", AsyncMock(
+            return_value=(None, SimpleNamespace(delivery_mode="cold")),
+        ))
+    identity = await asyncio.to_thread(
+        _admit_active_turn, THREAD, turn_id="turn-newer", content="continue", settle_write=False,
+    )
+    async with asyncio.timeout(_HANG_LIMIT_SECONDS):
+        assert await codex_runtime.feed_main(
+            THREAD, "continue", target=_codex_target(), successor_turn_id="turn-newer",
+            bind_input_turn=AsyncMock(), preadmitted_turn=identity,
+        ) == identity
+    [newer] = started
+    assert codex_runtime._APP_SESSIONS[THREAD] is newer
+    return newer
+
+
+@pytest.mark.parametrize("route", STOPPED_BY)
+async def test_turn_starting_while_the_stored_session_is_stopping_gets_a_new_one(isolated_db, monkeypatch, route):
+    from subagents import codex_runtime, codex_runtime_state, codex_runtime_support, codex_turn_transitions
 
     await asyncio.to_thread(_seed)
     old = _store_idle("provider-old")
     stopping, exited = _hold_terminate(old)
-    if stopped_by == "retire":
-        stop = codex_runtime.retire(THREAD)
-    elif stopped_by == "compacted_context":
-        codex_runtime._PROVIDER_CONTEXT_UNTRUSTED.add(THREAD)
-        stop = codex_runtime._retire_compacted_provider_context(
-            THREAD, codex_runtime._LIVE.lock(THREAD), db=None, broadcast=AsyncMock(),
-        )
-    else:
-        monkeypatch.setattr(vendor_write_admission, "session_login_stale", lambda session, *, db: session is old)
-        stop = _session_the_next_turn_reuses()
-    stopped = asyncio.create_task(stop)
+    stopped = asyncio.create_task(_stop_the_stored_session(route, monkeypatch, old))
     try:
         async with asyncio.timeout(_HANG_LIMIT_SECONDS):
             await stopping.wait()
-            codex_turn_transitions.abandon_stalled_stop(THREAD, OLD_TURN)
-            assert await _session_the_next_turn_reuses() is None
-        assert codex_runtime._APP_SESSIONS[THREAD] is old
-        newer = _store_idle("provider-newer")  # As the turn does once its own app-server has started.
+        codex_turn_transitions.abandon_stalled_stop(THREAD, OLD_TURN)
+        newer = await _run_the_next_turn(route, monkeypatch)
+        assert list(codex_runtime_support._SET_ASIDE_SESSIONS.values()) == [(THREAD, old)]
     finally:
         exited.set()
         await asyncio.gather(stopped, return_exceptions=True)
 
     old.terminate.assert_awaited_once()
-    newer.terminate.assert_not_awaited()
+    assert codex_runtime_support._SET_ASIDE_SESSIONS == {}
+    codex_runtime_state.finalize_live(THREAD, codex_runtime._LIVE.get(THREAD))
     assert await _session_the_next_turn_reuses() is newer
+    newer.terminate.assert_not_awaited()
 
 
-@pytest.mark.parametrize("login_stale", [False, True])
-@pytest.mark.parametrize("failure", [RuntimeError, TimeoutError])
-async def test_session_whose_stop_failed_stays_stored_and_is_not_reused(isolated_db, monkeypatch, failure, login_stale):
-    from subagents import codex_runtime, vendor_write_admission
+@pytest.mark.parametrize("route", STOPPED_BY)
+@pytest.mark.parametrize("returncode", [None, -9], ids=["running", "only_its_children_left"])
+@pytest.mark.parametrize("survives", [False, True])
+async def test_session_whose_stop_failed_is_replaced_and_stopped_again_at_shutdown(
+    isolated_db, monkeypatch, route, returncode, survives,
+):
+    from subagents import codex_runtime, codex_runtime_support
 
     await asyncio.to_thread(_seed)
     old = _store_idle("provider-old")
-    monkeypatch.setattr(vendor_write_admission, "session_login_stale", lambda _session, *, db: login_stale)
 
     async def terminate():
-        old.closing = True
-        raise failure("the process did not exit")
+        old.closing, old.returncode = True, returncode
+        if survives or old.terminate.await_count == 1:
+            raise TimeoutError("the process did not exit")
 
     old.terminate = AsyncMock(side_effect=terminate)
-    with pytest.raises(failure):
-        await codex_runtime.retire(THREAD)
-
-    assert await _session_the_next_turn_reuses() is None
-    assert codex_runtime._APP_SESSIONS[THREAD] is old
+    with pytest.raises(TimeoutError):
+        await _stop_the_stored_session(route, monkeypatch, old)
+    newer = await _run_the_next_turn(route, monkeypatch)
     old.terminate.assert_awaited_once()
+
+    if survives:
+        with pytest.raises(RuntimeError, match=f"{THREAD}: a replaced app-server survived shutdown"):
+            await codex_runtime.shutdown_all()
+    else:
+        await codex_runtime.shutdown_all()
+
+    assert old.terminate.await_count == 2
+    newer.terminate.assert_awaited_once()
+    assert codex_runtime._APP_SESSIONS == {}
+    assert [session for _, session in codex_runtime_support._SET_ASIDE_SESSIONS.values()] == [old] * survives
+
+
+async def test_session_that_a_running_turn_still_owns_is_not_set_aside(isolated_db):
+    from subagents import codex_runtime, codex_runtime_support
+
+    _live, session = _run("provider-old", OLD_TURN, 1)
+    session.closing = True
+
+    assert codex_runtime_support.set_aside_closing_session(THREAD) is False
+    assert codex_runtime._APP_SESSIONS[THREAD] is session
 
 
 async def test_stored_session_that_is_not_stopping_is_reused(isolated_db):
