@@ -203,6 +203,10 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		await step('5a. A correction made in chat opens at its message, and coming back keeps the place', 'ideal', async (page, seen) => {
 			await openList(page, 'waiting');
 			await openList(page, 'sorted');
+			await settle(page);
+			const hidden = await page.locator('.app, .app .main').evaluateAll((frames) => Math.max(...frames.map((el) => el.scrollHeight - el.clientHeight)));
+			expect(hidden, "the app's frame has hidden height, so it can be scrolled out of place").toBe(0);
+			seen.push("the app's frame has no hidden height to scroll into");
 			const opener = listItems(page, 'waiting').first().locator('button.link');
 			await opener.scrollIntoViewIfNeeded();
 			await page.waitForTimeout(200);

@@ -37,5 +37,5 @@
  .point:nth-child(n+6){animation:arrive var(--dur-tight) var(--ease-snap)} @keyframes arrive{from{opacity:0}}
  /* Labels are one column and values the next, so a value that wraps hangs under itself. The label column holds the longest label, so values line up from row to row. */
  dl{display:grid;grid-template-columns:10em minmax(0,1fr);gap:var(--space-1) var(--space-3);font-size:var(--text-footnote)} dl > div{display:contents} dt{color:var(--text-secondary)} dd{color:var(--text-primary)}
- .name + .name{margin-top:var(--space-1)}
+ .name + :is(.name,button){margin-top:var(--space-1)}
 </style>
