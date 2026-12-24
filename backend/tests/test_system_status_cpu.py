@@ -75,14 +75,35 @@ def _system_cpu(client) -> dict:
     return body["cpu"]
 
 
-def _in_fresh_thread(read) -> float:
-    """Run a reading on a new thread, the way asyncio.to_thread picks workers."""
-    box: list[float] = []
-    thread = threading.Thread(target=lambda: box.append(read()))
-    thread.start()
-    thread.join(timeout=15)
-    assert box, "the reading did not finish"
-    return box[0]
+def _on_two_live_threads(read, between) -> list[float]:
+    """Read once on each of two threads, calling ``between`` in the middle.
+
+    The first thread stays alive until the second has read. A thread that has
+    ended gives its id back, and the next one usually gets the same id, so a
+    baseline kept per thread id would be found again and look shared.
+    """
+    readings: list[float] = []
+    first_read, second_read = threading.Event(), threading.Event()
+
+    def _first() -> None:
+        readings.append(read())
+        first_read.set()
+        second_read.wait(timeout=30)
+
+    first = threading.Thread(target=_first, daemon=True)
+    second = threading.Thread(target=lambda: readings.append(read()), daemon=True)
+    first.start()
+    try:
+        assert first_read.wait(timeout=15), "the first reading did not finish"
+        between()
+        second.start()
+        second.join(timeout=15)
+        assert len(readings) == 2, "the second reading did not finish"
+        assert first.ident != second.ident
+    finally:
+        second_read.set()
+        first.join(timeout=15)
+    return readings
 
 
 def test_cpu_is_the_busy_delta_between_two_cpu_times_snapshots(
@@ -188,16 +209,13 @@ def test_reading_holds_across_worker_threads(monkeypatch):
     monkeypatch.setattr(host_cpu, "time", clock)
     monkeypatch.setattr(psutil, "cpu_times", cpu_times)
 
-    first = _in_fresh_thread(host_cpu.usage_pct)
-    assert first == pytest.approx(200 / 3, abs=0.01), (
-        f"a busy host read {first}% on a fresh worker thread"
-    )
+    def reopen_window() -> None:
+        clock.now += host_cpu.MIN_WINDOW_SECONDS
 
-    clock.now += host_cpu.MIN_WINDOW_SECONDS  # long enough to reopen the window
-    second = _in_fresh_thread(host_cpu.usage_pct)
+    readings = _on_two_live_threads(host_cpu.usage_pct, reopen_window)
 
-    assert second == pytest.approx(200 / 3, abs=0.01), (
-        f"a busy host read {second}% on a fresh worker thread"
+    assert readings == pytest.approx([200 / 3, 200 / 3], abs=0.01), (
+        f"a busy host read {readings}% on two worker threads"
     )
 
 

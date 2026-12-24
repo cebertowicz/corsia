@@ -57,11 +57,11 @@ def test_redact_does_not_deadlock_when_a_log_runs_inside_the_lock(monkeypatch) -
     # that were the module's real lock, every later register(), hold(), release(),
     # forget(), registered() or redact() in this shard -- and any log record
     # reaching the filter -- would wait on it forever, and the shard would stall
-    # until its outer timeout (#4257). A fresh lock of the module's own type
-    # keeps the reproduction honest: a plain ``threading.Lock`` still cannot
-    # re-enter and still fails here, while the stuck worker can only ever hold
-    # this test's lock.
-    monkeypatch.setattr(mcp_oauth_secrets, "_lock", type(mcp_oauth_secrets._lock)())
+    # until its outer timeout (#4257). The fresh lock keeps the module's own kind,
+    # so a plain ``threading.Lock`` there still deadlocks here. It is made by its
+    # factory because Python 3.11 can't create a plain lock from its type.
+    plain = isinstance(mcp_oauth_secrets._lock, type(threading.Lock()))
+    monkeypatch.setattr(mcp_oauth_secrets, "_lock", threading.Lock() if plain else threading.RLock())
 
     done = threading.Event()
     result: dict[str, str] = {}
