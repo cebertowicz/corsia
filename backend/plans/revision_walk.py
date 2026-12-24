@@ -23,12 +23,12 @@ from __future__ import annotations
 
 import json
 
-#: The newest unarchived revision of the task ``{node}``, as
-#: ``plans.rejection._revision_of`` answers it.
-_REVISION = """(SELECT n.id FROM plan_nodes n
+#: The newest unarchived revision ``n`` of the task ``{node}``, with the event
+#: ``e`` that created it. ``plans.rejection`` reads its columns from here too.
+REVISION_FROM = """FROM plan_nodes n
     JOIN plan_node_events e ON e.node_id=n.id AND e.event='revision_created'
     WHERE n.follow_up_of={node} AND n.archived_at IS NULL
-    ORDER BY n.rowid DESC LIMIT 1)"""
+    ORDER BY n.rowid DESC LIMIT 1"""
 
 #: The worker's ``Revise:`` step for the returned step ``{node}``.
 _WORKER_REVISION = """(SELECT step.id
@@ -51,7 +51,8 @@ _WORKER_REVISION = """(SELECT step.id
 
 def _next_sql(node: str) -> str:
     """The task that carries on ``node``'s work, or NULL. Its own revision comes first."""
-    return f"COALESCE({_REVISION.format(node=node)}, {_WORKER_REVISION.format(node=node)})"
+    revision = f"(SELECT n.id {REVISION_FROM.format(node=node)})"
+    return f"COALESCE({revision}, {_WORKER_REVISION.format(node=node)})"
 
 
 def chain_ends(db, node_ids: list[str]) -> dict[str, str]:
