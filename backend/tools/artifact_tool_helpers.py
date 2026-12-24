@@ -29,6 +29,13 @@ def tool_path(path: str, workspace: Path) -> str:
     return str(join_and_resolve(path, workspace))
 
 
+#: What an owner outside its document's project can still do with it, ahead of the project refusal.
+OWNER_ELSEWHERE = (
+    "You own this document but no longer work in its project. "
+    "Hand it over with `artifact_rehome` to an agent that does."
+)
+
+
 def artifact_file(row: Mapping[str, Any]) -> str | None:
     """The local file a registry row stands for, also when the row holds only the file's identity."""
     external_id = row["external_id"]
@@ -58,6 +65,24 @@ def other_project_refusal(
         fence.refusal(Path(path), leasable=False, named=(names or {}).get(path)) for path in local)), None)
 
 
+def _owns(thread_id: str, owner: str | None, db) -> bool:
+    return owner is not None and owner in (thread_id, acting_owner(thread_id, False, db=db))
+
+
+def record_refusal(
+    thread_id: str, row: Mapping[str, Any], owner: str | None, *, named: str, db,
+) -> str | None:
+    """Why this agent may not change this artifact's record or comments, or None.
+
+    An owner whose chat moved to another project is told first what it can still do.
+    """
+    path = artifact_file(row)
+    refusal = other_project_refusal(thread_id, path, db=db, names={path: named})
+    if refusal is not None and _owns(thread_id, owner, db):
+        return f"{OWNER_ELSEWHERE} {refusal}"
+    return refusal
+
+
 def handover_refusal(
     thread_id: str, row: Mapping[str, Any], owner: str | None, *, named: str, db,
 ) -> str | None:
@@ -66,7 +91,7 @@ def handover_refusal(
     Its current owner always may, wherever that agent works now: refusing would leave the
     document with an owner that can neither use it nor give it away.
     """
-    if owner is not None and owner in (thread_id, acting_owner(thread_id, False, db=db)):
+    if _owns(thread_id, owner, db):
         return None
     path = artifact_file(row)
     return other_project_refusal(thread_id, path, db=db, names={path: named})

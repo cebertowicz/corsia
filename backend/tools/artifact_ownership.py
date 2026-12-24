@@ -167,6 +167,40 @@ class ArtifactRehomeTool(Tool):
         return to_json(result)
 
 
+def _release_denial(
+    routing: dict[str, Any], *, external_id: str, actor_thread_id: str, user_id: str,
+    authority: str, triage_thread_id: str | None, db,
+) -> tuple[str, Any] | None:
+    """The status and detail that refuse this release, or None when it may go ahead."""
+    current_owner = routing["owner"]["parent_thread_id"]
+    if refusal := handover_refusal(
+        actor_thread_id, routing["identity"], current_owner, named=external_id, db=db
+    ):
+        return "refused", refusal
+    source_thread_row = get_thread_for_user(current_owner, user_id, db=db)
+    actor_thread_row = get_thread_for_user(actor_thread_id, user_id, db=db)
+    triage_thread_row = (
+        get_thread_for_user(triage_thread_id, user_id, db=db) if triage_thread_id else None
+    )
+    if source_thread_row is None or actor_thread_row is None:
+        return "not_found", None
+    if triage_thread_id and not thread_is_wakeable(triage_thread_row):
+        return "not_found", None
+    if not can_release(
+        authority=authority,
+        actor_thread_id=actor_thread_id,
+        current_owner_thread_id=current_owner,
+        source_thread_row=source_thread_row,
+        triage_thread_row=triage_thread_row,
+        db=db,
+    ):
+        return "forbidden", {
+            "current_owner_thread_id": current_owner,
+            "triage_thread_id": triage_thread_id,
+        }
+    return None
+
+
 class ArtifactReleaseTool(Tool):
     """Explicitly release artifact ownership."""
 
@@ -212,33 +246,12 @@ class ArtifactReleaseTool(Tool):
                     owner = routing.get("owner")
                     if owner is None:
                         return "not_found", None
-                    current_owner = owner["parent_thread_id"]
-                    if refusal := handover_refusal(
-                        actor_thread_id, routing["identity"], current_owner, named=external_id, db=db
-                    ):
-                        return "refused", refusal
-                    source_thread_row = get_thread_for_user(current_owner, actor["user_id"], db=db)
-                    actor_thread_row = get_thread_for_user(actor_thread_id, actor["user_id"], db=db)
-                    triage_thread_row = (
-                        get_thread_for_user(triage_thread_id, actor["user_id"], db=db)
-                        if triage_thread_id else None
+                    denied = _release_denial(
+                        routing, external_id=external_id, actor_thread_id=actor_thread_id,
+                        user_id=actor["user_id"], authority=authority, triage_thread_id=triage_thread_id, db=db,
                     )
-                    if source_thread_row is None or actor_thread_row is None:
-                        return "not_found", None
-                    if triage_thread_id and not thread_is_wakeable(triage_thread_row):
-                        return "not_found", None
-                    if not can_release(
-                        authority=authority,
-                        actor_thread_id=actor_thread_id,
-                        current_owner_thread_id=current_owner,
-                        source_thread_row=source_thread_row,
-                        triage_thread_row=triage_thread_row,
-                        db=db,
-                    ):
-                        return "forbidden", {
-                            "current_owner_thread_id": current_owner,
-                            "triage_thread_id": triage_thread_id,
-                        }
+                    if denied is not None:
+                        return denied
                     result = release_artifact(
                         integration=integration,
                         type=type_,

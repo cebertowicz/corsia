@@ -27,12 +27,14 @@ from tests.test_artifact_tools_project_fence import (  # noqa: F401 - setup help
 )
 from tools.artifact_list import LEFT_OUT_NOTICE, ArtifactListTool
 from tools.artifact_ownership import ArtifactRehomeTool, ArtifactReleaseTool
+from tools.artifact_tool_helpers import OWNER_ELSEWHERE
 from tools.artifacts import ArtifactReconcileTool, ArtifactResolveTool, ArtifactUpdateTool
 from tools.conductor_api_documents import names_a_document
 from tools.conductor_api_policy import registered_routes, route_class
 from tools.corsia_api import CorsiaApiTool
-from tools.document_reviews import create_request
-from tools.documents import DocCommentCreateTool, DocCommentUpdateTool
+from tools.document_feedback import DocFeedbackSendTool
+from tools.document_reviews import DocReviewRequestTool, create_request
+from tools.documents import DocCommentCreateTool, DocCommentsListTool, DocCommentUpdateTool
 from doceditor import review_requests as reviews
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")
@@ -190,6 +192,50 @@ async def test_a_reviewer_can_look_up_what_it_was_asked_to_review(two_projects, 
     assert changed == _refusal(artifact_id)
 
 
+async def _ask_as_the_person(_root, artifact_id):
+    _reviewers("alpha-agent")
+    mk_thread("alpha-chat", project_id="alpha")
+    person = reviews.ReviewActor("user", "user-1", "alpha-chat", "user-1", "The person")
+    create_request(person, reviewer="alpha-agent", note=None, client_id="key", artifact_id=artifact_id)
+
+
+async def _ask_as_the_corsia_agent(root, artifact_id):
+    asked = json.loads(await DocReviewRequestTool(root).execute(
+        _thread_id="corsia-agent", reviewer="desk-agent", client_id="key", artifact_id=artifact_id))
+    assert asked["request"]["reviewer_thread_id"] == "desk-agent"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ask, reviewer", [
+    (_ask_as_the_person, "alpha-agent"), (_ask_as_the_corsia_agent, "desk-agent")])
+async def test_a_review_opens_the_document_and_its_end_closes_it(
+        two_projects, no_review_run, ask, reviewer):  # noqa: F811
+    """The whole review through the tools: refused, asked, read, commented on, sent, refused again.
+
+    An agent asks only agents in its own roster, so the CORSIA agent's reviewer here is in no project.
+    """
+    _path, artifact_id = await _document(two_projects)
+    _corsia_agent()
+    mk_thread("desk-agent")
+    _reviewers("desk-agent")
+    listed = DocCommentsListTool(two_projects)
+    assert await listed.execute(_thread_id=reviewer, artifact_id=artifact_id) == _refusal(artifact_id)
+
+    await ask(two_projects, artifact_id)
+    opened = json.loads(await listed.execute(_thread_id=reviewer, artifact_id=artifact_id))
+    commented = json.loads(await _comment(two_projects, reviewer, artifact_id=artifact_id))
+    (request,) = _rows("SELECT id FROM doc_review_requests")
+    # The review's own run sends with its request, which is what ends the review.
+    await DocFeedbackSendTool(two_projects).execute(
+        _thread_id=reviewer, artifact_id=artifact_id, _review_request_id=request["id"])
+
+    assert opened["comments"] == [] and commented["comment"]["artifact_id"] == artifact_id
+    (request,) = _rows("SELECT state FROM doc_review_requests")
+    assert request["state"] == "submitted"
+    assert await listed.execute(_thread_id=reviewer, artifact_id=artifact_id) == _refusal(artifact_id)
+    assert await _comment(two_projects, reviewer, artifact_id=artifact_id) == _refusal(artifact_id)
+
+
 @pytest.mark.asyncio
 async def test_the_list_leaves_out_other_projects_documents_and_says_so(two_projects):  # noqa: F811
     _theirs, their_id = await _document(two_projects)
@@ -219,7 +265,9 @@ async def test_an_owner_that_changed_project_can_only_hand_its_document_over(two
         _thread_id="beta-agent"))
 
     assert [row["artifact_id"] for row in listed["rows"]] == [artifact_id] and "notice" not in listed
-    assert changed == _refusal(artifact_id)
+    # The refusal names the one thing it can still do first, and the CORSIA agent after it.
+    assert changed == _refusal(artifact_id).replace("Error: ", f"Error: {OWNER_ELSEWHERE} ")
+    assert "Ask the CORSIA agent." in changed
     assert handed and models.get_artifact(artifact_id)["parent_thread_id"] == "beta-lead"
 
 
@@ -264,6 +312,19 @@ async def test_a_workspace_document_and_an_external_link_stay_open_to_every_proj
     updated = await ArtifactUpdateTool().execute(
         artifact_id=team_id, description="Handbook", _thread_id="alpha-agent")
     assert "outside your scope" not in updated
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_file_outside_the_shared_folder_stays_open_to_a_project(two_projects):  # noqa: F811
+    guide = two_projects / "context" / "GUIDE.md"
+    guide.parent.mkdir(exist_ok=True)
+    guide.write_text("The first line.\nThe second line.\n")
+    guide_id = await _owned(two_projects, "beta-agent", guide)
+
+    suggested = await _suggestion(two_projects, "alpha-lead", guide_id)
+    by_api = await _call("alpha-lead", "GET", f"/api/artifacts/{guide_id}")
+
+    assert suggested and "outside your scope" not in by_api
 
 
 # --- the routes a conductor reaches through corsia_api ---------------------------------------------

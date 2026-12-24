@@ -20,7 +20,7 @@ from infra.queries import get_thread_for_user
 from infra.thread_confinement import Reader
 from infra.workspace_paths import resolve_registered_path
 from registry import models, service
-from tools.artifact_tool_helpers import artifact_file, handover_refusal, other_project_refusal, tool_path
+from tools.artifact_tool_helpers import artifact_file, handover_refusal, other_project_refusal, record_refusal, tool_path
 from tools.document_comment_target import document_refusal
 
 #: Routes that hold the calling agent themselves (``api/delegation_docs``, ``api/doc_reviews``).
@@ -57,18 +57,18 @@ class _Check:
     def __init__(self, actor: str, user_id: str, method: str, db):
         self.actor, self.user_id, self.reads, self.db = actor, user_id, method == "GET", db
 
-    def _reachable(self, artifact_id: str) -> bool:
+    def _owner(self, artifact_id: str) -> str | None:
         row = models.get_artifact(artifact_id, db=self.db)
-        return may_access_artifact(row["parent_thread_id"] if row else None, self.user_id, db=self.db)
+        return row["parent_thread_id"] if row else None
 
     def document(self, row, named: str) -> str | None:
         """A read may use the tools' review exception. A change to the record has none."""
-        if not self._reachable(row["id"]):
+        owner = self._owner(row["id"])
+        if not may_access_artifact(owner, self.user_id, db=self.db):
             return None
-        file = artifact_file(row)
         if self.reads:
-            return document_refusal(dict(row), file, self.actor, self.db, named=named)
-        return other_project_refusal(self.actor, file, db=self.db, names={file: named})
+            return document_refusal(dict(row), artifact_file(row), self.actor, self.db, named=named)
+        return record_refusal(self.actor, row, owner, named=named, db=self.db)
 
     def artifact(self, artifact_id: str) -> str | None:
         # Some of these routes also take an external id.
@@ -103,7 +103,7 @@ class _Check:
             return other_project_refusal(self.actor, file, db=self.db, names={file: external_id})
         if not handover:
             return self.document(row, external_id)
-        if not self._reachable(row["id"]):
+        if not may_access_artifact(self._owner(row["id"]), self.user_id, db=self.db):
             return None
         owner = models.routing_registrations(integration, type_, external_id, db=self.db)["owner"]
         return handover_refusal(

@@ -12,7 +12,7 @@ from infra.workspace_paths import resolve_registered_path
 from registry import models, pinning
 from registry.doc_freshness import mark_verified as mark_document_verified
 from registry.removal_events import emit_artifact_removal_event
-from tools.artifact_tool_helpers import artifact_file, other_project_refusal
+from tools.artifact_tool_helpers import record_refusal
 from tools.reviewed_drafts import draft_record_at
 
 #: Shown when hiding a document does not remove the ask its open email draft makes in Activity.
@@ -61,6 +61,19 @@ def _pane_owner_row(
     return owner
 
 
+def _changeable_row(artifact_id: str, *, actor_thread_id: str, user_id: str, db) -> dict[str, Any] | None:
+    """The artifact this agent may change, or None when this person has none by that id.
+
+    Raises PermissionError with the refusal when it belongs to a project the agent is fenced from.
+    """
+    art = models.get_artifact(artifact_id, db=db)
+    if art is None or not may_access_artifact(art["parent_thread_id"], user_id, db=db):
+        return None
+    if refusal := record_refusal(actor_thread_id, art, art["parent_thread_id"], named=artifact_id, db=db):
+        raise PermissionError(refusal)
+    return art
+
+
 def apply_artifact_update(
     artifact_id: str,
     kwargs: dict[str, Any],
@@ -73,15 +86,9 @@ def apply_artifact_update(
     """Apply one access-checked artifact update and return its broadcast facts."""
     db = get_db()
     try:
-        art = models.get_artifact(artifact_id, db=db)
-        if art is None or not may_access_artifact(
-            art["parent_thread_id"], user_id, db=db
-        ):
+        row = art = _changeable_row(artifact_id, actor_thread_id=actor_thread_id, user_id=user_id, db=db)
+        if art is None:
             return None
-        file = artifact_file(art)
-        if refusal := other_project_refusal(actor_thread_id, file, db=db, names={file: artifact_id}):
-            raise PermissionError(refusal)
-        row = art
         if kwargs.get("mark_verified") is True:
             row = mark_document_verified(artifact_id, actor_thread_id, db=db)
         if kwargs.get("description") is not None:
