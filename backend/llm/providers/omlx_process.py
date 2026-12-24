@@ -17,6 +17,7 @@ from typing import Any
 
 import psutil
 
+from infra.fs_durability import write_atomic
 from llm.managed_omlx_binary import managed_omlx_executable, managed_omlx_install_error, omlx_command
 
 
@@ -60,7 +61,15 @@ def _start_time(proc: Any) -> float:
 def _is_recorded(proc: psutil.Process, record: dict[str, Any]) -> bool:
     if "started" in record:
         return _start_time(proc) == record["started"]
-    return proc.create_time() == record["create_time"]  # written before records held "started"
+    return proc.create_time() == record["create_time"]  # an older build's record, before its first read here
+
+
+def _add_start_time(path: Path, record: dict[str, Any], proc: psutil.Process) -> None:
+    """Give an older build's record "started", so a server that kept running through an update is covered too."""
+    try:
+        write_atomic(path, json.dumps({**record, "started": _start_time(proc)}).encode())
+    except OSError as exc:  # the server is still ours; the next read tries again
+        log.warning("oMLX record %s could not be updated: %s", path.name, exc)
 
 
 def read_pid(runtime_dir: Path, server_id: str, *, legacy_port_owner_pid: PortOwnerPid = PORT_OWNER_UNKNOWN,
@@ -82,6 +91,8 @@ def read_pid(runtime_dir: Path, server_id: str, *, legacy_port_owner_pid: PortOw
             proc = psutil.Process(pid)
             if (_is_recorded(proc, record) and proc.is_running()
                     and proc.status() != psutil.STATUS_ZOMBIE):
+                if "started" not in record and not preserve_legacy:
+                    _add_start_time(pid_path(runtime_dir, server_id), record, proc)
                 return pid
     except (OSError, ValueError, TypeError, KeyError, psutil.Error):
         pass

@@ -108,10 +108,42 @@ def test_a_reused_process_id_is_not_the_recorded_server(tmp_path, server):
     assert not process.pid_path(tmp_path, "seat").exists()
 
 
-def test_a_record_from_an_older_build_is_still_read(tmp_path, server):
-    process.write_pid(tmp_path, "seat", server.pid)
-    _rewrite(tmp_path, lambda record: record.pop("started"))
-    assert process.read_pid(tmp_path, "seat") == server.pid
+def _older_build_record(folder, pid) -> None:
+    process.write_pid(folder, "seat", pid, omlx_version="0.8.8")
+    _rewrite(folder, lambda record: record.pop("started"))
 
+
+@pytest.mark.parametrize("seconds", [2, -2])
+def test_a_server_that_ran_through_the_update_survives_a_later_clock_change(
+        tmp_path, server, move_clock, monkeypatch, seconds):
+    from llm.providers import omlx_supervisor as supervisor
+
+    monkeypatch.setattr(supervisor, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(supervisor, "_resolve_endpoint_via_freshness", lambda _cfg: (None, None))
+    _older_build_record(tmp_path, server.pid)
+
+    assert supervisor.reconcile({"server_id": "seat"})["adopted"] is True  # what startup does
+    move_clock(seconds)
+
+    assert process.read_pid(tmp_path, "seat") == server.pid
+    assert process.recorded_omlx_version(tmp_path, "seat") == "0.8.8"
+
+
+def test_an_older_record_that_cannot_be_updated_still_finds_the_server(tmp_path, server, monkeypatch, caplog):
+    def full_disk(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(process, "write_atomic", full_disk)
+    _older_build_record(tmp_path, server.pid)
+
+    assert process.read_pid(tmp_path, "seat") == server.pid
+    assert process.pid_path(tmp_path, "seat").exists()
+    assert "could not be updated" in caplog.text
+
+
+def test_an_older_record_of_another_process_is_rejected(tmp_path, server):
+    _older_build_record(tmp_path, server.pid)
     _rewrite(tmp_path, lambda record: record.update(create_time=record["create_time"] - 1))
+
     assert process.read_pid(tmp_path, "seat") is None
+    assert not process.pid_path(tmp_path, "seat").exists()
