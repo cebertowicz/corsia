@@ -97,6 +97,17 @@ async function serve(page: Page, rows: unknown[], accounts?: unknown[]) {
 		if (route.request().method() === 'GET') await route.fulfill({ json: { models: rows, active_local_threads: 0 } });
 		else await route.continue();
 	});
+	// The disposable server has no local model service, so on a computer that could run one the picker adds
+	// its own "Set up" group. The mocked local rows come from a service that is set up; say so on every machine.
+	await page.route('**/api/providers/sources', async (route) => {
+		if (route.request().method() !== 'GET') return route.continue();
+		const response = await route.fetch();
+		const body = await response.json() as { sources: Array<{ source: string }> };
+		const sources = body.sources.map((row) => row.source === 'omlx'
+			? { ...row, state: 'ready', reason: null, fix: null, eligible: true, never_local: false, corsia_omlx: true, corsia_omlx_online: true }
+			: row);
+		await route.fulfill({ response, json: { ...body, sources } });
+	});
 	if (accounts !== undefined) {
 		await page.route('**/api/vendor-accounts**', async (route) => {
 			if (route.request().method() === 'GET' && new URL(route.request().url()).pathname === '/api/vendor-accounts') {

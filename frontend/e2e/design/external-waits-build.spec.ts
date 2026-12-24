@@ -357,7 +357,7 @@ test('frame 2: Focus chip at 1440, label opens the document', async ({ page, req
 	await view(page, 1440, 900, 'light');
 	await shot(page, '2-focus-chip-1440');
 	await chip.locator('.wait-link').click();
-	await expect(page.getByText('release-checks.md').first()).toBeVisible({ timeout: 10_000 });
+	await expect(page.getByRole('tab', { name: 'release-checks.md', exact: true, selected: true })).toBeVisible({ timeout: 10_000 });
 	console.log('FRAME2 OPEN: document tab visible');
 });
 
@@ -444,7 +444,11 @@ test('plan copy: open-agent control and missing-task notice', async ({ page, req
 	await expect(open).toHaveAttribute('title', 'Open the agent beside this chat');
 	for (const width of [1920, 393]) {
 		await view(page, width, width === 393 ? 852 : 1080, 'light');
-		if (width === 393) await page.getByRole('button', { name: /^Open plan —/ }).click();
+		if (width === 393) {
+			// Focusing a plan task at 1920 opened the Workspace panel, which covers the chat at this width.
+			await page.getByRole('button', { name: 'Close drawer' }).click();
+			await page.getByRole('button', { name: /^Open plan —/ }).click();
+		}
 		await open.hover();
 		await shot(page, `copy-20-${width}`);
 		await page.evaluate(async (threadId) => {
