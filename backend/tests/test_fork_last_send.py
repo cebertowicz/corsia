@@ -1066,20 +1066,32 @@ def test_parallel_calls_saved_as_one_row_each_are_copied_as_the_one_message_they
     assert source.boundary.message_id == ends_on
 
 
-@pytest.mark.parametrize("written", [
-    ("u1", "a1", "t1", "u2", "sp1", "sp2", "tp1"),
-    ("u1", "a1", "t1", "u2", "sp1", "sp2", "tp1", "tp2"),
+SAVED_CALL = (
+    _row(6, "sp1", "assistant", "", calls=("toolu-p1",), provider="msg-ap"),
+    _row(7, "tp1", "tool", "read ok", call_id="toolu-p1", step="sp1"),
+)
+SAVED_TEXT = (_row(6, "say", "assistant", "Checking both files.", provider="msg-ap"),)
+CC_SAY = {"say": _rollout_bytes(_cc_assistant("msg-ap", {"type": "text", "text": "Checking both files."}))}
+
+
+@pytest.mark.parametrize(("saved", "written"), [
+    # The next call is written before the saved call's result, or after it.
+    (SAVED_CALL, ("sp1", "sp2", "tp1")),
+    (SAVED_CALL, ("sp1", "sp2", "tp1", "tp2")),
+    (SAVED_CALL, ("sp1", "tp1", "sp2")),
+    (SAVED_CALL, ("sp1", "tp1", "sp2", "tp2")),
+    # The message goes on with text after the result: its next call can still come.
+    (SAVED_CALL, ("sp1", "tp1", "say")),
+    # Only the message's text is saved so far, and the file already has its call.
+    (SAVED_TEXT, ("say", "sp1")),
+    (SAVED_TEXT, ("say", "sp1", "tp1")),
 ])
-def test_a_message_with_a_call_not_saved_yet_is_passed_over(cc, written):
+def test_a_message_that_goes_on_past_its_saved_rows_is_passed_over(cc, saved, written):
     """The history is read before the file, so a running agent's file can already hold the message's next
-    call. The rows saved so far aren't the whole step: the copy ends one send early, still exact."""
-    parts = {**CC, **CC_PARALLEL, **CC_SPLIT}
-    cc.history.rows[:] = [
-        U1, A1, T1, _row(5, "u2", "user", "Now the budget."),
-        _row(6, "sp1", "assistant", "", calls=("toolu-p1",), provider="msg-ap"),
-        _row(7, "tp1", "tool", "read ok", call_id="toolu-p1", step="sp1"),
-    ]
-    cc.transcript.write_bytes(b"".join(parts[part] for part in written))
+    line. The rows saved so far aren't the whole message: the copy ends one send early, still exact."""
+    parts = {**CC, **CC_PARALLEL, **CC_SPLIT, **CC_SAY}
+    cc.history.rows[:] = [U1, A1, T1, _row(5, "u2", "user", "Now the budget."), *saved]
+    cc.transcript.write_bytes(b"".join(parts[part] for part in ("u1", "a1", "t1", "u2", *written)))
 
     source = _copy("claude-code")
 
@@ -1088,18 +1100,19 @@ def test_a_message_with_a_call_not_saved_yet_is_passed_over(cc, written):
     assert source.boundary.message_id == "u2"
 
 
-@pytest.mark.parametrize("rows", [
-    (U1, SP1, ST1, SP2, ST2),
-    (U1, SP1, ST1),  # the message's next call isn't saved yet either: the repeat is still refused
+@pytest.mark.parametrize(("rows", "written"), [
+    ((U1, SP1, ST1, SP2, ST2), ("sp1", "sp2", "tp1", "tp2")),
+    # The message's next call isn't saved yet either, on whichever side of the result: still refused.
+    ((U1, SP1, ST1), ("sp1", "sp2", "tp1", "tp2")),
+    ((U1, SP1, ST1), ("sp1", "tp1", "sp2", "tp2")),
 ])
-def test_a_call_named_by_two_messages_still_gives_no_copy(cc, rows):
+def test_a_call_named_by_two_messages_still_gives_no_copy(cc, rows, written):
     """That file contradicts itself, so nothing older in it is taken either."""
     parts = {**CC, **CC_PARALLEL, **CC_SPLIT}
     again = _rollout_bytes(_cc_assistant(
         "msg-other", {"type": "tool_use", "id": "toolu-p1", "name": "Read", "input": {}}))
     cc.history.rows[:] = rows
-    cc.transcript.write_bytes(
-        parts["u1"] + again + b"".join(parts[part] for part in ("sp1", "sp2", "tp1", "tp2")))
+    cc.transcript.write_bytes(parts["u1"] + again + b"".join(parts[part] for part in written))
 
     assert _copy("claude-code") == "group_unproved:tool"
 

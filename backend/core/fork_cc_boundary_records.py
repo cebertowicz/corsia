@@ -305,21 +305,21 @@ def tool_prefix_from_stream(
     )
 
 
-def _call_unsaved(boundary: ClaudeTranscriptBoundary, assistant_groups: dict[str, set[str]]) -> bool:
-    """Whether the step's messages hold a call its saved rows don't: the history is read before the
-    file, so a running agent can write its message's next call in between. A repeated call isn't that."""
-    required = set(boundary.tool_call_ids)
-    owning = [calls for calls in assistant_groups.values() if calls & required]
-    held = set().union(*owning)
-    return required < held and sum(map(len, owning)) == len(held)
+def _message_unsaved(boundary, matched_key, assistant_groups: dict[str, set[str]], following) -> bool:
+    """Whether the boundary's own message goes on in the file past its saved rows: it holds a call they
+    don't, or ``following``, the first record after the cut, is more of it. The history is read before the
+    file, so a running agent can write that in between. A call named by two messages isn't that."""
+    saved = set(boundary.tool_call_ids)
+    own = {key: calls for key, calls in assistant_groups.items()
+           if calls & saved or ("assistant", key) == matched_key}
+    held = set().union(*own.values())
+    goes_on = bool(held - saved) or (following is not None and following[0] in own)
+    return goes_on and saved <= held and sum(map(len, own.values())) == len(held)
 
 
 def _boundary_group_cut(
-    offset: int,
-    matches: int,
-    boundary: ClaudeTranscriptBoundary,
-    assistant_groups: dict[str, set[str]],
-    result_ids: set[str],
+    offset: int, matches: int, boundary: ClaudeTranscriptBoundary, matched_key,
+    assistant_groups: dict[str, set[str]], result_ids: set[str], following=None,
 ) -> int | str:
     if matches == 0:
         return f"boundary_not_found:{boundary.role}"
@@ -329,8 +329,8 @@ def _boundary_group_cut(
         # The file doesn't hold every result of the step yet: its send isn't written, so the caller
         # passes this row over for an older one.
         return f"results_unwritten:{boundary.role}"
-    if boundary.role == "tool" and _call_unsaved(boundary, assistant_groups):
-        return f"call_unsaved:{boundary.role}"
+    if _message_unsaved(boundary, matched_key, assistant_groups, following):
+        return f"message_unsaved:{boundary.role}"
     if not _tool_group_proved(boundary, assistant_groups, result_ids):
         return f"group_unproved:{boundary.role}"
     return offset
@@ -381,8 +381,7 @@ def boundary_prefix_cut(
             and not _same_step_results(record, boundary)
         ):
             return _boundary_group_cut(
-                offset, matches, boundary, assistant_groups, result_ids,
-            )
+                offset, matches, boundary, matched_key, assistant_groups, result_ids, assistant)
         if assistant is not None:
             assistant_groups.setdefault(assistant[0], set()).update(
                 _assistant_tool_ids(record)
@@ -395,6 +394,4 @@ def boundary_prefix_cut(
         offset += len(line)
     if matched_key is None:
         return f"boundary_not_found:{boundary.role}"
-    return _boundary_group_cut(
-        offset, matches, boundary, assistant_groups, result_ids,
-    )
+    return _boundary_group_cut(offset, matches, boundary, matched_key, assistant_groups, result_ids)
