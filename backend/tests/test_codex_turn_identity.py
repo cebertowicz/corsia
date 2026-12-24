@@ -670,9 +670,12 @@ class TestStopSerialization:
 
         _run(_scenario())
 
-    def test_stop_with_a_failed_kill_keeps_the_turn_and_starts_no_other(self, main_db):
-        """When terminate() raises, Stop reports failure and the turn keeps its
-        handle, so the next input cannot start a second turn beside it."""
+    def test_runtime_stop_keeps_the_handle_when_the_kill_fails(self, main_db):
+        """When terminate() raises, codex_runtime.stop returns False and leaves the
+        turn's handle in place, so an input fed at that point starts no second turn.
+
+        This is the runtime's own step. What do_stop does after it fails (ending
+        the turn, then retiring or abandoning the handle) is not covered here."""
         from subagents import codex_runtime
 
         session = _make_mock_app_session()
