@@ -83,6 +83,7 @@ from subagents.codex_runtime_support import (
     is_stale_stop_live as _is_stale_stop_live,  # noqa: F401 — seam: codex_turn_transitions reads runtime._is_stale_stop_live at call time
     request_exact_stop as _request_exact_stop,  # noqa: F401 — seam: codex_turn_transitions reads runtime._request_exact_stop at call time
     restore_thread_id as _restore_thread_id,
+    set_aside_closing_session as _set_aside_closing_session,
     working_dir_for_reconstruction as _working_dir_for_reconstruction,
 )
 from subagents.codex_runtime_broadcast import _default_broadcast
@@ -93,8 +94,8 @@ from subagents.codex_turn_settlement import (
 )
 from subagents.codex_live_fence import _fence_exact_live, _release_exact_live
 from subagents.codex_runtime_retire import (
-    _mark_dead_locked, _retire_locked, _retire_registered_thread_artifacts,
-    _shutdown_idle_app_owner, _shutdown_live_owner,
+    _mark_dead_locked, _retire_locked, _retire_missing_rollout,
+    _shutdown_idle_app_owner, _shutdown_live_owner, _shutdown_set_aside_sessions,
 )
 
 if TYPE_CHECKING:
@@ -318,6 +319,7 @@ async def _finish_failed_app_server_spawn(
     bcast,
     *,
     db,
+    held_lock: asyncio.Lock,
     terminalize: bool,
     settle_delivery_terminal: _InputTerminalSettlement | None = None,
 ) -> None:
@@ -351,8 +353,7 @@ async def _finish_failed_app_server_spawn(
         if not live.input_delivery_unproven:
             _release_exact_live(thread_id, live)
         if isinstance(exc, CodexAppServerError) and exc.is_missing_thread_rollout:
-            _CODEX_THREADS.pop(thread_id, None)
-            _retire_registered_thread_artifacts(thread_id, db=db)
+            await _retire_missing_rollout(thread_id, live, db=db, held_lock=held_lock)
     if isinstance(terminal, TerminalSettlement):
         raise CommittedTerminalFailure(terminal, exc) from exc
 
@@ -435,7 +436,7 @@ async def _run_app_server_turn(spec: _AppServerTurnSpec) -> TurnIdentity | None:
             session,
             exc,
             bcast,
-            db=spec.db,
+            db=spec.db, held_lock=spec.held_lock,
             terminalize=live.corsia_turn is not None,
             settle_delivery_terminal=spec.settle_delivery_terminal,
         )
@@ -769,13 +770,13 @@ async def _retire_compacted_provider_context(
             "the local process and resuming its provider thread",
             thread_id,
         )
+        _set_aside_closing_session(thread_id)  # Its stop has begun: a second one can hang or fail this turn.
         await _retire_locked(
-            thread_id,
-            db=db,
-            broadcast=broadcast,
+            thread_id, held_lock=lock, db=db, broadcast=broadcast,
             keep_resume_handle=True,
         )
-        _PROVIDER_CONTEXT_UNTRUSTED.discard(thread_id)
+        if _LIVE.holds(thread_id, lock):  # Otherwise the mark can be a newer turn's.
+            _PROVIDER_CONTEXT_UNTRUSTED.discard(thread_id)
 
 
 async def _feed_existing_codex(
@@ -894,6 +895,7 @@ async def _prepare_dispatch_context(
     refresh_prepared_context,
     broadcast,
     db,
+    held_lock: asyncio.Lock,
 ) -> tuple[PreparedContextPayload | None, bool]:
     """Return the prepared payload and its canonical cold-start decision."""
     prepared_context, destination = await _resolve_prepared_codex_context(
@@ -915,9 +917,10 @@ async def _prepare_dispatch_context(
             "Codex still owns the previous Turn; the input remains in the message FIFO"
         )
     has_resume_handle = thread_id in _APP_SESSIONS or thread_id in _CODEX_THREADS
+    set_aside = _set_aside_closing_session(thread_id)
     if has_resume_handle and not await _retire_locked(
-        thread_id, db=db, broadcast=broadcast,
-    ):
+        thread_id, held_lock=held_lock, db=db, broadcast=broadcast,
+    ) and not set_aside:
         raise CodexPreparedContextStale(
             "Codex could not retire the prior handle for its admitted cold payload"
         )
@@ -1029,7 +1032,7 @@ async def ensure_live_then_feed(
                 thread_id, text, catalog_model_id=target.catalog_id,
                 prepared_context=prepared_context,
                 refresh_prepared_context=refresh_prepared_context,
-                broadcast=broadcast, db=db,
+                broadcast=broadcast, db=db, held_lock=lock,
             )
             return await _dispatch_prepared_codex(
                 thread_id, text, allow_fresh=allow_fresh or admitted_cold_start,
@@ -1160,9 +1163,7 @@ async def retire(thread_id: str, *, db=None, broadcast=None) -> bool:
     lock = _LIVE.lock(thread_id)
     async with lock:
         return await _retire_locked(
-            thread_id,
-            db=db,
-            broadcast=broadcast,
+            thread_id, held_lock=lock, db=db, broadcast=broadcast,
         )
 
 
@@ -1176,9 +1177,7 @@ async def shutdown_all() -> None:
     pending_cancel: asyncio.CancelledError | None = None
     failures: list[str] = []
     bcast = _default_broadcast
-    live_snapshot = tuple(
-        (thread_id, _LIVE.get(thread_id)) for thread_id in _LIVE.ids()
-    )
+    live_snapshot = tuple((thread_id, _LIVE.get(thread_id)) for thread_id in _LIVE.ids())
     for thread_id, live in live_snapshot:
         if live is None or _LIVE.get(thread_id) is not live:
             continue
@@ -1219,12 +1218,11 @@ async def shutdown_all() -> None:
                 thread_id,
                 exc,
             )
+    pending_cancel = await _shutdown_set_aside_sessions(failures, pending_cancel)
     remaining_live = _LIVE.ids()
     remaining_app = tuple(_APP_SESSIONS)
     if remaining_live or remaining_app:
-        failures.append(
-            f"surviving owners: live={remaining_live!r}, app_sessions={remaining_app!r}"
-        )
+        failures.append(f"surviving owners: live={remaining_live!r}, app_sessions={remaining_app!r}")
     if pending_cancel is not None:
         raise pending_cancel
     if failures:

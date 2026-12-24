@@ -232,6 +232,8 @@ async def register(token: str, body: RegisterBody):
     if not user:
         raise HTTPException(401)
 
+    from api.files_load import missing_file
+
     def _register():
         db = get_db()
         try:
@@ -241,7 +243,7 @@ async def register(token: str, body: RegisterBody):
             try:
                 p = Path(body.path).expanduser().resolve(strict=True)
             except OSError as e:
-                raise HTTPException(404, f"No such file: {e}") from e
+                raise missing_file(e) from e
             if not path_allowed(p, bases, db=db):
                 raise HTTPException(400, "Path is outside this scope's roots")
             row = registry_service.register_write_strict(

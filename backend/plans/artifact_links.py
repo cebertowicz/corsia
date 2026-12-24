@@ -27,8 +27,8 @@ LINK_IDENTITY_COLUMNS = f"""i.integration,i.type,i.external_id,i.title,i.path,i.
     {_ATTENTION_STATE_SQL} AS attention_state, {_ASKS_PERSON_SQL} AS asks_person"""
 
 
-def deferred_attention_artifact_ids(artifact_ids, *, db) -> set[str]:
-    """Raised non-ask attention artifacts whose every open-node link is paused.
+def deferred_attention_artifact_ids(artifact_ids, *, db, later_asks: bool = False) -> set[str]:
+    """Raised non-ask attention artifacts whose every open-node link ``ask_deferred_sql`` defers.
 
     A document or image ask is never named here: ``ask_attention_state_sql``
     owns its deferral, and ``registry.attention.list_raised`` already drops one
@@ -48,7 +48,8 @@ def deferred_attention_artifact_ids(artifact_ids, *, db) -> set[str]:
                  WHERE link.role='attention' AND link.artifact_id IN ({marks})
                    AND NOT {askable_sql('ident')} AND {node_states.open_sql('node')}
                  GROUP BY link.artifact_id
-                HAVING MIN({operator_display_state.ask_deferred_sql('node.id', plan_state_sql='plan.state')})=1""",
+                HAVING MIN({operator_display_state.ask_deferred_sql(
+                    'node.id', plan_state_sql='plan.state', later_asks=later_asks)})=1""",
             chunk,
         ).fetchall()
         deferred.update(str(row["artifact_id"]) for row in rows)

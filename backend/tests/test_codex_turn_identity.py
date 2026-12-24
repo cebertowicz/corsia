@@ -1000,7 +1000,7 @@ class TestAppServerInterruptConfirmation:
     def test_interrupt_with_no_active_turn_waits_for_pending_terminal(self):
         """The just-completed window: active id cleared, terminal still
         emitting. interrupt() must not return until the terminal is fully
-        committed — otherwise the caller hard-preempts a healthy session and
+        committed — otherwise the caller terminates a healthy session and
         writes a bogus interrupted marker beside the real terminal."""
         import asyncio
 

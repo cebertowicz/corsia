@@ -6,6 +6,7 @@ import { createComment, documentCount, renderedCount, seedLiveDocument, serverTe
 import {
 	agentComment, holdPositionsAnswer, holdRequest, layouts, markTexts, openLivePair, recordMarkTexts, reviewerThread, suggest, textDigest, watchPlacementReports,
 } from '../support/liveConcurrency';
+import { enterDocumentEdit } from '../support/documentReading';
 
 /**
  * Design 4.2 acceptance on the real editor, marks and cards: concurrent typing, overlapping suggestions,
@@ -65,6 +66,9 @@ for (const [width, height, project] of layouts) {
 			const reports = watchPlacementReports(reader);
 			const editor = reader.locator('.cm-content');
 			await expect(reader.locator('.cm-comment-anchor')).toHaveCount(0);
+			// A touch opening is Reading; press Edit before either page types or selects by key.
+			await enterDocumentEdit(reader);
+			await enterDocumentEdit(writer);
 			await editor.locator('.cm-line').filter({ hasText: `alpha line ${stamp}` }).click();
 			await reader.keyboard.press('End');
 			const inputCount = await editor.evaluateHandle((element) => {
@@ -148,6 +152,8 @@ for (const [width, height, project] of layouts) {
 
 			// While the answer is held, the reader changes the real text ahead of the quote, shifting every offset.
 			const editor = reader.locator('.cm-content');
+			// A touch opening is Reading; press Edit before the reader types.
+			await enterDocumentEdit(reader);
 			await editor.locator('.cm-line').filter({ hasText: `lead line ${stamp}` }).click();
 			await reader.keyboard.press('Home');
 			await reader.keyboard.type(shift);

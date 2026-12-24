@@ -156,13 +156,18 @@ _PINNED_BODIES = {
         if "cache_creation_1h_tokens" not in columns:
             db.execute("ALTER TABLE llm_usage ADD COLUMN cache_creation_1h_tokens INTEGER")
     ''',
+    231: '''
+    def step(db):
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "dead_letter_events" in tables:
+            db.execute(CREATE_INDEX)
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
 #: additive, and 208 is the lowest step ever listed. Steps below it take the full
-#: check whatever their author wrote. The whole ladder is squashed into one clean
-#: schema before release, so this floor moves with the squash -- when leading
-#: steps leave MIGRATIONS, raise it to the lowest one that survives.
+#: check whatever their author wrote. If the leading steps that leave MIGRATIONS
+#: ever reach past it, raise it to the lowest one that survives.
 _CLASSIFICATION_FLOOR = 208
 
 #: Steps at or above the floor whose author chose the whole-database
@@ -387,6 +392,12 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
     assert USAGE_THREAD_CREATE_INDEX == (
         "CREATE INDEX IF NOT EXISTS idx_llm_usage_thread\n"
         "        ON llm_usage(thread_id, created_at)"
+    )
+
+    from infra.migration_231_to_232_parked_event_index import CREATE_INDEX as PARKED_EVENT_INDEX
+    assert ' '.join(PARKED_EVENT_INDEX.split()) == (
+        "CREATE INDEX IF NOT EXISTS idx_dead_letter_event "
+        "ON dead_letter_events(internal_event, external_id)"
     )
 
 

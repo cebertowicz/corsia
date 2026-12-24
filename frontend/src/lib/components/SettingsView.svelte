@@ -110,7 +110,7 @@
 </script>
 
 <div class="settings-view">
-	<nav class="desktop-nav" aria-label="Settings">
+	<nav class="desktop-nav" data-notice-scroll="list" aria-label="Settings">
 		<div class="nav-header">
 			<span class="nav-title">Settings</span>
 			{#if onClose}
@@ -134,7 +134,7 @@
 		{/each}
 	</nav>
 
-	<div class="settings-content" class:mobile-section={mobileOpen} use:toastAnchorSurface>
+	<div class="settings-content" data-notice-scroll={`${section}:${project ?? ''}`} class:mobile-section={mobileOpen} use:toastAnchorSurface>
 		<!-- A phone hides this content until a section is open, so the section mounts only then: an anchored element
 			 consumes its request at mount, and a mount in hidden content has no box to scroll to. -->
 		{#if !$isMobile || mobileOpen}
@@ -167,7 +167,7 @@
 		{/if}
 	</div>
 
-	<div class="mobile-root" class:hidden={mobileOpen}>
+	<div class="mobile-root" data-notice-scroll class:hidden={mobileOpen}>
 		{#each groups as group}
 			<div class="mobile-group">
 				{#each group as s}
@@ -186,7 +186,7 @@
 		display: flex; flex: 1; min-height: 0;
 		background: var(--bg-primary);
 		overflow: hidden; position: relative;
-		padding-top: var(--header-bottom);
+		padding-top: calc(var(--header-bottom) + var(--status-reading-height, 0px));
 	}
 	.desktop-nav {
 		width: 200px; flex-shrink: 0;
