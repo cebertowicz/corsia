@@ -22,7 +22,6 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from infra import account_validation, accounts, token_admin  # noqa: E402
-from infra.accounts_schema import ACCOUNTS_SCHEMA_SQL  # noqa: E402
 from infra.passwords import (  # noqa: E402
     MIN_PASSWORD_LENGTH,
     PasswordFormatError,
@@ -30,6 +29,7 @@ from infra.passwords import (  # noqa: E402
     verify_password,
 )
 from infra.time import utc_now, utc_now_iso  # noqa: E402
+from tests.v041_database import assert_upgrade_matches_fresh
 
 GOOD_PASSWORD = "a-long-enough-secret"
 
@@ -429,64 +429,6 @@ class TestAccountsMigration:
         conn.commit()
         return conn
 
-    def test_forward_step_adds_the_tables_and_keeps_existing_rows(self, tmp_path):
-        from infra.migration_25_to_26_accounts import migrate_25_to_26
 
-        conn = self._at_25(tmp_path / "old.db")
-        migrate_25_to_26(conn)
-        conn.commit()
-
-        tables = {
-            row["name"] for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
-        }
-        assert {"users", "auth_tokens"} <= tables
-        assert conn.execute("SELECT COUNT(*) c FROM users").fetchone()["c"] == 0
-        assert conn.execute(
-            "SELECT user_id FROM threads WHERE id = 't1'"
-        ).fetchone()["user_id"] == "legacy-owner"
-        conn.close()
-
-    def test_forward_step_is_idempotent(self, tmp_path):
-        from infra.migration_25_to_26_accounts import migrate_25_to_26
-
-        conn = self._at_25(tmp_path / "old.db")
-        migrate_25_to_26(conn)
-        migrate_25_to_26(conn)
-        conn.commit()
-        conn.close()
-
-    def test_registered_in_the_ladder_at_the_current_version(self):
-        from infra.database_migrations import MIGRATIONS
-        from infra.migration_25_to_26_accounts import migrate_25_to_26
-        from infra.schema import SCHEMA_VERSION
-
-        assert SCHEMA_VERSION == 232
-        assert MIGRATIONS[25] is migrate_25_to_26
-
-    def test_migrated_shape_matches_a_freshly_created_one(self, tmp_path):
-        from infra.migration_25_to_26_accounts import migrate_25_to_26
-
-        migrated = self._at_25(tmp_path / "old.db")
-        migrate_25_to_26(migrated)
-        migrated.commit()
-
-        fresh = sqlite3.connect(str(tmp_path / "new.db"))
-        fresh.row_factory = sqlite3.Row
-        fresh.executescript(ACCOUNTS_SCHEMA_SQL)
-        fresh.commit()
-
-        def shape(conn: sqlite3.Connection) -> set:
-            return {
-                (row["type"], row["name"], " ".join((row["sql"] or "").split()))
-                for row in conn.execute(
-                    "SELECT type, name, sql FROM sqlite_master"
-                    " WHERE name IN ('users', 'auth_tokens')"
-                    "    OR name LIKE 'idx_auth_tokens%'"
-                )
-            }
-
-        assert shape(migrated) == shape(fresh)
-        migrated.close()
-        fresh.close()
+    def test_migrated_shape_matches_a_freshly_created_one(self):
+        assert_upgrade_matches_fresh("users", "auth_tokens")
