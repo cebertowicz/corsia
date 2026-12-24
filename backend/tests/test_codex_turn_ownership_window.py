@@ -15,7 +15,6 @@ one of those boundaries up to and including the durable terminal commit.
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -233,7 +232,6 @@ async def test_codex_turn_is_owned_until_its_terminal_commits(
     isolated_db, monkeypatch, owner_probe, route,
 ) -> None:
     """No Codex terminal route makes its own Turn look ownerless."""
-    from subagents import codex_runtime
     from subagents import codex_runtime_retire
 
     _reset_runtime()

@@ -209,7 +209,7 @@ class DelegateCreateThreadTool(Tool):
         return (
             "Create a CORSIA thread for delegated work. Use thread_kind=chat for "
             "a visible thread the user may enter; use thread_kind=subagent for a "
-            "hidden child and provide parent_thread_id or rely on the current thread."
+            "hidden child of the current thread."
         )
 
     @property
@@ -236,7 +236,7 @@ class DelegateCreateThreadTool(Tool):
                 },
                 "parent_thread_id": {
                     "type": ["string", "null"],
-                    "description": "Parent/provenance thread. Defaults to current thread for subagents.",
+                    "description": "For thread_kind=chat: the thread this chat came from. Leave it out for a subagent; its parent is always the current thread.",
                 },
                 "effort": EFFORT_FIELD,
             },

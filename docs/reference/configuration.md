@@ -151,4 +151,5 @@ These variables are used internally or for tests.
 - `CORSIA_SYSTEMD_SERVICE`
 - `CORSIA_TOKEN`
 - `CORSIA_TOOL_INVOCATION_ID`
+- `DEFER_PYDANTIC_BUILD`
 - `SPIKE_CC_MODEL`

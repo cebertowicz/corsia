@@ -410,8 +410,67 @@ async def test_the_request_cap_ends_the_flow(env):  # C-R3
             await browse(callback)
         except Exception:
             break
-    await asyncio.sleep(0.05)
+    async with asyncio.timeout(30):  # For a hang only: the wait is for the flow to end, not for a fixed time
+        while flow.status(env.app_id)["status"] == "pending":
+            await asyncio.sleep(0.01)
     assert flow.status(env.app_id)["status"] == "failed" and store.load(env.app_id) is None
+
+
+def hold_refused_audit(monkeypatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold every ``sign_in_refused`` audit write open before it writes, as a busy disk would hold it.
+
+    Returns ``(held, release)``: ``held`` is set once a refusal write is waiting, ``release`` lets it through.
+    """
+    real = flow.audit
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def held_audit(app_id: str, action: str, actor: flow.Actor) -> None:
+        if action.startswith("sign_in_refused"):
+            held.set()
+            await release.wait()
+        await real(app_id, action, actor)
+
+    monkeypatch.setattr(flow, "audit", held_audit)
+    return held, release
+
+
+async def hit_the_request_cap(env) -> None:
+    """Reach the callback as the listener's request cap does, ending the flow."""
+    callback = parse_qs(urlsplit((await env.start())["authorization_url"]).query)["redirect_uri"][0]
+    for _ in range(mcp_oauth_listener.REQUEST_CAP):
+        try:
+            await browse(callback)
+        except Exception:
+            break
+
+
+async def test_a_failure_is_recorded_while_the_refused_writes_are_still_open(env, monkeypatch):  # C-R3
+    """A sign-in the cap ended is failed from the moment it ends, not only once its audits are written."""
+    held, release = hold_refused_audit(monkeypatch)
+    try:
+        await hit_the_request_cap(env)
+        async with asyncio.timeout(30):
+            await held.wait()
+        assert flow.status(env.app_id)["status"] == "failed"
+    finally:
+        release.set()
+
+
+async def test_a_cancel_in_the_gap_is_not_followed_by_the_ended_flows_failure(env, monkeypatch):  # C-R10
+    """Cancel while a refusal audit is still open: the ended flow's failure must not come back afterwards."""
+    held, release = hold_refused_audit(monkeypatch)
+    try:
+        await hit_the_request_cap(env)
+        async with asyncio.timeout(30):
+            await held.wait()
+        assert await flow.cancel(env.app_id, actor=("person", env.user_id)) is False  # The cap already ended it
+        release.set()
+        async with asyncio.timeout(30):  # Its last audit row says the ended flow has finished
+            while "sign_in_failed:unknown" not in env.audit():
+                await asyncio.sleep(0.01)
+    finally:
+        release.set()
+    assert flow.status(env.app_id) == {"status": "idle"}
 
 
 async def test_the_flow_expires(env, monkeypatch):  # C-R3

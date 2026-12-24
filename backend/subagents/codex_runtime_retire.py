@@ -105,6 +105,17 @@ async def _retire_locked(
     return changed
 
 
+async def _retire_missing_rollout(thread_id: str, live: _LiveCodex, *, db) -> None:
+    """Forget a provider thread that Codex can no longer resume, and its artifacts."""
+    _CODEX_THREADS.pop(thread_id, None)
+    try:
+        await run_in_db_unless_owned(db, _retire_registered_thread_artifacts, thread_id, db=db)
+    finally:
+        # A handle lookup during the job can restore the old id; keep a newer turn's id.
+        if _CODEX_THREADS.get(thread_id) == live.codex_thread_id:
+            _CODEX_THREADS.pop(thread_id, None)
+
+
 async def _mark_dead_locked(thread_id: str, *, broadcast=None) -> None:
     """Permanently retire one Codex continuation under its transition lock."""
     live = _LIVE.get(thread_id)
