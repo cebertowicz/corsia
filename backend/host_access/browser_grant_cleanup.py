@@ -32,7 +32,7 @@ def require_unfenced(runtime: Any, *, pane: bool = False) -> None:
 
 
 async def _emit(outcome: str, cause: str, *, watched: bool | None = None) -> None:
-    """``watched``, on a finished clear: whether every frame was watched while the site was recorded."""
+    """``watched``, on a finished clear: whether the frame watch ran throughout and knows of nothing it missed."""
     properties = {"outcome": outcome, "cause": cause}
     if watched is not None:
         properties["frames"] = "watched" if watched else "partly_watched"

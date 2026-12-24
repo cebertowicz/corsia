@@ -5,9 +5,11 @@ every message. While a site is recorded (``browser_grant_records``), each attach
 navigations here. For one on a recorded site this asks Chrome for its storage key and writes the key down.
 
 Nothing here holds up the browser: an answer is matched by its id when it comes, never waited for; files are written on
-a thread; and an error is logged by type and ends nothing. A frame whose key couldn't be read makes the site's record
-partly watched, unless every page and frame around it is on the same site, where its own address is enough for the
-clear. Of a frame's address only scheme, host and port are kept, and neither those nor a key reach a log.
+a thread; and an error is logged by type and ends nothing. A frame can report a new address before Chrome has changed
+over to it, and its key is then still the last address's: it is asked for again once Chrome reports the change. A frame
+whose key couldn't be read makes the site's record partly watched, unless every page and frame around it is on the same
+site, where its own address is enough for the clear. Of a frame's address only scheme, host and port are kept, and
+neither those nor a key reach a log.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 Note = tuple[Callable[[str, str], None] | None, str]  # what to tell browser_grant_records; None: a key to record
+_CHANGED = {"Target.targetInfoChanged", "Page.frameStoppedLoading"}  # sent once Chrome shows a frame's new address
 
 
 class _Frame(NamedTuple):
@@ -34,9 +37,10 @@ class _Frame(NamedTuple):
 
 
 class _Asked(NamedTuple):
-    """A storage key asked for and not answered yet."""
+    """A storage key asked for and not answered yet, or answered with another address's key."""
 
     session: str
+    frame: str
     domain: str
     origin: str
     by_address: bool  # every page and frame around it is on its site, so its address finds its data
@@ -45,7 +49,7 @@ class _Asked(NamedTuple):
 class _Step(NamedTuple):
     """Page events or a frame tree asked for and not answered yet."""
 
-    session: str
+    session: str  # for one in _replaced: the session of the page or frame around it
     domain: str | None  # the site the session showed, when known
 
 
@@ -63,19 +67,24 @@ class FrameWatch:
         self._domains: frozenset[str] = frozenset()  # the recorded ones; events are on only while there are any
         self._cdp: CdpClient | None = None
         self._lost = False
-        self._sessions: dict[str, bool] = {}  # attached pages and frames, and whether each is a frame
+        self._sessions: dict[str, str | None] = {}  # attached pages and frames, with a frame's id; None for a page
         self._frames: dict[str, _Frame] = {}
         self._asked: dict[int, _Asked] = {}
+        self._early: set[_Asked] = set()  # answered with another address's key; asked again when the frame changes
         self._steps: dict[int, _Step] = {}
-        self._notes: asyncio.Queue[Note] = asyncio.Queue()
+        # Frames whose session ended before it reported anything. Chrome can attach a held frame again as it shows its
+        # address, and the new session reads it; one that goes without that was missed.
+        self._replaced: dict[str, _Step] = {}
+        self._notes: asyncio.Queue[Note | asyncio.Future[None]] = asyncio.Queue()  # a future: done once it is reached
         self._tasks: set[asyncio.Task[None]] = set()
 
     async def start(self) -> None:
         """Learn the recorded sites, now and as they change. Called before the browser is connected."""
         self._loop = asyncio.get_running_loop()
-        self._keep(self._write())
+        self._writer = self._keep(self._write())
         try:
             await asyncio.to_thread(records.listen, self._profile, self._told)
+            await asyncio.sleep(0)  # that thread queued _changed; a thread that ended at once is awaited without a turn
         except Exception as exc:  # noqa: BLE001 - an unreadable site record stops the launch in its own check
             log.warning("browser frame watch could not read the recorded sites (%s)", type(exc).__name__)
 
@@ -84,16 +93,29 @@ class FrameWatch:
         with contextlib.suppress(Exception):
             await asyncio.to_thread(records.unlisten, self._profile, self._told)
         for session in list(self._sessions):
-            self._detached(session)
-        await self._notes.join()
+            self._detached(session, None)
+        await self._reach()
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
 
     async def written(self, domain: str) -> bool:
-        """Wait until all that was seen is in the record; whether nothing of the site is still unanswered."""
-        await self._notes.join()
-        return self._cdp is not None and not self._steps and all(asked.domain != domain for asked in self._asked.values())
+        """Wait until all that was seen is in the record; whether nothing of the site is still unanswered.
+
+        It waits for what was seen before the call, and then for what was seen during that wait: not until nothing more
+        comes, which a busy page could put off.
+        """
+        for _ in range(2):
+            await self._reach()
+        unread = (*self._asked.values(), *self._early)
+        unseen = any(step.domain in (None, domain) for step in self._replaced.values())
+        return self._cdp is not None and not self._steps and not unseen and all(asked.domain != domain for asked in unread)
+
+    async def _reach(self) -> None:
+        """Wait until every note queued so far is written, or the writer has stopped."""
+        reached: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._notes.put_nowait(reached)
+        await asyncio.wait({reached, self._writer}, return_when=asyncio.FIRST_COMPLETED)
 
     def connected(self, cdp: CdpClient) -> None:
         self._cdp, self._lost = cdp, False
@@ -101,19 +123,21 @@ class FrameWatch:
     def lost(self) -> None:
         """No connection: whatever the recorded sites' frames do from now on goes unseen."""
         self._cdp, self._lost = None, True
-        for rows in (self._sessions, self._frames, self._asked, self._steps):
+        for rows in (self._sessions, self._frames, self._asked, self._early, self._steps, self._replaced):
             rows.clear()
         self._missed(self._domains)
 
     async def attached(self, target: dict) -> None:
         """Watch an attached page or frame. A frame still held reports its first address once it is released."""
-        info = target.get("targetInfo") or {}
-        session, framed = target["sessionId"], info.get("type") == "iframe"
-        self._sessions[session] = framed
-        if not self._domains:
-            return
-        domain = url_domain(info.get("url")) if framed else None
         with self._reported():
+            info = target.get("targetInfo") or {}
+            session, framed = target["sessionId"], info.get("type") == "iframe"
+            self._sessions[session] = info["targetId"] if framed else None
+            if framed:
+                self._replaced.pop(info["targetId"], None)
+            if not self._domains:
+                return
+            domain = url_domain(info.get("url")) if framed else None
             await self._step(session, "Page.enable", domain)
             if not target.get("waitingForDebugger"):
                 await self._step(session, "Page.getFrameTree", domain)
@@ -122,13 +146,15 @@ class FrameWatch:
         with self._reported():
             method, params = message.get("method"), message.get("params") or {}
             if method == "Target.detachedFromTarget":
-                self._detached(params["sessionId"])
+                self._detached(params["sessionId"], message.get("sessionId"))
             elif not self._domains:
                 return
             elif method == "Page.frameNavigated":
                 await self._show(message["sessionId"], params["frame"])
+            elif method in _CHANGED:
+                await self._again(params.get("frameId") or params["targetInfo"]["targetId"])
             elif method == "Page.frameDetached" and params.get("reason") != "swap":  # swap: it goes on in a new session
-                self._frames.pop(params["frameId"], None)
+                self._removed(params["frameId"])
             elif asked := self._asked.pop(message.get("id", 0), None):
                 self._answered(asked, (message.get("result") or {}).get("storageKey"))
             elif step := self._steps.pop(message.get("id", 0), None):
@@ -159,7 +185,7 @@ class FrameWatch:
                     for session in sessions:
                         await self._step(session, method, None)
                 return
-            for rows in (self._frames, self._asked, self._steps):
+            for rows in (self._frames, self._asked, self._early, self._steps, self._replaced):
                 rows.clear()
             for session in sessions:
                 if self._cdp is not None and not self._domains:
@@ -179,10 +205,26 @@ class FrameWatch:
         domain = url_domain(origin)
         parent = frame.get("parentId") or ("" if self._sessions.get(session) else None)
         self._frames[frame["id"]] = _Frame(session, parent, domain)
-        if domain is None or domain not in self._domains or self._cdp is None:
-            return
-        self._asked[self._cdp.next_request()] = _Asked(session, domain, origin, self._within(parent, domain))
-        await self._cdp.send("Storage.getStorageKeyForFrame", session_id=session, frameId=frame["id"])
+        self._give_up(lambda asked: asked.frame == frame["id"] and asked.origin != origin)
+        if domain is not None and domain in self._domains:
+            await self._ask(_Asked(session, frame["id"], domain, origin, self._within(parent, domain)))
+
+    async def _ask(self, asked: _Asked) -> None:
+        if self._cdp is not None:
+            self._asked[self._cdp.next_request()] = asked
+            await self._cdp.send("Storage.getStorageKeyForFrame", session_id=asked.session, frameId=asked.frame)
+
+    async def _again(self, frame: str) -> None:
+        """Chrome has changed the frame over to its address: ask again for a key that was asked for before that."""
+        for asked in [asked for asked in self._early if asked.frame == frame]:
+            self._early.discard(asked)
+            await self._ask(asked)
+
+    def _give_up(self, gone: Callable[[_Asked], bool]) -> None:
+        """The frame left an address whose key was never read."""
+        for asked in [asked for asked in self._early if gone(asked)]:
+            self._early.discard(asked)
+            self._missed((asked.domain,))
 
     def _within(self, parent: str | None, domain: str) -> bool:
         while parent is not None:
@@ -197,16 +239,38 @@ class FrameWatch:
             self._notes.put_nowait((None, key))
         elif asked.by_address:
             self._notes.put_nowait((records.observe, asked.origin))
+        elif isinstance(key, str) and asked.session in self._sessions:
+            self._early.add(asked)
         else:
             self._missed((asked.domain,))
 
-    def _detached(self, session: str) -> None:
-        """A page or frame went: what it was still asked for can't be answered any more."""
-        self._sessions.pop(session, None)
+    def _removed(self, frame: str) -> None:
+        """The frame left its page, so no new session will read it."""
+        self._frames.pop(frame, None)
+        self._give_up(lambda asked: asked.frame == frame)
+        if step := self._replaced.pop(frame, None):
+            self._unseen(step)
+        for ident in [ident for ident, step in self._steps.items() if self._sessions.get(step.session) == frame]:
+            self._unseen(self._steps.pop(ident))
+
+    def _detached(self, session: str, around: str | None) -> None:
+        """A page or frame went: what it was still asked for can't be answered any more.
+
+        ``around`` is the session of the page or frame that held it, which can still attach the frame again.
+        """
+        frame = self._sessions.pop(session, None)
+        for held in [held for held, step in self._replaced.items() if step.session == session]:
+            self._unseen(self._replaced.pop(held))
         for ident in [ident for ident, asked in self._asked.items() if asked.session == session]:
             self._answered(self._asked.pop(ident), None)
+        self._give_up(lambda asked: asked.session == session)
         for ident in [ident for ident, step in self._steps.items() if step.session == session]:
-            self._unseen(self._steps.pop(ident))
+            step = self._steps.pop(ident)
+            reported = any(shown.session == session for shown in self._frames.values())
+            if frame and around is not None and around in self._sessions and not reported:
+                self._replaced[frame] = _Step(around, step.domain)
+            else:
+                self._unseen(step)
         for shown in [shown for shown, frame in self._frames.items() if frame.session == session]:
             del self._frames[shown]
 
@@ -228,16 +292,18 @@ class FrameWatch:
 
     async def _write(self) -> None:
         while True:
-            notes = [await self._notes.get()]
+            waiting = [await self._notes.get()]
             while not self._notes.empty():
-                notes.append(self._notes.get_nowait())
+                waiting.append(self._notes.get_nowait())
             try:
-                await asyncio.to_thread(self._record, dict.fromkeys(notes))
+                if notes := dict.fromkeys(note for note in waiting if isinstance(note, tuple)):
+                    await asyncio.to_thread(self._record, notes)
             except Exception as exc:  # noqa: BLE001 - the next note is still written
                 log.warning("browser frame watch could not write (%s)", type(exc).__name__)
             finally:
-                for _ in notes:
-                    self._notes.task_done()
+                for note in waiting:
+                    if not isinstance(note, tuple) and not note.done():
+                        note.set_result(None)
 
     def _record(self, notes: Iterable[Note]) -> None:
         notes = list(notes)
@@ -246,7 +312,8 @@ class FrameWatch:
             if tell is not None:
                 tell(self._profile, value)
 
-    def _keep(self, work: Coroutine[object, object, None]) -> None:
+    def _keep(self, work: Coroutine[object, object, None]) -> asyncio.Task[None]:
         task = asyncio.create_task(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task

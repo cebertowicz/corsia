@@ -54,7 +54,11 @@ class World:
         await self.watch.attached({"sessionId": session, "targetInfo": {"type": "page", "url": "about:blank"}, **target})
 
     async def frame(self, session: str = "frame", url: str = "") -> None:
-        await self.watch.attached({"sessionId": session, "waitingForDebugger": True, "targetInfo": {"type": "iframe", "url": url}})
+        await self.watch.attached({"sessionId": session, "waitingForDebugger": True,
+                                   "targetInfo": {"type": "iframe", "url": url, "targetId": "F"}})
+
+    async def tells(self, method: str, session: str | None = None, **params) -> None:
+        await self.watch.message({"method": method, "sessionId": session, "params": params})
 
     async def shows(self, session: str, ident: str, url: str, parent: str | None = None) -> None:
         frame = {"id": ident, "url": url, **({"parentId": parent} if parent else {})}
@@ -162,6 +166,115 @@ async def test_a_frame_that_goes_before_its_events_were_on_counts_unless_it_was_
     await world.frame(url=url)
     await world.watch.message({"method": "Target.detachedFromTarget", "params": {"sessionId": "frame"}})
     assert await world.recorded() == ((), watched)
+
+
+CHANGED = [("Target.targetInfoChanged", {"targetInfo": {"targetId": "F"}}), ("Page.frameStoppedLoading", {"frameId": "F"})]
+LAST = "https://ads.net/^0https://outer.org"  # the key of the address the frame showed before
+
+
+async def _asked_too_early(world):
+    await world.page()
+    await world.frame()
+    await world.shows("frame", "F", f"{SITE}/sign-in", parent="P")
+    await world.answer(key=LAST)
+
+
+@pytest.mark.parametrize(("method", "params"), CHANGED)
+async def test_a_key_asked_for_before_the_frame_changed_over_is_asked_for_again(world, method, params):
+    await _asked_too_early(world)
+    assert await world.recorded() == ((), False)  # nothing of it is known yet
+    await world.tells(method, "page", **params)
+    await world.answer()
+    assert await world.recorded() == ((KEY,), True)
+    asked = len(world.cdp.sent)
+    await world.tells(method, "page", **params)
+    assert len(world.cdp.sent) == asked  # it has its key
+
+
+async def test_a_key_still_too_early_is_asked_for_at_the_next_change(world):
+    await _asked_too_early(world)
+    await world.tells("Page.frameStoppedLoading", "frame", frameId="F")
+    await world.answer(key=LAST)
+    assert await world.recorded() == ((), False)
+    await world.tells("Target.targetInfoChanged", "page", targetInfo={"targetId": "F"})
+    await world.answer()
+    assert await world.recorded() == ((KEY,), True)
+
+
+@pytest.mark.parametrize("leaves", ["for another address", "its page", "with its session"])
+async def test_a_frame_that_leaves_before_its_key_is_read_counts_as_missed_for_good(world, leaves):
+    await _asked_too_early(world)
+    if leaves == "for another address":
+        await world.shows("frame", "F", "https://ads.net/", parent="P")
+    elif leaves == "its page":
+        await world.tells("Page.frameDetached", "page", frameId="F", reason="remove")
+    else:
+        await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    assert await world.watch.written("example.com")  # settled: nothing is left to ask
+    assert records.frames(world.profile, "example.com") == ((), False)
+
+
+async def test_a_held_frame_attached_again_before_it_showed_anything_is_not_missed(world):
+    await world.page()
+    await world.answer()
+    await world.frame()
+    await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    assert not await world.watch.written("example.com")
+    await world.watch.attached({"sessionId": "again", "targetInfo": {"type": "iframe", "url": f"{SITE}/x", "targetId": "F"}})
+    await world.tells("Page.frameDetached", "page", frameId="F", reason="swap")
+    world.answered += 1  # the first session's request is never answered
+    await world.answer(tree={"frame": {"id": "F", "parentId": "P", "url": f"{SITE}/x"}})
+    assert await world.recorded() == ((KEY,), True)
+
+
+@pytest.mark.parametrize("ends", ["removed after", "removed before", "with its page", "with the browser"])
+async def test_a_held_frame_that_is_not_attached_again_counts_as_missed(world, ends):
+    await world.page()
+    await world.answer()
+    await world.frame()
+    if ends == "removed before":
+        await world.tells("Page.frameDetached", "page", frameId="F", reason="remove")
+    await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    if ends == "removed after":
+        await world.tells("Page.frameDetached", "page", frameId="F", reason="remove")
+    elif ends == "with its page":
+        await world.tells("Target.detachedFromTarget", sessionId="page")
+    elif ends == "with the browser":
+        await world.watch.stop()
+        assert records.frames(world.profile, "example.com") == ((), False)
+        return
+    assert await world.watch.written("example.com")  # settled
+    assert records.frames(world.profile, "example.com") == ((), False)
+
+
+async def test_a_page_that_never_stops_navigating_does_not_hold_up_the_wait(world):
+    """What is seen while the wait writes is written too; what comes after that is for the next one."""
+    await world.page()
+    await world.shows("page", "P", "https://outer.org/")
+    await world.frame()
+    await world.answer()
+    busy = True
+
+    async def navigate():
+        while busy:
+            await world.shows("frame", "F", f"{SITE}/x", parent="P")
+            await world.answer()
+            await asyncio.sleep(0)
+
+    page = asyncio.create_task(navigate())
+    await _until(lambda: records.frames(world.profile, "example.com")[0] == (KEY,))
+    try:
+        await asyncio.wait_for(world.watch.written("example.com"), 10)
+    finally:
+        busy = False
+        await page
+    assert await world.recorded() == ((KEY,), True)
+
+
+async def test_a_wait_and_a_second_stop_end_once_the_watch_has_stopped(world):
+    await world.watch.stop()
+    await asyncio.wait_for(world.watch.written("example.com"), 10)
+    await asyncio.wait_for(world.watch.stop(), 10)
 
 
 async def test_a_refused_step_counts_as_missed(world):
@@ -368,7 +481,8 @@ async def test_a_key_answer_that_never_comes_holds_up_no_other_frame(keep):
     _, _, watch = await keep(socket)
     await _until(lambda: "Storage.getStorageKeyForFrame" in socket.to("tab"))
     socket.push({"method": "Target.attachedToTarget", "sessionId": "tab",
-                 "params": {"sessionId": "next", "waitingForDebugger": True, "targetInfo": {"type": "iframe", "url": SITE}}})
+                 "params": {"sessionId": "next", "waitingForDebugger": True,
+                            "targetInfo": {"type": "iframe", "url": SITE, "targetId": "N"}}})
     await _until(lambda: socket.to("next") == ["Target.setAutoAttach", "Page.enable", "Runtime.runIfWaitingForDebugger"])
     assert not await watch.written("example.com")
 

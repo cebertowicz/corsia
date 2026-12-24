@@ -53,7 +53,8 @@ _states: dict[Key, SiteState] = {}
 _grants: dict[Key, int] = {}  # active grants on the site in this process
 _generation: dict[Key, int] = {}  # changes with each end, and with an origin recorded while PENDING
 _fences: dict[Key, int] = {}  # ends whose clear has not released the fence
-# Sites recorded in this process, with every frame watched since. After a restart none is: the browser may have run on.
+# Sites recorded in this process whose watch has run since and knows of nothing it missed. After a restart none is:
+# the browser may have run on.
 _watched: set[Key] = set()
 _listeners: dict[str, list[Callable[[frozenset[str]], None]]] = {}  # by profile; told its recorded domains
 
@@ -206,7 +207,7 @@ def frame_missed(profile: str, domain: str) -> None:
 
 
 def frames(profile: str, domain: str) -> tuple[tuple[str, ...], bool]:
-    """The storage keys recorded for the site's frames, and whether every frame was watched meanwhile."""
+    """The storage keys recorded for the site's frames, and whether the watch ran throughout and knows of nothing it missed."""
     with _records_lock:
         keys = tuple(_frame_keys(profile).get(domain, ()))
         return keys, (profile, domain) in _watched
