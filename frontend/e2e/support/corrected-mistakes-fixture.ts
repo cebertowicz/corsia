@@ -131,7 +131,7 @@ function made(id: string, date: number, agent: string, extra: Partial<Item> = {}
 	return { subject_key: id, point: 1, made_at: day2(date), agent_id: agent, agent_name: agent, private: false, went_wrong: null, about: null, instruction_file: null, ended: null, ...extra };
 }
 const hidden = (id: string, date: number, agent: string, point: number | null = 1): Item => ({ subject_key: id, point, made_at: day2(date), agent_id: agent, agent_name: agent, private: true });
-const STANDARD = { path: 'standards/client-letters.md', name: 'Client letters standard' };
+const STANDARD = { path: 'standards/client-letters.md', name: 'client-letters.md' };
 
 const idealSorted = (): Item[] => [
 	made('letters', 18, WRITER, { doc: 'letter', point: 1, points: 2, went_wrong: 'I opened with the name on the account and not the one the supplier signs with.', about: [task('Q3 supplier letter'), task('Q3 reminder letter')], instruction_file: STANDARD, ended: 'instruction' }),
@@ -151,10 +151,10 @@ const idealAside = (): Item[] => [made('blue', 16, WRITER)];
 /** Every way a point can read: each ending, each place, each thing not known. */
 const everyKind = (): Item[] => [
 	...idealSorted(),
-	made('k-lesson', 4, AGENT, { went_wrong: 'I gave prices without the delivery charge.', about: [task('Quote comparison', 'Compare')], ended: 'lesson', instruction_file: { path: 'skills/price-comparison/SKILL.md', name: null } }),
+	made('k-lesson', 4, AGENT, { went_wrong: 'I gave prices without the delivery charge.', about: [task('Quote comparison', 'Compare')], ended: 'lesson', instruction_file: { path: 'skills/price-comparison/SKILL.md', name: 'SKILL.md' } }),
 	made('k-workflow', 4, WRITER, { source: { kind: 'decision_answer', external_id: 'none', title: 'Which venue for the spring event?' }, went_wrong: 'I booked before the deposit terms were checked.', about: [], ended: 'workflow' }),
 	made('k-watch', 3, AGENT, { source: { kind: 'chat_comment' }, went_wrong: 'I can’t tell which step dropped the second page.', about: [task('Meeting minutes')], ended: 'watch' }),
-	made('k-private', 3, WRITER, { went_wrong: 'I used the same opening line for every client.', about: [task('Welcome letters'), task(null, null, { private: true })], instruction_file: { path: '', name: null, private: true }, ended: 'instruction' }),
+	made('k-private', 3, WRITER, { went_wrong: 'I used the same opening line for every client.', about: [task('Welcome letters'), task(null, null, { private: true })], instruction_file: { path: null, name: null, private: true }, ended: 'instruction' }),
 	made('k-dropped', 3, AGENT, { went_wrong: 'I read the opening hours from an old page.', about: [task('Venue list')], ended: 'dropped', ended_reason: 'the page was right when I read it, and the venue changed its hours the next day.' }),
 ];
 const LONG = 'When you asked for the change to the agreed schedule I wrote back with the new dates but did not say which other visits moved because of it or by how much, and I left out that two of them now fall on a public holiday, so the letter that went to you for checking could not have been sent as it stood without someone ringing every venue first.';
@@ -201,7 +201,7 @@ export function countsBody(state: string): Counts {
 	const lists = listsFor(state);
 	const recorded = lists.waiting.length + lists.sorted.length + lists.set_aside.length > 0;
 	return {
-		since: recorded ? (state === 'first' ? '2026-12-21' : '2026-12-03') : null, waiting: lists.waiting.length, sorted_points: lists.sorted.length,
+		since: recorded ? day2(state === 'first' ? 21 : 3) : null, waiting: lists.waiting.length, sorted_points: lists.sorted.length,
 		sorted_corrections: new Set(lists.sorted.map((item) => item.subject_key)).size, set_aside: lists.set_aside.length, any_recorded: recorded || state === 'unasked',
 	};
 }

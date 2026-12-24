@@ -8,8 +8,20 @@ import { activeThreadId, threads } from '$lib/stores/threads';
 import { isMobile } from '$lib/stores/viewport';
 import type { Point } from './correctedPoints';
 
-export type Failure = 'unreachable' | 'chat' | 'document';
-export const FAILED: Record<Failure, string> = { unreachable: 'Couldn’t open it. Try again.', chat: 'That chat was deleted.', document: 'That document was deleted.' };
+/** `chat` and `document`: what it was made on is gone, and the server stops listing it once it knows. */
+export type Gone = 'chat' | 'document';
+export type Failure = 'unreachable' | Gone;
+/** Said once its row has left the list. */
+export const LEFT: Record<Gone, string> = {
+	chat: 'That chat was deleted, so its corrections are no longer listed.',
+	document: 'That document was deleted, so its corrections are no longer listed.',
+};
+/** Said on the row. The last two are for one the server still lists: it has not checked the file yet, or could not be read again. */
+export const FAILED: Record<Failure, string> = {
+	unreachable: 'Couldn’t open it. Try again.',
+	chat: 'That chat was deleted. Its corrections leave this list when it next loads.',
+	document: 'That document’s file is missing. If it stays missing, its corrections leave this list.',
+};
 
 const threadOf = (item: Point) => (item.private ? item.thread_id : item.source?.thread_id) ?? item.agent_id;
 

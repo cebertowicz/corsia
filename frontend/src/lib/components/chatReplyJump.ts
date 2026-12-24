@@ -30,9 +30,12 @@ function landOnMessage(row: HTMLElement) {
 	row.scrollIntoView({ block: 'center' });
 	row.tabIndex = -1;
 	row.focus({ preventScroll: true });
+	row.classList.remove('chat-message-left');
 	row.classList.add('chat-message-landed');
 	const clear = () => {
-		row.classList.remove('chat-message-landed');
+		// The mark fades, then its class goes.
+		row.addEventListener('animationend', () => row.classList.remove('chat-message-left'), { once: true });
+		row.classList.replace('chat-message-landed', 'chat-message-left');
 		for (const input of ['pointerdown', 'keydown']) window.removeEventListener(input, clear, true);
 	};
 	for (const input of ['pointerdown', 'keydown']) window.addEventListener(input, clear, true);

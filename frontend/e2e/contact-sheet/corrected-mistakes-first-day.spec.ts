@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Browser, Locator, Page } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { COMMENT, countButton, CORRECTING, listItems, openList, openSidebarLink, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
+import { COMMENT, countButton, CORRECTING, countsBody, listBody, listItems, openList, openSidebarLink, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
 import { openState, states } from './corrected-mistakes';
 
 // Frames of every state of "Mistakes you corrected" at the widths it is reviewed at, then a press walk. Run through
@@ -210,6 +210,10 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await expect(landed).toBeInViewport();
 			await shot(page, 'message');
 			seen.push('the chat opened at the marked message');
+			await page.keyboard.press('Shift');
+			await expect(page.locator('.chat-message-left')).toHaveCount(0);
+			await expect(landed).toHaveCount(0);
+			seen.push('the mark left on the next key');
 			await openSidebarLink(page);
 			await expect(countButton(page, 'sorted')).toHaveAttribute('aria-expanded', 'true');
 			await holdsFocus(page, opener, 'back');
@@ -242,18 +246,93 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ json: { items: [gone], next_offset: null } }));
 			await openList(page, 'sorted');
 			await link(page, 0).click();
-			await expect(page.locator('.toast')).toContainText('Couldn’t find that message in this chat.', { timeout: 20_000 });
+			await expect(page.locator('.toast')).toContainText('That message is no longer in this chat, so only the chat was opened.', { timeout: 20_000 });
 			await shot(page, 'missing');
 			seen.push('the notice was shown over the chat');
 		});
-		for (const status of [0, 404]) await step(status ? '6b. A chat that was deleted' : '6a. A chat that cannot be reached', 'ideal', async (page, seen) => {
-			const says = status ? 'That chat was deleted.' : 'Couldn’t open it. Try again.';
+		await step('6b. A chat that was deleted: its row leaves with its count', 'ideal', async (page, seen) => {
 			await openList(page, 'sorted');
-			await page.route('**/api/delegation/threads/*/status*', (route) => (status ? route.fulfill({ status, json: { detail: 'gone' } }) : route.abort()));
+			const before = await listItems(page, 'sorted').count();
+			const leaving = await listItems(page, 'sorted').nth(2).innerText();
+			const at = await top(countButton(page, 'sorted'));
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			// From the press on, the server lists neither it nor its count.
+			await page.route('**/corrected-mistakes**', async (route) => {
+				const url = new URL(route.request().url());
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('ideal'), sorted_points: before - 1, sorted_corrections: 4 } });
+				const body = listBody('ideal', seeded, url);
+				return route.fulfill({ json: url.searchParams.get('list') === 'sorted' ? { ...body, items: body.items.filter((item) => item.subject_key !== 'sources') } : body });
+			});
+			await link(page, 2).click();
+			await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
+			await expect(listItems(page, 'sorted')).toHaveCount(before - 1);
+			expect(await listItems(page, 'sorted').allInnerTexts()).not.toContain(leaving);
+			await expect(countButton(page, 'sorted')).toHaveText(`${before - 1} points`);
+			await expect(section(page).getByRole('alert')).toHaveCount(0);
+			await holdsFocus(page, countButton(page, 'sorted'), 'after the row left');
+			expect(await top(countButton(page, 'sorted')), 'the count moved').toBe(at);
+			await shot(page, 'deleted');
+			seen.push(`the row left, ${before} points became ${before - 1}, the notice said why, the count kept its place and took the focus`);
+		});
+		await step('6c. A chat that was deleted while the server still lists it', 'ideal', async (page, seen) => {
+			await openList(page, 'sorted');
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			await link(page, 1).click();
+			await expect(listItems(page, 'sorted').nth(1).getByRole('alert')).toHaveText('That chat was deleted. Its corrections leave this list when it next loads.');
+			await holdsFocus(page, link(page, 1), 'after the row stayed');
+			await shot(page, 'still-listed');
+			seen.push('the row stayed and said what happens next');
+		});
+		await step('7. Nothing pops: heights over time as a list opens and closes, a row says why it failed, and the mark leaves', 'ideal', async (page, seen) => {
+			// Reads a height on every frame until it holds for ten, and says how many different ones were drawn on the way.
+			const over = async (selector: string, press: () => Promise<void>) => {
+				await page.evaluate((target) => {
+					const el = document.querySelector<HTMLElement>(target)!;
+					const heights: number[] = [];
+					(window as unknown as { heights: number[] }).heights = heights;
+					const look = () => { heights.push(Math.round(el.getBoundingClientRect().height)); if (heights.length < 240) requestAnimationFrame(look); };
+					requestAnimationFrame(look);
+				}, selector);
+				await press();
+				await page.waitForTimeout(700);
+				const seenHeights = await page.evaluate(() => (window as unknown as { heights: number[] }).heights.filter((value, index, all) => value !== all[index - 1]));
+				return seenHeights;
+			};
+			const group = '[data-list="sorted"]';
+			const opened = await over(group, () => countButton(page, 'sorted').click());
+			seen.push(`list opening, heights drawn: ${opened.join(', ')}`);
+			const closed = await over(group, () => countButton(page, 'sorted').click());
+			seen.push(`list closing, heights drawn: ${closed.join(', ')}`);
+			await openList(page, 'sorted');
+			await settle(page);
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.abort());
+			const said = await over(group, () => link(page, 1).click());
+			seen.push(`error line arriving, heights drawn: ${said.join(', ')}`);
+			await page.unroute('**/api/delegation/threads/*/status*');
+			for (const [what, heights] of [['opening', opened], ['closing', closed], ['the error line', said]] as const) expect(heights.length, `${what} was drawn in one jump`).toBeGreaterThan(2);
+		});
+		await step('8. The tap areas of neighbouring rows do not overlap', 'ideal', async (page, seen) => {
+			for (const id of ['waiting', 'sorted', 'set_aside'] as const) await openList(page, id);
+			await settle(page);
+			const gaps = await section(page).evaluate((el) => {
+				const areas = [...el.querySelectorAll<HTMLElement>('button.link')].map((button) => {
+					const box = button.getBoundingClientRect();
+					const wide = Math.max(box.width, 44); const middle = box.top + box.height / 2; const across = box.left + box.width / 2;
+					return { top: middle - 22, bottom: middle + 22, left: across - wide / 2, right: across + wide / 2, name: button.textContent!.trim() };
+				}).sort((a, b) => a.top - b.top);
+				return areas.flatMap((area, index) => areas.slice(index + 1).filter((next) => next.top < area.bottom - 0.5 && next.left < area.right && next.right > area.left).map((next) => `${area.name} / ${next.name}: ${(area.bottom - next.top).toFixed(1)} px`));
+			});
+			seen.push(gaps.length ? `overlaps: ${gaps.join('; ')}` : 'no two tap areas overlap, with all three lists open');
+			expect(gaps).toEqual([]);
+		});
+		await step('6a. A chat that cannot be reached', 'ideal', async (page, seen) => {
+			const says = 'Couldn’t open it. Try again.';
+			await openList(page, 'sorted');
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.abort());
 			await link(page, 1).click();
 			await expect(listItems(page, 'sorted').nth(1).getByRole('alert')).toHaveText(says);
 			await holdsFocus(page, link(page, 1), 'after a failed open');
-			await shot(page, status ? 'deleted' : 'unreachable');
+			await shot(page, 'unreachable');
 			await page.unroute('**/api/delegation/threads/*/status*');
 			await link(page, 1).click();
 			await expect(scroller(page)).toHaveCount(0);

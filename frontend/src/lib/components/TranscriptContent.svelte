@@ -320,7 +320,10 @@
 	.message.assistant { animation: fadeInUp var(--dur-spring) ease; }
 	.message[data-first-run-opening] { scroll-margin-top: var(--sticky-top, 0px); }
 	/* The message another screen opened this chat at. The mark reaches past the row without moving it. */
-	.message:global(.chat-message-landed) { --landed: color-mix(in srgb, var(--accent) 24%, var(--bg-primary)); background: var(--landed); box-shadow: 0 0 0 var(--space-2) var(--landed); border-radius: var(--radius-sm); outline: none; }
+	.message:global(:is(.chat-message-landed, .chat-message-left)) { position: relative; isolation: isolate; overflow: visible; outline: none; }
+	.message:global(:is(.chat-message-landed, .chat-message-left))::before { content: ''; position: absolute; inset: calc(-1 * var(--space-2)); z-index: -1; border-radius: var(--radius-sm); background: var(--accent-wash); pointer-events: none; }
+	.message:global(.chat-message-left)::before { animation: mark-leaves calc(var(--dur-tight) * 0.7) var(--ease-snap) forwards; }
+	@keyframes mark-leaves { to { opacity: 0; } }
 	.message.system { animation: fadeIn var(--dur-tight) ease; }
 	@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 	@keyframes fadeInUp {

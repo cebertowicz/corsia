@@ -7,7 +7,7 @@ import { createChatReplyJumper, type JumpPort } from './chatReplyJump';
 
 /** Resume queued navigation when the selected thread, pager or a Focus run read settles. */
 export function useChatReplyJumper(port: JumpPort) {
-	const jumper = createChatReplyJumper({ ...port, missed: () => toasts.show('Couldn’t find that message in this chat.', 'error') });
+	const jumper = createChatReplyJumper({ ...port, missed: () => toasts.show('That message is no longer in this chat, so only the chat was opened.') });
 	const activeThread = fromStore(activeThreadId);
 	const asked = fromStore(chatMessageJump);
 	$effect(() => {

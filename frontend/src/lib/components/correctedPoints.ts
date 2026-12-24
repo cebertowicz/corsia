@@ -37,7 +37,8 @@ export type Point = {
 	went_wrong?: string | null;
 	/** Empty: the agent could not tell. Null: sorted before CORSIA recorded it. */
 	about?: About[] | null;
-	instruction_file?: { path: string; name: string | null; private?: boolean } | null;
+	/** `name` is the file's own name, which every skill shares, so `path` is what is shown. A private one has neither. */
+	instruction_file?: { path: string | null; name: string | null; private?: boolean } | null;
 	ended?: Ended | null;
 	/** Why the agent dropped it. */
 	ended_reason?: string | null;
@@ -93,26 +94,27 @@ function endedText(item: Point): string {
 /** The sentence under a sorted point's first line. */
 export function wentWrongText(item: Point): string {
 	if (item.went_wrong) return `What went wrong: “${item.went_wrong}”`;
-	return item.about ? 'A rule you stated. No wrong call to record.' : 'What went wrong: not recorded';
+	return item.about ? 'You stated a rule. Nothing went wrong.' : 'What went wrong: not recorded';
 }
 
-function aboutText(about: About[]): string {
-	if (!about.length) return 'not known';
+/** One line for each task, shortened as a whole, so a line never holds two shortened names. */
+function aboutLines(about: About[]): string[] {
+	if (!about.length) return ['not known'];
 	const shown = about.filter((task) => !task.private).map((task) => {
-		const title = task.title ? named(task.title) : 'a task with no name';
-		return task.step_title ? `${title} (${named(task.step_title)})` : title;
+		const title = task.title ?? 'a task with no name';
+		return named(task.step_title ? `${title} (${task.step_title})` : title);
 	});
 	const hidden = about.length - shown.length;
 	if (hidden) shown.push(`${num(hidden)} ${hidden === 1 ? 'task' : 'tasks'} in Local only work`);
-	return shown.join(', ');
+	return shown;
 }
 
 /** The labelled lines under a sorted point. */
-export function factsOf(item: Point): { label: string; value: string }[] {
+export function factsOf(item: Point): { label: string; lines: string[] }[] {
 	const file = item.instruction_file;
 	return [
-		...(item.about ? [{ label: 'About', value: aboutText(item.about) }] : []),
-		...(file ? [{ label: 'Instruction written in', value: file.private ? 'a file in Local only work' : named(file.name || file.path) }] : []),
-		{ label: 'How it ended', value: endedText(item) },
+		...(item.about ? [{ label: 'About', lines: aboutLines(item.about) }] : []),
+		...(file ? [{ label: 'Instruction written in', lines: [file.path ? named(file.path) : 'a file in Local only work'] }] : []),
+		{ label: 'How it ended', lines: [endedText(item)] },
 	];
 }

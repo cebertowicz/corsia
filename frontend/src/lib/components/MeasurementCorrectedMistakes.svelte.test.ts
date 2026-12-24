@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { get } from 'svelte/store';
 import { measurementScope } from '$lib/stores/measurement';
+import { toasts } from '$lib/stores/toast';
 import type { Counts, ListId, Point } from './correctedPoints';
 import MeasurementCorrectedMistakes from './MeasurementCorrectedMistakes.svelte';
 
-const COUNTS: Counts = { since: '2026-12-03', waiting: 0, sorted_points: 1, sorted_corrections: 1, set_aside: 0, any_recorded: true };
+const COUNTS: Counts = { since: '2026-12-03T17:20:00+00:00', waiting: 0, sorted_points: 1, sorted_corrections: 1, set_aside: 0, any_recorded: true };
 const point = (extra: Partial<Point> = {}): Point => ({
 	subject_key: 'c1', point: 1, points: 1, made_at: '2026-12-09T17:20:00+00:00', agent_id: 't1', agent_name: 'Research agent', private: false,
 	source: { kind: 'doc_comment', thread_id: 't1', artifact_id: 'a1', path: 'letter.md', title: 'Q3 supplier letter', comment_id: 'm1' },
@@ -26,6 +28,7 @@ afterEach(() => {
 	component = null;
 	host?.remove();
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 	measurementScope.set({ project: 'all', agent: null });
 });
 
@@ -52,6 +55,7 @@ async function opened(id: ListId) {
 	count(id).click();
 	await vi.waitFor(() => { flushSync(); expect(rows().length).toBeGreaterThan(0); });
 }
+const names = () => [...host.querySelectorAll('.name')].map(words);
 const button = (name: string) => [...host.querySelectorAll('button')].find((item) => words(item)?.startsWith(name));
 
 describe('MeasurementCorrectedMistakes, the counts', () => {
@@ -129,8 +133,37 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 			about: [{ task_id: 'k1', title: long('part 9'), step_id: 's1', step_title: long('step 4') }],
 			instruction_file: { path: 'standards/departments/parks-and-recreation/facilities/community-centers/north-side/opening-hours.md', name: null },
 		});
-		for (const end of ['letter 7”', 'part 9 (', 'step 4)', 'opening-hours.md']) expect(row).toContain(end);
-		expect(row?.match(/…/g)).toHaveLength(4);
+		for (const end of ['letter 7”', 'step 4)', 'opening-hours.md']) expect(row).toContain(end);
+		expect(row?.match(/…/g)).toHaveLength(3);
+	});
+	it('names an instruction file by its path, since every skill shares one name', async () => {
+		await said({ instruction_file: { path: 'skills/price-comparison/SKILL.md', name: 'SKILL.md' } });
+		expect(names()).toContain('skills/price-comparison/SKILL.md');
+	});
+	it('gives each task its own line, and shows three of many until asked', async () => {
+		await said({ about: Array.from({ length: 9 }, (_, index) => ({ task_id: `k${index}`, title: `Letter ${index + 1}`, step_id: null, step_title: null })) });
+		expect(names()).toEqual(['Letter 1', 'Letter 2', 'Letter 3', 'Fixed.']);
+		const all = button('Show all 9')!;
+		all.click();
+		flushSync();
+		expect(names()).toHaveLength(10);
+		expect(words(all)).toBe('Show fewer');
+	});
+	it('offers no "Show all" for a fourth task alone', async () => {
+		await said({ about: Array.from({ length: 4 }, (_, index) => ({ task_id: `k${index}`, title: `Letter ${index + 1}`, step_id: null, step_title: null })) });
+		expect(names()).toHaveLength(5);
+		expect(button('Show all')).toBeUndefined();
+	});
+	it('says the day where the person is, not the day in UTC', async () => {
+		vi.stubEnv('TZ', 'America/Los_Angeles');
+		await shown({ since: '2026-12-04T04:00:00+00:00' }, { sorted: [point({ made_at: '2026-12-10T05:30:00+00:00' })] });
+		await opened('sorted');
+		expect(words(host.querySelector('.note'))).toBe('Since Dec 3:');
+		expect(words(rows()[0])).toMatch(/^Dec 9 · /);
+	});
+	it('names its link by its agent and day too, so links read apart', async () => {
+		await said({ source: { kind: 'message', thread_id: 't1', message_id: 'm', seq: 1 } });
+		expect(rows()[0].querySelector('button')!.getAttribute('aria-label')).toBe('in chat, Research agent, Dec 9');
 	});
 	it('says what is not recorded for one sorted before this was kept', async () => {
 		const text = await said({ went_wrong: null, about: null });
@@ -138,11 +171,11 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 		expect(text).not.toContain('About');
 	});
 	it('says a stated rule had no wrong call', async () => {
-		expect(await said({ went_wrong: null, about: [], ended: 'instruction' })).toContain('A rule you stated. No wrong call to record.');
+		expect(await said({ went_wrong: null, about: [], ended: 'instruction' })).toContain('You stated a rule. Nothing went wrong.');
 	});
 	it('names no task or file from Local only work', async () => {
-		const text = await said({ about: [{ task_id: 'k1', title: 'Welcome letters', step_id: 's', step_title: 'Draft' }, { task_id: 'k2', title: null, step_id: null, step_title: null, private: true }], instruction_file: { path: '', name: null, private: true } });
-		expect(text).toContain('AboutWelcome letters (Draft), 1 task in Local only work');
+		const text = await said({ about: [{ task_id: 'k1', title: 'Welcome letters', step_id: 's', step_title: 'Draft' }, { task_id: 'k2', title: null, step_id: null, step_title: null, private: true }], instruction_file: { path: null, name: null, private: true } });
+		expect(names()).toEqual(['Welcome letters (Draft)', '1 task in Local only work', 'a file in Local only work', 'Fixed.']);
 		expect(text).toContain('Instruction written ina file in Local only work');
 	});
 	it.each<[Partial<Point>, string]>([
@@ -156,5 +189,42 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 		await shown({}, { sorted: [{ subject_key: 'c1', point: 1, made_at: '2026-12-09T17:20:00+00:00', agent_id: 't1', agent_name: 'Research agent', private: true, thread_id: 't1' }] });
 		await opened('sorted');
 		expect(words(rows()[0])).toBe('Dec 9 · Research agent · in Local only work Open it to read it.');
+	});
+});
+
+describe('MeasurementCorrectedMistakes, a row whose chat is gone', () => {
+	const inChat = (key: string, thread: string) => point({ subject_key: key, agent_id: thread, source: { kind: 'message', thread_id: thread, message_id: 'm', seq: 1 } });
+	/** The status read says the chat is gone; `after` is what the server lists from then on. */
+	async function pressed(before: Point[], after: Point[]) {
+		await shown({ sorted_points: before.length, sorted_corrections: before.length }, { sorted: before });
+		await opened('sorted');
+		vi.stubGlobal('fetch', vi.fn(async (address: string) => {
+			const url = new URL(address, 'http://x');
+			if (url.pathname.includes('/status')) return { ok: false, status: 404, json: async () => ({}) };
+			if (url.pathname.endsWith('/list')) return { ok: true, status: 200, json: async () => ({ items: after, next_offset: null }) };
+			return { ok: true, status: 200, json: async () => ({ ...COUNTS, sorted_points: after.length, sorted_corrections: after.length }) };
+		}));
+		rows()[0].querySelector('button')!.click();
+	}
+	const told = () => get(toasts).map((toast) => toast.message);
+	beforeEach(() => { for (const toast of get(toasts)) toasts.dismiss(toast.id); });
+
+	it('takes the row out with its count, says why, and puts the focus on the count', async () => {
+		await pressed([inChat('a', 'gone'), inChat('b', 't1')], [inChat('b', 't1')]);
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(1); expect(words(count('sorted'))).toBe('1 point'); });
+		await vi.waitFor(() => expect(told()).toEqual(['That chat was deleted, so its corrections are no longer listed.']));
+		expect(host.querySelector('[role="alert"]')).toBeNull();
+		expect(document.activeElement).toBe(count('sorted'));
+	});
+	it('that was the last one takes the count with it and puts the focus on the heading', async () => {
+		await pressed([inChat('a', 'gone')], []);
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(0); expect(count('sorted')).toBeNull(); });
+		await vi.waitFor(() => expect(document.activeElement?.id).toBe('corrected-title'));
+	});
+	it('that the server still lists keeps the row, and says there what happens next', async () => {
+		await pressed([inChat('a', 'gone')], [inChat('a', 'gone')]);
+		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('[role="alert"]'))).toBe('That chat was deleted. Its corrections leave this list when it next loads.'); });
+		expect(rows()).toHaveLength(1);
+		expect(told()).toEqual([]);
 	});
 });

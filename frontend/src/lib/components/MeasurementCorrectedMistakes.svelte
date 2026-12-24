@@ -12,7 +12,7 @@
 <script lang="ts">
  import { onDestroy, onMount, tick, untrack } from 'svelte';
  import { get } from 'svelte/store';
- import { apiFetch } from '$lib/api/request';
+ import { clipFade } from '$lib/actions/clipFade';
  import { ms, peerFade } from '$lib/popoverMotion';
  import { createReviewBarRetry } from '$lib/reviewBarRetry';
  import { measurementScope, writeMeasurementScope } from '$lib/stores/measurement';
@@ -20,16 +20,16 @@
  import { measurementAgentName } from '$lib/stores/measurementScopeTitle';
  import { projects } from '$lib/stores/projects';
  import { threads } from '$lib/stores/threads';
- import { prefersReducedMotion } from '$lib/stores/viewport';
+ import { toasts } from '$lib/stores/toast';
+ import { dayLabel } from '$lib/time';
  import MeasurementCorrectedPoint from './MeasurementCorrectedPoint.svelte';
  import Button from './ui/Button.svelte';
  import ErrorReference from './ui/ErrorReference.svelte';
  import Spinner from './ui/Spinner.svelte';
- import { blocked, FAILED, openWhereMade, type Failure } from './correctedPointOpen';
+ import { blocked, FAILED, LEFT, openWhereMade, type Failure, type Gone } from './correctedPointOpen';
  import { countLines, keyOf, num } from './correctedPoints';
- import { dayName } from './workflowView';
+ import { glide, read, referenceOf, superseded } from './correctedMistakesRead';
 
- const ROUTE = '/api/measurement/corrected-mistakes';
  /** This section's own entry, apart from the one the Workflows table keeps. */
  const RETURN = 'corrected-mistakes-return';
  const FIRST = 5;
@@ -90,22 +90,13 @@
 
  const scroller = () => root?.closest<HTMLElement>('.measurement-scroller') ?? null;
  const heading = () => root?.querySelector<HTMLElement>('#corrected-title') ?? null;
- const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
 
- class ReadFailed extends Error {
-  reference: string | undefined;
-  constructor(message: string, reference?: string) { super(message); this.reference = reference; }
- }
- const referenceOf = (problem: unknown) => problem instanceof ReadFailed ? problem.reference : undefined;
- async function read<T>(path: string, scope: MeasurementScope, signal: AbortSignal, more: Record<string, string> = {}): Promise<T> {
-  const params = new URLSearchParams({ project: scope.project, agent: scope.agent ?? 'none', ...more });
-  const result = await apiFetch(`${ROUTE}${path}?${params}`, { signal });
-  if (!result.ok) {
-   const told = await result.json().catch(() => null) as { reference?: unknown } | null;
-   throw new ReadFailed(`corrected mistakes request failed: ${result.status}`, typeof told?.reference === 'string' ? told.reference : undefined);
-  }
-  return await result.json() as T;
- }
+ /** Set while change() measures: it holds the page by what it finds then, so nothing may still be growing or shrinking. */
+ let still = false;
+ const unfold = (node: HTMLElement) => still ? { duration: 0 } : clipFade(node);
+ /** The rows and counts that close up as they leave. A list can lose a thousand at once, so the rest just go. */
+ let leavers: 'all' | Set<Element> | null = null;
+ const goes = (node: HTMLElement) => leavers === 'all' || leavers?.has(node) ? clipFade(node) : { duration: 0 };
 
  /**
   * Puts what a read brought on the page without moving what the person is looking at. The heading stays and the lines
@@ -121,8 +112,10 @@
   const from = held?.getBoundingClientRect().top ?? 0;
   // It fades over what replaces it, so it gives up its height now and not once its fade has started.
   root?.querySelector('.skeleton')?.classList.add('leaving');
+  still = true;
   apply();
   await tick();
+  still = false;
   // A return holds the section itself.
   if (!box || !held?.isConnected || stopHolding || (past && from >= box.getBoundingClientRect().bottom)) return;
   box.scrollTop += held.getBoundingClientRect().top - from;
@@ -161,7 +154,7 @@
     failed = null;
    }, by === 'press');
    restore();
-   for (const line of countLines(counts)) if (open[line.id] && !busy[line.id]) void renew(line.id);
+   await Promise.all(countLines(counts).filter((line) => open[line.id] && !busy[line.id]).map((line) => renew(line.id)));
   } catch (problem) {
    if (controller !== next) return;
    console.warn('[corrected-mistakes] load failed', problem);
@@ -199,7 +192,6 @@
   keptRows.set(`${key}:${id}`, page);
   return page;
  }
- const superseded = (problem: unknown) => problem instanceof DOMException && problem.name === 'AbortError';
 
  /** A list already on screen is read again in place; if that fails, what is there stays. */
  async function renew(id: ListId) {
@@ -277,16 +269,6 @@
  }
  const listOf = (id: ListId) => root?.querySelector<HTMLElement>(`[data-list="${id}"]`) ?? undefined;
  const countOf = (id: ListId) => root?.querySelector<HTMLElement>(`[data-opener="${id}"]`) ?? undefined;
- /** Scrolls, then resolves once there, or where the person's own scroll left it. */
- async function glide(box: HTMLElement, top: number) {
-  box.scrollTo({ top, behavior: get(prefersReducedMotion) ? 'auto' : 'smooth' });
-  let last = Number.NaN;
-  for (let still = 0; Math.abs(box.scrollTop - top) > 1 && still < 10;) {
-   await frame();
-   still = box.scrollTop === last ? still + 1 : 0;
-   last = box.scrollTop;
-  }
- }
  async function showFewer(id: ListId) {
   const box = scroller();
   const line = listOf(id)?.querySelector<HTMLElement>('.line');
@@ -295,9 +277,22 @@
    const over = line.getBoundingClientRect().top - box.getBoundingClientRect().top;
    if (over < 0) await glide(box, box.scrollTop + over);
   }
+  leavers = new Set([...(listOf(id)?.querySelectorAll('li.point') ?? [])].slice(FIRST).filter((row) => row.getBoundingClientRect().top < window.innerHeight));
   full[id] = false;
   await tick();
+  leavers = null;
   countOf(id)?.focus({ preventScroll: true });
+ }
+ /** Reads the counts and lists again, so a row whose chat or document is gone leaves with its count. */
+ async function letGo(id: ListId, item: Point, why: Gone): Promise<boolean> {
+  leavers = 'all';
+  await load('press');
+  await tick();
+  leavers = null;
+  if (lines.some((line) => line.id === id) && rows[id]?.items.some((other) => keyOf(other) === keyOf(item))) return false;
+  toasts.show(LEFT[why]);
+  (countOf(id) ?? heading())?.focus({ preventScroll: true });
+  return true;
  }
 
  async function openPoint(event: MouseEvent, id: ListId, item: Point) {
@@ -314,6 +309,7 @@
   const why = await blocked(item);
   // The person closed the list, or left, while this was asking.
   if (!pressed.isConnected) { opening = null; return; }
+  if (why && why !== 'unreachable' && await letGo(id, item, why)) { opening = null; return; }
   if (why) return stay(why);
   const box = scroller();
   sessionStorage.setItem(RETURN, JSON.stringify({ scope: get(measurementScope), opener: row, top: box ? topOf(box) : 0, open, full } satisfies Return));
@@ -344,27 +340,31 @@
     {#if !lines.length}
      <p>{shown.counts.any_recorded ? 'No agent has been asked to sort a correction' : 'No corrections recorded'}{scopeName ? ` for ${scopeName}` : ''}.</p>
     {:else}
-     {#if shown.counts.since}<p class="note">Since {dayName(shown.counts.since.slice(0, 10))}:</p>{/if}
+     {#if shown.counts.since}<p class="note">Since {dayLabel(shown.counts.since)}:</p>{/if}
      {#each lines as line (line.id)}
       {@const page = rows[line.id]}
       {@const problem = listFailed[line.id]}
       {@const folds = !!page && (page.items.length > OPENING || page.next_offset !== null)}
       {@const visible = !page ? [] : folds && !full[line.id] ? page.items.slice(0, FIRST) : page.items}
-      <div class="group" data-list={line.id}>
+      <div class="group" data-list={line.id} out:goes>
        <p class="line"><button class="link count press-tint" type="button" data-opener={line.id} aria-expanded={open[line.id]} aria-controls={`corrected-${line.id}`} aria-busy={busy[line.id] === 'opening'} onclick={() => toggle(line.id)}>{line.count}</button>{line.rest}{#if busy[line.id] === 'opening' && !problem}{' '}<Spinner />{/if}</p>
        <div id={`corrected-${line.id}`} class="under">
         {#if open[line.id] && page}
-         <ul aria-label={`${line.count}${line.rest}`} in:peerFade>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} opener={row} opening={opening === null ? null : opening === row ? 'this' : 'another'} failed={failure?.row === row ? FAILED[failure.why] : null} onopen={(event) => void openPoint(event, line.id, item)} />{/each}</ul>
+         <div transition:unfold>
+         <ul aria-label={`${line.count}${line.rest}`}>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} {goes} opener={row} opening={opening === null ? null : opening === row ? 'this' : 'another'} failed={failure?.row === row ? FAILED[failure.why] : null} onopen={(event) => void openPoint(event, line.id, item)} />{/each}</ul>
          {#if folds && !problem}<button class="link all press-tint" type="button" aria-busy={busy[line.id] === 'all'} aria-disabled={busy[line.id] === 'all'} onclick={() => { if (!busy[line.id]) void (full[line.id] ? showFewer(line.id) : reveal(line.id, true)); }}>{#if busy[line.id] === 'all'}<Spinner />{/if}{full[line.id] ? 'Show fewer' : `Show all ${num(line.total)}`}</button>{/if}
+         </div>
         {/if}
         {#if problem}
+         <div transition:unfold>
          <p>{#key problem}<span role="alert">Couldn’t load this list.</span>{/key} <Button variant="ghost" size="sm" ariaDisabled={!!busy[line.id]} onclick={() => { if (!busy[line.id]) void reveal(line.id, problem.all); }}>{#if busy[line.id]}<Spinner />{/if}Retry</Button></p>
          {#if problem.reference}<ErrorReference reference={problem.reference} />{/if}
+         </div>
         {/if}
        </div>
       </div>
      {/each}
-     <p class="note">Counts the corrections CORSIA recognized. A point is one thing you said was wrong, so one correction can make several. Each one opens where you made it.</p>
+     <p class="note">This counts the corrections CORSIA recognized. A point is one thing you said was wrong, so one correction can make several. Each one opens where you made it.</p>
     {/if}
    </div>
   {/if}
@@ -372,14 +372,15 @@
 </section>
 
 <style>
- /* Flat on the page, with the heading and gap of the Workflows section. */
+ /* Flat on the page: DESIGN-SYSTEM 0.2 item 1 rules out a box around content in anything added, the cards beside it included. */
  .mistakes{container:corrected / inline-size;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}
  .sh{display:flex;align-items:baseline;justify-content:space-between}
  h3,p,ul{margin:0;overflow-wrap:anywhere} h3{color:var(--text-primary);font-size:var(--text-body)} p{color:var(--text-primary);font-size:var(--text-subhead)}
  h3:focus{outline:none} h3:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
  /* It takes no width, so it never pushes the heading onto a second line, and is always laid out so it can fade both ways. */
  .refreshing{color:var(--text-secondary);width:0;display:flex;justify-content:flex-end;white-space:nowrap;opacity:0;visibility:hidden;transition:opacity calc(var(--dur-tight) * 0.7) var(--ease-snap),visibility 0s calc(var(--dur-tight) * 0.7)} .refreshing.on{opacity:1;visibility:visible;transition:opacity var(--dur-tight) var(--ease-snap)}
- .swap{position:relative;min-width:0} .skeleton{height:calc(5 * var(--touch-target));border-radius:var(--radius-xs);background:var(--bg-hover)}
+ /* As tall as one count with its notes: none is shorter, three are taller, so what is below moves least whichever comes. */
+ .swap{position:relative;min-width:0} .skeleton{height:calc(5 * var(--touch-target) / 2);border-radius:var(--radius-xs);background:var(--bg-hover)}
  /* Set in change(): out of the layout while it fades. */
  .swap > :global(.skeleton.leaving){position:absolute;inset:0 0 auto 0}
  .loaded{display:grid;grid-template-columns:minmax(0,1fr);min-width:0}
@@ -392,6 +393,6 @@
  .mistakes :global(:where(button.link):focus-visible){outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--radius-2xs)}
  button.all{display:inline-flex;align-items:center;gap:var(--space-2);min-height:var(--touch-target);font-size:var(--text-subhead)}
  .under{padding-inline-start:var(--space-4)}
- ul{list-style:none;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-5);padding-block:var(--space-2) var(--space-3)}
+ ul{list-style:none;padding:0;display:grid;grid-template-columns:minmax(0,1fr)}
  @container corrected (max-width:30rem){ .under{padding-inline-start:var(--space-3)} }
 </style>
