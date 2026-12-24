@@ -227,7 +227,11 @@ async def _execute_claimed_batch(
     after_manifest_before_dispatch=None,
 ) -> SendResult | InboxQueuedInput:
     latest = batch.items[-1]
+    queued = InboxQueuedInput(InputReceipt(batch.thread_id, latest.message_id, latest.input_order,
+                                           latest.revision, latest.created_at))
     prepared = await _prepare_batch(batch, thread_row=thread_row, target=target)
+    if shutting_down():  # nothing is written yet: the next startup claims this input again
+        return queued
     batch = prepared.batch or batch
     attempt_id = str(uuid.uuid4())
 
@@ -253,10 +257,7 @@ async def _execute_claimed_batch(
     if identity != batch.identity:
         raise RuntimeError("provider accepted a different Turn identity")
     if latest.message_id != batch.items[-1].message_id:
-        return InboxQueuedInput(InputReceipt(
-            batch.thread_id, latest.message_id, latest.input_order,
-            latest.revision, latest.created_at,
-        ))
+        return queued
     seq = await run_in_db(message_transcript_seq, batch.thread_id, latest.message_id)
     return SendResult(
         driver=driver,
