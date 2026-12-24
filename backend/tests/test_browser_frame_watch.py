@@ -53,9 +53,9 @@ class World:
     async def page(self, session: str = "page", **target) -> None:
         await self.watch.attached({"sessionId": session, "targetInfo": {"type": "page", "url": "about:blank"}, **target})
 
-    async def frame(self, session: str = "frame", url: str = "") -> None:
-        await self.watch.attached({"sessionId": session, "waitingForDebugger": True,
-                                   "targetInfo": {"type": "iframe", "url": url, "targetId": "F"}})
+    async def frame(self, session: str = "frame", url: str = "", *, ident: str = "F", around: str = "page", held: bool = True) -> None:
+        await self.watch.attached({"sessionId": session, "waitingForDebugger": held,
+                                   "targetInfo": {"type": "iframe", "url": url, "targetId": ident}}, around)
 
     async def tells(self, method: str, session: str | None = None, **params) -> None:
         await self.watch.message({"method": method, "sessionId": session, "params": params})
@@ -210,6 +210,8 @@ async def test_a_frame_that_leaves_before_its_key_is_read_counts_as_missed_for_g
         await world.tells("Page.frameDetached", "page", frameId="F", reason="remove")
     else:
         await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+        assert not await world.watch.written("example.com")  # Chrome can still attach it again
+        await world.tells("Target.detachedFromTarget", sessionId="page")
     assert await world.watch.written("example.com")  # settled: nothing is left to ask
     assert records.frames(world.profile, "example.com") == ((), False)
 
@@ -245,6 +247,54 @@ async def test_a_held_frame_that_is_not_attached_again_counts_as_missed(world, e
         return
     assert await world.watch.written("example.com")  # settled
     assert records.frames(world.profile, "example.com") == ((), False)
+
+
+async def _shown(world):
+    """A page with a frame of the recorded site, which holds another site's frame; the key is recorded."""
+    await world.page()
+    await world.frame()
+    await world.shows("frame", "F", SITE, parent="P")
+    await world.frame("inner", ident="N", around="frame")
+    await world.shows("inner", "N", "https://ads.net/", parent="F")
+    await world.answer()
+    assert await world.recorded() == ((KEY,), True)
+
+
+async def test_a_page_whose_frames_are_let_go_is_partly_watched_until_they_are_attached_again(world):
+    await _shown(world)
+    await world.tells("Target.detachedFromTarget", "page", sessionId="frame")  # Chrome says nothing about the inner one
+    assert await world.recorded() == ((KEY,), False)
+    await world.frame("again", SITE, held=False)
+    await world.frame("inner again", "https://ads.net/", ident="N", around="again", held=False)
+    assert await world.recorded() == ((KEY,), False)  # attached, and not read yet
+    session = {"again": {"id": "F", "parentId": "P", "url": SITE}, "inner again": {"id": "N", "parentId": "F", "url": "https://ads.net/"}}
+    for ident, (target, method, _) in list(enumerate(world.cdp.sent, 1))[world.answered:]:
+        tree = {"frameTree": {"frame": session[target]}} if method == "Page.getFrameTree" else {}
+        world.answered = ident
+        await world.watch.message({"id": ident, "sessionId": target, "result": tree})
+    await world.answer()
+    assert await world.recorded() == ((KEY,), True)
+
+
+@pytest.mark.parametrize("ends", ["removed after", "removed before", "with its page", "into its page", "attached first"])
+async def test_a_frame_whose_key_is_known_is_not_missed_when_it_goes(world, ends):
+    await _shown(world)
+    if ends == "removed before":
+        await world.tells("Page.frameDetached", "page", frameId="F", reason="remove")
+    elif ends == "attached first":
+        await world.tells("Page.frameDetached", "frame", frameId="N", reason="remove")
+        await world.frame("again", SITE, held=False)
+        await world.answer(tree={"frame": {"id": "F", "parentId": "P", "url": SITE}})
+        await world.answer()
+    await world.tells("Target.detachedFromTarget", "page", sessionId="frame")
+    if ends == "removed after":
+        await world.tells("Page.frameDetached", "page", frameId="F", reason="remove")
+    elif ends == "with its page":
+        await world.tells("Target.detachedFromTarget", sessionId="page")
+    elif ends == "into its page":
+        await world.shows("page", "F", "https://outer.org/x", parent="P")
+        await world.tells("Page.frameDetached", "page", frameId="N", reason="remove")
+    assert await world.recorded() == ((KEY,), True)
 
 
 async def test_a_page_that_never_stops_navigating_does_not_hold_up_the_wait(world):

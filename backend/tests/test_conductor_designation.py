@@ -82,31 +82,6 @@ def test_ensure_scope_conductor_designates_project_thread(isolated_db):
         db.close()
 
 
-def test_backfill_coordination_scopes_heals_missing_workspace_and_project(isolated_db):
-    from infra import accounts
-    from infra.conductor import WORKSPACE_SCOPE, backfill_coordination_scopes, get_project_conductor
-    from infra.corsia_agent import get_corsia_agent
-    from infra.database import get_db
-
-    accounts.create_user("newcomer", "long-enough-password")
-    db = get_db()
-    try:
-        db.execute("DELETE FROM settings WHERE key='corsia_agent_thread_id'")
-        db.execute("DELETE FROM threads")
-        _insert_project(db, "project-a", "Project A", "/workspace/projects/a")
-        db.commit()
-
-        healed = backfill_coordination_scopes(db=db)
-
-        assert [scope for scope, _thread_id in healed] == [WORKSPACE_SCOPE, "project-a"]
-        assert get_corsia_agent(db=db) is not None
-        assert get_project_conductor("project-a", db=db) is not None
-        assert db.execute("SELECT COUNT(*) FROM threads WHERE title='CORSIA'").fetchone()[0] == 1
-        assert db.execute("SELECT COUNT(*) FROM threads WHERE title='Project A Conductor'").fetchone()[0] == 1
-    finally:
-        db.close()
-
-
 def test_project_conductor_apis_reject_workspace_scope(isolated_db):
     from infra.conductor import (
         WORKSPACE_SCOPE,

@@ -49,8 +49,26 @@ class _Asked(NamedTuple):
 class _Step(NamedTuple):
     """Page events or a frame tree asked for and not answered yet."""
 
-    session: str  # for one in _replaced: the session of the page or frame around it
+    session: str
     domain: str | None  # the site the session showed, when known
+
+
+class _Attached(NamedTuple):
+    """A session of this connection, on a page or on a frame."""
+
+    frame: str | None = None  # None for a page
+    around: str | None = None  # the session it attached under; None for a page
+    inside: str | None = None  # that session's frame; None for a page's
+    removed: bool = False  # the frame has left its page; its session is about to end
+
+
+class _Away(NamedTuple):
+    """A frame whose session ended while its page is open: Chrome can attach it again, and is not watching it until then."""
+
+    around: str  # the session of the page or frame it can be attached under again
+    inside: str | None  # the frame it is in, when it is not the page's own
+    domain: str | None  # the site it showed, when known
+    shown: bool  # it had reported its address, so nothing is missed if it leaves
 
 
 def _walk(tree: dict) -> Iterator[dict]:
@@ -67,14 +85,14 @@ class FrameWatch:
         self._domains: frozenset[str] = frozenset()  # the recorded ones; events are on only while there are any
         self._cdp: CdpClient | None = None
         self._lost = False
-        self._sessions: dict[str, str | None] = {}  # attached pages and frames, with a frame's id; None for a page
+        self._sessions: dict[str, _Attached] = {}
         self._frames: dict[str, _Frame] = {}
         self._asked: dict[int, _Asked] = {}
         self._early: set[_Asked] = set()  # answered with another address's key; asked again when the frame changes
         self._steps: dict[int, _Step] = {}
-        # Frames whose session ended before it reported anything. Chrome can attach a held frame again as it shows its
-        # address, and the new session reads it; one that goes without that was missed.
-        self._replaced: dict[str, _Step] = {}
+        # Chrome attaches a held frame again as it shows its address, and every frame of a page again when HintKeeper has
+        # that page let its frames go. The new session reads the frame; one that had shown nothing and goes was missed.
+        self._away: dict[str, _Away] = {}
         self._notes: asyncio.Queue[Note | asyncio.Future[None]] = asyncio.Queue()  # a future: done once it is reached
         self._tasks: set[asyncio.Task[None]] = set()
 
@@ -108,7 +126,7 @@ class FrameWatch:
         for _ in range(2):
             await self._reach()
         unread = (*self._asked.values(), *self._early)
-        unseen = any(step.domain in (None, domain) for step in self._replaced.values())
+        unseen = any(away.domain in (None, domain) for away in self._away.values())
         return self._cdp is not None and not self._steps and not unseen and all(asked.domain != domain for asked in unread)
 
     async def _reach(self) -> None:
@@ -123,18 +141,19 @@ class FrameWatch:
     def lost(self) -> None:
         """No connection: whatever the recorded sites' frames do from now on goes unseen."""
         self._cdp, self._lost = None, True
-        for rows in (self._sessions, self._frames, self._asked, self._early, self._steps, self._replaced):
+        for rows in (self._sessions, self._frames, self._asked, self._early, self._steps, self._away):
             rows.clear()
         self._missed(self._domains)
 
-    async def attached(self, target: dict) -> None:
-        """Watch an attached page or frame. A frame still held reports its first address once it is released."""
+    async def attached(self, target: dict, around: str | None = None) -> None:
+        """Watch a page, or a frame attached under the session ``around``. A held one reports its address once released."""
         with self._reported():
             info = target.get("targetInfo") or {}
             session, framed = target["sessionId"], info.get("type") == "iframe"
-            self._sessions[session] = info["targetId"] if framed else None
+            inside = self._sessions.get(around or "", _Attached()).frame
+            self._sessions[session] = _Attached(info["targetId"], around, inside) if framed else _Attached()
             if framed:
-                self._replaced.pop(info["targetId"], None)
+                self._away.pop(info["targetId"], None)
             if not self._domains:
                 return
             domain = url_domain(info.get("url")) if framed else None
@@ -159,7 +178,7 @@ class FrameWatch:
                 self._answered(asked, (message.get("result") or {}).get("storageKey"))
             elif step := self._steps.pop(message.get("id", 0), None):
                 if "error" in message:
-                    self._unseen(step)
+                    self._unseen(step.domain)
                 elif tree := message["result"].get("frameTree"):
                     for frame in _walk(tree):
                         await self._show(step.session, frame)
@@ -185,7 +204,7 @@ class FrameWatch:
                     for session in sessions:
                         await self._step(session, method, None)
                 return
-            for rows in (self._frames, self._asked, self._early, self._steps, self._replaced):
+            for rows in (self._frames, self._asked, self._early, self._steps, self._away):
                 rows.clear()
             for session in sessions:
                 if self._cdp is not None and not self._domains:
@@ -203,7 +222,8 @@ class FrameWatch:
         except ValueError:  # about:blank, data: and the like: it uses the data of whoever opened it, or none
             origin = ""
         domain = url_domain(origin)
-        parent = frame.get("parentId") or ("" if self._sessions.get(session) else None)
+        parent = frame.get("parentId") or ("" if self._sessions.get(session, _Attached()).frame else None)
+        self._left(frame["id"])  # one that was away is now shown by the page around it
         self._frames[frame["id"]] = _Frame(session, parent, domain)
         self._give_up(lambda asked: asked.frame == frame["id"] and asked.origin != origin)
         if domain is not None and domain in self._domains:
@@ -248,34 +268,52 @@ class FrameWatch:
         """The frame left its page, so no new session will read it."""
         self._frames.pop(frame, None)
         self._give_up(lambda asked: asked.frame == frame)
-        if step := self._replaced.pop(frame, None):
-            self._unseen(step)
-        for ident in [ident for ident, step in self._steps.items() if self._sessions.get(step.session) == frame]:
-            self._unseen(self._steps.pop(ident))
+        self._left(frame)
+        for session in [session for session, one in self._sessions.items() if one.frame == frame]:
+            self._sessions[session] = self._sessions[session]._replace(removed=True)
+            for ident in [ident for ident, step in self._steps.items() if step.session == session]:
+                self._unseen(self._steps.pop(ident).domain)
+        for inner in [inner for inner, away in self._away.items() if away.inside == frame]:
+            self._removed(inner)
+
+    def _left(self, frame: str) -> None:
+        """A frame that was away won't be attached again."""
+        if (away := self._away.pop(frame, None)) and not away.shown:
+            self._unseen(away.domain)
 
     def _detached(self, session: str, around: str | None) -> None:
         """A page or frame went: what it was still asked for can't be answered any more.
 
         ``around`` is the session of the page or frame that held it, which can still attach the frame again.
         """
-        frame = self._sessions.pop(session, None)
-        for held in [held for held, step in self._replaced.items() if step.session == session]:
-            self._unseen(self._replaced.pop(held))
+        ended = self._sessions.pop(session, _Attached())
+        if ended.removed or around not in self._sessions:
+            around = None
+        for inner in [inner for inner, one in self._sessions.items() if one.around == session]:
+            self._detached(inner, around)  # Chrome ends these too, without saying so
+        for frame, away in [(frame, away) for frame, away in self._away.items() if away.around == session]:
+            if around is None:
+                self._left(frame)
+            else:
+                self._away[frame] = away._replace(around=around)
         for ident in [ident for ident, asked in self._asked.items() if asked.session == session]:
             self._answered(self._asked.pop(ident), None)
         self._give_up(lambda asked: asked.session == session)
-        for ident in [ident for ident, step in self._steps.items() if step.session == session]:
-            step = self._steps.pop(ident)
-            reported = any(shown.session == session for shown in self._frames.values())
-            if frame and around is not None and around in self._sessions and not reported:
-                self._replaced[frame] = _Step(around, step.domain)
-            else:
-                self._unseen(step)
-        for shown in [shown for shown, frame in self._frames.items() if frame.session == session]:
-            del self._frames[shown]
+        reported = [frame for frame, shown in self._frames.items() if shown.session == session]
+        steps = [self._steps.pop(ident) for ident in [ident for ident, step in self._steps.items() if step.session == session]]
+        if ended.frame and around is not None and not (steps and reported):
+            if (steps or reported) and all(one.frame != ended.frame for one in self._sessions.values()):
+                known = self._frames.get(ended.frame)
+                self._away[ended.frame] = _Away(around, (known and known.parent) or ended.inside,
+                                                steps[0].domain if steps else None, shown=not steps)
+        else:
+            for step in steps:
+                self._unseen(step.domain)
+        for frame in reported:
+            del self._frames[frame]
 
-    def _unseen(self, step: _Step) -> None:
-        self._missed(self._domains if step.domain is None else self._domains & {step.domain})
+    def _unseen(self, domain: str | None) -> None:
+        self._missed(self._domains if domain is None else self._domains & {domain})
 
     def _missed(self, domains: Iterable[str]) -> None:
         for domain in domains:

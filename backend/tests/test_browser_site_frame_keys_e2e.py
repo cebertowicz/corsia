@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from host_access import browser_grant_cleanup as cleanup, browser_grant_records as records
+from host_access import browser_grant_cleanup as cleanup, browser_grant_records as records, browser_ua_hints
 from host_access.browser_frame_watch import FrameWatch
 from host_access.browser_ua_hints import HintKeeper
 from tests.test_browser_site_clear_frames_e2e import READ_MARK, evaluate, frames_in, open_alone, open_page, open_pages, site_and_browser, until
@@ -80,9 +80,13 @@ async def watched_site(tmp_path, host="127.0.0.1", *, armed=True):
             await world.watch.stop()
 
 
+async def _sessions_since(world, before):
+    return len(world.watch._sessions.keys() - before.keys())
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.parametrize("how", ["in the page", "moved there", "removed", "nested", "open before the site was recorded"])
+@pytest.mark.parametrize("how", ["in the page", "moved there", "removed", "nested", "let go and attached again", "open before the site was recorded"])
 async def test_what_a_closed_frame_saved_is_deleted(how, tmp_path, outcomes):
     async with watched_site(tmp_path, armed=how != "open before the site was recorded") as world:
         browser, frame = world.browser, "document.querySelector('iframe')"
@@ -90,10 +94,17 @@ async def test_what_a_closed_frame_saved_is_deleted(how, tmp_path, outcomes):
             page = await open_page(browser, f"{world.around}/around?elsewhere", 1)
             await evaluate(browser, page, f"void ({frame}.src = '{world.site}/account?in')")
             await until(lambda: evaluate(browser, page, f"{frame}.src"), f"{world.site}/account?in")
-        elif how == "nested":
+        elif how in ("nested", "let go and attached again"):
             page = await open_page(browser, f"{world.around}/around?nested", 2)
         else:
             page = await open_page(browser, f"{world.around}/around?account", 1)
+        if how == "let go and attached again":  # as HintKeeper does when Chrome refuses a frame's release as too late
+            await world.keys(1)
+            before = dict(world.watch._sessions)
+            middle = next(one.around for one in before.values() if one.inside)
+            world.keeper._releases[0] = before[middle].around
+            await world.keeper._answered(0, {"code": browser_ua_hints._SESSION_GONE})
+            await until(lambda: _sessions_since(world, before), 2)  # the frame, and the one inside it
         if how == "removed":
             await evaluate(browser, page, f"{frame}.remove()")
             await until(lambda: frames_in(browser, page), [])

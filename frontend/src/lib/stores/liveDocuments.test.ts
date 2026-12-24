@@ -7,9 +7,9 @@ import { encodeUpdate } from './documentWire';
 import { closeLiveDocument, liveDocumentBindings, openLiveDocument, startLiveDocuments } from './liveDocuments';
 import type { LiveDocumentSession } from './liveDocumentSession';
 
-const copies = vi.hoisted(() => ({ created: vi.fn(), destroy: vi.fn(async () => {}), recover: vi.fn(async () => []) }));
+const copies = vi.hoisted(() => ({ replay: '', created: vi.fn(), destroy: vi.fn(async () => {}), recover: vi.fn(async () => []) }));
 vi.mock('./deviceDocument', () => ({ DeviceDocument: class {
-	constructor() { copies.created(); }
+	constructor(_artifact: string, _store: string, doc: Y.Doc) { copies.created(); if (copies.replay) doc.getText('text').insert(0, copies.replay); }
 	ready = Promise.resolve(); saved = true; error = '';
 	destroy = copies.destroy;
 	subscribe(listener: (copy: unknown) => void) { listener(this); return () => {}; }
@@ -31,6 +31,20 @@ async function open(instanceId: string, storeId = 'store') {
 afterEach(() => { stop?.(); stop = null; wire.frames.length = 0; copies.recover.mockReset().mockResolvedValue([]); copies.destroy.mockClear(); copies.created.mockClear(); });
 
 describe('live document ownership', () => {
+	it('tells a device copy replayed on opening from typing', async () => {
+		connectionState.set('connected'); stop = startLiveDocuments();
+		copies.replay = 'kept ';
+		try {
+			const session = await open('one');
+			expect(session.durability.untouched).toBe(false);
+			session.durability.matchesFile();
+			expect(session.durability.untouched).toBe(true);
+			session.text.insert(0, 'typed ');
+			session.durability.matchesFile();
+			expect(session.durability.untouched).toBe(false);
+		} finally { copies.replay = ''; }
+	});
+
 	it('shares a document between app tabs and only closes the last binding', async () => {
 		connectionState.set('connected'); stop = startLiveDocuments();
 		const first = await open('one'); const second = await open('two');

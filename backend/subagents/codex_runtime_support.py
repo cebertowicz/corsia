@@ -11,6 +11,7 @@ from typing import Any
 
 from infra.database import get_db
 from infra.db_async import run_in_db
+from subagents.codex_process import family_exited
 from subagents.codex_runtime_state import (
     _APP_SESSIONS,
     _CODEX_THREADS,
@@ -305,13 +306,15 @@ def set_aside_closing_session(thread_id: str) -> bool:
     """Free the thread's slot of an app-server that is being stopped, or whose stop failed.
 
     A turn that is starting calls this instead of stopping that app-server again, which can hang or
-    fail. It stays tracked until its exit is confirmed: by the stop still waiting for it, or at shutdown.
+    fail. It stays tracked until its exit is confirmed: here, by the stop still waiting for it, or at shutdown.
     """
     session = _APP_SESSIONS.get(thread_id)
     live = _LIVE.get(thread_id)
     if not getattr(session, "closing", False) or (live is not None and live.session is session):
         return False
-    _SET_ASIDE_SESSIONS[id(session)] = (thread_id, _APP_SESSIONS.pop(thread_id))
+    _APP_SESSIONS.pop(thread_id)
+    if not family_exited(session):
+        _SET_ASIDE_SESSIONS[id(session)] = (thread_id, session)
     return True
 
 
