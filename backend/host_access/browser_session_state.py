@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import time
-from typing import Literal
+from typing import Literal, Sequence
 
 from host_access import browser_cli, browser_identity as identity
 from host_access.browser_chrome import ChromeProcess
@@ -110,3 +110,10 @@ class BrowserSessionCleanupError(BrowserSessionError):
         return ("Error: the browser stopped responding. CORSIA stops what is left of it at the next browser command. "
                 "Run the browser command again; a fresh browser starts once nothing is left holding its profile, "
                 "and you may need to sign in again.")
+
+
+def raise_cleanup_failures(failures: Sequence[BaseException | None]) -> None:
+    unresolved = [failure for failure in failures if failure is not None]
+    if unresolved:
+        pending = all(isinstance(failure, BrowserSessionCleanupError) and failure.recovery == "pending" for failure in unresolved)
+        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "restart") from unresolved[0]

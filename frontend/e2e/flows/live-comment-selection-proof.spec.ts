@@ -1,12 +1,13 @@
 import { test } from '../support/test';
 import { expect, type BrowserContext } from '@playwright/test';
-import { holdRequest, openLivePair, textDigest, watchPlacementReports } from '../support/liveConcurrency';
+import { holdRequest, markTexts, openLivePair, textDigest, watchPlacementReports } from '../support/liveConcurrency';
 import { seedLiveDocument, serverText } from '../support/liveDocument';
 import {
 	beginComment, commentWire, expectCorrelation, expectOneComment, insertPrefix,
 	observeCreates, openTwoDocuments, outsideClose, selectLine, storedComments, submitButton, switchDocument,
 	type CommentWire,
 } from '../support/liveCommentProof';
+import { enterDocumentEdit } from '../support/documentReading';
 
 const layouts = [[1280, 960, 'chromium-desktop'], [393, 852, 'chromium-mobile']] as const;
 const refusalText = 'The document changed before your comment could be attached. Your draft is kept. Try again.';
@@ -29,6 +30,9 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 		try {
 			const { reader, writer } = pair, creates = observeCreates(reader, document.artifactId), reports = watchPlacementReports(reader);
 			await expect(reader.locator('html')).toHaveAttribute('data-theme', theme);
+			// A touch opening is Reading; press Edit before either page types or selects by key.
+			await enterDocumentEdit(reader);
+			await enterDocumentEdit(writer);
 			await selectLine(reader, quote);
 			const prefix = `remote 𝄞 prefix ${stamp}\n`;
 			await insertPrefix(writer, prefix);
@@ -60,6 +64,9 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 		try {
 			const { reader, writer } = pair, pending = reader.locator('.cm-comment-pending');
 			await expect(reader.locator('html')).toHaveAttribute('data-theme', theme);
+			// A touch opening is Reading; press Edit before either page types or selects by key.
+			await enterDocumentEdit(reader);
+			await enterDocumentEdit(writer);
 			await beginComment(reader, quote, `typing ${stamp}`);
 			await expect(pending).toHaveText(quote);
 			await expect(pending).toBeVisible();
@@ -83,6 +90,9 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 		try {
 			const { reader, writer } = pair, creates = observeCreates(reader, document.artifactId);
 			await expect(reader.locator('html')).toHaveAttribute('data-theme', theme);
+			// A touch opening is Reading; press Edit before either page types or selects by key.
+			await enterDocumentEdit(reader);
+			await enterDocumentEdit(writer);
 			await beginComment(reader, quote, body);
 			await selectLine(writer, quote);
 			await writer.keyboard.press('Backspace');
@@ -124,6 +134,9 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			const { reader, writer } = pair, creates = observeCreates(reader, document.artifactId);
 			await expect(reader.locator('html')).toHaveAttribute('data-theme', theme);
 			hold = await holdRequest(reader, `**/api/artifacts/${document.artifactId}/comments*`);
+			// A touch opening is Reading; press Edit before either page types or selects by key.
+			await enterDocumentEdit(reader);
+			await enterDocumentEdit(writer);
 			await beginComment(reader, quote, body);
 			await submitButton(reader).click();
 			await hold.arrived;
@@ -166,6 +179,9 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			const { reader, writer } = pair, creates = observeCreates(reader, document.artifactId);
 			await expect(reader.locator('html')).toHaveAttribute('data-theme', theme);
 			hold = await holdRequest(reader, `**/api/artifacts/${document.artifactId}/comments*`);
+			// A touch opening is Reading; press Edit before either page types or selects by key.
+			await enterDocumentEdit(reader);
+			await enterDocumentEdit(writer);
 			await beginComment(reader, quote, body);
 			await submitButton(reader).click();
 			await hold.arrived;
@@ -192,7 +208,7 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 		} finally { hold?.release(); await pair.close(); }
 	});
 
-	test(`@surface:live-document @comment-proof closing cancels capture, Cancel discards, and document switches never carry a body at ${label}`, async ({ browser, request }, testInfo) => {
+	test(`@surface:live-document @comment-proof closing keeps a pressed post, Cancel discards, and document switches never carry a body at ${label}`, async ({ browser, request }, testInfo) => {
 		test.skip(testInfo.project.name !== project, 'Matching Chromium layout only.');
 		test.setTimeout(120_000);
 		const stamp = `${width}-${theme}-${Date.now()}`, quote = `scope target ${stamp}`, otherQuote = `other target ${stamp}`, body = `Scoped body ${stamp}`;
@@ -212,9 +228,17 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			await outsideClose(reader);
 			wire.release();
 			await beginComment(reader, quote);
-			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveValue(body);
+			// #3679: a selection made while a post is in flight opens a fresh, blank draft under its own key;
+			// the just-posted text never comes back.
+			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveValue('');
+			// The blank box takes a draft of its own: it holds the text, and Comment goes on.
+			const ownDraft = `Own draft ${stamp}`;
+			await reader.getByPlaceholder('Comment, or @ to tag an agent').fill(ownDraft);
+			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveValue(ownDraft);
 			await expect(submitButton(reader)).toBeEnabled();
-			expect(creates).toEqual([]);
+			// #3088: closing the composer doesn't stop a post that was already pressed, so the first
+			// pressed post goes out once, under its own body, now that its reservation has landed.
+			await expect.poll(() => creates.map((create) => create.body), { message: 'the pressed post went out once, under its own body' }).toEqual([body]);
 			await reader.locator('.composer').getByRole('button', { name: 'Cancel', exact: true }).click();
 			// On a narrow canvas the cancelled composer remains visible for its drawer outro.
 			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveCount(0);
@@ -230,6 +254,8 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			await switchDocument(reader, other, false);
 			wire.release();
 			await expect(reader.locator('.cm-content')).toContainText(other.body.trim());
+			// The second pressed post also goes out under its own body while the other document is open.
+			await expect.poll(() => creates.map((create) => create.body), { message: 'the second pressed post went out under its own body' }).toEqual([body, body]);
 			await beginComment(reader, otherQuote);
 			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveValue('');
 			await reader.locator('.composer').getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -240,9 +266,19 @@ for (const [width, height, project] of layouts) for (const theme of ['light', 'd
 			await reader.getByPlaceholder('Comment, or @ to tag an agent').fill(freshBody);
 			await submitButton(reader).click();
 			await expect(reader.getByPlaceholder('Comment, or @ to tag an agent')).toHaveCount(0);
-			expect(creates).toHaveLength(1); expect(otherCreates).toEqual([]);
-			expectCorrelation(wire, creates[0], document.artifactId);
-			await expectOneComment(request, document, [reader], quote, freshBody, 0, creates[0].client_id);
+			// Each pressed post went once, in order, under its own body; none went on the other document.
+			await expect.poll(() => creates.map((create) => create.body), { message: 'each pressed post went once, in order' }).toEqual([body, body, freshBody]);
+			expect(otherCreates).toEqual([]);
+			for (const create of creates) expectCorrelation(wire, create, document.artifactId);
+			await expect.poll(() => storedComments(request, document), { message: 'the document holds each posted comment once' }).toEqual([
+				expect.objectContaining({ id: creates[0].client_id, anchor_text: quote, body, from_off: 0, to_off: quote.length }),
+				expect.objectContaining({ id: creates[1].client_id, anchor_text: quote, body, from_off: 0, to_off: quote.length }),
+				expect.objectContaining({ id: creates[2].client_id, anchor_text: quote, body: freshBody, from_off: 0, to_off: quote.length }),
+			]);
+			expect((await storedComments(request, document)).every((comment) => comment.orphaned !== true)).toBe(true);
+			// Every comment on the passage draws its own mark, as expectOneComment checked for one.
+			await expect.poll(() => markTexts(reader), { timeout: 20_000 }).toEqual([quote, quote, quote]);
+			await expect(reader.getByText('Couldn’t find its place', { exact: true })).toHaveCount(0);
 			expect(await storedComments(request, other)).toEqual([]);
 		} finally { wire.release(); await context.close(); }
 	});

@@ -21,6 +21,7 @@ from subagents.child_thread import (
     load_assistant_step_display,
     persist_tool_result,
 )
+from subagents.completed_tool_terminal import save_stand_in
 
 log = logging.getLogger("subagents.cc_runtime_events")
 
@@ -106,22 +107,31 @@ async def _settle_owner(
     tool_id: str, step_id: str, bcast: Broadcast, db,
     content: str = PROVIDER_MISSING_TOOL_RESULT,
     reason: str = PROVIDER_MISSING_RESULT_REASON,
-) -> str:
+    ends_turn: bool = False,
+) -> bool:
+    """Release one owed call; True when it was a stand-in that answered it."""
     name = live.tool_names.get(tool_id, "tool")
-    await run_in_db_unless_owned(db, partial(
+    save = partial(
         persist_tool_result,
         child_id, turn_id=identity.turn_id, tool_use_id=tool_id,
         name=name, content=content, is_error=True,
         assistant_step_id=step_id, synthetic_tool_result=True,
         synthetic_reason=reason, db=db,
-    ))
+    )
+    # Only a save on the DB pool waits; a caller's own connection runs inline, once.
+    stood_in = await save_stand_in(
+        identity.turn_id, partial(run_in_db_unless_owned, db, save),
+        ends_turn=ends_turn and db is None,
+    )
     live.tool_names.pop(tool_id, None)
     live.tool_step_ids.pop(tool_id, None)
+    if not stood_in:
+        return False
     bcast(child_id, turn_frame(identity, tool_done_frame(
         child_id, tool_id, name,
         SettledResult(content, is_error=True, synthetic_reason=reason), content,
     )))
-    return step_id
+    return True
 
 
 def _undispatched_tool_result(name: str) -> str:
@@ -164,7 +174,7 @@ async def settle_undispatched_tool_calls(
 
 async def settle_missing_tool_results(
     *, live: _Live, child_id: str, identity: TurnIdentity,
-    bcast: Broadcast, db,
+    bcast: Broadcast, db, ends_turn: bool = False,
 ) -> None:
     """Durably close unresolved CC calls before releasing their turn owner.
 
@@ -186,6 +196,11 @@ async def settle_missing_tool_results(
     non-synthetic rows supply the held count. Only the shortfall is stubbed.
     Counting is required because one Step may legitimately repeat an identical
     call and arguments; there is no per-call identity on this side of the echo.
+    A result that commits after this count, while a stub waits for the lock, is
+    bound to its exact call, so the stub's own save finds it and writes nothing.
+
+    ``ends_turn`` is for a caller whose next write ends the Turn: its stubs wait
+    out a refusing lock as that write does. Without it each stub tries once.
     """
     if not live.tool_step_ids:
         live.tools_settled.set()
@@ -204,13 +219,13 @@ async def settle_missing_tool_results(
             live.tool_names.pop(tool_id, None)
             live.tool_step_ids.pop(tool_id, None)
             continue
-        owed[step_id] -= 1
-        settled_step = await _settle_owner(
+        if await _settle_owner(
             live=live, child_id=child_id, identity=identity,
-            tool_id=tool_id, step_id=step_id, bcast=bcast, db=db,
-        )
-        if settled_step not in affected:
-            affected.append(settled_step)
+            tool_id=tool_id, step_id=step_id, bcast=bcast, db=db, ends_turn=ends_turn,
+        ):
+            owed[step_id] -= 1
+        if step_id not in affected:
+            affected.append(step_id)
     live.tools_settled.set()
     for step_id in affected:
         await emit_finalized_step(

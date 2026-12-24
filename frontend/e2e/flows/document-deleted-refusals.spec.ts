@@ -17,6 +17,8 @@ const guidance = (ownerId: string, workspace: string) => {
 test('save after deletion keeps typed text and explains the refusal', async ({ page, request }, info) => {
 	const doc = await openSuggestionDocument(page, request, original, [], { placeAt: guidance });
 	fs.unlinkSync(doc.docPath);
+	// A touch opening is Reading; press Edit before the first keystroke.
+	await enterDocumentEdit(page);
 	await doc.editor.click();
 	await page.keyboard.press('ControlOrMeta+End');
 	await page.keyboard.type('\nUnsaved writing.');

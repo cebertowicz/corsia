@@ -26,11 +26,12 @@ const REFUSAL = `Couldn’t send this comment. Try again. Reference: ${REFERENCE
 
 const UNDELIVERED = 'The accepted input did not reach a Turn.';
 
-/** Answer the comment post carrying `note()` with the route's refusal, while `note()` names one. */
+/** Answer the comment post carrying `note()` with the route's refusal, while `note()` names one.
+ *  400 is a permanent error, so #3445's rule shows the reason at once; a 5xx would silently retry instead. */
 async function refuse(page: Page, note: () => string | null) {
   await page.route(/\/api\/threads\/[^/]+\/chat-comments$/, async route => {
     const now = note();
-    if (now && (route.request().postData() ?? '').includes(now)) await route.fulfill({ status: 503, json: { detail: 'comment_not_sent', reference: REFERENCE } });
+    if (now && (route.request().postData() ?? '').includes(now)) await route.fulfill({ status: 400, json: { detail: 'comment_not_sent', reference: REFERENCE } });
     else await route.fallback();
   });
 }
