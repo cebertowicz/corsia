@@ -162,6 +162,16 @@ _PINNED_BODIES = {
         if "dead_letter_events" in tables:
             db.execute(CREATE_INDEX)
     ''',
+    232: '''
+    def step(conn):
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "activity_rank_nudges" not in tables:
+            return
+        present = {row[1] for row in conn.execute("PRAGMA table_info(activity_rank_nudges)")}
+        for name, kind in COLUMNS:
+            if name not in present:
+                conn.execute(f"ALTER TABLE activity_rank_nudges ADD COLUMN {name} {kind}")
+    ''',
 }
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
@@ -398,6 +408,13 @@ def test_metadata_guarded_steps_have_only_the_reviewed_operations():
     assert ' '.join(PARKED_EVENT_INDEX.split()) == (
         "CREATE INDEX IF NOT EXISTS idx_dead_letter_event "
         "ON dead_letter_events(internal_event, external_id)"
+    )
+
+    from infra.migration_232_to_233_activity_reviews import COLUMNS as REVIEW_COLUMNS
+    assert REVIEW_COLUMNS == (
+        ("today_empty", "INTEGER"), ("review_at", "TEXT"), ("review_lead", "TEXT"),
+        ("review_seq", "INTEGER"), ("review_started_at", "TEXT"), ("review_basis", "TEXT"),
+        ("review_pages", "TEXT"), ("arrivals_upto", "INTEGER"), ("arrivals_pages", "TEXT"),
     )
 
 

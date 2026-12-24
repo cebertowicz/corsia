@@ -7,6 +7,9 @@ out at read time (``plans.ask_place_rules``); nothing fires at a date. ``plans.a
 one writer of places. ``orphan_since`` is the nightly retention run's: when it first found the
 row's ask gone from Activity (``plans.ask_place_retention``); any place write clears it.
 
+``activity_rank_nudges`` holds one row per (person, scope): the last note about new asks, and where
+its lead's review and its read of new asks stand (``plans.ask_review``, their one writer).
+
 ``person_settings`` holds the person's time zone, the one value every reader uses to tell which
 day it is for them. It is seeded from the machine's zone and then written only from the person's
 own session (``PUT /api/me/time-zone``).
@@ -28,6 +31,15 @@ CREATE TABLE IF NOT EXISTS activity_rank_nudges (
     scope TEXT NOT NULL,
     last_enqueued_at TEXT NOT NULL,
     seen_keys TEXT NOT NULL DEFAULT '[]',
+    today_empty INTEGER,
+    review_at TEXT,
+    review_lead TEXT,
+    review_seq INTEGER,
+    review_started_at TEXT,
+    review_basis TEXT,
+    review_pages TEXT,
+    arrivals_upto INTEGER,
+    arrivals_pages TEXT,
     PRIMARY KEY (user_id, scope)
 );
 """
