@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { get, writable } from 'svelte/store';
 import { DocOpenError } from '$lib/docOpenRefusal';
-import { clearDraft, seedDraft, setDraftText } from '$lib/stores/docSaveQueue';
+import { clearDraft, existingDraft, seedDraft, setDraftText } from '$lib/stores/docSaveQueue';
 import { commentDraft, commentDraftScope } from '$lib/stores/commentDraft';
 import { liveDocumentBindings, openLiveDocument } from '$lib/stores/liveDocuments';
 import { leavePreviousTarget, loadViewerContent, openFromDraft, viewerContent } from './docViewerLoading';
@@ -21,7 +21,7 @@ afterEach(() => { clearDraft(target); vi.clearAllMocks(); });
 async function refusedBeforeAnySnapshot() {
 	api.fetchContent.mockRejectedValue(new DocOpenError(setupFailed));
 	const onSnapshot = vi.fn();
-	const error = await loadViewerContent({ target, isCurrent: () => true, onReady: vi.fn(), onSnapshot, onUnavailable: vi.fn() })
+	const error = await loadViewerContent({ target, isCurrent: () => true, onReady: vi.fn(), onSnapshot })
 		.then(() => null, (thrown: unknown) => thrown);
 	return { error, onSnapshot };
 }
@@ -60,10 +60,49 @@ describe('a tab whose document relocated before its draft followed', () => {
 		});
 
 		const onReady = vi.fn();
-		await loadViewerContent({ target: relocated, isCurrent: () => true, onReady, onSnapshot: vi.fn(), onUnavailable: vi.fn() });
+		await loadViewerContent({ target: relocated, isCurrent: () => true, onReady, onSnapshot: vi.fn() });
 
 		expect(api.fetchContent).toHaveBeenCalledExactlyOnceWith(relocated.path, expect.anything());
 		expect(onReady).toHaveBeenCalledWith(expect.objectContaining({ text: '# Relocated', artifactId: 'artifact' }));
+	});
+});
+
+describe('returning to a tab whose file is gone', () => {
+	const missing = new Error('404: This document was deleted.');
+	const load = async () => {
+		const onReady = vi.fn();
+		const error = await loadViewerContent({ target, isCurrent: () => true, onReady, onSnapshot: vi.fn() })
+			.then(() => null, (thrown: unknown) => thrown);
+		return { onReady, error };
+	};
+	afterEach(() => { liveDocumentBindings.set({}); });
+
+	it('shows the unsaved text with the refusal its save gets', async () => {
+		seedDraft(target, 'saved');
+		setDraftText(target, 'typed');
+		api.fetchRevision.mockResolvedValue({ exists: false, path: null, revision: null, writable: false, artifact_id: null, freshness: null });
+		api.writeContent.mockRejectedValue(missing);
+		const { onReady } = await load();
+		expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'typed', artifactId: 'artifact', writable: true }));
+		expect(existingDraft(target)).toMatchObject({ editText: 'typed', status: 'error' });
+	});
+
+	it('shows an open live document’s text with nothing unsaved', async () => {
+		const live = { text: { toString: () => 'live text' }, artifactId: 'artifact', writable: true, durability: { saved: true, unwritten: false } };
+		liveDocumentBindings.set({ [target.instanceId]: live } as never);
+		seedDraft(target, 'live text');
+		api.fetchContent.mockRejectedValue(missing);
+		const { onReady, error } = await load();
+		expect(error).toBeNull();
+		expect(onReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'live text', live }));
+	});
+
+	it('still reports a document with neither as gone', async () => {
+		seedDraft(target, 'saved');
+		api.fetchContent.mockRejectedValue(missing);
+		const { onReady, error } = await load();
+		expect(error).toBe(missing);
+		expect(onReady).not.toHaveBeenCalled();
 	});
 });
 
@@ -80,7 +119,7 @@ describe('a live reopen that replayed a device copy', () => {
 		vi.mocked(openLiveDocument).mockResolvedValue(live as never);
 		liveDocumentBindings.set({ [target.instanceId]: live } as never);
 		seedDraft(target, liveText);
-		await loadViewerContent({ target, isCurrent: () => true, onReady, onSnapshot: vi.fn(), onUnavailable: vi.fn() });
+		await loadViewerContent({ target, isCurrent: () => true, onReady, onSnapshot: vi.fn() });
 		await new Promise(resolve => setTimeout(resolve, 0));
 		return Object.assign(flush, { written });
 	};

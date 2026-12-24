@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { test, expect } from '../support/test';
-import { openSuggestionDocument } from '../support/docSuggestions';
+import type { Page } from '@playwright/test';
+import { createThread } from '../support/corsia';
+import { chooseThread, openSuggestionDocument } from '../support/docSuggestions';
+import { openLiveDocument, seedLiveDocument, typeAtDocumentEnd } from '../support/liveDocument';
 import { expectCommentsShown, openComments, showAllThreads } from '../support/commentDrawer';
 
 const original = '# Proof\n\nThe original sentence is here.\n';
@@ -57,4 +60,53 @@ test('a stale suggestion disables Accept and leaves Reject available', async ({ 
 	await expect(doc.reject(doc.ids[0])).toBeEnabled();
 	await expect(doc.row(doc.ids[0]).getByText("The text this suggestion replaces isn't in the document.")).toBeVisible();
 	await page.screenshot({ path: info.outputPath('stale-suggestion.png') });
+});
+
+/** Brings the window to the front, which checks every open tab, and waits for the server to answer that the file is gone. */
+async function checkFindsFileGone(page: Page) {
+	const answer = page.waitForResponse(async (response) => new URL(response.url()).pathname === '/api/files/revision'
+		&& response.ok() && (await response.json()).exists === false);
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await answer;
+	// The answer is applied right after it arrives; two painted frames later the pane shows what it did.
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
+test('refused typing stays on screen after a check finds the file gone, and after leaving the chat and returning', async ({ page, request }, info) => {
+	const doc = await openSuggestionDocument(page, request, original, [], { placeAt: guidance });
+	fs.unlinkSync(doc.docPath);
+	await typeAtDocumentEnd(page, ' Unsaved writing.');
+	const refusal = page.locator('.save-error[role="alert"]');
+	await expect(refusal).toContainText('Your text stays here until you close it');
+	await checkFindsFileGone(page);
+	await expect(doc.editor).toContainText('Unsaved writing.');
+	await expect(refusal).toBeVisible();
+	await page.screenshot({ path: info.outputPath('refused-after-check.png') });
+	await chooseThread(page, doc.reviewerTitle);
+	await expect(doc.editor).toHaveCount(0);
+	await chooseThread(page, doc.ownerTitle);
+	await expect(doc.editor).toContainText('Unsaved writing.');
+	await expect(refusal).toContainText('Your text stays here until you close it');
+	await page.screenshot({ path: info.outputPath('refused-after-return.png') });
+});
+
+test('an open live document stays on screen after a check finds its file gone, and after leaving the chat and returning', async ({ page, request }, info) => {
+	const other = `live-gone-other-${Date.now()}`;
+	await createThread(request, other);
+	const document = await seedLiveDocument(request, 'gone', original);
+	await openLiveDocument(page, document);
+	const editor = page.locator('.cm-content');
+	const notice = page.getByText('This document was deleted or moved outside CORSIA. Your text stays here until you close it.');
+	fs.unlinkSync(document.docPath);
+	await expect(notice).toBeVisible({ timeout: 20_000 });
+	await checkFindsFileGone(page);
+	await expect(editor).toContainText('The original sentence is here.');
+	await expect(notice).toBeVisible();
+	await page.screenshot({ path: info.outputPath('live-after-check.png') });
+	await chooseThread(page, other);
+	await expect(editor).toHaveCount(0);
+	await chooseThread(page, document.title);
+	await expect(editor).toContainText('The original sentence is here.');
+	await expect(notice).toBeVisible({ timeout: 20_000 });
+	await page.screenshot({ path: info.outputPath('live-after-return.png') });
 });
