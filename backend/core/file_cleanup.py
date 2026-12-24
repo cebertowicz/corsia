@@ -22,6 +22,7 @@ from core.file_cleanup_judge import Entry, Standing, list_entries, spelled_index
 from core.file_cleanup_registry import Registry
 from core.file_cleanup_remove import remove_entry, settle_held
 from core.file_cleanup_state import INVENTORY, NOT_ACTIVATED, CleanupReport, failure_category, is_activated
+from infra.darwin_resource_policy import background_disk_io
 from infra.database import TransactionOwnershipError
 from registry.keep_areas import WorkAreas
 from registry.keep_state import rollout_date
@@ -43,7 +44,8 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
     if report.stopped is not None:
         return report
     areas = WorkAreas(db)
-    entries = list_entries(areas, report) if areas.valid else []
+    with background_disk_io():
+        entries = list_entries(areas, report) if areas.valid else []
     standing = Standing(db, areas, entries, spelled_index(entries))
     if not areas.valid:
         report.stopped = INVENTORY
@@ -51,7 +53,8 @@ def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None
     entries = [entry for entry in entries if standing.allows(entry)]
     report.entries = len(entries)
     rollout = rollout_date(db)
-    due = _due(entries, standing, now, rollout, report)
+    with background_disk_io():
+        due = _due(entries, standing, now, rollout, report)
     registry = Registry(db, due, now)
     for entry in due:
         try:

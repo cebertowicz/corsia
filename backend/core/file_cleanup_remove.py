@@ -42,6 +42,7 @@ from core.file_cleanup_registry import Registry, Unchecked, read_stamp
 from core.file_cleanup_state import INVENTORY, CleanupReport, failure_category
 from core.thread_lifecycle_keep import KEPT, NOT_KEPT, UNKNOWN
 from core.workspace_scaffolding import AtomicRenameUnavailableError, atomic_rename_noreplace_at
+from infra.darwin_resource_policy import background_disk_io
 from infra.database import TransactionOwnershipError, write_transaction
 from registry.holding import has_holding_prefix, holding_instant, holding_name
 from registry.keep_areas import WorkAreas
@@ -71,7 +72,8 @@ def remove_entry(db, registry: Registry, entry: Entry, now: datetime, rollout: s
     """
     with open_folder(entry.folder) as folder_fd:
         try:
-            found = walk_at(folder_fd, entry.name)
+            with background_disk_io():
+                found = walk_at(folder_fd, entry.name)
         except OSError as error:
             if _is_there(folder_fd, entry.name):
                 _log("could not be read", error)
@@ -118,7 +120,8 @@ def _check(db, registry: Registry, entry: Entry, facts: tuple, now: datetime, ro
 def _unchanged(held_fd: int, name: str, found: dict) -> bool:
     """Whether the moved entry is exactly what was walked before the move."""
     try:
-        return _signatures(walk_at(held_fd, name)) == _signatures(found)
+        with background_disk_io():
+            return _signatures(walk_at(held_fd, name)) == _signatures(found)
     except OSError as error:
         raise Unchecked from error
 
@@ -227,7 +230,8 @@ def _put_back(folder_fd: int, held_fd: int, name: str, path: Path, report: Clean
 def _delete(held_fd: int, name: str, path: Path, report: CleanupReport) -> bool:
     """Delete a recorded entry's bytes; what the disk refuses stays held."""
     try:
-        remove_at(held_fd, name)
+        with background_disk_io():
+            remove_at(held_fd, name)
     except (OSError, RecursionError) as error:
         _log("could not be deleted", error)
         report.held.append(path)

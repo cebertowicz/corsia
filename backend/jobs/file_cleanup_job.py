@@ -6,8 +6,8 @@ import asyncio
 from datetime import datetime
 import os
 from pathlib import Path
-import subprocess
 import sys
+from threading import Thread
 
 from loguru import logger
 
@@ -46,25 +46,25 @@ async def _launch(recovery_only: bool) -> None:
             sys.executable, *flags, "-m", "jobs.file_cleanup_job", *mode,
             cwd=Path(__file__).resolve().parents[1],
             env={**os.environ, "CORSIA_WORKSPACE": str(config.WORKSPACE), "CORSIA_STATE_DIR": str(config.STATE_ROOT)},
+            stdin=asyncio.subprocess.PIPE,
         )
-        if await process.wait() != 0:
-            logger.warning("file cleanup worker stopped: {}", failure_category(RuntimeError()))
+        assert process.stdin is not None
+        try:
+            if await process.wait() != 0:
+                logger.warning("file cleanup worker stopped: {}", failure_category(RuntimeError()))
+        finally:
+            process.stdin.close()
     except Exception as error:
         logger.warning("file cleanup worker failed: {}", failure_category(error))
 
 
-def lower_disk_priority() -> None:
-    """Set process-wide background I/O policy on the child's platform."""
-    if sys.platform == "darwin":
-        import ctypes
-
-        disk, process, throttle = 0, 0, 3  # IOPOL_TYPE_DISK, IOPOL_SCOPE_PROCESS, IOPOL_THROTTLE
-        libc = ctypes.CDLL(None, use_errno=True)
-        if libc.setiopolicy_np(disk, process, throttle) != 0:
-            raise OSError(ctypes.get_errno(), "disk priority refused")
-    elif sys.platform == "linux":
-        subprocess.run(["ionice", "-c", "3", "-p", str(os.getpid())], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def _exit_when_parent_closes() -> None:
+    """The app keeps stdin open without writing. Recovery settles any interrupted removal."""
+    try:
+        while os.read(0, 1):
+            pass
+    finally:
+        os._exit(1)
 
 
 def main() -> int:
@@ -72,10 +72,6 @@ def main() -> int:
 
     if lower_priority() != "lowered":
         logger.warning("file cleanup worker CPU priority: {}", failure_category(OSError()))
-    try:
-        lower_disk_priority()
-    except Exception as error:
-        logger.warning("file cleanup worker disk priority: {}", failure_category(error))
     try:
         from infra.database import get_db
         from jobs.file_cleanup_run import run_once
@@ -88,4 +84,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    Thread(target=_exit_when_parent_closes, name="file-cleanup-parent", daemon=True).start()
     sys.exit(main())

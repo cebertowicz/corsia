@@ -47,12 +47,16 @@ def owner(db):
 def refuse(path, monkeypatch):
     actual = file_cleanup_remove.atomic_rename_noreplace_at
 
+    attempts = []
+
     def rename(source, name, *args, **kwargs):
         if name == path.name:
+            attempts.append(name)
             raise PermissionError(errno.EACCES, "private fault", str(path))
         return actual(source, name, *args, **kwargs)
 
     monkeypatch.setattr(file_cleanup_remove, "atomic_rename_noreplace_at", rename)
+    return attempts
 
 
 def settle_night(db, now):
@@ -65,28 +69,34 @@ def test_named_then_counted_then_cleared_and_named_again(db, workspace, agent, o
     stray = make_file(workspace / "stray.txt")
     now = local(WHEN)
     with monkeypatch.context() as patch:
-        refuse(stuck, patch)
-        run.run_once(db, now)
-        assert notes(db) == []  # a first failure has not settled the night
-        run.run_once(db, now)
+        attempts = refuse(stuck, patch)
+        settle_night(db, now)
         assert quoted(str(stuck)) in notes(db)[-1] and quoted(stray.name) in notes(db)[-1]
-        assert "It failed and its one retry did not finish" in notes(db)[-1]
         assert "private fault" not in notes(db)[-1]
         assert stuck.exists() and stray.exists()
         assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
         assert quoted(str(stuck)) in consume(db)
         assert db.execute("SELECT json_extract(metadata,'$.event_disposition') FROM messages "
                           "WHERE id LIKE 'context-digest:%'").fetchone()[0] == "passive"
-        settle_night(db, now + DAY)
-        assert "already named" in notes(db)[-1]
-        assert quoted(str(stuck)) not in notes(db)[-1] and quoted(stray.name) not in notes(db)[-1]
+        for offset in (1, 2):
+            night = now + offset * DAY
+            settle_night(db, night)
+            assert len(attempts) == offset + 1
+            assert state(db, night)[0] == "ok"
+            assert "1 entry it could not remove on earlier nights, already named" in notes(db)[-1]
+            assert quoted(str(stuck)) not in notes(db)[-1] and quoted(stray.name) not in notes(db)[-1]
+        reports = notes(db)
+        assert len(reports) == len(attempts) == 3
+        assert sum(quoted(str(stuck)) in report for report in reports) == 1
+        assert all("failed" not in report for report in reports)
+        assert not load_state(db)["problems"]["failures"]
     stray.unlink()
-    settle_night(db, now + 2 * DAY)
+    settle_night(db, now + 3 * DAY)
     problems = load_state(db)["problems"]
     assert not problems["stuck"] and not problems["undeclared"]
     assert not stuck.exists() and not stray.exists()
     make_file(stray)
-    settle_night(db, now + 3 * DAY)
+    settle_night(db, now + 4 * DAY)
     assert quoted(stray.name) in notes(db)[-1]
 
 

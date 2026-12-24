@@ -101,10 +101,7 @@ def _attempt(db, now: datetime, result: dict) -> None:
     _collect_work_areas(result, report, cleanup_failure)
     workspace_failure = _collect_workspace(db, result)
     _counts(result, report, monotonic() - started)
-    failure = cleanup_failure or workspace_failure
-    if failure is None and (report.refused or report.unread or report.held):
-        failure = failure_category(OSError())
-    _finish_attempt(db, day.record_key(now.date()), now, result, failure)
+    _finish_attempt(db, day.record_key(now.date()), now, result, cleanup_failure or workspace_failure)
 
 
 def _collect_work_areas(result: dict, report: CleanupReport, failure: str | None) -> None:
