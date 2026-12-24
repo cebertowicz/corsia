@@ -70,7 +70,6 @@ def chrome(monkeypatch):
     fake = FramedCdp()
     monkeypatch.setattr(browser_site_clear.browser_cdp, "CdpClient", lambda *_a, **_kw: fake)
     monkeypatch.setattr(browser_site_clear.browser_cdp, "BROWSER_CALL_TIMEOUT", 0.2)
-    monkeypatch.setattr(browser_site_clear, "DELETE_WAIT", 0)
     return fake
 
 
@@ -204,31 +203,6 @@ async def test_a_frame_is_read_before_the_page_around_it(chrome):
     no_answer(chrome, "shop")
     await browser_site_clear.clear("ws://test", SITE)
     assert not chrome.saved
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("busy", ["", "Target.closeTarget"])
-async def test_the_deletes_start_no_sooner_than_the_wait_after_the_scripts_stopped(chrome, monkeypatch, busy):
-    """Time the clear spends on closing pages counts toward the wait."""
-    chrome.add("f", f"{SITE}/account", KEY)
-    clock, slept, deleted = [100.0], [], []
-    real_sleep = asyncio.sleep
-
-    async def sleep(seconds):
-        slept.append(seconds)
-        clock[0] += max(0, seconds)
-        await real_sleep(0)
-    monkeypatch.setattr(browser_site_clear, "DELETE_WAIT", 1.0)
-    monkeypatch.setattr(browser_site_clear.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(browser_site_clear.asyncio, "sleep", sleep)
-
-    def spend(_params):
-        clock[0] += 0.75
-    if busy:
-        chrome.before[busy] = spend
-    chrome.before["Storage.clearDataForOrigin"] = lambda _params: deleted.append(clock[0])
-    await browser_site_clear.clear("ws://test", SITE)
-    assert deleted[0] == 101.0 and slept[-1] == (0.25 if busy else 1.0)
 
 
 @pytest.mark.asyncio

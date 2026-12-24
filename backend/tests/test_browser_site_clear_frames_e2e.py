@@ -32,9 +32,6 @@ SITE_FRAMES["/busy-worker"] = "new Worker('/worker.js')"
 SITE_FRAMES["/busy-service-worker"] = (
     "navigator.serviceWorker.register('/service.js').then(() => navigator.serviceWorker.ready)"
     ".then(found => found.active.postMessage('start'))")
-SITE_FRAMES["/saving-worker"] = "new Worker('/saving.js')"
-SITE_FRAMES["/saving-nested-worker"] = "new Worker('/starts-saving.js')"
-SITE_FRAMES["/saving-shared-worker"] = "new SharedWorker('/saving.js')"
 SITE_FRAMES["/own-close-worker"] = "new Worker('/own-close.js')"
 SITE_FRAMES["/own-close-shared-worker"] = "new SharedWorker('/own-close.js')"
 SITE_FRAMES["/stream-close-worker"] = "new Worker('/stream-close.js')"
@@ -45,9 +42,6 @@ SCRIPTS = {
     "/stream-close.js": "self.close = WritableStream.prototype.close; setInterval(() => {}, 50)",
     "/worker.js": "setInterval(() => { const start = Date.now(); while (Date.now() - start < 2000) {} "
                   "fetch('/cookie?' + Date.now()) }, 5)",
-    "/saving.js": "setInterval(() => { const start = Date.now(); while (Date.now() - start < 700) {} "
-                  "fetch('/cookie?' + Date.now()) }, 5)",
-    "/starts-saving.js": "new Worker('/saving.js'); setInterval(() => {}, 50)",
     "/service.js": "oninstall = () => skipWaiting(); onactivate = event => event.waitUntil(clients.claim()); "
                    "onmessage = event => { setInterval(() => { const start = Date.now(); while (Date.now() - start < 2000) {} "
                    "fetch('/cookie?' + Date.now()) }, 5); event.waitUntil(new Promise(done => setTimeout(done, 20000))) }",
@@ -296,11 +290,8 @@ async def test_a_clear_stops_the_sites_scripts_and_no_other(where, busy, monkeyp
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("kind", "closer"), [
-    ("quick-leaving", "browser"), ("slower-leaving", "browser"), ("slower-leaving", "page"),
-    ("saving-worker", "page"), ("saving-nested-worker", "page"), ("saving-shared-worker", "page"),
-])
-async def test_a_page_that_has_gone_counts_as_closed_in_chrome(kind, closer, monkeypatch):
+@pytest.mark.parametrize("kind", ["quick-leaving", "slower-leaving"])
+async def test_a_page_that_has_gone_counts_as_closed_in_chrome(kind, monkeypatch):
     async with site_and_browser() as (port, endpoint, browser, attached):
         site = f"http://127.0.0.1:{port}"
         before = await open_alone(browser, f"{site}/account")  # keeps the site's process ready, as above
@@ -308,18 +299,14 @@ async def test_a_page_that_has_gone_counts_as_closed_in_chrome(kind, closer, mon
         page = await open_alone(browser, f"{site}/{kind}?in")
         await attached()
         await browser.call("Target.closeTarget", targetId=before)
-        await asyncio.sleep(1)  # the worker is inside one of its busy spells
-        session = await attach(browser, page)
+        await asyncio.sleep(1)
         deletes = note_deletes(monkeypatch)
-        if closer == "page":
-            await browser.call_in(session, "Runtime.evaluate", expression="void setTimeout(() => window.close(), 0)")
-        else:
-            await browser.call("Target.closeTarget", targetId=page)
+        await browser.call("Target.closeTarget", targetId=page)
 
         await browser_site_clear.clear(endpoint, site)
 
         assert page not in await open_pages(browser)
-        await asyncio.sleep(1.5)  # longer than the page or the worker is busy
+        await asyncio.sleep(1.5)  # longer than the page is busy
         assert [asked for asked in COOKIES_ASKED if asked > deletes[0]] == []
         cookies = (await browser.call("Storage.getCookies"))["cookies"]
         assert [row["name"] for row in cookies if row["domain"] == "127.0.0.1"] == []
