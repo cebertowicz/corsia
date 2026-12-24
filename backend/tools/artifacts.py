@@ -7,7 +7,7 @@ from typing import Any
 
 from infra.auth import may_access_artifact
 from infra.database import get_db
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.project_fence import HistoryFence, thread_refusal
 from infra.queries import get_thread_for_user
 from infra.thread_confinement import Reader
@@ -152,7 +152,7 @@ class ArtifactRegisterTool(Tool):
             return f"Error: Thread not found: {parent_thread_id}"
         if status == "bad_request":
             return f"Error: {result}"
-        service.notify_changed(result["notification"])
+        await run_read(service.notify_changed, result["notification"])
         return to_json({"ok": True, "artifact": result["artifact"]})
 
 
@@ -215,7 +215,7 @@ class ArtifactUpdateTool(Tool):
         row, surfacing_changed, event, notice = result
         if surfacing_changed and event is not None:
             broadcast_artifact_removal_event(event)
-        service.notify_changed(row)
+        await run_read(service.notify_changed, row)
         return to_json({"artifact": row, **({"notice": notice} if notice else {})})
 
 
