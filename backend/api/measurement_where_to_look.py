@@ -16,7 +16,8 @@ The rules are fixed so the page reads the same on every install:
   table's own 14-task floor), and the measure must be comparable across them (no
   definition break between the two windows);
 * the dollar measures are left out while ``/cost`` serves ``not_compared``: the way cost is
-  calculated changed inside the two windows;
+  calculated changed inside the two windows. The payload carries that same mark as
+  ``not_compared``, so an empty list never reads as cost having been checked;
 * a move counts from ``MINIMUM_CHANGE`` (10 percent) in either direction;
 * the worse list leads with the largest move and holds one row per agent or model, its
   largest worse move; the improved list is the scope's own page measures that moved the
@@ -218,7 +219,8 @@ def build_where_to_look(
     firsts = (grain.previous.first, grain.latest.first)
     scope_items = _scope_items(scope, windows, comparable, firsts, cost)
     subject_items = _agent_items(agents, windows, comparable, firsts) + _model_items(models, comparable, firsts)
-    if cost and cost.get("not_compared"):
+    not_compared = cost.get("not_compared") if cost else None
+    if not_compared:
         excluded = {"cost_per_hour", "dollars_per_hour", "cost_per_task"}
         scope_items = [item for item in scope_items if item["measure"] not in excluded]
         subject_items = [item for item in subject_items if item["measure"] not in excluded]
@@ -234,6 +236,7 @@ def build_where_to_look(
     return {
         "worse": sorted(worse, key=order)[:MAX_ROWS], "improved": better[:MAX_ROWS],
         "minimum_n": MINIMUM_N, "minimum_change": MINIMUM_CHANGE, "period": grain.describe(),
+        "not_compared": not_compared,
     }
 
 

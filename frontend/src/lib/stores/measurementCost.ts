@@ -72,6 +72,19 @@ function civilDate(value: unknown): string | null {
 	return Number.isNaN(parsed.valueOf()) || parsed.toISOString().slice(0, 10) !== value ? null : value;
 }
 
+/** A mark that arrives malformed rejects the response: a half-read date or reason would draw a wrong claim. */
+function decodeMark(value: unknown): CostMark {
+	const row = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+	const period = civilDate(row.period), date = civilDate(row.date);
+	if (!period || !date || typeof row.reason !== 'string') throw new Error('cost mark shape');
+	return { period, date, reason: row.reason };
+}
+
+/** The served `not_compared`; an older server may omit it. */
+export function decodeNotCompared(value: unknown): CostMark | null {
+	return value === undefined || value === null ? null : decodeMark(value);
+}
+
 /** Reject incomplete API data rather than make missing dollars look like zero. */
 export function decodeMeasurementCost(value: unknown): MeasurementCost {
 	const body = value as Record<string, unknown>;
@@ -95,15 +108,8 @@ export function decodeMeasurementCost(value: unknown): MeasurementCost {
 		return { from: row.from as string, to: row.to as string, dollars, priced_records: count(row.priced_records), usage_records: count(row.usage_records), outcomes: count(row.outcomes), per_outcome: perOutcome, sized: numberOrNull(row.sized) ?? 0, hours: numberOrNull(row.hours) ?? 0, per_hour: numberOrNull(row.per_hour) };
 	};
 	const actual = body.actual as Record<string, unknown>;
-	// A mark that arrives malformed rejects the response: a half-read date or reason would draw a wrong claim.
-	const mark = (value: unknown): CostMark => {
-		const row = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
-		const period = civilDate(row.period), date = civilDate(row.date);
-		if (!period || !date || typeof row.reason !== 'string') throw new Error('cost mark shape');
-		return { period, date, reason: row.reason };
-	};
-	const marks: CostMark[] = body.marks === undefined ? [] : (Array.isArray(body.marks) ? body.marks.map(mark) : (() => { throw new Error('cost mark shape'); })());
-	const notCompared: CostMark | null = body.not_compared === undefined || body.not_compared === null ? null : mark(body.not_compared);
+	const marks: CostMark[] = body.marks === undefined ? [] : (Array.isArray(body.marks) ? body.marks.map(decodeMark) : (() => { throw new Error('cost mark shape'); })());
+	const notCompared = decodeNotCompared(body.not_compared);
 	const coverage = body.coverage as Record<string, unknown>;
 	// Only All work serves the workspace bill; a project or agent view carries null.
 	const workspace = actual.workspace_subscription as Record<string, unknown> | null | undefined;

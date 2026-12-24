@@ -153,7 +153,10 @@ def test_where_to_look_drops_only_cost_measures_during_break():
               'rows': [_model('Model', _cell('S', 30, 1.0, 2.0))]}
     windows = _windows('asks_per_outcome', 0.1, 0.3)
     baseline = _build(*rows, windows=windows, models=models, cost=_cost(1.0, 2.0))
-    held = _build(*rows, windows=windows, models=models, cost={**_cost(1.0, 2.0), 'not_compared': {'period': '2026-10-26'}})
+    mark = {'period': '2026-10-26', 'date': '2026-10-28', 'reason': 'calculation changed'}
+    held = _build(*rows, windows=windows, models=models, cost={**_cost(1.0, 2.0), 'not_compared': mark})
+    assert baseline['not_compared'] is None and held['not_compared'] == mark
+    assert _build(*rows, windows=windows, models=models)['not_compared'] is None
     all_rows = lambda result: result['worse'] + result['improved']
     forbidden = {'cost_per_hour', 'dollars_per_hour', 'cost_per_task'}
     assert forbidden <= {row['measure'] for row in all_rows(baseline)}

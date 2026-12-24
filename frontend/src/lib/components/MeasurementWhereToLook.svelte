@@ -8,6 +8,7 @@
 		type WhereToLookState,
 	} from '$lib/stores/measurementWhereToLook';
 	import { periodName } from '$lib/stores/measurementPeriod';
+	import { notComparedText } from './measurementCostRate';
 	import Button from './ui/Button.svelte';
 
 	let { state, onRetry, children }: { state: WhereToLookState; onRetry: () => void; children?: Snippet } = $props();
@@ -31,6 +32,8 @@
 		<p class="stat">
 			{#if state.period}{periodName(state.period.latest)} against {periodName(state.period.previous)}, worst change first{/if}
 		</p>
+		<!-- The lists leave cost out while Cost's headline says this, so the card says so too. -->
+		{#if state.notCompared && state.period}<p class="stat">Cost is {notComparedText(state.notCompared, state.period.grain)}.</p>{/if}
 		{#each lists as list}
 			<!-- An empty Improved list is left out; only the worse list says when nothing is in it. -->
 			{#if list.id === 'worse' || rows(list.id).length}

@@ -15,6 +15,14 @@ export function costBarPoints(series: CostPeriod[]): BarPoint[] {
 	return series.map((w) => ({ start: w.period, value: drawnPerHour(w), n: w.sized, ma: w.average }));
 }
 
+/**
+ * The one wording for cost windows that are not compared, in the headline and in Biggest changes. Weeks names the period the
+ * mark falls in, Days the day it happened; the server decides, the browser never works it out.
+ */
+export function notComparedText(mark: CostMark, grain: MeasurementPeriod['grain']): string {
+	return `not compared: ${mark.reason}, ${grain === 'days' ? shortDate(mark.date) : `week of ${shortDate(mark.period)}`}`;
+}
+
 export interface CostView { current: CostWindow; previous: CostWindow | null; nowText: string; prevText: string; change: string }
 
 /** A pooled window as the backend serves it: its own periods, summed, and the rate it served for them. */
@@ -31,9 +39,8 @@ export function costView(data: { series: CostPeriod[]; latest: CostWindowFigures
 	const figure = (w: CostWindow | null) => ({ value: w?.perHour ?? null, n: w?.sized ?? 0 });
 	const pair = windowPair(data.series.map((w) => w.period), data.period, { latest: figure(current), previous: figure(previous) });
 	const { period: { latest, previous: before }, notCompared } = data;
-	// Weeks names the period the mark falls in, Days the day it happened; the server decides, the browser never works it out.
 	const change = notCompared
-		? data.period.grain === 'days' ? `not compared: ${notCompared.reason}, ${shortDate(notCompared.date)}` : `not compared: ${notCompared.reason}, week of ${shortDate(notCompared.period)}`
+		? notComparedText(notCompared, data.period.grain)
 		: periodChange(pair, true);
 	return {
 		current, previous, change,
