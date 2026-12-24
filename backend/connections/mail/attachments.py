@@ -23,6 +23,10 @@ def inspect(thread_id: str, paths: Any, limit: int | None) -> list[dict[str, Any
     if not isinstance(paths, list) or not all(isinstance(item, str) and item.strip() for item in paths):
         raise DraftRefused("Attachments must be a list of workspace file paths.")
     root = working_root(thread_id).resolve()
+    where = (
+        f"Attachments must be files in {root}, where relative paths also start. "
+        "Copy a file from anywhere else there and attach the copy."
+    )
     files: list[tuple[Path, int]] = []
     total = 0
     for value in paths:
@@ -32,12 +36,9 @@ def inspect(thread_id: str, paths: Any, limit: int | None) -> list[dict[str, Any
             except PermissionError as exc:
                 raise DraftRefused(str(exc)) from None
             if not path.is_relative_to(root):
-                raise DraftRefused(
-                    f"Attachment {Path(value).name} is outside this thread's working folder. "
-                    f"Copy it into {root} and attach the copy."
-                )
+                raise DraftRefused(f"Attachment {Path(value).name} is outside the folder attachments come from. {where}")
             if not path.is_file():
-                raise OSError
+                raise DraftRefused(f"Attachment {Path(value).name}: there is no file at {path}. {where}")
             size = path.stat().st_size
         except (OSError, ValueError):
             raise DraftRefused(f"Attachment {Path(value).name} is missing or unreadable in the workspace.") from None
