@@ -2,8 +2,7 @@
 
 Validity is decided only by ``read_continuity_snapshot``: a snapshot the shared
 reader rejects indexes nothing, and an entry it accepts is indexed. Nothing in
-SQL restates that rule. ``checkpoints.install`` is the single live write seam;
-no other code path runs the writer.
+SQL restates that rule. ``checkpoints.install`` is the single live write seam.
 """
 
 from __future__ import annotations

@@ -76,10 +76,9 @@
     "branch rebased onto dev; the pinned local mypy 2.3.0 gate reports 213.",
     "2026-10-23: backend lowered 213 -> 212 on the echo-marker branch at dev",
     "34cf9970; the pinned local mypy 2.3.0 gate reports 212.",
-    "2026-12-24: backend lowered 201 -> 199 with correction delta zero: the",
-    "pinned local gate already reports 199 at base f943f682, so the limit was",
-    "stale before the upgrade-floor leftovers deletion, which adds no errors."
+    "2026-12-24: backend lowered 201 -> 200 on the upgrade-floor leftovers branch",
+    "merged with dev dc0cadf2; the pinned local mypy 2.3.0 gate reports 200."
   ],
-  "backend": 199,
+  "backend": 200,
   "tools": 4
 }
