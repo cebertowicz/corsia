@@ -23,7 +23,7 @@ def test_every_step_keeps_the_callers_transaction_until_rollback():
 
 @pytest.mark.parametrize('has_counters', [False, True])
 def test_counter_step_keeps_writer_and_exact_ddl_with_or_without_the_table(has_counters):
-    from infra.migration_167_to_168_measure_keys import _COUNTERS_168_DDL, _KEYS_DDL, migrate_167_to_168
+    from infra.migration_167_to_168_measure_keys import _COUNTERS_168_DDL, _KEYS_DDL, migrate_167_to_168  # gitleaks:allow (names, not a key)
 
     with closing(v041_database(version=167)) as db, closing(sqlite3.connect(':memory:')) as reference:
         if not has_counters:
