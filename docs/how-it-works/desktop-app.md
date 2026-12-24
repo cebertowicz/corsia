@@ -6,7 +6,7 @@ The macOS desktop app wraps CORSIA's local backend in a Tauri application. This 
 
 The desktop build produces a DMG containing CORSIA.app. The source install instead uses `scripts/install.sh`; see [Install from source](../getting-started/install-from-source.md#install). The desktop app can also be built from a checkout as described in [Desktop app from your checkout](../getting-started/install-from-source.md#desktop-app-from-your-checkout).
 
-When the app finds an earlier source install, **Take over** uses its existing account, workspace and data with the app. **Start fresh** sets the earlier install aside and starts first run again. Take over needs data from CORSIA 0.4.1 or later; with older data, install [CORSIA 0.5.3](https://github.com/cebertowicz/corsia/releases/tag/v0.5.3), start it once, then update. Take over is one-way; opening a newer build over an installed one is untested. The source-install instructions describe the limitations and failure recovery.
+When the app finds an earlier source install, **Take over** uses its existing account, workspace and data with the app. **Start fresh** sets the earlier install aside and starts first run again. Take over needs data from CORSIA 0.4.1 or later; with older data, install [CORSIA 0.5.3](https://github.com/cebertowicz/corsia/releases/tag/v0.5.3), choose **Take over** there, then update. Take over is one-way; opening a newer build over an installed one is untested. The source-install instructions describe the limitations and failure recovery.
 
 First run opens setup to create an account and connect a model source, then moves to the first chat. The person chooses the CORSIA agent's model in that chat.
 
