@@ -19,7 +19,7 @@
 	import { mergeTranscriptUpdates } from './transcriptUpdates';
 	import { endVisit, loadUpdateCards, openAtDivider, threadUpdateCards, visitDividers, watchUpdateCardNudges } from '$lib/stores/threadUpdateCards';
 	import { watchMessageCards } from '$lib/stores/messageCardRefresh';
-	import { InitialLandingIntent, RenderedUpdateCards, scheduleInitialLanding } from './messageListUpdateCards';
+	import { InitialLandingIntent, RenderedUpdateCards, scheduleInitialLanding, settlingKey } from './messageListUpdateCards';
 	import { countVisibleEntries, visibleEntryContinuation } from './transcriptFocusModel';
 	import { planLimitPauseDescriptors } from './planLimitPause';
 	import { hasLandingTarget as hasLandingTargetIn, landOnFirstRunOpening, landOnNewContent, observeLayoutHeight } from './messageListLayout';
@@ -172,7 +172,7 @@
 	$effect(() => {
 		const id = renderedThreadId;
 		const cards = id ? $threadUpdateCards[id]?.cards : undefined;
-		if (!renderedCards.arrived(id, cards, transcriptCheckpoint) || !userIsNearBottom
+		if (!renderedCards.arrived(id, cards, transcriptCheckpoint, settlingKey(messageRows, renderedStreaming)) || !userIsNearBottom
 			|| $openAtDivider === id || (focusMode && landedVisit !== id && hasLandingTarget) || initialLanding.blocksLiveEdge(id)) return;
 		scrollToBottom();
 	});
