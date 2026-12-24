@@ -221,7 +221,10 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await page.keyboard.press('Shift');
 			await expect(page.locator('.chat-message-left')).toHaveCount(0);
 			await expect(landed).toHaveCount(0);
-			seen.push('the mark left on the next key');
+			const read = page.locator('.message:focus');
+			await expect(read).toContainText(CORRECTING);
+			await expect(read).toHaveCSS('outline-style', 'none');
+			seen.push('the mark left on the next key, and no focus outline came in its place');
 			await openSidebarLink(page);
 			await expect(countButton(page, 'sorted')).toHaveAttribute('aria-expanded', 'true');
 			await holdsFocus(page, opener, 'back');
