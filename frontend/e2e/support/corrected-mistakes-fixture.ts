@@ -341,7 +341,7 @@ export async function enterMeasurement(page: Page, state: string) {
 		await page.getByRole('option', { name: new RegExp(`^${AGENT}`) }).first().click();
 	}
 	const says: Record<string, string> = {
-		error: 'Couldn’t load your corrections. Trying again.', empty: 'No corrections recorded.', 'empty-project': `No corrections recorded for ${PROJECT}.`,
+		error: 'Couldn’t load your corrections. Trying again.', empty: 'No corrections recorded.', 'empty-page': 'No corrections recorded.', 'empty-project': `No corrections recorded for ${PROJECT}.`,
 		'empty-agent': `No corrections recorded for ${AGENT}.`, unasked: 'No agent has been asked to sort a correction.',
 	};
 	if (state === 'loading') await expect(page.getByRole('status', { name: 'Loading mistakes you corrected' })).toBeVisible();

@@ -27,11 +27,12 @@ function setup(overrides: { runs?: RunStub[]; loads?: () => Record<string, RunLo
 	const loadRun = vi.fn(overrides.loadRun ?? (async () => {}));
 	let generation = 1;
 	const missed = vi.fn();
+	const holdLandings = vi.fn();
 	const jumper = createChatReplyJumper({
 		pager: () => pager, runs: () => overrides.runs ?? [], loads: overrides.loads ?? (() => ({})),
-		loadOlder, loadRun, element: () => element, generation: () => generation, missed,
+		loadOlder, loadRun, element: () => element, generation: () => generation, missed, holdLandings,
 	});
-	return { pager, jumper, loadOlder, loadRun, missed, invalidate: () => { generation++; } };
+	return { pager, jumper, loadOlder, loadRun, missed, holdLandings, invalidate: () => { generation++; } };
 }
 
 describe('reply navigation while the pager settles', () => {
@@ -142,6 +143,15 @@ describe('a message another screen asked for', () => {
 		expect(document.activeElement).toBe(rowOf('a'));
 		window.dispatchEvent(new Event('pointerdown'));
 		expect(rowOf('a').classList.contains('chat-message-landed')).toBe(false);
+	});
+
+	it('holds the chat there once landed, before the browser has reported the scroll', async () => {
+		messages.set([row('a')]);
+		const { jumper, holdLandings } = setup();
+		const landedWhenHeld: boolean[] = [];
+		holdLandings.mockImplementation(() => { landedWhenHeld.push(rowOf('a').classList.contains('chat-message-landed')); });
+		jumper.jumpToMessage(asked);
+		await vi.waitFor(() => expect(landedWhenHeld).toEqual([false, true]));
 	});
 
 	it('still lands when the chat it opened reads its first page again', async () => {

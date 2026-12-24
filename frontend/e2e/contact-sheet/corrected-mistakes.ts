@@ -50,7 +50,7 @@ export async function openState(page: Page, seeded: Seeded, state: string, aroun
 	}
 	if (drop) {
 		await drop();
-		await expect(page.locator('.connection-banner')).toBeVisible();
+		await expect(page.locator('.status-notices .notice.connection')).toBeVisible();
 	}
 	await arrange(page, state);
 	await expect(section(page)).toBeVisible();

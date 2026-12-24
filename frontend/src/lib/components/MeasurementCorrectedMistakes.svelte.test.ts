@@ -98,9 +98,17 @@ describe('MeasurementCorrectedMistakes, a list', () => {
 		failList = true;
 		count('sorted').click();
 		await vi.waitFor(() => { flushSync(); expect(words(host.querySelector('[data-list="sorted"] .under'))).toContain('Couldn’t load this list. Retry Reference: ref-1'); });
+		// The same button stays through a Retry that fails, so the focus stays on it.
+		const pressed = button('Retry')!;
+		pressed.focus();
+		const reads = asked.length;
+		pressed.click();
+		await vi.waitFor(() => { flushSync(); expect(asked.length).toBe(reads + 1); expect(pressed.getAttribute('aria-disabled')).not.toBe('true'); });
+		expect(document.activeElement).toBe(pressed);
 		failList = false;
-		button('Retry')!.click();
+		pressed.click();
 		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(1); });
+		await vi.waitFor(() => expect(document.activeElement).toBe(count('sorted')));
 		expect(host.textContent).not.toContain('Couldn’t load this list.');
 	});
 });

@@ -6,6 +6,8 @@ export function observeLayoutGrowth(
 	container: HTMLElement | null | undefined,
 	wasPinned: () => boolean,
 	followBottom: () => void,
+	/** Goes up each time the reader moves; a move after the growth wins over the re-pin that growth asked for. */
+	userScrollEpoch: () => number,
 ): (() => void) | undefined {
 	if (typeof ResizeObserver === 'undefined' || !container) return;
 	// This transcript's own reserved band: `container` is the panel holding its composer.
@@ -30,9 +32,10 @@ export function observeLayoutGrowth(
 			grew ||= height > previous;
 		}
 		if (!grew || !wasPinned() || pendingFollow !== null) return;
+		const epoch = userScrollEpoch();
 		pendingFollow = requestAnimationFrame(() => {
 			pendingFollow = null;
-			followBottom();
+			if (epoch === userScrollEpoch()) followBottom();
 		});
 	});
 	for (const owner of layoutOwners) observer.observe(owner);

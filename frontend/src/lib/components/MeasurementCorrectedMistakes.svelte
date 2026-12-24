@@ -12,23 +12,21 @@
 <script lang="ts">
  import { onDestroy, onMount, tick, untrack } from 'svelte';
  import { get } from 'svelte/store';
- import { fetchRevision } from '$lib/api/docs';
  import { apiFetch } from '$lib/api/request';
  import { ms, peerFade } from '$lib/popoverMotion';
  import { createReviewBarRetry } from '$lib/reviewBarRetry';
- import { openArtifactTab, openDecisionTab, setActiveSurface, setLeafVisible } from '$lib/stores/artifactWorkspace';
- import { chatMessageJump } from '$lib/stores/chatReplyJump';
  import { measurementScope, writeMeasurementScope } from '$lib/stores/measurement';
  import { measurementAgents } from '$lib/stores/measurementAgents';
  import { measurementAgentName } from '$lib/stores/measurementScopeTitle';
  import { projects } from '$lib/stores/projects';
- import { openSubagentRequest } from '$lib/stores/subagents';
- import { activeThreadId, threads } from '$lib/stores/threads';
- import { isMobile, prefersReducedMotion } from '$lib/stores/viewport';
+ import { threads } from '$lib/stores/threads';
+ import { prefersReducedMotion } from '$lib/stores/viewport';
+ import MeasurementCorrectedPoint from './MeasurementCorrectedPoint.svelte';
  import Button from './ui/Button.svelte';
  import ErrorReference from './ui/ErrorReference.svelte';
  import Spinner from './ui/Spinner.svelte';
- import { countLines, factsOf, keyOf, num, placeOf, wentWrongText } from './correctedPoints';
+ import { blocked, FAILED, openWhereMade, type Failure } from './correctedPointOpen';
+ import { countLines, keyOf, num } from './correctedPoints';
  import { dayName } from './workflowView';
 
  const ROUTE = '/api/measurement/corrected-mistakes';
@@ -71,8 +69,6 @@
  let full = $state<Flags>(saved?.full ?? none());
  let busy = $state<Partial<Record<ListId, 'opening' | 'all'>>>({});
  let listFailed = $state<Partial<Record<ListId, { reference?: string; all: boolean }>>>({});
- type Failure = 'unreachable' | 'chat' | 'document';
- const FAILED: Record<Failure, string> = { unreachable: 'Couldn’t open it. Try again.', chat: 'That chat was deleted.', document: 'That document was deleted.' };
  let opening = $state<string | null>(null);
  let failure = $state<{ row: string; why: Failure } | null>(null);
  let root = $state<HTMLElement>();
@@ -216,16 +212,18 @@
  }
  async function reveal(id: ListId, all: boolean) {
   busy[id] = all ? 'all' : 'opening';
-  delete listFailed[id];
+  // A list that failed keeps its line and its Retry while it is read again, so the focus keeps its place.
+  const pressedRetry = !!listFailed[id];
   try {
    const page = await readList(id, all ? Infinity : OPENING);
    if (!page) return;
    rows = { ...rows, [id]: page };
    if (all) full[id] = true;
    open[id] = true;
-   delete busy[id];
+   delete busy[id]; delete listFailed[id];
    await tick();
    if (all) listOf(id)?.querySelectorAll<HTMLElement>('li.point')[FIRST]?.focus({ preventScroll: true });
+   else if (pressedRetry) countOf(id)?.focus({ preventScroll: true });
   } catch (problem) {
    if (superseded(problem)) return;
    console.warn('[corrected-mistakes] list failed', problem);
@@ -302,28 +300,10 @@
   countOf(id)?.focus({ preventScroll: true });
  }
 
- const threadOf = (item: Point) => (item.private ? item.thread_id : item.source?.thread_id) ?? item.agent_id;
- /** The app's open path lands somewhere else when it cannot open, so this asks first and the list stays put. */
- async function blocked(item: Point): Promise<Failure | null> {
-  const thread = threadOf(item);
-  try {
-   const chat = await apiFetch(`/api/delegation/threads/${encodeURIComponent(thread)}/status?messages=0`, { sessionInAddress: true });
-   if (chat.status === 404) return 'chat';
-   if (!chat.ok) return 'unreachable';
-   const doc = item.private || item.source?.kind !== 'doc_comment' ? null : item.source;
-   if (!doc?.path) return null;
-   // The viewer's own check, so a document it would show as unavailable is caught here.
-   const project = get(threads).find((row) => row.id === thread)?.project_id;
-   return (await fetchRevision(doc.path, project, doc.artifact_id ?? undefined)).exists ? null : 'document';
-  } catch {
-   return 'unreachable';
-  }
- }
  async function openPoint(event: MouseEvent, id: ListId, item: Point) {
   if (opening) return;
   const pressed = event.currentTarget as HTMLElement;
   const row = `${id}:${keyOf(item)}`;
-  const thread = threadOf(item);
   const stay = async (why: Failure) => {
    sessionStorage.removeItem(RETURN);
    opening = null; failure = { row, why };
@@ -338,38 +318,13 @@
   const box = scroller();
   sessionStorage.setItem(RETURN, JSON.stringify({ scope: get(measurementScope), opener: row, top: box ? topOf(box) : 0, open, full } satisfies Return));
   try {
-   await new Promise<void>((resolve, reject) => openSubagentRequest.set({ threadId: thread, onOpened: resolve, onError: reject }));
-   const source = item.private ? undefined : item.source;
-   if (source?.kind === 'doc_comment' && source.path) {
-    const landing = source.comment_id ? { landOn: 'new-replies' as const, landOnCommentId: source.comment_id } : {};
-    openArtifactTab(thread, { artifactId: source.artifact_id, path: source.path, title: source.title ?? source.path.split('/').pop() ?? source.path, ...landing });
-   } else if (source?.kind === 'decision_answer' && source.external_id) {
-    openDecisionTab(thread, { externalId: source.external_id, title: source.title ?? 'Decision' });
-   } else {
-    // A phone draws the chat's last open document over it, which would hide a correction made in chat.
-    if (get(isMobile)) { setLeafVisible(thread, false); setActiveSurface(thread, 'chat'); }
-    // The chat goes to the message and marks it. A worker's chat opens beside its parent's, which has no such landing.
-    if (source?.message_id && typeof source.seq === 'number' && get(activeThreadId) === thread) chatMessageJump.set({ threadId: thread, messageId: source.message_id, seq: source.seq });
-   }
+   await openWhereMade(item);
   } catch (problem) {
    console.warn('[corrected-mistakes] open failed', problem);
    await stay('unreachable');
   }
  }
 </script>
-
-{#snippet pointRow(id: ListId, item: Point)}
- {@const row = `${id}:${keyOf(item)}`}
- <li class="point" tabindex="-1">
-  <p class="made">{dayName(item.made_at.slice(0, 10))} · {item.agent_name} · <button class="link press-tint" type="button" data-opener={row} aria-disabled={opening !== null} onclick={(event) => void openPoint(event, id, item)}>{placeOf(item)}</button>{#if item.point !== null && (item.points ?? 1) > 1}{' '}· point {num(item.point)}{/if}{#if opening === row}<span role="status">{' '}· Opening…</span>{/if}</p>
-  {#if failure?.row === row}<p class="error-text" role="alert">{FAILED[failure.why]}</p>{/if}
-  {#if item.private}<p class="muted">Open it to read it.</p>
-  {:else if id === 'sorted'}
-   <p class:muted={!item.went_wrong}>{wentWrongText(item)}</p>
-   <dl>{#each factsOf(item) as fact (fact.label)}<div><dt>{fact.label}</dt><dd>{fact.value}</dd></div>{/each}</dl>
-  {/if}
- </li>
-{/snippet}
 
 <section class="mistakes" aria-labelledby="corrected-title" data-testid="measurement-corrected-mistakes" bind:this={root}>
  <div class="sh">
@@ -396,14 +351,14 @@
       {@const folds = !!page && (page.items.length > OPENING || page.next_offset !== null)}
       {@const visible = !page ? [] : folds && !full[line.id] ? page.items.slice(0, FIRST) : page.items}
       <div class="group" data-list={line.id}>
-       <p class="line"><button class="link count press-tint" type="button" data-opener={line.id} aria-expanded={open[line.id]} aria-controls={`corrected-${line.id}`} aria-busy={busy[line.id] === 'opening'} onclick={() => toggle(line.id)}>{line.count}</button>{line.rest}{#if busy[line.id] === 'opening'}{' '}<Spinner />{/if}</p>
+       <p class="line"><button class="link count press-tint" type="button" data-opener={line.id} aria-expanded={open[line.id]} aria-controls={`corrected-${line.id}`} aria-busy={busy[line.id] === 'opening'} onclick={() => toggle(line.id)}>{line.count}</button>{line.rest}{#if busy[line.id] === 'opening' && !problem}{' '}<Spinner />{/if}</p>
        <div id={`corrected-${line.id}`} class="under">
         {#if open[line.id] && page}
-         <ul aria-label={`${line.count}${line.rest}`} in:peerFade>{#each visible as item (keyOf(item))}{@render pointRow(line.id, item)}{/each}</ul>
+         <ul aria-label={`${line.count}${line.rest}`} in:peerFade>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} opener={row} opening={opening === null ? null : opening === row ? 'this' : 'another'} failed={failure?.row === row ? FAILED[failure.why] : null} onopen={(event) => void openPoint(event, line.id, item)} />{/each}</ul>
          {#if folds && !problem}<button class="link all press-tint" type="button" aria-busy={busy[line.id] === 'all'} aria-disabled={busy[line.id] === 'all'} onclick={() => { if (!busy[line.id]) void (full[line.id] ? showFewer(line.id) : reveal(line.id, true)); }}>{#if busy[line.id] === 'all'}<Spinner />{/if}{full[line.id] ? 'Show fewer' : `Show all ${num(line.total)}`}</button>{/if}
         {/if}
         {#if problem}
-         <p><span role="alert">Couldn’t load this list.</span> <Button variant="ghost" size="sm" onclick={() => void reveal(line.id, problem.all)}>Retry</Button></p>
+         <p>{#key problem}<span role="alert">Couldn’t load this list.</span>{/key} <Button variant="ghost" size="sm" ariaDisabled={!!busy[line.id]} onclick={() => { if (!busy[line.id]) void reveal(line.id, problem.all); }}>{#if busy[line.id]}<Spinner />{/if}Retry</Button></p>
          {#if problem.reference}<ErrorReference reference={problem.reference} />{/if}
         {/if}
        </div>
@@ -420,8 +375,8 @@
  /* Flat on the page, with the heading and gap of the Workflows section. */
  .mistakes{container:corrected / inline-size;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);min-width:0}
  .sh{display:flex;align-items:baseline;justify-content:space-between}
- h3,p,ul,dl,dd{margin:0;overflow-wrap:anywhere} h3{color:var(--text-primary);font-size:var(--text-body)} p{color:var(--text-primary);font-size:var(--text-subhead)}
- :is(h3,.point):focus{outline:none} :is(h3,.point):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+ h3,p,ul{margin:0;overflow-wrap:anywhere} h3{color:var(--text-primary);font-size:var(--text-body)} p{color:var(--text-primary);font-size:var(--text-subhead)}
+ h3:focus{outline:none} h3:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
  /* It takes no width, so it never pushes the heading onto a second line, and is always laid out so it can fade both ways. */
  .refreshing{color:var(--text-secondary);width:0;display:flex;justify-content:flex-end;white-space:nowrap;opacity:0;visibility:hidden;transition:opacity calc(var(--dur-tight) * 0.7) var(--ease-snap),visibility 0s calc(var(--dur-tight) * 0.7)} .refreshing.on{opacity:1;visibility:visible;transition:opacity var(--dur-tight) var(--ease-snap)}
  .swap{position:relative;min-width:0} .skeleton{height:calc(5 * var(--touch-target));border-radius:var(--radius-xs);background:var(--bg-hover)}
@@ -432,15 +387,11 @@
  .sr-only{position:absolute;width:var(--space-px-2);height:var(--space-px-2);overflow:hidden;clip-path:inset(50%);white-space:nowrap}
  /* The first line's middle sits half a touch target down, so the count's tap area stays in its own row however the line wraps. */
  .line{min-height:var(--touch-target);padding-top:calc((var(--touch-target) - 1lh) / 2)}
- button.link{position:relative;font:inherit;color:var(--accent-text);text-decoration:underline;background:none;border:0;padding:0;text-align:start;cursor:pointer;overflow-wrap:anywhere} button.count{font-weight:var(--fw-semibold)}
- button.link::after{content:'';position:absolute;top:50%;left:50%;width:max(100%, var(--touch-target));height:var(--touch-target);transform:translate(-50%,-50%)}
- button.link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--radius-2xs)}
+ .mistakes :global(:where(button.link)){position:relative;font:inherit;color:var(--accent-text);text-decoration:underline;background:none;border:0;padding:0;text-align:start;cursor:pointer;overflow-wrap:anywhere} button.count{font-weight:var(--fw-semibold)}
+ .mistakes :global(:where(button.link)::after){content:'';position:absolute;top:50%;left:50%;width:max(100%, var(--touch-target));height:var(--touch-target);transform:translate(-50%,-50%)}
+ .mistakes :global(:where(button.link):focus-visible){outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--radius-2xs)}
  button.all{display:inline-flex;align-items:center;gap:var(--space-2);min-height:var(--touch-target);font-size:var(--text-subhead)}
  .under{padding-inline-start:var(--space-4)}
  ul{list-style:none;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-5);padding-block:var(--space-2) var(--space-3)}
- .point{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1);max-width:46rem}
- .made{color:var(--text-secondary);font-size:var(--text-footnote)} p.muted{color:var(--text-secondary)} .error-text{color:var(--red-text);font-size:var(--text-footnote)}
- /* Labels are one column and values the next, so a value that wraps hangs under itself. The label column holds the longest label, so values line up from row to row. */
- dl{display:grid;grid-template-columns:10em minmax(0,1fr);gap:var(--space-1) var(--space-3);font-size:var(--text-footnote)} dl > div{display:contents} dt{color:var(--text-secondary)} dd{color:var(--text-primary)}
  @container corrected (max-width:30rem){ .under{padding-inline-start:var(--space-3)} }
 </style>

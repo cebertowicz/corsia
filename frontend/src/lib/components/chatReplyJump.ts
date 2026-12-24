@@ -15,7 +15,7 @@ export type JumpPort = {
 	loadRun: (run: RunStub) => Promise<void>;
 	element: () => HTMLElement | undefined;
 	generation: () => number;
-	/** Stops this visit's own landings (last read, live edge), so they cannot take the reader off a message they asked for. */
+	/** The reader chose where to be: stops this visit's own landings (last read, live edge) and any re-pin already on its way. */
 	holdLandings?: () => void;
 	/** The message asked for is not in the chat, so nothing was gone to. */
 	missed?: () => void;
@@ -90,7 +90,10 @@ export function createChatReplyJumper(port: JumpPort) {
 		if (item.whole) {
 			chatReplyJump.set(null);
 			const row = element?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(target.messageId)}"]`);
-			if (row) landOnMessage(row); else port.missed?.();
+			if (!row) { port.missed?.(); return false; }
+			landOnMessage(row);
+			// The browser reports this scroll a frame later; until then the chat would still follow its live edge.
+			port.holdLandings?.();
 			return false;
 		}
 		const comment = get(messages).find(message => message.id === target.messageId && message.thread_id === threadId)

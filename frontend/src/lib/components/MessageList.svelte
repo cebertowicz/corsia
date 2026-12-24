@@ -215,14 +215,12 @@
 		const id = renderedThreadId;
 		if (id && holdingOpeningReveal && !revealingOpening) initialLanding.finishCurrent(id, 'opening');
 	});
-	/** A wheel, a finger, or an arrow key: the user is driving now. */
-	function onUserScrollIntent() {
+	/** A wheel, a finger, an arrow key, or a message asked for in this chat: the user is driving now. */
+	export function onUserScrollIntent() {
 		initialLandingCancelledByUserFor = renderedThreadId;
 		cancelInitialLanding();
 		scrollControl.noteUserScroll();
 	}
-	/** The reader asked for one message in this chat: like their own scroll, it ends this visit's landings. */
-	export const holdLandings = onUserScrollIntent;
 	function onWheel(e: WheelEvent) {
 		onUserScrollIntent();
 		if (e.deltaY < 0) loadOlderIfTopInView(); // no scroll event exists at scrollTop 0
@@ -273,7 +271,7 @@
 	// Re-pin a live-edge transcript when the composer or attention rail grows; preserve a reader's history position.
 	let wasPinnedBeforeLayoutChange = $state(true);
 	$effect(() => { wasPinnedBeforeLayoutChange = userIsNearBottom; });
-	$effect(() => observeLayoutGrowth(layoutRoot ?? messagesEl?.parentElement, () => wasPinnedBeforeLayoutChange, followBottom));
+	$effect(() => observeLayoutGrowth(layoutRoot ?? messagesEl?.parentElement, () => wasPinnedBeforeLayoutChange, followBottom, () => scrollControl.userScrollEpoch));
 	export const captureBottomOffset = () => scrollControl.captureBottomOffset();
 	export const restoreBottomOffset = () => scrollControl.restoreBottomOffset();
 </script>
