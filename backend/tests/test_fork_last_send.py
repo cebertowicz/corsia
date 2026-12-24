@@ -1066,6 +1066,44 @@ def test_parallel_calls_saved_as_one_row_each_are_copied_as_the_one_message_they
     assert source.boundary.message_id == ends_on
 
 
+@pytest.mark.parametrize("written", [
+    ("u1", "a1", "t1", "u2", "sp1", "sp2", "tp1"),
+    ("u1", "a1", "t1", "u2", "sp1", "sp2", "tp1", "tp2"),
+])
+def test_a_message_with_a_call_not_saved_yet_is_passed_over(cc, written):
+    """The history is read before the file, so a running agent's file can already hold the message's next
+    call. The rows saved so far aren't the whole step: the copy ends one send early, still exact."""
+    parts = {**CC, **CC_PARALLEL, **CC_SPLIT}
+    cc.history.rows[:] = [
+        U1, A1, T1, _row(5, "u2", "user", "Now the budget."),
+        _row(6, "sp1", "assistant", "", calls=("toolu-p1",), provider="msg-ap"),
+        _row(7, "tp1", "tool", "read ok", call_id="toolu-p1", step="sp1"),
+    ]
+    cc.transcript.write_bytes(b"".join(parts[part] for part in written))
+
+    source = _copy("claude-code")
+
+    assert not isinstance(source, str), source
+    assert source.prefix == CC["u1"] + CC["a1"] + CC["t1"] + CC["u2"]
+    assert source.boundary.message_id == "u2"
+
+
+@pytest.mark.parametrize("rows", [
+    (U1, SP1, ST1, SP2, ST2),
+    (U1, SP1, ST1),  # the message's next call isn't saved yet either: the repeat is still refused
+])
+def test_a_call_named_by_two_messages_still_gives_no_copy(cc, rows):
+    """That file contradicts itself, so nothing older in it is taken either."""
+    parts = {**CC, **CC_PARALLEL, **CC_SPLIT}
+    again = _rollout_bytes(_cc_assistant(
+        "msg-other", {"type": "tool_use", "id": "toolu-p1", "name": "Read", "input": {}}))
+    cc.history.rows[:] = rows
+    cc.transcript.write_bytes(
+        parts["u1"] + again + b"".join(parts[part] for part in ("sp1", "sp2", "tp1", "tp2")))
+
+    assert _copy("claude-code") == "group_unproved:tool"
+
+
 def test_a_message_with_many_calls_offers_one_cut_however_many_rows_hold_them(history):
     from core import fork_last_send
 

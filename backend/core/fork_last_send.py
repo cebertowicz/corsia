@@ -29,14 +29,15 @@ from dataclasses import replace
 from loguru import logger
 
 #: How many of the newest cut rows are tried, newest first, before the copy is called unprovable. A row is
-#: passed over when the provider file doesn't have all of its step yet: the row, another result of the same
-#: step, or Codex's receipt after it. That is the last step or two of a running turn, and a step gives one
-#: row however many calls it made, so eight leaves room to spare while bounding the reads. In a Codex file
-#: longer than its scan, a row the file doesn't have reads as ``boundary_outside_tail``, the same as a row
-#: further back; an older row can still be in the tail, so it is passed over too, one tail read per row.
+#: passed over when the provider file doesn't have all of its step yet (the row, another result of the same
+#: step, or Codex's receipt after it), or already has a call of that step the history didn't have when it was
+#: read. That is the last step or two of a running turn, and a step gives one row however many calls it made,
+#: so eight leaves room to spare while bounding the reads. In a Codex file longer than its scan, a row the
+#: file doesn't have reads as ``boundary_outside_tail``, the same as a row further back; an older row can
+#: still be in the tail, so it is passed over too, one tail read per row.
 NEWEST_CUTS = 8
 _PASS_OVER = ("boundary_not_found:", "boundary_outside_tail:", "receipt_missing:", "results_unwritten:",
-              "tool_output_missing")
+              "call_unsaved:", "tool_output_missing")
 #: A copy of another account's send: every fork kind starts cold, as it did when the account was checked first.
 ANOTHER_ACCOUNT = "warm_fork_home_mismatch"
 

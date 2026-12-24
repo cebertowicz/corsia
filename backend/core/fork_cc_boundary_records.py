@@ -305,6 +305,15 @@ def tool_prefix_from_stream(
     )
 
 
+def _call_unsaved(boundary: ClaudeTranscriptBoundary, assistant_groups: dict[str, set[str]]) -> bool:
+    """Whether the step's messages hold a call its saved rows don't: the history is read before the
+    file, so a running agent can write its message's next call in between. A repeated call isn't that."""
+    required = set(boundary.tool_call_ids)
+    owning = [calls for calls in assistant_groups.values() if calls & required]
+    held = set().union(*owning)
+    return required < held and sum(map(len, owning)) == len(held)
+
+
 def _boundary_group_cut(
     offset: int,
     matches: int,
@@ -320,6 +329,8 @@ def _boundary_group_cut(
         # The file doesn't hold every result of the step yet: its send isn't written, so the caller
         # passes this row over for an older one.
         return f"results_unwritten:{boundary.role}"
+    if boundary.role == "tool" and _call_unsaved(boundary, assistant_groups):
+        return f"call_unsaved:{boundary.role}"
     if not _tool_group_proved(boundary, assistant_groups, result_ids):
         return f"group_unproved:{boundary.role}"
     return offset
