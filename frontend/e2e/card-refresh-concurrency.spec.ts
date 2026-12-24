@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type WebSocketRoute } from '@playwright/test';
 import { test } from './support/test';
-import { e2eModel, openAppPastLanding, sidebarThread, TEST_TOKEN } from './support/corsia';
+import { e2eModel, openAppPastLanding, openSidebar, sidebarThread, TEST_TOKEN } from './support/corsia';
 import { injectMessage } from './support/mock';
 
 test('a change during a card refresh is reflected by a trailing read', async ({ page, request }) => {
@@ -23,6 +23,7 @@ test('a change during a card refresh is reflected by a trailing read', async ({ 
     server.onMessage(data => client.send(data));
   });
   await openAppPastLanding(page);
+  await openSidebar(page);
   await sidebarThread(page, title).click();
   await expect(page.locator('[data-message-id]')).toHaveCount(1);
   await expect.poll(() => socket !== null).toBe(true);

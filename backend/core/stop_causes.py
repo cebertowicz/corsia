@@ -43,18 +43,25 @@ class CorsiaFaultEnd(Exception):
     cause = CORSIA_FAULT_REASON
 
 
-def is_corsia_fault(error: object) -> bool:
+def is_corsia_fault(error: object, saved: tuple[object, ...] = ()) -> bool:
     """Whether a harness Turn ended because CORSIA itself could not keep up (#1853).
 
     Two faults, both ours and transient: the tool bridge gave up waiting for the
-    Assistant Step its call belongs to, or write admission refused one of the
-    event pump's writes, which crashes the reader with that refusal's tag.
+    Assistant Step its call belongs to, or write admission refused a write. A
+    refused event-pump write crashes the reader with the refusal's tag; a refused
+    save of a finished tool's result carries the refusal as its cause (#3658).
+    ``saved`` is what the exit then managed to save: unless that is every finished
+    result, a re-run could repeat a call it cannot see, so the Turn ends visibly.
     """
     from core._tool_result_delivery_support import ToolStepBindingTimeout
-    from infra.write_admission import ADMISSION_TIMEOUT
+    from infra.write_admission import ADMISSION_TIMEOUT, sqlite_errorname_tag
+    from tools.recorded_call import CompletedToolFailure
 
     if isinstance(error, ToolStepBindingTimeout):
         return True
+    if isinstance(error, CompletedToolFailure):
+        refused = error.__cause__ is not None and ADMISSION_TIMEOUT in sqlite_errorname_tag(error.__cause__)
+        return refused and len(saved) == len(error.completed)
     return isinstance(error, str) and f"[{ADMISSION_TIMEOUT}]" in error
 
 
