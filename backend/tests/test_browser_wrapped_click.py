@@ -55,11 +55,13 @@ def page(monkeypatch):
     async def blank_centre_lines(_cdp, _box, frame_id=None):
         return state["lines"].get(frame_id, [])
 
-    async def walk_frames(_page):
+    async def walk_frames(_page, *, limited):
+        assert not limited
         return FrameWalk(state["frames"], 0)
 
-    async def locate_target(_run, _page, _selector, *, by_line):
-        assert by_line
+    async def locate_target(_run, _page, _selector, *, by_line, limited, walk):
+        assert by_line and not limited
+        assert walk is None or walk.frames == state["frames"]
         if isinstance(state["found"], Exception):
             raise state["found"]
         return state["found"]

@@ -45,9 +45,10 @@ async def _click_wrapped(run: RunCommand, endpoint: str, args: Sequence[str], ti
     """Click a wrapped link by one of its lines and say so as agent-browser does; None when the native click should run.
 
     The page calls have no limit of their own, so they share the click's. That time is the only limit on how many
-    frames and elements are searched: stopping at a count would refuse a link that is there to click. A page that can't be looked at leaves the
-    click to the native path, which reports what is wrong with the page. Once the middle is known to be blank, a native
-    press would miss and still be reported as a click, so a link that can't be pressed by a line is an error instead.
+    frames and elements are searched: stopping at a count would refuse a link that is there to click. A page that can't
+    be looked at leaves the click to the native path, which reports what is wrong with the page. Once the middle is known
+    to be blank, a native press would miss and still be reported as a click, so a link that can't be pressed by a line is
+    an error instead.
     """
     blank = pressing = False
     try:
