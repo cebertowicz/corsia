@@ -201,7 +201,7 @@ async def test_an_out_of_date_refusal_never_fails_with_the_username_when_the_log
     def request(*args, **kwargs):
         try:
             return real(*args, **kwargs)
-        except FILLS.FillLoginOutOfDate:
+        except saved_fill_identity.FillLoginOutOfDate:
             if since == "deleted":
                 fill.saved_logins.delete_login(login_world.login_id)
             else:

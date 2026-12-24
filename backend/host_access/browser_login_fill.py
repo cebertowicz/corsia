@@ -25,7 +25,9 @@ from host_access import browser_grant_records, browser_saved_fills, browser_sess
 from host_access.browser_domain import registrable_domain
 from host_access.browser_login_ready import _usable, clean_page
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError
-from infra import credential_generations, saved_login_fills, saved_login_results, saved_login_scope, saved_logins
+from infra import (
+    credential_generations, saved_fill_identity, saved_login_fills, saved_login_results, saved_login_scope, saved_logins,
+)
 from infra.database import write_transaction
 from infra.key_store_values import MissingStoredValue
 from infra.tool_result_errors import ToolResultText, carry_failure
@@ -133,7 +135,7 @@ async def _ask(thread_id: str, login_id: str, requested_seconds: int | None) -> 
         return refused(str(refusal))  # nothing about another person's login reaches this person, a sign-in step included
     except saved_login_fills.FillApprovalError as refusal:
         # By its type, never by the login read below, which may have changed since: only this refusal names the username.
-        named = isinstance(refusal, saved_login_fills.FillLoginOutOfDate)
+        named = isinstance(refusal, saved_fill_identity.FillLoginOutOfDate)
         text = str(refusal) if named else refused(str(refusal))
         try:
             login = await asyncio.to_thread(saved_logins.get_login, login_id)
