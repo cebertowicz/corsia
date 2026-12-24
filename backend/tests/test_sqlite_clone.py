@@ -525,8 +525,9 @@ def test_a_backup_that_cannot_be_opened_is_still_deleted_and_logged(tmp_path, mo
     def refuse(*_args):
         raise OSError(errno.EMFILE, "Too many open files")
 
-    monkeypatch.setattr(sqlite_clone.os, "open", refuse)
-    with caplog.at_level(logging.WARNING, logger=sqlite_clone.__name__):
+    # Undone at once: pytest needs the real os.open to remove tmp_path.
+    with caplog.at_level(logging.WARNING, logger=sqlite_clone.__name__), monkeypatch.context() as patched:
+        patched.setattr(sqlite_clone.os, "open", refuse)
         sqlite_clone.delete_backup(backup)
     assert not backup.exists()
     [record] = caplog.records
