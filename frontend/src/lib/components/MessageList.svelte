@@ -366,7 +366,7 @@
 	@media (max-width: 768px) {
 		.messages {
 			--sticky-top: calc(var(--header-bottom) + var(--status-notices-height, 0px) + 8px);
-			--messages-lead: var(--messages-pad-top, calc(var(--header-bottom) + var(--status-reading-height, 0px) + 24px));
+			--messages-lead: calc(var(--messages-pad-top, calc(var(--header-bottom) + 24px)) + var(--status-reading-height, 0px)); /* typing keeps a notice's room: the scroll offset moves by it */
 			padding-left: 12px;
 			padding-right: 12px;
 			padding-bottom: calc(var(--input-bar-height, 100px) + var(--kb-toolbar-inset, 0px) + var(--empty-parallax-offset, 0px) + 16px);
