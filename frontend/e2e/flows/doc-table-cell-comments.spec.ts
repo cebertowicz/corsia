@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { test } from '../support/test';
 import {
-	cell, cellContent, DOC, editorIn, editorInCell, frame, keysOf, LAYOUTS, longPressThenSelect, onlyIn, openTableDocument, savedContaining, savedText, settled,
+	cell, cellContent, editorIn, editorInCell, frame, keysOf, LAYOUTS, longPressThenSelect, onlyIn, openTableDocument, savedContaining, savedText, settled,
 	sheetAtRest
 } from '../support/tableCells';
 
@@ -320,6 +320,8 @@ for (const layout of LAYOUTS) {
 		test('a read-only document never opens a cell editor', async ({ page }) => {
 			test.setTimeout(120_000);
 			const seeded = await openTableDocument(page, layout, { readOnly: true });
+			const saved = await savedText(page, seeded), words = await cell(page, 2, 1).innerText();
+			expect(words, 'the cell holds text').not.toBe('');
 			if (layout.project === 'chromium-mobile') {
 				// With nothing to edit, a tap on a cell still selects it for a comment, as it did before cells could be edited.
 				await cell(page, 2, 1).tap();
@@ -327,8 +329,8 @@ for (const layout of LAYOUTS) {
 			} else await cell(page, 2, 1).click();
 			await page.keyboard.type('typed');
 			await expect(editorIn(page), 'no editor opens in a read-only document').toHaveCount(0);
-			expect(await cell(page, 2, 1).innerText(), 'and the cell is unchanged').toBe('Plain words in a cell.');
-			expect(await savedText(page, seeded), 'and so is the file').toBe(DOC);
+			expect(await cell(page, 2, 1).innerText(), 'and the cell is unchanged').toBe(words);
+			expect(await savedText(page, seeded), 'and so is the file').toBe(saved);
 			await frame(page, `05-read-only-${at}`);
 		});
 	});
