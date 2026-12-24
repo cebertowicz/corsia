@@ -30,12 +30,13 @@ afterEach(() => {
 	token.set(null);
 });
 
-function render(): { onClose: ReturnType<typeof vi.fn>; onConnected: ReturnType<typeof vi.fn>; onSignIn: ReturnType<typeof vi.fn> } {
+function render(): { onClose: ReturnType<typeof vi.fn>; onSaved: ReturnType<typeof vi.fn>; onRemoved: ReturnType<typeof vi.fn>; onSignIn: ReturnType<typeof vi.fn> } {
 	const onClose = vi.fn();
-	const onConnected = vi.fn();
+	const onSaved = vi.fn();
+	const onRemoved = vi.fn();
 	const onSignIn = vi.fn();
-	component = mount(ConnectAppFlow, { target: host, props: { onClose, onConnected, onSignIn } });
-	return { onClose, onConnected, onSignIn };
+	component = mount(ConnectAppFlow, { target: host, props: { onClose, onSaved, onRemoved, onSignIn } });
+	return { onClose, onSaved, onRemoved, onSignIn };
 }
 
 function press(label: string): void {
@@ -119,13 +120,13 @@ describe('ConnectAppFlow', () => {
 		const created = { id: 'files', name: 'Files', state: 'working', revision: 1, tool_count: 46, reach: { mode: 'all', project_ids: [], outside_projects: true } };
 		const fetch = vi.fn(async () => ({ ok: true, json: async () => created }));
 		vi.stubGlobal('fetch', fetch);
-		const { onConnected } = render();
+		const { onSaved } = render();
 		press('Continue');
 		type('Name', 'Files');
 		type('What it runs', 'npx -y @example/app');
 		press('Continue');
 		press('Connect');
-		await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith(created));
+		await vi.waitFor(() => expect(onSaved).toHaveBeenCalledWith(created));
 		expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/mcp/servers'), expect.objectContaining({
 			method: 'POST',
 			body: JSON.stringify({
@@ -172,7 +173,7 @@ describe('ConnectAppFlow', () => {
 			const outcome = tries < 3 ? { state: 'failed', failure_class: 'cannot_start' } : { state: 'working', tool_count: 2 };
 			return { ok: true, json: async () => ({ ...app, id: `try-${tries}`, ...outcome }) };
 		}));
-		const { onConnected } = render();
+		const { onSaved } = render();
 		press('Continue');
 		type('Name', 'Files');
 		type('What it runs', 'npx -y @example/wrong');
@@ -187,8 +188,42 @@ describe('ConnectAppFlow', () => {
 		type('What it runs', 'npx -y @example/app');
 		press('Continue');
 		press('Connect');
-		await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith(expect.objectContaining({ id: 'try-3', state: 'working' })));
+		await vi.waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ id: 'try-3', state: 'working' })));
 		expect([...saved]).toEqual(['try-3']);
+	});
+
+	it('tries again when the app a failed try left is already gone', async () => {
+		const app = { name: 'Files', revision: 1, reach: { mode: 'all', project_ids: [], outside_projects: false } };
+		let tries = 0;
+		vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+			if (init?.method === 'DELETE') return { ok: false, status: 404, json: async () => ({ detail: 'connected app not found' }) };
+			tries += 1;
+			const outcome = tries === 1 ? { state: 'failed', failure_class: 'cannot_start' } : { state: 'working', tool_count: 2 };
+			return { ok: true, json: async () => ({ ...app, id: `try-${tries}`, ...outcome }) };
+		}));
+		const { onRemoved } = render();
+		press('Continue');
+		type('Name', 'Files');
+		type('What it runs', 'npx -y @example/app');
+		press('Continue');
+		press('Connect');
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t connect: app didn't start"));
+		press('Retry');
+		await vi.waitFor(() => expect(document.body.querySelector('h2')?.textContent).toBe('Files: Connected · 2 actions'));
+		expect(onRemoved).toHaveBeenCalledWith('try-1');
+	});
+
+	it('says to choose a different name when another saved app has it', async () => {
+		const refusal = { ok: false, status: 422, json: async () => ({ detail: { failure_class: 'name_collision' } }) };
+		vi.stubGlobal('fetch', vi.fn(async () => ({ ...refusal, clone: () => refusal })));
+		render();
+		press('Continue');
+		type('Name', 'Files');
+		type('What it runs', 'npx -y @example/app');
+		press('Continue');
+		press('Connect');
+		await vi.waitFor(() => expect(document.body.textContent).toContain('Couldn’t connect: clashes with another app'));
+		expect(document.body.textContent).toContain('Go back and choose a different name, then try again.');
 	});
 
 	it('shows the runtime-download recovery without pointing to What it runs', async () => {

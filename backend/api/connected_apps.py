@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from api.connected_app_access import audit_actor as _audit_actor, person_only, refusal as _refusal
 from api.connected_app_rows import app_reaches_project, local_app_notice as _local_app_notice, server_row
@@ -201,7 +201,11 @@ async def create_server(body: dict[str, Any], user: dict = Depends(require_user)
 
         def create() -> dict[str, object]:
             from connections.app_lifecycle import create_app
-            return create_app(name, config, reach, audit_actor=_audit_actor(user), db=_db())
+            from connections.app_reach import AppNameOverlapError
+            try:
+                return create_app(name, config, reach, audit_actor=_audit_actor(user), db=_db())
+            except AppNameOverlapError:  # the dialog has words for this class; the bare scope id says nothing
+                raise HTTPException(422, {"failure_class": "name_collision"}) from None
     else:
         def create() -> dict[str, object]:
             from connections.account_policy import AccountAdmissionError, thread_scope

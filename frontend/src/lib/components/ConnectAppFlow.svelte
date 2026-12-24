@@ -8,7 +8,8 @@
 	import { requestCorsiaMessage } from '$lib/corsiaRequest';
 	import { requestAppKey } from '$lib/stores/settingsNavigation';
 
-	let { onClose, onConnected, onSignIn }: { onClose: () => void; onConnected: (app: ConnectedApp) => void; onSignIn: (app: ConnectedApp) => void } = $props();
+	/** The list behind this dialog follows each app a try saves (`onSaved`, failed ones too) and each one a retry removes (`onRemoved`). */
+	let { onClose, onSaved, onRemoved, onSignIn }: { onClose: () => void; onSaved: (app: ConnectedApp) => void; onRemoved: (id: string) => void; onSignIn: (app: ConnectedApp) => void } = $props();
 	type AppKind = 'local' | 'web' | 'google' | 'mailhost';
 	type Step = 'what' | 'setup' | 'where' | 'result';
 	let step = $state<Step>('what');
@@ -129,6 +130,7 @@
 		try {
 			if (failedTry) {
 				await removeConnectedApp(failedTry);
+				onRemoved(failedTry);
 				failedTry = null;
 			}
 			const created = await createConnectedApp({
@@ -136,6 +138,7 @@
 				config: kind === 'local' ? { command: command.trim() } : { url: address.trim() },
 				reach,
 			});
+			onSaved(created);
 			if (created.state === 'failed') {
 				failedTry = created.id;
 				const failure = connectFailure(created.failure_class ?? '');
@@ -144,7 +147,6 @@
 				return;
 			}
 			result = created;
-			onConnected(created);
 			step = 'result';
 		} catch (cause) {
 			const failure = cause instanceof ConnectAppError ? connectFailure(cause.failureClass) : { line: 'Couldn’t connect. Press Retry.', recovery: '' };

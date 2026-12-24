@@ -306,6 +306,22 @@ def test_connecting_an_app_answers_with_the_row_the_list_shows(connected_apps_cl
     assert {**answer, "state_since": None} == {**listed, "state_since": None}
 
 
+def test_a_name_another_app_has_is_refused_as_a_class_the_dialog_can_explain(connected_apps_client) -> None:
+    client, _db, actor = connected_apps_client
+    actor.clear()
+    actor.update({"id": "user", "token_kind": "session"})
+    body = {
+        "name": "Files", "config": {"command": "npx -y @example/app"}, "key_refs": [],
+        "reach": {"mode": "all", "project_ids": [], "outside_projects": False},
+    }
+    assert client.post("/api/mcp/servers", json=body).status_code == 201
+
+    refused = client.post("/api/mcp/servers", json=body)
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == {"failure_class": "name_collision"}
+
+
 @pytest.mark.parametrize("body,remedy", [
     ({"name": "GitHub", "config": {}}, "needs the command"),
     ({"name": "GitHub", "config": {"name": "GitHub"}}, "needs the command"),
