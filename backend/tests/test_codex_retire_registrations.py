@@ -2,7 +2,7 @@
 
 Each route is held open inside its archive job. With the lock still held, the job archives every active
 registration of the thread. Once Stop has abandoned the lock, a newer turn may have registered its own
-provider thread, so the job archives only the provider thread that the route was retiring.
+provider thread, so the job archives only what was first registered before that moment.
 
 The last three tests abandon the lock before the archive job, while the retirement is still waiting for
 something else.
@@ -120,6 +120,21 @@ async def _retire_if_current(_monkeypatch) -> None:
     assert await codex_runtime.retire_if_current(THREAD, expected_owner=owner) is True
 
 
+async def _retire_saved_only(monkeypatch) -> None:
+    """Retire a thread whose provider thread is only in the registry, as after a restart."""
+    from subagents import codex_runtime
+
+    codex_runtime._CODEX_THREADS.clear()
+    await _retire(monkeypatch)
+
+
+async def _retire_if_current_saved_only(_monkeypatch) -> None:
+    from subagents import codex_runtime
+
+    codex_runtime._CODEX_THREADS.clear()
+    assert await codex_runtime.retire_if_current(THREAD, expected_owner=None) is True
+
+
 async def _checkpoint_continuation(monkeypatch) -> None:
     """A same-turn continuation that starts a replacement provider thread."""
     from core.turn_core import TurnIdentity
@@ -162,7 +177,9 @@ async def _checkpoint_continuation(monkeypatch) -> None:
 ROUTES = {
     "missing_rollout": _missing_rollout,
     "retire": _retire,
+    "retire_saved_only": _retire_saved_only,
     "retire_if_current": _retire_if_current,
+    "retire_if_current_saved_only": _retire_if_current_saved_only,
     "checkpoint_continuation": _checkpoint_continuation,
 }
 
@@ -205,18 +222,72 @@ async def test_abandoned_retirement_keeps_a_newer_turns_registration(
 ):
     from subagents import codex_runtime
 
-    await asyncio.to_thread(_seed, "provider-old")
+    await asyncio.to_thread(_seed, "provider-older", "provider-old")
     task = await _start(route, monkeypatch, held_job)
 
     await _abandon_and_register_a_newer_turn()
     held_job.release.set()
     await asyncio.gather(task, return_exceptions=True)
 
-    active = _active_registrations()
-    assert "provider-newer" in active
-    assert "provider-old" not in active
+    assert _active_registrations() - {"provider-replacement"} == {"provider-newer"}
     assert codex_runtime._CODEX_THREADS[THREAD] == "provider-newer"
     assert await _resumable_after_restart() == "provider-newer"
+
+
+@pytest.mark.parametrize("route", ROUTES)
+async def test_abandoned_retirement_with_no_newer_turn_archives_every_earlier_registration(
+    isolated_db, monkeypatch, held_job, route,
+):
+    from subagents import codex_runtime
+
+    await asyncio.to_thread(_seed, "provider-older", "provider-old")
+    task = await _start(route, monkeypatch, held_job)
+
+    codex_runtime._LIVE.abandon(THREAD, OLD_TURN)
+    held_job.release.set()
+    await asyncio.gather(task, return_exceptions=True)
+
+    kept = "provider-replacement" if route == "checkpoint_continuation" else None
+    assert _active_registrations() == ({kept} if kept else set())
+    assert await _resumable_after_restart() == kept
+
+
+async def test_abandoned_retirement_archives_its_own_provider_thread_when_a_newer_turn_resumed_it(
+    isolated_db, monkeypatch, held_job,
+):
+    """Resuming the retired context does not make it new: a restart must not pick it up again."""
+    from registry.service import register_codex_thread
+    from subagents import codex_runtime
+
+    await asyncio.to_thread(_seed, "provider-old")
+    task = await _start("retire", monkeypatch, held_job)
+
+    codex_runtime._LIVE.abandon(THREAD, OLD_TURN)
+    await asyncio.to_thread(register_codex_thread, THREAD, "provider-old")
+    held_job.release.set()
+    await task
+
+    assert _active_registrations() == set()
+    assert await _resumable_after_restart() is None
+
+
+def test_the_archive_query_reads_only_the_threads_own_registrations(isolated_db):
+    from infra.database import get_db
+    from subagents import codex_runtime_retire
+
+    _seed("provider-old")
+    db = get_db()
+    statements: list[str] = []
+    try:
+        db.set_trace_callback(statements.append)
+        codex_runtime_retire._retire_registered_thread_artifacts(THREAD, db=db)
+        db.set_trace_callback(None)
+        query = next(s for s in statements if s.startswith("SELECT i.id,i.external_id"))
+        plan = [row[3] for row in db.execute(f"EXPLAIN QUERY PLAN {query}")]
+    finally:
+        db.close()
+    assert plan[0].startswith("SEARCH r USING") and "parent_thread_id=?" in plan[0], plan
+    assert plan[1].startswith("SEARCH i USING") and "id=?" in plan[1], plan
 
 
 @pytest.mark.parametrize("route", ROUTES)

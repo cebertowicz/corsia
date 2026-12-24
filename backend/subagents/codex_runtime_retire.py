@@ -23,29 +23,30 @@ from subagents.codex_live_fence import (
 
 def _retire_registered_thread_artifacts(
     thread_id: str, db=None, *, keep_thread_id: str | None = None,
-    held_lock: asyncio.Lock | None = None, retiring_thread_id: str | None = None,
+    held_lock: asyncio.Lock | None = None,
 ) -> bool:
     """Archive the thread's active Codex registrations.
 
-    A caller whose job can outlive its transition lock passes that lock and the
-    provider thread it is retiring. Once Stop abandons the lock, a newer turn may
-    have registered its own provider thread, so only the retiring one is archived.
+    A caller whose job can outlive its transition lock passes that lock. Once Stop
+    abandons it, a newer turn may have started its own provider thread, so only the
+    provider threads first registered before that moment are archived.
     """
     from registry import models
 
     with write_transaction(db, scope="retire_codex_thread_artifacts") as _db:
         # Read inside the write: a newer turn registers only after the lock is abandoned.
-        archive_all = held_lock is None or _LIVE.holds(thread_id, held_lock)
+        abandoned_at = None if held_lock is None else _LIVE.abandoned_at(held_lock)
+        # CROSS JOIN fixes the join order: this thread's registrations, never every Codex identity.
         rows = _db.execute(
             """SELECT i.id,i.external_id
-               FROM artifact_identities i
-               JOIN artifact_registrations r ON r.artifact_id=i.id
+               FROM artifact_registrations r
+               CROSS JOIN artifact_identities i ON i.id=r.artifact_id
                WHERE r.parent_thread_id=? AND i.integration='codex'
                  AND i.type='thread' AND i.state='active'
                  AND r.relationship_state IN ('owner-pinned', 'owner-active')
                  AND (? IS NULL OR i.external_id<>?)
-                 AND (? OR i.external_id=?)""",
-            (thread_id, keep_thread_id, keep_thread_id, archive_all, retiring_thread_id),
+                 AND (? IS NULL OR r.created_at<?)""",
+            (thread_id, keep_thread_id, keep_thread_id, abandoned_at, abandoned_at),
         ).fetchall()
         for row in rows:
             models.retire(row["id"], db=_db)
@@ -125,8 +126,7 @@ async def _retire_locked(
     if not keep_resume_handle:
         changed = _drop_provider_thread(thread_id, retiring, held_lock) or changed
         changed = await run_in_db_unless_owned(
-            db, _retire_registered_thread_artifacts, thread_id, db=db,
-            held_lock=held_lock, retiring_thread_id=retiring,
+            db, _retire_registered_thread_artifacts, thread_id, db=db, held_lock=held_lock,
         ) or changed
     return changed
 
@@ -136,8 +136,7 @@ async def _retire_missing_rollout(thread_id: str, live: _LiveCodex, *, db, held_
     _drop_provider_thread(thread_id, live.codex_thread_id, held_lock)
     try:
         await run_in_db_unless_owned(
-            db, _retire_registered_thread_artifacts, thread_id, db=db,
-            held_lock=held_lock, retiring_thread_id=live.codex_thread_id,
+            db, _retire_registered_thread_artifacts, thread_id, db=db, held_lock=held_lock,
         )
     finally:
         # A handle lookup during the job can restore the old id; keep a newer turn's id.
