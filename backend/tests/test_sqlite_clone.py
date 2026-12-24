@@ -518,12 +518,19 @@ def test_deleting_a_backup_leaves_another_name_for_it_whole(tmp_path, monkeypatc
     assert kept.read_bytes() == b"x" * 4096
 
 
-def test_a_backup_this_process_may_not_open_is_still_deleted(tmp_path):
+def test_a_backup_that_cannot_be_opened_is_still_deleted_and_logged(tmp_path, monkeypatch, caplog):
     backup = tmp_path / "old.bak"
     backup.write_bytes(b"x" * 4096)
-    backup.chmod(0o400)
-    sqlite_clone.delete_backup(backup)
+
+    def refuse(*_args):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(sqlite_clone.os, "open", refuse)
+    with caplog.at_level(logging.WARNING, logger=sqlite_clone.__name__):
+        sqlite_clone.delete_backup(backup)
     assert not backup.exists()
+    [record] = caplog.records
+    assert "old.bak" in record.getMessage() and "Too many open files" in record.getMessage()
 
 
 def test_deleting_a_linked_backup_leaves_what_the_link_points_to(tmp_path, monkeypatch):

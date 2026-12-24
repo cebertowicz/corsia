@@ -177,13 +177,14 @@ def delete_backup(path: Path) -> None:
     Freeing a large backup's blocks can take over a minute, and one ``unlink`` reports nothing while
     it does. The name goes first, so a stop part way never leaves a shortened file that looks like a
     backup: the system frees the rest once nothing holds the file open. A file with another name (a
-    hard link) is left whole. A symlink, or a file this process may not open, is deleted in one step,
-    so what a link points to is never touched. A refused step is logged, not raised: the backup is
-    already deleted, and closing the file frees the rest.
+    hard link) is left whole. A symlink, or a file that cannot be opened, is deleted in one step and
+    logged, so what a link points to is never touched. A refused step is logged, not raised: the
+    backup is already deleted, and closing the file frees the rest.
     """
     try:
         fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
-    except OSError:
+    except OSError as error:
+        log.warning("Deleting backup %s in one step: %s", path.name, error)
         path.unlink()
         return
     try:
