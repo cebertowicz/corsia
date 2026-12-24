@@ -41,6 +41,11 @@ def _cleanup_ephemeral_roots(paths: tuple[str, ...]) -> None:
 atexit.register(_cleanup_ephemeral_roots, tuple(_ephemeral_roots))
 os.environ.setdefault("CORSIA_TEST_MODE", "1")
 os.environ.setdefault("CORSIA_ANALYTICS_DISABLE", "1")
+# LiteLLM fetches its price list over the network the first time it is imported,
+# and in tests that first import can happen inside a SQLite write transaction
+# (input admission estimating tokens), holding the writer for the whole download.
+# Tests use the bundled list, as backend/main.py does for its own import.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 
 # Every SQLite connection a test opens refuses an aggregate-input write to
 # ``plan_nodes`` outside the sanctioned writers (#731); installed before any
@@ -274,21 +279,26 @@ def _hide_session_app_loop(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _application_loop_per_test(request, monkeypatch):
-    """A test sees the integration app's loop only when it uses that app.
+    """A test sees the integration app's loop and live documents only when it uses that app.
 
     The session's integration app captures its loop once, in a module global.
     Left alone, whether a test finds a live loop depends on which tests ran
     before it: one that calls ``app_loop.clear`` removes it for every later
     test, and a unit test that runs after the app started hands its
-    after-commit broadcasts to a loop it does not own.
+    after-commit broadcasts to a loop it does not own. The app's live documents
+    run on that loop, so a comment written while they are visible without it is
+    refused.
     """
     import infra.app_loop as app_loop
+    from doceditor import live_runtime
 
-    loop = None
+    loop = documents = None
     if "integration_client" in request.fixturenames:
-        loop = request.getfixturevalue("integration_client").application_loop
+        client = request.getfixturevalue("integration_client")
+        loop, documents = client.application_loop, client.live_documents
     monkeypatch.setattr(app_loop, "_LOOP", loop)
     monkeypatch.setattr(app_loop, "_ENDING", None)
+    monkeypatch.setattr(live_runtime, "_manager", documents)
 
 
 @pytest.fixture(autouse=True)
@@ -434,10 +444,14 @@ def integration_client(integration_workspace):
             )
         client.__enter__()
     import infra.app_loop as app_loop
+    from doceditor import live_runtime
 
-    # The loop startup captured; ``_application_loop_per_test`` hands it to each test that uses this app.
+    # What startup captured; ``_application_loop_per_test`` hands both to each test that uses this app.
     client.application_loop = app_loop._LOOP
+    client.live_documents = live_runtime._manager
     try:
         yield client
     finally:
+        # Shutdown closes the documents this global names; the per-test fixture may have left it None.
+        live_runtime._manager = client.live_documents
         client.__exit__(None, None, None)

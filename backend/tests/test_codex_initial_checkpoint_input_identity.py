@@ -220,6 +220,7 @@ async def _exercise_initial_replacement(
 ):
     from infra.input_writes import ProviderWriteEvidence, settle_batch_write
     from subagents import codex_runtime
+    from subagents import codex_runtime_retire
     from subagents import codex_spawn_preflight
     from subagents import harness_checkpoint_resume
 
@@ -277,7 +278,7 @@ async def _exercise_initial_replacement(
         lambda _model, **_kwargs: target,
     )
     monkeypatch.setattr(
-        codex_runtime,
+        codex_runtime_retire,
         "_retire_registered_thread_artifacts",
         lambda _thread_id, **kwargs: evidence.retired.append(
             kwargs.get("keep_thread_id")

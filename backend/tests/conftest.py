@@ -196,6 +196,24 @@ def _seed_test_model_catalog(conn: sqlite3.Connection) -> None:
 
 
 @pytest.fixture
+def denied_bootstrap(tmp_path):
+    """A saved workspace config in a folder this process may not open.
+
+    Really denied, not a fake path that raises: ``Path.exists()`` stopped
+    raising for a denied file in Python 3.14, and a fake hid that.
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root opens any folder")
+    folder = tmp_path / "denied-home"
+    folder.mkdir()
+    config = folder / "config.json"
+    config.write_text("{}", encoding="utf-8")
+    folder.chmod(0)
+    yield config
+    folder.chmod(0o700)
+
+
+@pytest.fixture
 def measurement_clock(monkeypatch):
     """Pin the Measurement page's today to Tuesday 2026-09-29, so seeded September data sits in
     known periods: the last completed week is 2026-09-21 and the last completed day 2026-09-28."""

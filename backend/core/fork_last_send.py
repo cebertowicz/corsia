@@ -23,6 +23,7 @@ when the agent's history couldn't be read for one) never starts cold: where it w
 from __future__ import annotations
 
 import asyncio
+import inspect
 from dataclasses import replace
 
 from loguru import logger
@@ -222,7 +223,9 @@ async def invoke(cold, cancel_event, kind, *, started=lambda mode, case="": None
             if isinstance(request, str):
                 request = _cold(cold, kind, request, started, "cold")
             else:
-                started("warm")
+                result = started("warm")
+                if inspect.isawaitable(result):
+                    await result  # a callback that writes (the side runs' start note) is committed first
             cold_launch = request is cold
             return await invoke_fork(request, cancel_event, kind=kind)
         except WarmForkUnusable as refusal:

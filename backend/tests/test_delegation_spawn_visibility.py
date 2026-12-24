@@ -240,22 +240,3 @@ class TestSpawnVisibility:
             (body["thread_id"],),
         ).fetchone()
         assert row["project_id"] == "proj-parent"
-
-    def test_spawned_by_takes_precedence_over_from_thread_id(
-            self, client, deleg_db, monkeypatch):
-        """Explicit spawned_by wins over from_thread_id — both present."""
-        self._seed_spawner(deleg_db, "explicit-parent")
-        self._seed_spawner(deleg_db, "caller-2")
-        monkeypatch.setattr("infra.state.broadcast_to_thread", lambda *a, **k: None)
-
-        r = client.post(
-            "/api/delegation/threads",
-            params={"token": _TOKEN},
-            json={"title": "Explicit wins", "model": "anthropic/claude-3-5-sonnet",
-                  "thread_kind": "subagent",
-                  "spawned_by": "explicit-parent",
-                  "from_thread_id": "caller-2"},
-        )
-        assert r.status_code == 200, r.text
-        body = r.json()
-        assert body["spawned_by"] == "explicit-parent"

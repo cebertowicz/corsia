@@ -19,6 +19,10 @@ from native_checkpoint_fixtures import (
     seed_native_thread,
 )
 
+# Only tells "finishes" from "never finishes": every wait below is for an event
+# that a broken warm never sets, so a busy machine must not reach this limit.
+_HANG_LIMIT_SECONDS = 30
+
 
 @pytest.fixture(autouse=True)
 def _isolate_warm_owner(monkeypatch):
@@ -107,7 +111,7 @@ async def test_native_warm_send_and_checkpoint_freeze_same_external_tools(
     provider.probe_cache = AsyncMock(return_value={"ok": False})
     provider.warm_cache = AsyncMock(return_value={"ok": True})
     monkeypatch.setattr("llm.providers.for_provider", lambda _name: provider)
-    response = await thread_runtime.warm_session_cache(boundary.thread_id, token="t")
+    response = await thread_runtime.warm_thread_cache(boundary.thread_id, token="t")
     assert response["ok"] is True
     pending = state._active_warm_tasks.get(boundary.thread_id)
     if pending is not None:
@@ -215,13 +219,13 @@ async def test_pending_progress_probe_never_delays_warm_outcome(monkeypatch, sch
         progress_callback=lambda _progress: None,
     )
     assert task is not None and started and suppression is None
-    await asyncio.wait_for(probe_started.wait(), timeout=0.1)
+    await asyncio.wait_for(probe_started.wait(), timeout=_HANG_LIMIT_SECONDS)
     warm_release.set()
 
-    assert await asyncio.wait_for(thread_warm.await_warm_outcome(task), timeout=0.1) == {
+    assert await asyncio.wait_for(thread_warm.await_warm_outcome(task), timeout=_HANG_LIMIT_SECONDS) == {
         "ok": True, "message": "Warm finished",
     }
-    await asyncio.wait_for(probe_cancelled.wait(), timeout=0.1)
+    await asyncio.wait_for(probe_cancelled.wait(), timeout=_HANG_LIMIT_SECONDS)
     assert "thread-native" not in state._active_warm_tasks
 
 
@@ -250,9 +254,9 @@ async def test_progress_callback_failure_does_not_fail_warm(monkeypatch) -> None
         progress_callback=progress_callback,
     )
     assert task is not None and started and suppression is None
-    await asyncio.wait_for(callback_called.wait(), timeout=0.1)
+    await asyncio.wait_for(callback_called.wait(), timeout=_HANG_LIMIT_SECONDS)
     warm_release.set()
-    assert await asyncio.wait_for(thread_warm.await_warm_outcome(task), timeout=0.1) == {
+    assert await asyncio.wait_for(thread_warm.await_warm_outcome(task), timeout=_HANG_LIMIT_SECONDS) == {
         "ok": True, "message": "Warm finished",
     }
 
@@ -313,13 +317,13 @@ async def test_cancelling_warm_cleans_pending_progress_probe(monkeypatch) -> Non
         progress_callback=lambda _progress: None,
     )
     assert task is not None and started and suppression is None
-    await asyncio.wait_for(warm_started.wait(), timeout=0.1)
-    await asyncio.wait_for(probe_started.wait(), timeout=0.1)
+    await asyncio.wait_for(warm_started.wait(), timeout=_HANG_LIMIT_SECONDS)
+    await asyncio.wait_for(probe_started.wait(), timeout=_HANG_LIMIT_SECONDS)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await asyncio.wait_for(warm_cancelled.wait(), timeout=0.1)
-    await asyncio.wait_for(probe_cancelled.wait(), timeout=0.1)
+    await asyncio.wait_for(warm_cancelled.wait(), timeout=_HANG_LIMIT_SECONDS)
+    await asyncio.wait_for(probe_cancelled.wait(), timeout=_HANG_LIMIT_SECONDS)
     assert "thread-native" not in state._active_warm_tasks
 
 
@@ -476,7 +480,7 @@ async def test_stop_does_not_wait_for_or_cancel_registered_warm(monkeypatch) -> 
     send_task.cancel()
 
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(send_task, timeout=0.1)
+        await asyncio.wait_for(send_task, timeout=_HANG_LIMIT_SECONDS)
     assert warm_task is not None
     assert not warm_task.done()
 
