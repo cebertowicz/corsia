@@ -13,7 +13,7 @@ from typing import Any
 
 from doceditor.comment_action_errors import CommentActionError, not_active_message
 from doceditor.comment_actions import validate_create
-from doceditor.comment_recipients import tagged_on_thread
+from doceditor.comment_recipients import started_or_tagged_on_thread
 from doceditor.comments import get_comment, validate_client_id
 from doceditor.feedback_state import has_pending_for_document
 from doceditor.review_lifecycle import pending_request
@@ -45,7 +45,7 @@ def _check_project(
     - One it still has unsent or undelivered feedback on, for the call that sends that feedback
       (``own_feedback``): a review can end before its feedback reaches the owner.
     - Outside a Local only project, one its project shares, or the one comment thread
-      (``comment_id``) this agent was tagged on.
+      (named by any of its comments, ``comment_id``) this agent started or was tagged on.
     """
     from infra.config import WORKSPACE
     from tools.project_fence import fence_for_thread
@@ -60,7 +60,7 @@ def _check_project(
         if _asked_of_agent(db, art["id"], actor_thread_id, own_feedback=own_feedback):
             return
         if not root.local_only and (
-            (comment_id and tagged_on_thread(db, art["id"], comment_id, actor_thread_id))
+            (comment_id and started_or_tagged_on_thread(db, art["id"], comment_id, actor_thread_id))
             or is_shared_document_path(path, workspace=WORKSPACE, db=db)
         ):
             return

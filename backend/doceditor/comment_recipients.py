@@ -121,12 +121,25 @@ def save_tags(db, comment: dict, agent_ids: list[str]) -> None:
         reopen_unless_agreed(db, root_id(comment))
 
 
-def tagged_on_thread(db, artifact_id: str, root_id: str, agent_id: str) -> bool:
-    """Whether a comment in this one thread of this document tags the agent."""
+def started_or_tagged_on_thread(db, artifact_id: str, comment_id: str, agent_id: str) -> bool:
+    """Whether the agent started, or is tagged in, the thread this comment of this document belongs to.
+
+    ``comment_id`` is any comment in the thread: a delivered reply names its own id, not the first comment's.
+    Writing a reply is not enough.
+    """
+    asked = db.execute(
+        "SELECT COALESCE(parent_id, id) AS root_id FROM doc_comments WHERE id=? AND artifact_id=?",
+        (comment_id, artifact_id),
+    ).fetchone()
+    if asked is None:
+        return False
+    root = asked["root_id"]
     return db.execute(
-        "SELECT 1 FROM doc_comments c JOIN doc_comment_tags t ON t.comment_id=c.id "
-        "WHERE (c.id=? OR c.parent_id=?) AND c.artifact_id=? AND t.agent_id=? LIMIT 1",
-        (root_id, root_id, artifact_id, agent_id),
+        """SELECT 1 FROM doc_comments WHERE id=? AND author_kind='agent' AND author_thread_id=?
+           UNION ALL
+           SELECT 1 FROM doc_comments c JOIN doc_comment_tags t ON t.comment_id=c.id
+           WHERE (c.id=? OR c.parent_id=?) AND t.agent_id=? LIMIT 1""",
+        (root, agent_id, root, root, agent_id),
     ).fetchone() is not None
 
 

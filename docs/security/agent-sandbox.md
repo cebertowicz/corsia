@@ -49,7 +49,7 @@ On macOS and Linux the shell sandbox fences each agent out of projects that aren
 **What the fence doesn't cover:**
 
 - **Chats.** An agent can read another project's chats by id ([Accounts and access](accounts-and-access.md#how-agents-act)).
-- **Some registered documents.** The document tools still open a document in another project's `shared/` folder, unless that project is set to Local models only. They open any document an agent has been asked to review until that review ends, and let it send feedback it already wrote. An agent tagged in a comment can read that comment's thread, unless the project is set to Local models only.
+- **Some registered documents.** The document tools still open a document in another project's `shared/` folder, unless that project is set to Local models only. They open any document an agent has been asked to review until that review ends, and let it send feedback it already wrote. An agent can read a comment thread it started or was tagged in, unless the project is set to Local models only.
 
 If two bodies of work must stay apart, give each its own workspace and CORSIA install.
 

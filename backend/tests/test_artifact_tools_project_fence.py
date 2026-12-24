@@ -64,6 +64,12 @@ async def _comment(root, thread_id, **kwargs):
         quote="The first line.", body="Looks right.", _thread_id=thread_id, **kwargs)
 
 
+async def _reply(root, thread_id, parent_id):
+    """Reply in a thread, tagging nobody, and return the reply's id."""
+    return json.loads(await DocCommentCreateTool(root).execute(
+        parent_id=parent_id, body="Noted.", _thread_id=thread_id))["comment"]["id"]
+
+
 async def _list(root, thread_id, **kwargs):
     return await DocCommentsListTool(root).execute(_thread_id=thread_id, **kwargs)
 
@@ -334,6 +340,49 @@ async def test_a_tagged_agent_reads_the_one_thread_it_was_tagged_on(two_projects
     assert await _list(two_projects, "alpha-agent", artifact_id=artifact_id, comment_id=other) == refused
     assert await _list(two_projects, "alpha-chat", artifact_id=artifact_id, comment_id=tagged) == refused
     assert await _comment(two_projects, "alpha-agent", artifact_id=artifact_id) == refused
+
+
+@pytest.mark.asyncio
+async def test_a_tagged_agent_reads_the_thread_by_the_id_of_a_later_reply(two_projects):
+    path = _file(two_projects, "beta", "working/notes.md")
+    artifact_id = await _owned(two_projects, "beta-agent", path)
+    other_id = await _owned(two_projects, "beta-agent", _file(two_projects, "beta", "shared/doc.md"))
+    first = json.loads(await _comment(two_projects, "beta-agent", artifact_id=artifact_id))["comment"]["id"]
+    reply = await _reply(two_projects, "beta-agent", first)
+    _write("INSERT INTO doc_comment_tags(comment_id,agent_id,agent_name) VALUES (?,'alpha-agent','Alpha')", first)
+    elsewhere = json.loads(await _comment(two_projects, "beta-agent", artifact_id=other_id))["comment"]["id"]
+    refused = f"Error: `{path}` {REFUSED}"
+
+    read = json.loads(await _list(two_projects, "alpha-agent", artifact_id=artifact_id, comment_id=reply))
+
+    assert [comment["id"] for comment in read["comments"]] == [first]
+    for unknown in (elsewhere, "no-such-comment"):
+        assert await _list(two_projects, "alpha-agent", artifact_id=artifact_id, comment_id=unknown) == refused
+
+
+@pytest.mark.asyncio
+async def test_a_reviewer_still_reads_a_thread_it_started_after_its_review_ended(two_projects, no_review_run):
+    path = _file(two_projects, "beta", "working/notes.md")
+    artifact_id = await _owned(two_projects, "beta-agent", path)
+    _reviewers("alpha-agent")
+    mk_thread("alpha-chat", project_id="alpha")
+    person = reviews.ReviewActor("user", "user-1", "alpha-chat", "user-1", "The person")
+    request, _woken = create_request(
+        person, reviewer="alpha-agent", note=None, client_id="key", artifact_id=artifact_id)
+    own = json.loads(await _comment(two_projects, "alpha-agent", artifact_id=artifact_id))["comment"]["id"]
+    owners = json.loads(await _comment(two_projects, "beta-agent", artifact_id=artifact_id))["comment"]["id"]
+    answer = await _reply(two_projects, "beta-agent", own)
+    await _reply(two_projects, "alpha-agent", owners)
+    _write("UPDATE doc_review_requests SET state='submitted' WHERE id=?", request["id"])
+    refused = f"Error: `{path}` {REFUSED}"
+
+    for comment_id in (own, answer):
+        read = json.loads(await _list(two_projects, "alpha-agent", artifact_id=artifact_id, comment_id=comment_id))
+        assert [comment["id"] for comment in read["comments"]] == [own]
+    # A reply in someone else's thread doesn't open that thread, and nothing opens the whole document.
+    assert await _list(two_projects, "alpha-agent", artifact_id=artifact_id, comment_id=owners) == refused
+    assert await _list(two_projects, "alpha-agent", artifact_id=artifact_id) == refused
+    assert await _list(two_projects, "alpha-chat", artifact_id=artifact_id, comment_id=own) == refused
 
 
 @pytest.mark.asyncio
