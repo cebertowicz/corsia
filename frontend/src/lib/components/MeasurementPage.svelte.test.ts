@@ -9,6 +9,8 @@ import { servedBody, servedRow, servedSummary } from '../__tests__/fixtures/meas
 import type { AgentsRequestContract } from '$lib/api/measurementAgentsTypes';
 import { loadMeasurementPanel, measurementPanels, measurementScope } from '$lib/stores/measurement';
 import { measurementGrain } from '$lib/stores/measurementGrain';
+import { measurementCost } from '$lib/stores/measurementCost';
+import { measurementModels } from '$lib/stores/measurementModels';
 import { periodsPeriod } from '../__tests__/fixtures/measurementPeriod';
 
 let component: Record<string, unknown> | null = null;
@@ -20,6 +22,9 @@ afterEach(() => {
 	host?.remove();
 	vi.unstubAllGlobals();
 	measurementPanels.set({});
+	// Both keep their last answer for a scope, so one test's figures would show in the next.
+	measurementCost.update((state) => ({ ...state, data: null, scopeKey: null, grain: null }));
+	measurementModels.update((state) => ({ ...state, rows: [], scopeKey: null, grain: null }));
 	measurementAgents.set({ loading: true, error: null, rows: [], findings: [], findingsState: null, caption: '', selection: '', scopeKey: '', servedView: null, grain: null, sort: null, projectSummaries: [], inactiveProjects: [], summariesKey: null });
 	projectStore.set([]);
 	measurementGrain.set('days');
@@ -419,6 +424,43 @@ describe('MeasurementPage at All work shows every chart, never a project list', 
 		expect(host.querySelector('section[aria-label="Cost"]')).not.toBeNull();
 		expect(host.querySelector('[aria-label="Models comparison"]')).not.toBeNull();
 		expect(host.querySelector('#measurement-where-to-look')).not.toBeNull();
+	});
+});
+
+describe('MeasurementPage Models change follows Cost', () => {
+	const mark = { period: '2026-09-21', date: '2026-09-23', reason: 'calculation changed' };
+	const cost = (notCompared: typeof mark | null) => ({
+		definition_version: 1, series: [], latest: null, previous: null, marks: notCompared ? [notCompared] : [], not_compared: notCompared,
+		coverage: { priced_records: 0, usage_records: 0 }, not_api_priced_records: 0, excluded: [],
+		actual: { subscription_records: 0, unknown_charge_records: 0, external_unset_records: 0, direct_api_dollars: 0, complete: true, workspace_subscription: null },
+	});
+	const models = {
+		rows: [{
+			model: 'claude-code/claude-opus-5-5', label: 'Claude Opus 5.5', tasks: 20, failed_turns_per_100: null, recorded_cost_per_task: 3, spend_usd: 60, cost_class: 'priced',
+			includes_local: false, recording_gap: false, rate_reason: 'none', cost_change: 0.17, change_reason: 'none', previous_tasks: 20, not_offered_now: false,
+			sizes: [{ size: 'M', tasks: 20, cost_per_task: 3, cost_change: 0.17, change_reason: 'none', first_try: 1, partial: false, recording_gap: false }],
+		}],
+		min_tasks: 14, token_shares: [], unmatched_failed_turns: 0, unresolved_token_share: 0, total_spend_usd: 60,
+	};
+	it.each([
+		['compared', cost(null), '$3.00 +17%'],
+		['not compared', cost(mark), '$3.00 not compared'],
+		['unread', null, '$3.00'],
+	])('shows the class change of a Cost that is %s', async (_, body, expected) => {
+		let costAsked = false;
+		vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+			const text = String(url);
+			if (text.includes('/api/measurement/agents')) return { ok: true, json: async () => servedBody(requestFromUrl(text), { rows: [], findings: [], findings_state: 'no_agents', project_summaries: [], inactive_projects: [] }) };
+			if (text.includes('/api/measurement/cost?')) { costAsked = true; return body ? { ok: true, json: async () => body } : { ok: false, status: 503 }; }
+			if (text.includes('/api/measurement/models?')) return { ok: true, json: async () => models };
+			if (text.includes('/api/projects')) return { ok: true, json: async () => ({ projects: PROJECTS }) };
+			return { ok: true, json: async () => ({ rows: [], definitions: [] }) };
+		}));
+		renderPage();
+		await vi.waitFor(() => {
+			expect(costAsked).toBe(true);
+			expect(host.querySelector('td.size > span:not(.size-label):not(.first-try)')?.textContent).toBe(expected);
+		});
 	});
 });
 

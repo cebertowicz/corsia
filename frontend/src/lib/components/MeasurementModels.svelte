@@ -16,7 +16,11 @@
 	/** Show the blended $ per accepted task beside the size columns; off, it shows only for a row with no size cell. */
 	const BLENDED_COLUMN = false;
 
-	let { state }: { state: ModelsState } = $props();
+	/**
+	 * `compared` is Cost's own decision for the same scope and windows: false while its headline reads "not compared",
+	 * null until Cost has answered. A size class prints its percentage only when it is true.
+	 */
+	let { state, compared }: { state: ModelsState; compared: boolean | null } = $props();
 	/** The Other row is dropped when no model fell under the floor. */
 	const rows = $derived(state.rows.filter((row) => !(row.other && row.tasks === 0)));
 	const sizeColumns = $derived(MODEL_SIZE_CLASSES.filter((size) => rows.some((row) => row.sizes.some((cell) => cell.size === size))));
@@ -57,11 +61,12 @@
 	function cell(row: Row, size: string): ModelSizeCell | undefined {
 		return row.sizes.find((entry) => entry.size === size);
 	}
-	/** One class's figure and its change: "$1.07 -7%", or "new" when the previous week had too few of the class. */
+	/** One class's figure and its change: "$1.07 -7%", "new" when the previous week had too few of the class, or Cost's "not compared". */
 	function sizeRate(entry: ModelSizeCell): string {
 		const amount = `${entry.recording_gap ? 'at least ' : ''}${usd.format(entry.cost_per_task)}${entry.partial ? '*' : ''}`;
 		if (entry.change_reason === 'new') return `${amount} new`;
-		if (entry.cost_change === null) return amount;
+		if (entry.cost_change === null || compared === null) return amount;
+		if (!compared) return `${amount} not compared`;
 		return `${amount} ${entry.cost_change >= 0 ? '+' : ''}${Math.round(entry.cost_change * 100)}%`;
 	}
 	function firstTry(entry: ModelSizeCell): string {
