@@ -27422,12 +27422,12 @@ Ryan Juckett's original code was under the Zlib license; he gave numpy
 permission to include it under the MIT license instead.
 ```
 
-### omlx 0.8.8 (Python)
+### omlx 0.8.9 (Python)
 
 - Declared licence: Apache-2.0
-- Declaration source: Resources/python/omlx-packages/omlx-0.8.8.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/omlx-0.8.9.dist-info/METADATA
 
-#### Resources/python/omlx-packages/omlx-0.8.8.dist-info/LICENSE
+#### Resources/python/omlx-packages/omlx-0.8.9.dist-info/LICENSE
 
 ```
                                  Apache License

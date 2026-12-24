@@ -10,9 +10,6 @@ import pytest
 
 from infra import error_recovery, input_turn_assignment
 from infra.database import initialize_schema
-from infra.database_migrations import MIGRATIONS
-from infra.migration_102_to_103_recovered_errors import migrate_102_to_103
-from infra.schema import SCHEMA_VERSION
 
 _ERRORS = ("llm_error", "cc_error", "tool_boundary_violation", "tool_bridge_unavailable")
 
@@ -229,12 +226,3 @@ def test_the_backfill_keeps_an_error_a_reply_for_the_user_follows(db):
 
     assert error_recovery.backfill(db) == 0
     assert _recovered(db, error) is None
-
-
-def test_the_migration_is_registered_and_runs_the_backfill(db):
-    assert SCHEMA_VERSION == 232 and MIGRATIONS[102] is migrate_102_to_103
-    ids = _backfill_history(db)
-
-    migrate_102_to_103(db)
-
-    assert _recovered(db, ids["then_work"]) is True and _recovered(db, ids["last"]) is None

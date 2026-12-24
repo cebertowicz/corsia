@@ -5,9 +5,9 @@ from __future__ import annotations
 import sqlite3
 
 from infra.database_migrations import MIGRATIONS
-from infra.migration_146_to_147_measure_breaks import _MIGRATION_INDEXES
 from infra.migration_221_to_222_thread_title_usage_index import _CREATE_INDEX, migrate_221_to_222
 from infra.schema import SCHEMA_VERSION
+from tests.v041_database import v041_database
 
 _INDEX = "idx_llm_usage_priceable_measurement_start"
 # Checks the predicate this step froze; the live-contract plan check lives in the newest index migration's test.
@@ -16,18 +16,7 @@ _FIRST_ROW = f"SELECT MIN(created_at) FROM llm_usage WHERE {_FROZEN_WHERE}"
 
 
 def _old_db() -> sqlite3.Connection:
-    db = sqlite3.connect(":memory:")
-    db.executescript(
-        """
-        CREATE TABLE llm_usage (
-            id TEXT PRIMARY KEY, created_at TEXT, source TEXT, model TEXT,
-            prompt_tokens INTEGER, completion_tokens INTEGER,
-            cache_creation_tokens INTEGER, cache_read_tokens INTEGER, total_tokens INTEGER
-        );
-        """
-    )
-    db.execute(_MIGRATION_INDEXES["llm_usage"])  # the v147 predicate, as an existing install has it
-    return db
+    return v041_database(version=221)
 
 
 def _plan(db: sqlite3.Connection) -> str:
