@@ -324,7 +324,6 @@ async def _finish_failed_app_server_spawn(
     settle_delivery_terminal: _InputTerminalSettlement | None = None,
 ) -> None:
     """Settle admitted input and retire its exact runtime before successor drive."""
-    from infra.failed_child_admission import failed_child_hook
     from subagents.codex_app_server_errors import CodexAppServerError
 
     outcome = "cancelled" if isinstance(exc, asyncio.CancelledError) else "error"
@@ -340,13 +339,11 @@ async def _finish_failed_app_server_spawn(
     terminal = None
     if terminalize:
         detail = _UNVERIFIED_INPUT_DELIVERY_DETAIL if live.input_delivery_unproven else turn_core.terminal_error_detail(exc)
-        hook = failed_child_hook(detail) if outcome == "error" and not live.input_delivery_unproven else None
         try:
             terminal = await _end_owned_turn(
                 thread_id, live, live.corsia_turn, outcome,
                 error=detail, bcast=bcast, source="codex-app-server:input-rejected",
-                marker=cache_error_marker(exc, thread_id, live.corsia_turn, bcast, db, insert_message, log), defer_drive=True,
-                admission_failure_hook=hook,
+                marker=cache_error_marker(exc, thread_id, live.corsia_turn, bcast, db, insert_message, log), defer_drive=True, failed_start=True,
             )
         except CommittedTerminalFailure:
             if not live.input_delivery_unproven:
