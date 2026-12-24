@@ -196,7 +196,7 @@ async def _codex(db, identity, registry=None):
     try:
         yield session
     finally:
-        await session.terminate(timeout=0.2)
+        await session.terminate()
         await asyncio.gather(session._reader, return_exceptions=True)
         _LIVE.pop("thread-1", None)
         db.close()
