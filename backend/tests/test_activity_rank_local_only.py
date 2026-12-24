@@ -11,7 +11,7 @@ import json
 import pytest
 
 from infra.conductor import set_scope_coordinator
-from infra.project_fence import WITHHELD_LOCAL_ONLY
+from infra.project_fence import WITHHELD_LOCAL_ONLY, WITHHELD_LOCAL_ONLY_CHAT
 from llm.locality import set_project_cloud_models_off
 from plans import service
 from tests.test_agent_later_asks import _task_ask, ask  # noqa: F401
@@ -105,6 +105,59 @@ def test_readers_inside_the_fence_read_what_they_did(db, rank, ask):  # noqa: F8
     db.execute("UPDATE threads SET local_only=1 WHERE id='agent'")
     db.commit()
     assert _items(rank) == agent
+
+
+def _mark(db, thread: str) -> None:  # noqa: F811
+    db.execute("UPDATE threads SET local_only=1 WHERE id=?", (thread,))
+    db.commit()
+
+
+@pytest.mark.parametrize("project", ["project", None])
+def test_a_chat_marked_local_only_withholds_its_asks_where_its_project_does_not(db, rank, project):  # noqa: F811
+    hidden = _task_ask(db)["key"]
+    db.execute("UPDATE threads SET project_id=? WHERE id='owner'", (project,))
+    db.commit()
+    assert rank("set", items=[{"key": hidden, "reason": "Sealed bid first"}]).startswith("Ranked 1")
+    before = _items(rank)[hidden]
+    assert before["source"]["project_id"] == project
+
+    _mark(db, "owner")
+    after = _items(rank)[hidden]
+    assert after["title"] == after["rank"]["reason"] == after["source"]["thread_label"] == WITHHELD_LOCAL_ONLY_CHAT
+    assert after["source"]["thread_id"] == before["source"]["thread_id"]
+    assert not [word for word in WORDS if word in json.dumps(after)]
+
+
+def test_a_marked_chat_is_read_on_a_local_model_and_leaves_other_chats_alone(db, rank, monkeypatch):  # noqa: F811
+    from infra import local_only
+
+    hidden = _task_ask(db)["key"]
+    plan = service.ensure_plan("thread", "open-owner", db=db)
+    node = service.add_node(plan.id, kind="task", title="Open ask", acceptance_criteria="Done",
+                            assignee="user", db=db)
+    db.commit()
+    before = _items(rank)
+    _mark(db, "owner")
+    after = _items(rank)
+    assert after[hidden] != before[hidden]
+    assert after[f"task:{node.id}"] == before[f"task:{node.id}"]
+    # The project's lead on a cloud model is a cloud reader of a marked chat too.
+    assert _items(rank, "lead")[hidden]["title"] == WITHHELD_LOCAL_ONLY_CHAT
+    monkeypatch.setattr(local_only, "_is_cloud", lambda selector, *, db: False)
+    assert _items(rank) == before
+
+
+def test_a_held_message_follows_the_chat_that_wrote_it(db, rank):  # noqa: F811
+    from infra import held_replies
+
+    db.execute("INSERT INTO threads (id,user_id,project_id,title,model,spawned_by,local_only,created_at,updated_at)"
+               " VALUES ('worker','user','project','Worker','test/model','owner',1,'t','t')")
+    held_replies.hold(user_id="user", sender_thread_id="worker", recipient_thread_id="lead",
+                      text="Sealed bid", via="tool", db=db)
+    db.commit()
+    [item] = _items(rank).values()
+    assert item["source"]["thread_id"] == "owner"  # the row names the visible chat, which isn't marked
+    assert item["title"] == WITHHELD_LOCAL_ONLY_CHAT
 
 
 def test_a_fenced_ranker_can_still_order_the_ask(db, rank, ask):  # noqa: F811

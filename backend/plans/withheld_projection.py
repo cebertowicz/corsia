@@ -6,7 +6,10 @@ from datetime import datetime
 import json
 from typing import Any
 
-from infra.project_fence import ALL, WITHHELD_LOCAL_ONLY, fenced_project_ids, read_caller
+from infra.local_only import send_needs_hold
+from infra.project_fence import (
+    ALL, WITHHELD_LOCAL_ONLY, WITHHELD_LOCAL_ONLY_CHAT, fenced_project_ids, read_caller,
+)
 from llm.locality import cloud_off_project_ids
 from plans.current import READ_KEYS
 
@@ -47,17 +50,17 @@ def _timestamp(key: str, value: str) -> bool:
     return True
 
 
-def project(value: Any, key: str = "") -> Any:
-    """Keep structural facts; unknown string fields are withheld by default."""
+def project(value: Any, key: str = "", *, words: str = WITHHELD_LOCAL_ONLY) -> Any:
+    """Keep structural facts; unknown string fields are withheld by default, ``words`` in their place."""
     if isinstance(value, dict):
-        return {k: project(v, k) for k, v in value.items()}
+        return {k: project(v, k, words=words) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [project(item, key) for item in value]
+        return [project(item, key, words=words) for item in value]
     if isinstance(value, str):
         if (key == "id" or key.endswith(("_id", "_ids")) or key in _PAGING_KEYS
                 or value in _ENUM_VALUES.get(key, ()) or _timestamp(key, value)):
             return value
-        return WITHHELD_LOCAL_ONLY
+        return words
     return value
 
 
@@ -96,19 +99,54 @@ def for_thread(value: Any, *, recipient: str | None, owner: str | None, db) -> A
 def for_activity(rows: list[dict], *, recipient: str | None, db) -> list[dict]:
     """Activity rows as recipient may read them, in the same order.
 
-    A fenced row keeps its key, kind, age and position, so its reader can still order it.
+    A row is withheld when the project of the chat that asked is, or when that chat is itself
+    marked Local only. It keeps its key, kind, age and position, so its reader can still order it.
     """
-    withheld = withheld_projects(recipient, db=db)
-    if not withheld:
+    projects = withheld_projects(recipient, db=db)
+    marked = _marked_rows(rows, recipient, db=db)
+    if not projects and not marked:
         return rows
-    return [_withheld_row(row) if (row["source"]["project_id"] in withheld
-                                   and row["source"]["thread_id"] != recipient) else row
-            for row in rows]
+    out = []
+    for row in rows:
+        source = row["source"]
+        if source["project_id"] in projects and source["thread_id"] != recipient:
+            row = _withheld_row(row, WITHHELD_LOCAL_ONLY)
+        elif row["key"] in marked:
+            row = _withheld_row(row, WITHHELD_LOCAL_ONLY_CHAT)
+        out.append(row)
+    return out
 
 
-def _withheld_row(row: dict) -> dict:
-    rank = row["rank"] and {**row["rank"], "reason": project(row["rank"]["reason"])}
-    return {**row, "title": project(row["title"]), "source": project(row["source"]), "rank": rank}
+def _marked_rows(rows: list[dict], recipient: str | None, *, db) -> frozenset[str]:
+    """The keys of rows whose words come from a chat marked Local only and may not reach recipient.
+
+    A message from such a chat waits for the person when its reader is on a cloud model
+    (``send_needs_hold``); its ask's words follow the same rule. A held message is its sender's,
+    which may be a worker under the chat the row names.
+    """
+    keys = {row["key"]: row["source"]["thread_id"] for row in rows}
+    found = db.execute(
+        """SELECT ask.key FROM json_each(?) ask
+             LEFT JOIN held_replies held
+               ON held.id = CASE WHEN ask.key GLOB 'held-reply:*' THEN substr(ask.key, 12) END
+             JOIN threads t ON t.id = COALESCE(held.sender_thread_id, ask.value)
+            WHERE t.local_only = 1 AND t.id IS NOT ?""",
+        (json.dumps(keys), recipient),
+    ).fetchall()
+    if not found:
+        return frozenset()
+    reader = db.execute("SELECT id, model, pending_model FROM threads WHERE id=?", (recipient,)).fetchone()
+    if reader is not None and not send_needs_hold(
+        {"local_only": True}, dict(reader), db=db, emit_hold_event=False,
+    ):
+        return frozenset()
+    return frozenset(str(row["key"]) for row in found)
+
+
+def _withheld_row(row: dict, words: str) -> dict:
+    rank = row["rank"] and {**row["rank"], "reason": project(row["rank"]["reason"], words=words)}
+    return {**row, "title": project(row["title"], words=words),
+            "source": project(row["source"], words=words), "rank": rank}
 
 
 def dependencies(facts: dict, *, recipient: str | None, plan_owner: str | None, db) -> None:
