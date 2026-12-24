@@ -2,7 +2,33 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from typing import TypeVar
+
+from infra.database import is_lock_refusal
+from infra.db_async import run_in_db
+from infra.lock_retry import LockRefused, retry_until_committed
 from tools.recorded_call import CompletedToolFailure
+
+_T = TypeVar("_T")
+
+
+async def save_before_terminal(turn_id: str, save: Callable[[], Awaitable[_T]]) -> _T:
+    """Commit one tool-result save a Turn's end waits for, however long the lock refuses it.
+
+    The terminal write that follows is retried the same way. A save that gave up instead would
+    stop the settlement before that write and leave the Turn running, its process gone (#3658).
+    ``save`` is one transaction and its last step, so a refused one wrote nothing.
+    """
+    async def attempt() -> _T | LockRefused:
+        try:
+            return await save()
+        except Exception as refused:
+            if is_lock_refusal(refused):
+                return LockRefused(refused)
+            raise
+
+    return await retry_until_committed(attempt, subject=f"a tool result of turn {turn_id}")
 
 
 def exit_detail(
@@ -37,9 +63,9 @@ async def persist_completed_terminal_results(
 
     if db is not None:
         return persist_completed_tool_results(turn_id, error, db=db)
-    from infra.db_async import run_in_db
-
-    return await run_in_db(persist_completed_tool_results, turn_id, error)
+    return await save_before_terminal(
+        turn_id, lambda: run_in_db(persist_completed_tool_results, turn_id, error),
+    )
 
 
 async def settle_codex_results(

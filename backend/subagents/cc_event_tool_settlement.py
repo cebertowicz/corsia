@@ -21,6 +21,7 @@ from subagents.child_thread import (
     load_assistant_step_display,
     persist_tool_result,
 )
+from subagents.completed_tool_terminal import save_before_terminal
 
 log = logging.getLogger("subagents.cc_runtime_events")
 
@@ -106,15 +107,20 @@ async def _settle_owner(
     tool_id: str, step_id: str, bcast: Broadcast, db,
     content: str = PROVIDER_MISSING_TOOL_RESULT,
     reason: str = PROVIDER_MISSING_RESULT_REASON,
+    ends_turn: bool = False,
 ) -> str:
     name = live.tool_names.get(tool_id, "tool")
-    await run_in_db_unless_owned(db, partial(
+    save = partial(
         persist_tool_result,
         child_id, turn_id=identity.turn_id, tool_use_id=tool_id,
         name=name, content=content, is_error=True,
         assistant_step_id=step_id, synthetic_tool_result=True,
         synthetic_reason=reason, db=db,
-    ))
+    )
+    if ends_turn and db is None:
+        await save_before_terminal(identity.turn_id, partial(run_in_db_unless_owned, db, save))
+    else:
+        await run_in_db_unless_owned(db, save)
     live.tool_names.pop(tool_id, None)
     live.tool_step_ids.pop(tool_id, None)
     bcast(child_id, turn_frame(identity, tool_done_frame(
@@ -207,7 +213,7 @@ async def settle_missing_tool_results(
         owed[step_id] -= 1
         settled_step = await _settle_owner(
             live=live, child_id=child_id, identity=identity,
-            tool_id=tool_id, step_id=step_id, bcast=bcast, db=db,
+            tool_id=tool_id, step_id=step_id, bcast=bcast, db=db, ends_turn=True,
         )
         if settled_step not in affected:
             affected.append(settled_step)

@@ -25,6 +25,7 @@ from registry.observation_result import observe_settled_tool_result
 from registry.registration_writer import RegistrationOrigin
 from registry.service import notify_changed, register_codex_thread
 from subagents.assistant_step_display import assistant_step_payload
+from subagents.completed_tool_terminal import save_before_terminal
 from subagents.codex_runtime_support import (
     CodexOnEventContext as _CodexOnEventContext,
     reasoning_representation_kind as _reasoning_representation_kind,
@@ -176,9 +177,8 @@ async def settle_missing_tool_results(
         )
     for step_id, calls in calls_by_step.items():
         for tool_id, name in calls:
-            await run_in_db(
-                persist_tool_result,
-                thread_id,
+            await save_before_terminal(identity.turn_id, functools.partial(
+                run_in_db, persist_tool_result, thread_id,
                 turn_id=identity.turn_id,
                 tool_use_id=tool_id,
                 name=name,
@@ -187,7 +187,7 @@ async def settle_missing_tool_results(
                 assistant_step_id=step_id,
                 synthetic_tool_result=True,
                 synthetic_reason=PROVIDER_MISSING_RESULT_REASON,
-            )
+            ))
         for tool_id, name in calls:
             bcast(thread_id, _turn_frame(identity, tool_done_frame(
                 thread_id, tool_id, name, missing, _PROVIDER_MISSING_TOOL_RESULT,
