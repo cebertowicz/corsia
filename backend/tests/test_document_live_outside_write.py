@@ -5,8 +5,11 @@ looked at again.
 """
 import asyncio
 import base64
+import threading
+import time
 from pathlib import Path
 import pytest
+import watchfiles.main
 from doceditor.live_runtime import LiveDocuments
 from doceditor.live_text import clone
 from tests.test_document_live_transport import Socket
@@ -73,6 +76,111 @@ async def test_the_document_in_focus_takes_in_an_outside_write_without_any_actio
 
 
 @pytest.mark.asyncio
+async def test_a_change_shows_with_no_help_from_the_operating_systems_file_events(ownership_scope, tmp_path, monkeypatch):
+    """A busy Mac takes seconds to set up file events, holding up the server, and leaves some changes unreported."""
+    from ws import document_control
+    opened_on = []
+
+    class SilentEvents:
+        def __init__(self, *args):
+            opened_on.append(threading.get_ident())
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def watch(self, debounce, step, timeout, stop_event):
+            time.sleep(0.05)
+            return "stop" if stop_event.is_set() else "timeout"
+
+    monkeypatch.setattr(watchfiles.main, "RustNotify", SilentEvents)
+    scope = ownership_scope
+    _write(scope, "silent.md", "one\n")
+    path = scope["category"] / "silent.md"
+    manager = await _manager(scope, tmp_path, monkeypatch)
+    socket, user, opened = await _open(scope, "silent.md")
+    entry = manager.documents[opened["artifact_id"]]
+    try:
+        await _focus(socket, user, opened, True)
+        await _no_update(socket)
+        assert threading.get_ident() not in opened_on, "nothing sets up file events on the event loop"
+        path.write_text("two\n", encoding="utf-8")
+        await asyncio.wait_for(socket.next("doc_update"), 5)
+        assert entry.live.text == "two\n"
+    finally:
+        await document_control.disconnect(socket)
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_a_slow_disk_holds_up_neither_the_server_nor_leaving_the_document(ownership_scope, tmp_path, monkeypatch):
+    from doceditor import live_watch
+    from ws import document_control
+    scope = ownership_scope
+    _write(scope, "slow.md", "one\n")
+    looking, answer, looked_on = threading.Event(), threading.Event(), []
+
+    def slow_stamp(path):
+        looked_on.append(threading.get_ident())
+        looking.set()
+        answer.wait(5)
+        return (1,)
+
+    monkeypatch.setattr(live_watch, "_stamp", slow_stamp)
+    manager = await _manager(scope, tmp_path, monkeypatch)
+    socket, user, opened = await _open(scope, "slow.md")
+    entry = manager.documents[opened["artifact_id"]]
+    try:
+        await _focus(socket, user, opened, True)
+        assert await asyncio.to_thread(looking.wait, 5)
+        assert threading.get_ident() not in looked_on
+        started = time.monotonic()
+        await _focus(socket, user, opened, False)
+        assert entry.watch is None and time.monotonic() - started < 2
+    finally:
+        answer.set()
+        await document_control.disconnect(socket)
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_deletes_the_file_first_never_reads_as_gone(tmp_path, monkeypatch):
+    """One look finds no file, the next finds the new one: a single check, for the new file."""
+    from doceditor import live_watch
+    looks = [(1,), None, (2,), None, None, None]
+    checks, done = [], asyncio.Event()
+
+    def stamp(path):
+        if not looks:
+            loop.call_soon_threadsafe(done.set)
+            return None
+        checks.append(looks[0])
+        return looks.pop(0)
+
+    class Lane:
+        closed = False
+        took = []
+
+        def take_outside_change(self):
+            raise AssertionError("scheduled, never called here")
+
+        def schedule(self, item):
+            self.took.append(len(checks))
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(live_watch, "_stamp", stamp)
+    monkeypatch.setattr(live_watch, "CHECK_SECONDS", 0)
+    lane = Lane()
+    watch = live_watch.OutsideWriteWatch(tmp_path / "saved.md", lane)
+    await asyncio.wait_for(done.wait(), 5)
+    await watch.stop()
+    # The first look, the new file (third look), then the file staying away (its second miss, fifth look).
+    assert lane.took == [1, 3, 5]
+
+
+@pytest.mark.asyncio
 async def test_a_document_out_of_view_is_not_watched_and_catches_up_when_looked_at(ownership_scope, tmp_path, monkeypatch):
     from ws import document_control
     scope = ownership_scope
@@ -128,21 +236,21 @@ async def test_the_watch_follows_whichever_viewer_is_looking(ownership_scope, tm
 
 @pytest.mark.asyncio
 async def test_a_watch_that_ended_on_its_own_is_replaced_by_the_next_focus_frame(ownership_scope, tmp_path, monkeypatch):
-    """A watch the OS stopped stays dead only until any viewer's next focus frame, not until every viewer leaves."""
+    """A watch that failed stays dead only until any viewer's next focus frame, not until every viewer leaves."""
     from doceditor import live_watch
     from ws import document_control
     scope = ownership_scope
     _write(scope, "lost.md", "a\n")
     path = scope["category"] / "lost.md"
-    real, calls = live_watch.awatch, []
+    real, calls = live_watch._stamp, []
 
-    def refused_once(*args, **kwargs):
+    def refused_once(path):
         calls.append(1)
         if len(calls) == 1:
-            raise OSError("watch refused")
-        return real(*args, **kwargs)
+            raise RuntimeError("no thread to look with")
+        return real(path)
 
-    monkeypatch.setattr(live_watch, "awatch", refused_once)
+    monkeypatch.setattr(live_watch, "_stamp", refused_once)
     manager = await _manager(scope, tmp_path, monkeypatch)
     first, user, opened = await _open(scope, "lost.md")
     second, _, _ = await _open(scope, "lost.md")
@@ -185,7 +293,7 @@ async def test_a_focus_frame_must_say_true_or_false(ownership_scope, tmp_path, m
 
 @pytest.mark.asyncio
 async def test_an_outside_save_by_rename_reaches_the_document_in_focus(ownership_scope, tmp_path, monkeypatch):
-    """Editors and git replace the file by rename; the watch is on the folder, so it sees every such save."""
+    """Editors and git replace the file by rename; every such save is seen, not only the first."""
     from ws import document_control
     scope = ownership_scope
     _write(scope, "renamed.md", "one\n")
