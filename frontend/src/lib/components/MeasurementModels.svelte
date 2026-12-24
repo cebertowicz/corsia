@@ -231,7 +231,7 @@
 	td.tasks { width: 8%; }
 	tbody th { font-weight: 700; }
 	.size span { white-space: nowrap; }
-	/* A reason is words, not a figure: it wraps, so six size columns still fit the card. */
+	/* A reason is words, not a figure: it wraps, so it makes a size column no wider than its longest word. */
 	.size .reason { white-space: normal; }
 	/* Wide: the rate, then its first-try share on its own line, so the table fits beside the pie. */
 	.first-try { display: block; color: var(--text-secondary); }
