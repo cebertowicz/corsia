@@ -128,3 +128,40 @@ describe('reply navigation while the pager settles', () => {
 		await vi.waitFor(() => expect(element.querySelector('[data-comment-ids]')?.classList.contains('chat-reply-mark-landed')).toBe(true));
 	});
 });
+
+describe('a message another screen asked for', () => {
+	const asked = { threadId: 't1', messageId: 'a', seq: 5 };
+	const rowOf = (id: string) => element.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!;
+
+	it('loads older pages until it has the message, then focuses and marks the whole message until the next press', async () => {
+		const { jumper, loadOlder } = setup();
+		jumper.jumpToMessage(asked);
+		await vi.waitFor(() => expect(rowOf('a').classList.contains('chat-message-landed')).toBe(true));
+		expect(loadOlder).toHaveBeenCalledTimes(1);
+		expect(document.activeElement).toBe(rowOf('a'));
+		window.dispatchEvent(new Event('pointerdown'));
+		expect(rowOf('a').classList.contains('chat-message-landed')).toBe(false);
+	});
+
+	it('still lands when the chat it opened reads its first page again', async () => {
+		const { pager, jumper, invalidate } = setup();
+		pager.loading = true;
+		jumper.jumpToMessage(asked);
+		invalidate();
+		pager.loading = false;
+		jumper.resume();
+		await vi.waitFor(() => expect(rowOf('a').classList.contains('chat-message-landed')).toBe(true));
+	});
+
+	it('marks nothing once the person is in another chat', async () => {
+		const { pager, jumper, loadOlder } = setup();
+		pager.loading = true;
+		jumper.jumpToMessage(asked);
+		activeThreadId.set('t2');
+		pager.loading = false;
+		jumper.resume();
+		await Promise.resolve();
+		expect(loadOlder).not.toHaveBeenCalled();
+		expect(element.querySelector('.chat-message-landed')).toBeNull();
+	});
+});

@@ -1,0 +1,374 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { e2eModel, loginByUrl, TEST_TOKEN } from './corsia';
+import { isolatedDb, setDebugVersionOverlay } from './heldComments';
+import { seedMockResponses } from './mock';
+import type { About, Counts, ListId, Page as Page_, Point, Source } from '../../src/lib/components/correctedPoints';
+import { agentsBody, mockAveragePeriods, mockCostBody, mockPeriod, selectProjectScope, sizeCoverage } from './measurement-fixture';
+
+// Review frames for the read-only "Mistakes you corrected" section. The section's read does not exist in the
+// backend, so it is served here; the content is made up from ordinary work.
+
+export const PROJECT = 'Website relaunch';
+export const AGENT = 'Research agent';
+export const WRITER = 'Correspondence agent';
+type Doc = { artifact_id: string; path: string; title: string; comment_id?: string };
+type Said = { id: string; seq: number };
+export type Seeded = { project: { id: string; name: string }; threadId: string; writerThreadId: string; letter: Doc; quotes: Doc; said: Record<string, Said> };
+/** What the person wrote to the agent: the correction a return from the chat shows. */
+export const CORRECTING = 'She signs as Sam Ortega. Use the name a client signs with, not the one on the account.';
+/** What the person wrote in the research chat. */
+export const RESEARCH_CORRECTING = 'Put the date beside each source. I can’t tell which of these are current.';
+/** Later work in the same chat, so the correction is well above its end and on an earlier page. */
+const LATER: [string, string][] = [
+	['Please draft the note to the print shop about the brochures.', 'The note is drafted. It asks for 200 copies on the heavier paper and gives Thursday as the pickup day.'],
+	['Can you thank the caterer for the change of menu?', 'Done. The reply thanks them, confirms 40 lunches and asks for the ingredients list.'],
+	['Write to the building manager about the side entrance.', 'The letter asks for the side entrance to be open from eight on delivery days and names who will sign.'],
+	['The florist sent a new price. Please answer them.', 'I answered that the new price is fine and asked for the invoice with the order number on it.'],
+	['Remind the courier that the storeroom moves next week.', 'The reminder gives the new room, the floor and the phone number to call on arrival.'],
+];
+/** What the person wrote on the letter. */
+export const COMMENT = 'Open with Sam, the name she signs with. And this is the price from their first offer.';
+
+const LETTER_TEXT = [
+	'# Q3 supplier letter', '',
+	'Dear Samantha Ortega,', '',
+	'Thank you for the revised quote for the autumn order. We would like to go ahead with the delivery dates you proposed.', '',
+	'Please confirm that the price includes delivery and tax, and tell us by Friday if any line has changed.', '',
+	'We expect to place the order in two parts. The first covers the items we need before the end of the month, and the second follows once the storeroom has been cleared.', '',
+	'For the first part, please send everything in one delivery to the side entrance on a weekday morning. Someone will be there from eight to sign for it and count the boxes.', '',
+	'For the second part, we can be more flexible. Any day that suits your driver is fine, as long as you tell us two days ahead so that we can make room.', '',
+	'If an item is out of stock, please say so before you send a substitute. We would rather wait a week than receive something we then have to return.', '',
+	'Your invoice can follow the delivery. Please quote the order number on it and list each line as it appears in your quote, so that the two can be matched.', '',
+	'With thanks,', 'The purchasing team', '',
+].join('\n');
+
+export async function seedScope(request: APIRequestContext): Promise<Seeded> {
+	await setDebugVersionOverlay(request, false);
+	const created = await request.post('/api/projects', {
+		params: { token: TEST_TOKEN },
+		data: { name: PROJECT, description: 'Rebuild of the public website', status: 'active', accent_color: '#4a78c2' },
+	});
+	expect(created.ok()).toBeTruthy();
+	const listed = await (await request.get('/api/projects', { params: { token: TEST_TOKEN, status: 'active' } })).json();
+	const project = listed.projects.find((item: { name: string }) => item.name === PROJECT);
+	expect(project).toBeTruthy();
+	const agent = async (title: string, responsibility: string) => {
+		const thread = await request.post('/api/threads', { params: { token: TEST_TOKEN }, data: { title, project_id: project.id, model: e2eModel() } });
+		expect(thread.ok()).toBeTruthy();
+		const { thread_id: id } = await thread.json();
+		const promoted = await request.patch(`/api/agents/${id}`, { params: { token: TEST_TOKEN }, data: { responsibility, active: true } });
+		expect(promoted.ok()).toBeTruthy();
+		return id as string;
+	};
+	const writerThreadId = await agent(WRITER, 'Letters to clients and suppliers');
+	const threadId = await agent(AGENT, 'Price comparisons and research notes');
+
+	// Inside the project's folder: a project's chat cannot open a file from elsewhere.
+	const tree = await (await request.get('/api/files/tree', { params: { token: TEST_TOKEN, project_id: project.id } })).json();
+	const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
+	const root = roots[0].path;
+	const document = async (file: string, title: string, text: string): Promise<Doc> => {
+		const full = path.join(root, file);
+		fs.mkdirSync(path.dirname(full), { recursive: true });
+		fs.writeFileSync(full, text);
+		const registered = await request.post('/api/files/register', { params: { token: TEST_TOKEN }, data: { path: full, thread_id: writerThreadId } });
+		expect(registered.ok(), await registered.text()).toBeTruthy();
+		return { artifact_id: (await registered.json()).artifact.id as string, path: full, title };
+	};
+	const letter = await document('letters/q3-supplier-letter.md', 'Q3 supplier letter', LETTER_TEXT);
+	const quotes = await document('purchasing/quote-comparison.md', 'Quote comparison', '# Quote comparison\n\nThree quotes for the autumn order, with delivery and tax.\n');
+
+	// The person's comment on the letter, delivered to the agent as it would be.
+	await seedMockResponses(request, [{ content: 'I will open the letter with Sam.' }]);
+	const at = LETTER_TEXT.indexOf('Samantha Ortega');
+	const commented = await request.post(`/api/artifacts/${letter.artifact_id}/comments`, {
+		params: { token: TEST_TOKEN }, data: { body: COMMENT, anchor_text: 'Samantha Ortega', from_off: at, to_off: at + 'Samantha Ortega'.length, delivery_policy: 'immediate' },
+	});
+	expect(commented.ok(), await commented.text()).toBeTruthy();
+	letter.comment_id = (await commented.json()).comment.id as string;
+	await expect.poll(async () => JSON.stringify(await (await request.get(`/api/threads/${writerThreadId}/messages`, { params: { token: TEST_TOKEN } })).json()), { timeout: 30_000 })
+		.toContain('I will open the letter with Sam.');
+	// The disposable account's name is a test word; the comment and its task carry a made-up person's instead.
+	isolatedDb([
+		'assert connection.execute("UPDATE doc_comments SET author=? WHERE author=?", ("Alex", "e2e")).rowcount >= 1',
+		'assert connection.execute("UPDATE plan_nodes SET title=replace(title, ?, ?) WHERE title LIKE ?", ("e2e left", "Alex left", "e2e left%")).rowcount >= 1',
+	]);
+
+	// The chats the corrections were made in, newest last.
+	const say = async (thread: string, role: string, content: string) => {
+		const sent = await request.post('/api/test/inject-message', { params: { token: TEST_TOKEN }, data: { thread_id: thread, message: { role, content } } });
+		expect(sent.ok(), await sent.text()).toBeTruthy();
+	};
+	const said: Record<string, Said> = {};
+	const correct = async (thread: string, before: string, text: string, after: string) => {
+		await say(thread, 'assistant', before);
+		await say(thread, 'user', text);
+		await say(thread, 'assistant', after);
+		const { messages } = await (await request.get(`/api/threads/${thread}/messages`, { params: { token: TEST_TOKEN } })).json();
+		const { id, seq } = messages.find((item: { content: unknown }) => JSON.stringify(item.content).includes(text));
+		expect(typeof seq).toBe('number');
+		said[thread] = { id, seq };
+	};
+	await correct(writerThreadId, 'I drafted the letter to our supplier contact. It opens with “Dear Samantha Ortega”, the name on the account.', CORRECTING, 'Changed the greeting to “Dear Sam Ortega”. The letter is ready for you to check.');
+	await correct(threadId, 'The research note is ready. It lists six sources on delivery times.', RESEARCH_CORRECTING, 'Each source now has its publication date beside it. Two of the six are from this year.');
+	for (let round = 0; round < 7; round++) for (const [ask, answer] of LATER) {
+		await say(writerThreadId, 'user', ask);
+		await say(writerThreadId, 'assistant', answer);
+	}
+	return { project, threadId, writerThreadId, letter, quotes, said };
+}
+
+// ---- the section's data ----
+
+type Item = Point & { doc?: 'letter' | 'quotes' };
+type Lists = Record<ListId, Item[]>;
+const day2 = (value: number) => `2026-12-${String(value).padStart(2, '0')}T17:20:00+00:00`;
+const task = (title: string | null, step: string | null = null, extra: Partial<About> = {}): About => ({ task_id: `task-${title}`, title, step_id: step ? `step-${step}` : null, step_title: step, ...extra });
+
+function made(id: string, date: number, agent: string, extra: Partial<Item> = {}): Item {
+	return { subject_key: id, point: 1, made_at: day2(date), agent_id: agent, agent_name: agent, private: false, went_wrong: null, about: null, instruction_file: null, ended: null, ...extra };
+}
+const hidden = (id: string, date: number, agent: string, point: number | null = 1): Item => ({ subject_key: id, point, made_at: day2(date), agent_id: agent, agent_name: agent, private: true });
+const STANDARD = { path: 'standards/client-letters.md', name: 'Client letters standard' };
+
+const idealSorted = (): Item[] => [
+	made('letters', 18, WRITER, { doc: 'letter', point: 1, points: 2, went_wrong: 'I opened with the name on the account and not the one the supplier signs with.', about: [task('Q3 supplier letter'), task('Q3 reminder letter')], instruction_file: STANDARD, ended: 'instruction' }),
+	made('letters', 18, WRITER, { doc: 'letter', point: 2, points: 2, went_wrong: 'I quoted the price from the first offer and not the revised one.', about: [task('Q3 reminder letter', 'Draft')], ended: 'fixed' }),
+	made('sources', 15, AGENT, { went_wrong: 'I listed six sources without saying when each was published.', about: [task('Delivery times research')], ended: null }),
+	hidden('clinic', 12, AGENT),
+	made('copy-me', 10, WRITER, { doc: 'quotes', about: [task('Quote comparison')], instruction_file: STANDARD, ended: 'instruction' }),
+	made('early', 5, WRITER, { ended: 'fixed' }),
+];
+const idealWaiting = (): Item[] => [
+	made('w-greeting', 21, WRITER, { point: null }),
+	made('w-quotes', 20, WRITER, { point: null, doc: 'quotes' }),
+	made('w-dates', 19, AGENT, { point: null }),
+];
+const idealAside = (): Item[] => [made('blue', 16, WRITER)];
+
+/** Every way a point can read: each ending, each place, each thing not known. */
+const everyKind = (): Item[] => [
+	...idealSorted(),
+	made('k-lesson', 4, AGENT, { went_wrong: 'I gave prices without the delivery charge.', about: [task('Quote comparison', 'Compare')], ended: 'lesson', instruction_file: { path: 'skills/price-comparison/SKILL.md', name: null } }),
+	made('k-workflow', 4, WRITER, { source: { kind: 'decision_answer', external_id: 'none', title: 'Which venue for the spring event?' }, went_wrong: 'I booked before the deposit terms were checked.', about: [], ended: 'workflow' }),
+	made('k-watch', 3, AGENT, { source: { kind: 'chat_comment' }, went_wrong: 'I can’t tell which step dropped the second page.', about: [task('Meeting minutes')], ended: 'watch' }),
+	made('k-private', 3, WRITER, { went_wrong: 'I used the same opening line for every client.', about: [task('Welcome letters'), task(null, null, { private: true })], instruction_file: { path: '', name: null, private: true }, ended: 'instruction' }),
+	made('k-dropped', 3, AGENT, { went_wrong: 'I read the opening hours from an old page.', about: [task('Venue list')], ended: 'dropped', ended_reason: 'the page was right when I read it, and the venue changed its hours the next day.' }),
+];
+const LONG = 'When you asked for the change to the agreed schedule I wrote back with the new dates but did not say which other visits moved because of it or by how much, and I left out that two of them now fall on a public holiday, so the letter that went to you for checking could not have been sent as it stood without someone ringing every venue first.';
+const longRows = (): Item[] => [
+	made('long', 18, WRITER, { doc: 'letter', point: 12, points: 12, went_wrong: LONG, about: Array.from({ length: 9 }, (_, index) => task(`Community events venue booking and holiday closure checks, part ${index + 1}`, index % 2 ? 'Confirm with each venue' : null)), instruction_file: { path: 'standards/venues.md', name: 'Venue booking and holiday closure checks for community events standard' }, ended: 'instruction' }),
+	made('address', 17, 'Community events and neighborhood partnerships agent', { went_wrong: 'I took the hours from https://www.cityofexample.gov/departments/parks-and-recreation/facilities/community-centers/north-side/hours-and-holiday-closures-current-season without checking the date.', about: [task('Venue list')], instruction_file: { path: 'standards/departments/parks-and-recreation/facilities/community-centers/north-side/opening-hours.md', name: null }, ended: 'instruction' }),
+];
+const STORES = ['Northgate', 'Riverside', 'Hillcrest', 'Lakeview', 'Old Town', 'Westfield', 'Meadowbrook', 'Harbor', 'Cedar Park', 'Fairview'];
+const manySorted = (count: number): Item[] => Array.from({ length: count }, (_, index) => {
+	const store = STORES[index % STORES.length];
+	if (index % 11 === 4) return hidden(`m-${index}`, 21 - Math.floor((index * 18) / count), AGENT);
+	return made(`m-${index}`, 21 - Math.floor((index * 18) / count), index % 3 ? WRITER : AGENT, {
+		doc: index % 4 === 1 ? 'letter' : undefined, went_wrong: `I left the returns out of the stock report for the ${store} store.`,
+		about: index % 5 ? [task(`${store} stock report`)] : [], instruction_file: index % 2 ? STANDARD : null, ended: (['instruction', 'fixed', null] as const)[index % 3],
+	});
+});
+const manyWaiting = (count: number): Item[] => Array.from({ length: count }, (_, index) => made(`mw-${index}`, 21 - Math.floor((index * 18) / count), index % 3 ? WRITER : AGENT, { point: null, doc: index % 4 === 1 ? 'quotes' : undefined }));
+
+function listsFor(state: string): Lists {
+	const ideal: Lists = { waiting: idealWaiting(), sorted: idealSorted(), set_aside: idealAside() };
+	if (state.startsWith('empty') || state === 'unasked') return { waiting: [], sorted: [], set_aside: [] };
+	if (state === 'first') return { waiting: [made('w-greeting', 21, WRITER, { point: null })], sorted: [], set_aside: [] };
+	if (state === 'one') return { waiting: idealWaiting().slice(0, 1), sorted: idealSorted().slice(2, 3), set_aside: idealAside() };
+	if (state === 'kinds') return { ...ideal, sorted: everyKind() };
+	if (state === 'long') return { ...ideal, sorted: longRows() };
+	if (state === 'many') return { waiting: manyWaiting(240), sorted: manySorted(1000), set_aside: manyWaiting(12).map((item) => ({ ...item, point: 1 })) };
+	if (state === 'agent') return { waiting: ideal.waiting.filter((item) => item.agent_name === AGENT), sorted: ideal.sorted.filter((item) => item.agent_name === AGENT), set_aside: [] };
+	return ideal;
+}
+
+/** Each correction opens in the chat of the agent its row names, and on a document that exists. */
+function placed(item: Item, seeded: Seeded): Point {
+	const { doc, ...point } = item;
+	const thread = item.agent_name === AGENT ? seeded.threadId : seeded.writerThreadId;
+	if (item.private) return { ...point, agent_id: thread, thread_id: thread };
+	const file = doc === 'letter' ? seeded.letter : doc === 'quotes' ? seeded.quotes : null;
+	const source: Source = item.source ? { ...item.source, thread_id: thread }
+		: file ? { kind: 'doc_comment', thread_id: thread, ...file }
+		: { kind: 'message', thread_id: thread, message_id: seeded.said[thread].id, seq: seeded.said[thread].seq };
+	return { ...point, agent_id: thread, source };
+}
+export function countsBody(state: string): Counts {
+	const lists = listsFor(state);
+	const recorded = lists.waiting.length + lists.sorted.length + lists.set_aside.length > 0;
+	return {
+		since: recorded ? (state === 'first' ? '2026-12-21' : '2026-12-03') : null, waiting: lists.waiting.length, sorted_points: lists.sorted.length,
+		sorted_corrections: new Set(lists.sorted.map((item) => item.subject_key)).size, set_aside: lists.set_aside.length, any_recorded: recorded || state === 'unasked',
+	};
+}
+export function listBody(state: string, seeded: Seeded, url: URL): Page_ {
+	const all = listsFor(state)[url.searchParams.get('list') as ListId];
+	const offset = Number(url.searchParams.get('offset'));
+	const end = offset + Number(url.searchParams.get('limit'));
+	return { items: all.slice(offset, end).map((item) => placed(item, seeded)), next_offset: end < all.length ? end : null };
+}
+
+// ---- the rest of the page ----
+
+const day = (iso: string, plus: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + plus * 86_400_000).toISOString().slice(0, 10);
+const LEVELS: Record<string, [number, number]> = {
+	outcomes: [9, 4], active_hours_per_outcome: [0.3, 0.08], asks_per_outcome: [0.4, 0.1], took_recommendation_pct: [0.72, 0.06], answered_other_pct: [0.2, 0.04], answered_neither_pct: [0.08, 0.02],
+	first_try_acceptance: [0.82, 0.05], rejections_per_outcome: [0.21, 0.05], fresh_tokens_per_outcome: [142_000, 18_000], estimated_human_hours_per_active_hour: [28, 5],
+};
+
+/** The shared fixtures answer for early October; these frames are read in late December, so their dates move with it. */
+function current<T>(value: T): T {
+	return JSON.parse(JSON.stringify(value), (_, item) => (typeof item === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item) ? day(item, 77) : item));
+}
+
+function seriesBody(url: URL) {
+	const grain = url.searchParams.get('grain');
+	const period = current(mockPeriod(grain));
+	const ids = url.searchParams.get('ids')?.split(',').filter(Boolean) ?? [];
+	const days = Array.from({ length: 28 }, (_, index) => day(period.range.from, grain === 'weeks' ? index * 3 : index));
+	const points = grain === 'weeks' ? Array.from({ length: 12 }, (_, index) => day(period.range.from, index * 7)) : days;
+	const value = (id: string, index: number) => { const [mid, swing] = LEVELS[id] ?? [1, 0]; return Math.round((mid + swing * Math.sin(index * 1.7)) * 100) / 100; };
+	return {
+		period, average_periods: mockAveragePeriods(grain), definitions: [],
+		windows: Object.fromEntries(ids.map((id) => [id, { latest: { value: value(id, 2), n: 58 }, previous: { value: value(id, 4), n: 51 } }])),
+		rows: ids.flatMap((series) => points.map((date, index) => ({
+			period: date, series, value: value(series, index), average: (LEVELS[series] ?? [1])[0], n: 24, proxy: false,
+			partial: false, comparable: true, break: null, dimension: null, thin: false,
+			...(series === 'estimated_human_hours_per_active_hour' ? { size: { ...sizeCoverage, data_start: '2026-10-05', comparability_before: null, comparable_reason: null } } : {}),
+		}))),
+	};
+}
+
+const measure = (value: number | null, numerator: number | null, n: number) => ({ value, numerator, n });
+const workflow = (ref: string, name: string, owner: string, runs: number, first: number, corrections: number) => ({
+	ref, name, owner: { id: ref, label: owner }, runs, history_runs: runs * 3, versions: 2, version: { id: `${ref}-2`, label: '2', started: '2026-12-03' }, verdict: null,
+	measures: { first_try: measure(first, Math.round(runs * first), runs), corrections: measure(corrections, Math.round(runs * corrections), runs), gate_rounds: measure(1.4, Math.round(runs * 1.4), runs), cost: measure(0.62, 0.62 * runs, runs) },
+	cost_partial: false,
+});
+
+function kpi(url: URL) {
+	const tokens = (total: number) => ({ total: { value: total, unknown_records: 0 }, input: { value: total * 0.4, unknown_records: 0 }, cache_write: { value: total * 0.05, unknown_records: 0 }, cache_read: { value: total * 0.5, unknown_records: 0 }, output: { value: total * 0.05, unknown_records: 0 } });
+	return { definition_version: 1, scope: { project: url.searchParams.get('project'), agent: null }, today: '2026-12-22', period: current(mockPeriod(url.searchParams.get('grain'))),
+		kpi: { current: { start: '2026-12-21T07:00:00', end: '2026-12-22T07:00:00', from: '2026-12-14', to: '2026-12-20', tokens: tokens(8_400_000) }, previous: { start: '2026-12-20T07:00:00', end: '2026-12-21T07:00:00', from: '2026-12-07', to: '2026-12-13', tokens: tokens(7_900_000) } } };
+}
+
+/** What the server sends with a failed read. */
+export const REFERENCE = 'K7M4QX';
+const FAILURE = { detail: 'Something went wrong in CORSIA. Try again.', reference: REFERENCE };
+/** The section's own reads after a failure run 5, 15 and 45 seconds apart, then stop. */
+export const GIVES_UP = 90_000;
+
+/**
+ * Serves the section's read for `state`. With `around` (and unless the whole page is meant to be empty) it also serves
+ * figures for the page's other sections, so this one is seen among them. `held` answers the section's read instead.
+ */
+export async function serveMeasurement(page: Page, seeded: Seeded, state: string, held?: () => Promise<{ status: number } | null>, around = true) {
+	// The mock provider's model carries a test name; a person sees a real one in the chat a return lands on.
+	await page.route('**/api/models**', async (route) => {
+		const answer = await route.fetch();
+		await route.fulfill({ response: answer, body: (await answer.text()).replaceAll('Mock Test Model', 'Claude Sonnet') });
+	});
+	await page.route('**/api/measurement/**', async (route) => {
+		const url = new URL(route.request().url());
+		const path = url.pathname;
+		if (path.endsWith('/corrected-mistakes')) {
+			if (state === 'loading') return new Promise<void>(() => {});
+			if (state === 'error' || state === 'error-long') return route.fulfill({ status: 500, json: FAILURE });
+			if (held) { const answer = await held(); if (answer) return route.fulfill({ status: answer.status, json: FAILURE }); }
+			return route.fulfill({ json: countsBody(state) });
+		}
+		if (path.endsWith('/corrected-mistakes/list')) {
+			if (state === 'list-loading') return new Promise<void>(() => {});
+			if (state === 'list-error') return route.fulfill({ status: 500, json: FAILURE });
+			return route.fulfill({ json: listBody(state, seeded, url) });
+		}
+		if (state === 'empty-page' || !around) return route.continue();
+		const grain = url.searchParams.get('grain');
+		if (path.endsWith('/key-figures')) return route.fulfill({ json: kpi(url) });
+		if (path.endsWith('/cost')) return route.fulfill({ json: current(mockCostBody(grain)) });
+		if (path.endsWith('/agents')) return route.fulfill({ json: agentsBody(seeded.project, seeded.threadId, AGENT, url) });
+		if (path.endsWith('/models')) return route.fulfill({ json: { rows: [], min_tasks: 14, token_shares: [], unmatched_failed_turns: 0, unresolved_token_share: 0, total_spend_usd: 0 } });
+		if (path.endsWith('/where-to-look')) return route.continue();
+		if (path.endsWith('/workflows')) {
+			return route.fulfill({ json: { window: { from: '2026-12-14', to: '2026-12-20' }, coverage: { under_workflow: 41, all_tasks: 58 }, total: 3, offset: 0, next_offset: null, workflows: [
+				workflow('client-letters', 'Client letters', 'Correspondence agent', 18, 0.83, 0.22),
+				workflow('price-comparison', 'Supplier price comparison', 'Purchasing agent', 14, 0.79, 0.14),
+				workflow('weekly-schedule', 'Weekly schedule', 'Scheduling agent', 9, 0.89, 0.11),
+			] } });
+		}
+		if (url.searchParams.get('ids')) return route.fulfill({ json: seriesBody(url) });
+		return route.continue();
+	});
+}
+
+/** A live socket the offline state can drop and keep down. */
+export async function droppableSocket(page: Page) {
+	const sockets: { close: () => Promise<void> }[] = [];
+	let down = false;
+	await page.routeWebSocket(/\/ws(\?|$)/, (socket) => {
+		if (down) { void socket.close(); return; }
+		const server = socket.connectToServer();
+		sockets.push(socket);
+		server.onMessage((message) => socket.send(message));
+		socket.onMessage((message) => server.send(message));
+	});
+	const drop = async () => { down = true; await Promise.all(sockets.map((socket) => socket.close())); };
+	/** Lets the app's next attempt to connect through. */
+	return Object.assign(drop, { restore: () => { down = false; } });
+}
+
+export const narrow = (page: Page) => (page.viewportSize()?.width ?? 0) <= 768;
+export const section = (page: Page) => page.getByTestId('measurement-corrected-mistakes');
+
+export async function openSidebarLink(page: Page) {
+	if (narrow(page)) await page.getByRole('button', { name: /^Toggle sidebar/ }).click();
+	await page.getByRole('link', { name: 'Measurement', exact: true }).click();
+}
+
+/** Opens Measurement and, for the states that need it, picks the project or agent. Waits for the section to settle. */
+export async function enterMeasurement(page: Page, state: string) {
+	await loginByUrl(page, { waitForComposer: false });
+	await openSidebarLink(page);
+	await expect(section(page)).toBeVisible({ timeout: 20_000 });
+	if (state === 'empty-project') await selectProjectScope(page, PROJECT);
+	if (state === 'agent' || state === 'empty-agent') {
+		await selectProjectScope(page, PROJECT);
+		await page.getByRole('button', { name: /Showing:/ }).click();
+		await page.getByRole('combobox', { name: 'Search projects and agents' }).fill(AGENT);
+		await page.getByRole('option', { name: new RegExp(`^${AGENT}`) }).first().click();
+	}
+	const says: Record<string, string> = {
+		error: 'Couldn’t load your corrections. Trying again.', empty: 'No corrections recorded.', 'empty-project': `No corrections recorded for ${PROJECT}.`,
+		'empty-agent': `No corrections recorded for ${AGENT}.`, unasked: 'No agent has been asked to sort a correction.',
+	};
+	if (state === 'loading') await expect(page.getByRole('status', { name: 'Loading mistakes you corrected' })).toBeVisible();
+	else if (state === 'error-long') await expect(section(page).getByRole('button', { name: 'Retry' })).toBeVisible({ timeout: GIVES_UP });
+	else await expect(section(page)).toContainText(says[state] ?? 'Counts the corrections CORSIA recognized.');
+	// A change of project or agent reads again; the frame is of the settled screen.
+	await expect(section(page).locator('.refreshing.on')).toHaveCount(0);
+}
+
+export const countButton = (page: Page, list: ListId) => section(page).locator(`button.count[data-opener="${list}"]`);
+export const listItems = (page: Page, list: ListId) => section(page).locator(`[data-list="${list}"] li.point`);
+
+/** Presses a count and waits for its list. */
+export async function openList(page: Page, list: ListId) {
+	await countButton(page, list).click();
+	await expect(countButton(page, list)).toHaveAttribute('aria-expanded', 'true');
+	await expect(listItems(page, list).first()).toBeVisible();
+}
+export async function showAll(page: Page, list: ListId) {
+	await section(page).locator(`[data-list="${list}"]`).getByRole('button', { name: /^Show all/ }).click();
+	await expect(section(page).locator(`[data-list="${list}"]`).getByRole('button', { name: 'Show fewer' })).toBeVisible({ timeout: 60_000 });
+}
+
+/** Opens one listed point, then comes back by the sidebar. */
+export async function openAndReturn(page: Page, list: ListId, index: number) {
+	await listItems(page, list).nth(index).locator('button.link').click();
+	await expect(page.locator('.measurement-scroller')).toHaveCount(0);
+	await openSidebarLink(page);
+	await expect(section(page)).toContainText('Counts the corrections CORSIA recognized.');
+}

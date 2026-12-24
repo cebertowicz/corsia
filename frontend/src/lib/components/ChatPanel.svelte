@@ -199,7 +199,7 @@
 	const jumpToChatReply = useChatReplyJumper({
 		pager: () => pager, runs: () => focusRuns, loads: () => runLoads,
 		loadOlder: loadOlderMessages, loadRun: run => loadRunRange(run, runLoader), element: () => messagesEl,
-		generation: () => pagerGeneration,
+		generation: () => pagerGeneration, holdLandings: () => messageListRef?.holdLandings(),
 	});
 	let focusSeen: boolean | undefined; // a changed Focus setting changes what a page holds: start over
 	$effect(() => {

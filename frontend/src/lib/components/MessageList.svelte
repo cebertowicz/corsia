@@ -221,6 +221,8 @@
 		cancelInitialLanding();
 		scrollControl.noteUserScroll();
 	}
+	/** The reader asked for one message in this chat: like their own scroll, it ends this visit's landings. */
+	export const holdLandings = onUserScrollIntent;
 	function onWheel(e: WheelEvent) {
 		onUserScrollIntent();
 		if (e.deltaY < 0) loadOlderIfTopInView(); // no scroll event exists at scrollTop 0

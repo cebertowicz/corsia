@@ -11,6 +11,7 @@
 	import MeasurementCost from './MeasurementCost.svelte';
 	import MeasurementKpiRow from './MeasurementKpiRow.svelte';
 	import MeasurementWorkflows from './MeasurementWorkflows.svelte';
+	import MeasurementCorrectedMistakes from './MeasurementCorrectedMistakes.svelte';
 
 	let { onClose = null }: {
 		/** The doorway that opened this surface; Close returns to exactly that origin (PL-2). */
@@ -147,6 +148,7 @@
 
 	{#if !noActivity}
 	<MeasurementOutcomeRates attention={panelState('attention')} asks={panelState('asks')} firstTry={panelState('first-try')} onRetry={(panel) => void loadMeasurementPanel(panel)} />
+	{/if}{#if scopeReady}<MeasurementCorrectedMistakes />{/if}{#if !noActivity}
 	<MeasurementKeptPanels outcomes={panelState('outcomes')} alignment={panelState('alignment')} asks={panelState('asks')} rejections={panelState('rejections')} tokens={panelState('tokens')} onRetry={(panel) => void loadMeasurementPanel(panel)} />
 	{/if}
 

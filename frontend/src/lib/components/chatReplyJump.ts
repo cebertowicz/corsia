@@ -15,16 +15,36 @@ export type JumpPort = {
 	loadRun: (run: RunStub) => Promise<void>;
 	element: () => HTMLElement | undefined;
 	generation: () => number;
+	/** Stops this visit's own landings (last read, live edge), so they cannot take the reader off a message they asked for. */
+	holdLandings?: () => void;
 };
 
-type Item = { destination: AttentionDestination; threadId: string; generation: number; version: number };
+type Target = Pick<AttentionDestination, 'id' | 'seq' | 'cid' | 'user_message_id'>;
+/** `whole`: the message itself is the target, not a comment on it. */
+type Item = { destination: Target; threadId: string; generation: number; version: number; whole?: boolean };
+
+/** Goes to a message and marks it until the reader's next press or key, as a document keeps the comment it landed on marked. */
+function landOnMessage(row: HTMLElement | null | undefined) {
+	if (!row) return;
+	row.scrollIntoView({ block: 'center' });
+	row.tabIndex = -1;
+	row.focus({ preventScroll: true });
+	row.classList.add('chat-message-landed');
+	const clear = () => {
+		row.classList.remove('chat-message-landed');
+		for (const input of ['pointerdown', 'keydown']) window.removeEventListener(input, clear, true);
+	};
+	for (const input of ['pointerdown', 'keydown']) window.addEventListener(input, clear, true);
+}
 
 export function createChatReplyJumper(port: JumpPort) {
 	let pending: Item | null = null;
 	let version = 0;
 	let running = false;
 	const current = (item: Item) =>
-		item.version === version && item.threadId === get(activeThreadId) && item.generation === port.generation();
+		item.version === version && item.threadId === get(activeThreadId)
+		// A chat just opened can read its first page again; its message is still the one asked for.
+		&& (item.whole || item.generation === port.generation());
 	const loadedFor = (item: Item) => get(messages).some(row => row.thread_id === item.threadId && row.id === item.destination.id);
 	const stubFor = (item: Item) => port.runs().find(run => run.firstSeq <= item.destination.seq! && item.destination.seq! <= run.lastSeq);
 	/** A page or Focus run read the jump needs is in flight or failed; its settling resumes the jump. */
@@ -37,7 +57,7 @@ export function createChatReplyJumper(port: JumpPort) {
 
 	async function run(item: Item): Promise<boolean> {
 		const { destination, threadId } = item;
-		const target = { threadId, messageId: destination.id, seq: destination.seq!, cid: destination.cid! };
+		const target = { threadId, messageId: destination.id, seq: destination.seq!, cid: destination.cid };
 		const loaded = () => loadedFor(item);
 		const stub = () => stubFor(item);
 		while (!loaded() && !stub() && port.pager().hasMore && !port.pager().error && !port.pager().loading && current(item)) {
@@ -62,6 +82,11 @@ export function createChatReplyJumper(port: JumpPort) {
 			return false;
 		}
 		const element = port.element();
+		if (item.whole) {
+			chatReplyJump.set(null);
+			landOnMessage(element?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(target.messageId)}"]`));
+			return false;
+		}
 		const comment = get(messages).find(message => message.id === target.messageId && message.thread_id === threadId)
 			?.chat_comments?.find(comment => comment.cid === target.cid && (!destination.user_message_id || comment.user_message_id === destination.user_message_id));
 		// The highlight when the comment's text is still in the message; otherwise the detached thread rendered under it.
@@ -101,6 +126,11 @@ export function createChatReplyJumper(port: JumpPort) {
 			const threadId = get(activeThreadId);
 			if (!threadId || !destination.cid || typeof destination.seq !== 'number') return;
 			pending = { destination, threadId, generation: port.generation(), version: ++version };
+			resume();
+		},
+		jumpToMessage(message: { threadId: string; messageId: string; seq: number }) {
+			port.holdLandings?.();
+			pending = { destination: { id: message.messageId, seq: message.seq }, threadId: message.threadId, generation: port.generation(), version: ++version, whole: true };
 			resume();
 		},
 		resume,

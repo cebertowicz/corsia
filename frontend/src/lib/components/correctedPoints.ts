@@ -1,0 +1,113 @@
+/** What "Mistakes you corrected" reads, and the words it says for each part. */
+
+export type ListId = 'waiting' | 'sorted' | 'set_aside';
+
+export type Counts = {
+	/** The day CORSIA first asked an agent to sort a correction; null when it never has. */
+	since: string | null;
+	waiting: number;
+	sorted_points: number;
+	sorted_corrections: number;
+	set_aside: number;
+	/** Whether any correction is recorded here at all, asked about or not. */
+	any_recorded: boolean;
+};
+
+export type Source = {
+	kind: 'message' | 'chat_comment' | 'doc_comment' | 'decision_answer';
+	thread_id?: string | null; message_id?: string | null; seq?: number | null;
+	artifact_id?: string | null; external_id?: string | null; path?: string | null; title?: string | null; comment_id?: string | null;
+};
+export type About = { task_id: string; title: string | null; step_id: string | null; step_title: string | null; private?: boolean };
+export type Ended = 'fixed' | 'instruction' | 'watch' | 'lesson' | 'workflow' | 'dropped';
+
+/** One listed point. A private one carries only what the first line needs. */
+export type Point = {
+	subject_key: string;
+	/** Null while it waits: how many points a correction makes is known only once its agent sorts it. */
+	point: number | null;
+	/** How many points its correction has, set-aside ones included. Null while it waits. */
+	points?: number | null;
+	made_at: string; agent_id: string; agent_name: string; private: boolean;
+	/** A private point's chat, which is all it opens. */
+	thread_id?: string;
+	source?: Source;
+	/** Null when it was sorted before CORSIA recorded it, or when the person stated a rule and nothing went wrong. */
+	went_wrong?: string | null;
+	/** Empty: the agent could not tell. Null: sorted before CORSIA recorded it. */
+	about?: About[] | null;
+	instruction_file?: { path: string; name: string | null; private?: boolean } | null;
+	ended?: Ended | null;
+	/** Why the agent dropped it. */
+	ended_reason?: string | null;
+};
+export type Page = { items: Point[]; next_offset: number | null };
+
+export const num = (value: number) => value.toLocaleString('en-US');
+const corrections = (count: number) => `${num(count)} ${count === 1 ? 'correction' : 'corrections'}`;
+const points = (count: number) => `${num(count)} ${count === 1 ? 'point' : 'points'}`;
+
+export const keyOf = (item: Point) => `${item.subject_key}#${item.point ?? 0}`;
+
+/** Each count that is above zero: the pressed words, then the rest of its sentence. */
+export function countLines(counts: Counts): { id: ListId; total: number; count: string; rest: string }[] {
+	const lines: { id: ListId; total: number; count: string; rest: string }[] = [
+		{ id: 'waiting', total: counts.waiting, count: corrections(counts.waiting), rest: ` ${counts.waiting === 1 ? 'is' : 'are'} waiting for ${counts.waiting === 1 ? 'its' : 'their'} agent to work out what to change.` },
+		{ id: 'sorted', total: counts.sorted_points, count: points(counts.sorted_points), rest: `, from ${corrections(counts.sorted_corrections)}, ${counts.sorted_points === 1 ? 'was' : 'were'} sorted.` },
+		{ id: 'set_aside', total: counts.set_aside, count: points(counts.set_aside), rest: ` ${counts.set_aside === 1 ? 'was' : 'were'} set aside by ${counts.set_aside === 1 ? 'its' : 'their'} agent as not a correction: a new request, or a change of mind.` },
+	];
+	return lines.filter((line) => line.total > 0);
+}
+
+/** Where it was made, as the words that open it. */
+export function placeOf(item: Point): string {
+	const source = item.source;
+	if (item.private) return 'in Local only work';
+	if (!source) return 'in chat';
+	if (source.kind === 'doc_comment') {
+		const name = source.title || source.path?.split('/').pop();
+		return name ? `on “${name}”` : 'on a document';
+	}
+	if (source.kind === 'decision_answer') return source.title ? `on the decision “${source.title}”` : 'on a decision';
+	return source.kind === 'chat_comment' ? 'in a chat comment' : 'in chat';
+}
+
+const ENDED: Record<Exclude<Ended, 'dropped'>, string> = {
+	fixed: 'Fixed.',
+	instruction: 'Written into an instruction.',
+	workflow: 'Written into a workflow.',
+	lesson: 'Saved as a lesson.',
+	watch: 'Watched for a repeat.',
+};
+function endedText(item: Point): string {
+	if (!item.ended) return 'No closing answer yet.';
+	if (item.ended === 'dropped') return item.ended_reason ? `Dropped: ${item.ended_reason}` : 'Dropped.';
+	return ENDED[item.ended];
+}
+
+/** The sentence under a sorted point's first line. */
+export function wentWrongText(item: Point): string {
+	if (item.went_wrong) return `What went wrong: “${item.went_wrong}”`;
+	return item.about ? 'A rule you stated. No wrong call to record.' : 'What went wrong: not recorded';
+}
+
+function aboutText(about: About[]): string {
+	if (!about.length) return 'not known';
+	const shown = about.filter((task) => !task.private).map((task) => {
+		const title = task.title ?? 'a task with no name';
+		return task.step_title ? `${title} (${task.step_title})` : title;
+	});
+	const hidden = about.length - shown.length;
+	if (hidden) shown.push(`${num(hidden)} ${hidden === 1 ? 'task' : 'tasks'} in Local only work`);
+	return shown.join(', ');
+}
+
+/** The labelled lines under a sorted point. */
+export function factsOf(item: Point): { label: string; value: string }[] {
+	const file = item.instruction_file;
+	return [
+		...(item.about ? [{ label: 'About', value: aboutText(item.about) }] : []),
+		...(file ? [{ label: 'Instruction written in', value: file.private ? 'a file in Local only work' : file.name || file.path }] : []),
+		{ label: 'How it ended', value: endedText(item) },
+	];
+}
