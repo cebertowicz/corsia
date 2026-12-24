@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from infra import data_version, database_migrations, startup_progress
-from infra.migration_plan import DataTooOldError, MigrationError, plan_steps
+from infra.migration_plan import UPGRADING_RELEASE, DataTooOldError, MigrationError, plan_steps
 from infra.schema import SCHEMA_VERSION
 from service_script_fixtures import fake_checkout
 
@@ -162,6 +162,10 @@ def test_a_restart_refuses_old_data_before_it_drains_or_stops(tmp_path, command,
     # v0.5.3 can't record its restart in data below version 114, so there it doesn't wait for running work.
     assert lines[1] == "Let your agents finish what they’re working on first: the restart below can cut it off."
     assert lines[2] == f"In {tmp_path / 'checkout'}, run:"
+    # The script spells the release out itself, so a changed release must change here too.
+    tag = f"v{UPGRADING_RELEASE['version']}"
+    assert lines[4] == f"  git fetch origin tag {tag} && git checkout {tag}"
+    assert UPGRADING_RELEASE["url"].endswith(f"/{tag}")
     assert not trace.exists()
     assert database.read_bytes() == before
 
