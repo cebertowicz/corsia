@@ -3,6 +3,7 @@ import { activeThreadId, messages } from '$lib/stores/threads';
 import { createPager } from '$lib/messagePager';
 import { createChatReplyJumper } from './chatReplyJump';
 import type { RunLoad, RunStub } from '$lib/focusRuns';
+import { MessageListScrollControl, onReaderPlaced } from './messageListScrollControl';
 
 const destination = (id: string) => ({ pane: 'chat-replies', id, seq: 5, cid: 'c1' });
 const row = (id: string, thread = 't1') => ({ id, thread_id: thread, seq: 5, chat_comments: [{ id: `comment-${id}`, cid: 'c1' }] } as never);
@@ -126,5 +127,52 @@ describe('reply navigation while the pager settles', () => {
 		loads = { last: load({ error: false }) };
 		jumper.resume();
 		await vi.waitFor(() => expect(element.querySelector('[data-comment-ids]')?.classList.contains('chat-reply-mark-landed')).toBe(true));
+	});
+});
+
+describe('a reply jump while the newest message is still growing', () => {
+	const VIEWPORT = 500;
+	const REPLY_AT = 300;
+
+	it('leaves the reader at the reply when a line lands in the same frame', async () => {
+		let content = 5000;
+		let top = content - VIEWPORT;
+		Object.defineProperties(element, {
+			scrollHeight: { get: () => content },
+			clientHeight: { get: () => VIEWPORT },
+			scrollTop: { get: () => top, set: (next: number) => { top = Math.max(0, Math.min(next, content - VIEWPORT)); } },
+		});
+		// Letting go of the end cancels its frame, so these frames can be cancelled.
+		const cancelled = new Set<number>();
+		let frame = 0;
+		vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { const id = ++frame; queueMicrotask(() => { if (!cancelled.has(id)) fn(0); }); return id; });
+		vi.stubGlobal('cancelAnimationFrame', (id: number) => { cancelled.add(id); });
+		let nearBottom = true;
+		const follow = new MessageListScrollControl(() => element, (near) => { nearBottom = near; }, () => {});
+		const { jumper } = setup();
+		onReaderPlaced(element, () => follow.noteUserScroll());
+		messages.set([row('a')]);
+		// The streaming reply follows the end, its next line is drawn, and the jump lands, all inside one frame.
+		HTMLElement.prototype.scrollIntoView = vi.fn(() => { follow.writeBottom(); content += 24; element.scrollTop = REPLY_AT; });
+
+		jumper.jump(destination('a'));
+		await vi.waitFor(() => expect(element.querySelector('[data-comment-ids]')?.classList.contains('chat-reply-mark-landed')).toBe(true));
+		for (let i = 0; i < 10; i++) await Promise.resolve();
+
+		expect(element.scrollTop).toBe(REPLY_AT);
+		expect(nearBottom).toBe(false);
+	});
+
+	it('says nothing when the reply is not in the chat', async () => {
+		const placed = vi.fn();
+		onReaderPlaced(element, placed);
+		const { jumper, loadOlder } = setup();
+		loadOlder.mockImplementation(async () => { messages.set([{ ...(row('a') as object), chat_comments: [] } as never]); });
+
+		jumper.jump(destination('a'));
+		await vi.waitFor(() => expect(loadOlder).toHaveBeenCalledTimes(1));
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+
+		expect(placed).not.toHaveBeenCalled();
 	});
 });
