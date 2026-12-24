@@ -449,8 +449,9 @@ def require_backup_room(source: Path, from_version: int) -> None:
     and a refusal then names the clone's smaller need. What deleting older backups
     would free is read last, only when neither fits as the disk stands: macOS can
     take minutes to answer it for a large cloned backup, and an update waits on
-    this check. A pass is not leave to copy pages: ``_ensure_backup_room`` checks
-    the copy's own room.
+    this check. Running work can change the need and the free space meanwhile, so
+    both backups are weighed again after it. A pass is not leave to copy pages:
+    ``_ensure_backup_room`` checks the copy's own room.
     """
     required, free, _ = _backup_room_state(source)
     if free >= required:
@@ -462,8 +463,10 @@ def require_backup_room(source: Path, from_version: int) -> None:
     if free >= required:
         return
     if clones:
-        raise _backup_room_error(source, from_version, _clone_room(source), free, clone=True)
-    raise _backup_room_error(source, from_version, required, free)
+        required = _clone_room(source)
+        if free >= required:
+            return
+    raise _backup_room_error(source, from_version, required, free, clone=clones)
 
 
 def pre_migration_backups(source: Path) -> list[Path]:
