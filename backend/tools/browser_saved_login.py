@@ -51,7 +51,7 @@ async def fill_item(thread_id: str, saved_item: object, selector: str, minutes: 
     items = await asyncio.to_thread(saved_items.list_items)
     if not isinstance(saved_item, str) or saved_item not in {item.name for item in items}:
         listed = ", ".join(f'{item.name} ("{item.label}")' for item in items)
-        # A list of names isn't refused(): a failed call's first line shows in the chat.
+        # The line that lists the items isn't refused() yet; see its docstring.
         return NO_ITEM.format(items=listed) if listed else browser_login_fill.refused(NO_ITEMS)
     requested = None if minutes is None else minutes * 60
     return await browser_item_fill.fill_saved_item(thread_id, saved_item, selector, requested_seconds=requested)
@@ -91,7 +91,7 @@ async def _no_match(thread_id: str) -> str:
         read_no_site = url == READ_NO_SITE or url is not None and urlsplit(url).scheme == "http"
         return browser_login_fill.refused(NO_MATCH + (NO_ONE_SITE if read_no_site else NO_PAGE))
     usernames = await asyncio.to_thread(browser_login_fill.usable_usernames, thread_id, site)
-    if usernames:  # a list isn't refused(): a failed call's first line shows in the chat
+    if usernames:  # the line that lists them isn't refused() yet; see its docstring
         return NO_MATCH + ON_PAGE.format(site=site, usernames=", ".join(usernames))
     return browser_login_fill.refused(NO_MATCH + NONE_ON_PAGE.format(site=site))
 

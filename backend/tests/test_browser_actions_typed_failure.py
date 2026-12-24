@@ -3,10 +3,9 @@
 A timed-out wait and a saved login or item that wasn't filled are plain sentences, so the prefix rule read
 them as done (corsia#4149). The pages, browser sessions and approvals are the fill executor tests' own.
 
-Some saved-fill lines stay done on purpose. A failed call's first line shows in the chat, so a line that names a
-username or lists what may be used is left as it was, and so is a refused request to approve a saved login. A line
-that says the person declined, or says to stop, is failed unless it names the username. The tests named
-"stays_done" pin the lines left as they were; change them only on purpose.
+Some lines of a fill that failed aren't converted yet: those that name a username, or list usernames or items. A
+failed call's first line shows in the chat, so they need new wording first. The tests named "not_converted_yet" pin
+them as they are until then; they are not a rule that such a line reads done.
 """
 
 from __future__ import annotations
@@ -33,6 +32,18 @@ _HINT = "Analyze the error above"
 _HANDED = {"not_clean", "get_form", "rejected"}  # the person gets the sign-in, so the call isn't a failure
 _NAMES_USER = {"no_field", "uncertain"}  # these lines name the username
 _LOGIN = {"site": logins.SITE, "username": logins.USER}
+FILLS = fill.saved_login_fills
+_OUT_OF_DATE = saved_fill_identity._OUT_OF_DATE.format(site=logins.SITE, username=logins.USER)
+# Every other refusal an approval request can raise; none names the username.
+_REFUSALS = [
+    FILLS.FillDurationError(saved_fill_identity.DURATION_REFUSAL),
+    FILLS.FillApprovalError(saved_fill_identity._NO_THREAD),
+    FILLS.FillApprovalError(saved_fill_identity._OTHER_THREAD),
+    FILLS.FillApprovalError(fill.saved_logins._NO_LOGIN),
+    FILLS.FillApprovalNotTheirs(saved_fill_identity._NOT_THEIRS),
+    FILLS.FillApprovalNotFound(FILLS._NO_REQUEST),
+    FILLS.FillApprovalError(FILLS._NOT_CURRENT),
+]
 
 
 def _failed(text: str) -> str:
@@ -125,7 +136,7 @@ async def test_a_saved_login_that_was_filled_and_sent_is_done(login_world, monke
 
 
 @pytest.mark.parametrize("status", sorted(_NAMES_USER))
-async def test_a_login_line_that_names_the_username_stays_done_with_no_hint(left_login, status):
+async def test_a_login_line_that_names_the_username_is_not_converted_yet(left_login, status):
     text = _done(await left_login(status))
     assert text == fill.REFUSED[status].format(site=logins.SITE, username=logins.USER) and logins.USER in text
 
@@ -145,7 +156,7 @@ async def test_a_sign_in_the_person_declined_is_failed_and_names_no_username(log
 
 
 @pytest.mark.parametrize("declined", [browser_control.PERSON_STEP_DECLINED, browser_control.PASSWORD_DECLINED])
-async def test_a_declined_sign_in_whose_line_names_the_username_stays_done_with_no_hint(login_world, left_login, declined):  # noqa: F811
+async def test_a_declined_sign_in_whose_line_names_the_username_is_not_converted_yet(login_world, left_login, declined):  # noqa: F811
     login_world.owner.declare = BrowserSessionError(declined)
     text = _done(await left_login("rejected"))
     assert text.endswith(declined) and logins.USER in text
@@ -158,26 +169,75 @@ async def test_a_sign_in_that_may_not_have_reached_the_person_is_failed(login_wo
     assert _failed(await left_login(status)) == browser_control.DECLARATION_NOT_RECORDED
 
 
-async def test_an_out_of_date_login_stays_done_with_no_hint_unless_its_step_wasnt_recorded(
-        login_world, monkeypatch, agent_gets):  # noqa: F811
+@pytest.fixture
+def asks(login_world, monkeypatch, agent_gets):  # noqa: F811
+    """A saved-login fill with no live approval, as an agent gets it; `request` stands in for the approval request."""
     login_world.grants = [False]
     monkeypatch.setattr(fill, "login_named", lambda *_args: login_world.login_id)
-    refusal = saved_fill_identity._OUT_OF_DATE.format(site=logins.SITE, username=logins.USER)
 
-    def request(*_args, **_kwargs):
-        raise fill.saved_login_fills.FillApprovalError(refusal)
+    async def ask(request=None) -> str:
+        if request is not None:
+            monkeypatch.setattr(FILLS, "request_fill", request)
+        return await agent_gets(logins.THREAD, saved_login=_LOGIN)
 
-    monkeypatch.setattr(fill.saved_login_fills, "request_fill", request)
-    assert _done(await agent_gets(logins.THREAD, saved_login=_LOGIN)) == refusal  # updated since the request read it
+    return ask
+
+
+async def test_an_out_of_date_login_is_not_converted_yet_unless_its_step_wasnt_recorded(login_world, asks):  # noqa: F811
     fill.saved_logins.mark_out_of_date(login_world.login_id)
+    assert browser_control.PERSON_STEP in _done(await asks())
     login_world.owner.declare = BrowserSessionError(browser_control.PERSON_STEP_DECLINED)
-    text = _done(await agent_gets(logins.THREAD, saved_login=_LOGIN))
-    assert text == f"{refusal} {browser_control.PERSON_STEP_DECLINED}"
+    assert _done(await asks()) == f"{_OUT_OF_DATE} {browser_control.PERSON_STEP_DECLINED}"
     login_world.owner.declare = RuntimeError("down")
-    assert _failed(await agent_gets(logins.THREAD, saved_login=_LOGIN)) == browser_control.DECLARATION_NOT_RECORDED
+    assert _failed(await asks()) == browser_control.DECLARATION_NOT_RECORDED
 
 
-async def test_a_no_match_that_lists_usernames_or_items_stays_done_with_no_hint(item_world, monkeypatch, agent_gets):  # noqa: F811
+@pytest.mark.parametrize("since", ["deleted", "updated"])
+async def test_an_out_of_date_refusal_never_fails_with_the_username_when_the_login_changes_after_it(
+        login_world, asks, since):  # noqa: F811
+    fill.saved_logins.mark_out_of_date(login_world.login_id)
+    real = FILLS.request_fill
+
+    def request(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        except FILLS.FillLoginOutOfDate:
+            if since == "deleted":
+                fill.saved_logins.delete_login(login_world.login_id)
+            else:
+                with write_transaction(None, scope="test_login_updated") as db:
+                    db.execute("UPDATE saved_logins SET status = ? WHERE id = ?",
+                               (fill.saved_logins.STATUS_OK, login_world.login_id))
+            raise
+
+    assert _done(await asks(request)) == _OUT_OF_DATE
+    assert not login_world.owner.declared
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+@pytest.mark.parametrize("refusal", _REFUSALS, ids=lambda refusal: str(refusal)[:30])
+async def test_every_other_refused_approval_request_is_failed(login_world, asks, refusal, deleted):  # noqa: F811
+    def request(*_args, **_kwargs):
+        if deleted:
+            fill.saved_logins.delete_login(login_world.login_id)
+        raise refusal
+
+    text = _failed(await asks(request))
+    assert text == str(refusal) and logins.USER not in text and _HINT not in text
+
+
+async def test_a_refused_request_whose_login_went_out_of_date_still_gives_the_person_the_sign_in(login_world, asks):  # noqa: F811
+    def request(*_args, **_kwargs):
+        fill.saved_logins.mark_out_of_date(login_world.login_id)
+        raise FILLS.FillApprovalError(FILLS._NOT_CURRENT)
+
+    assert _done(await asks(request)).startswith(f"{FILLS._NOT_CURRENT} {browser_control.PERSON_STEP}")
+    login_world.owner.declare = BrowserSessionError(browser_control.PERSON_STEP_DECLINED)
+    text = _failed(await asks(request))
+    assert text == f"{FILLS._NOT_CURRENT} {browser_control.PERSON_STEP_DECLINED}" and logins.USER not in text
+
+
+async def test_a_no_match_that_lists_usernames_or_items_is_not_converted_yet(item_world, monkeypatch, agent_gets):  # noqa: F811
     async def on_page(_thread_id):
         return logins.SITE
 

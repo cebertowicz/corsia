@@ -55,6 +55,7 @@ from infra.saved_fill_identity import (
     DURATION_REFUSAL as _DURATION, MAX_GRANT_SECONDS as MAX_GRANT_SECONDS, MIN_GRANT_SECONDS as MIN_GRANT_SECONDS,
     FillApprovalError as FillApprovalError, FillApprovalNotFound as FillApprovalNotFound,
     FillApprovalNotTheirs as FillApprovalNotTheirs, FillDurationError as FillDurationError,
+    FillLoginOutOfDate as FillLoginOutOfDate,
     context_thread as _context_thread, duration as _duration, own_thread as _own_thread,
     thread_record as thread_record, usable_login as usable_login,
 )

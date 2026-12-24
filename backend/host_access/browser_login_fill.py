@@ -76,8 +76,8 @@ MAX_MINUTES = saved_login_fills.MAX_GRANT_SECONDS // 60
 
 
 def refused(text: str) -> ToolResultText:
-    """A fill's text that reads failed. A failed call's first line shows in the chat, so a text that names a username
-    isn't one."""
+    """A fill's text that reads failed. Not every line of a fill that failed is one yet: a failed call's first line
+    shows in the chat, so those that name a username, or list usernames or items, need new wording first (#4149)."""
     return ToolResultText(text, failed=True)
 
 
@@ -132,7 +132,9 @@ async def _ask(thread_id: str, login_id: str, requested_seconds: int | None) -> 
     except saved_login_fills.FillApprovalNotTheirs as refusal:
         return refused(str(refusal))  # nothing about another person's login reaches this person, a sign-in step included
     except saved_login_fills.FillApprovalError as refusal:
-        text = str(refusal)  # may name the username, so it isn't refused()
+        # By its type, never by the login read below, which may have changed since: only this refusal names the username.
+        named = isinstance(refusal, saved_login_fills.FillLoginOutOfDate)
+        text = str(refusal) if named else refused(str(refusal))
         try:
             login = await asyncio.to_thread(saved_logins.get_login, login_id)
         except ValueError:
@@ -327,13 +329,13 @@ async def _result(owner: Any, thread_id: str, login: saved_logins.SavedLogin, st
         return await _person_step(owner, thread_id, login, refused(_PERSON_SIGNS_IN[status].format(site=login.site)))
     line = UNKNOWN if status == "unknown" else REFUSED[status]
     text = line.format(site=login.site, username=login.username)
-    return text if "{username}" in line else refused(text)
+    return text if "{username}" in line else refused(text)  # one that names the username isn't converted yet
 
 
 async def _person_step(owner: Any, thread_id: str, login: saved_logins.SavedLogin, lead: str) -> str:
     """Give the sign-in to the person; `lead` with the step's text, or DECLARATION_NOT_RECORDED.
 
-    A step the person declined reads failed only when `lead` is refused(): a lead that names the username isn't."""
+    A step the person declined takes `lead`'s verdict; the leads that name the username aren't refused() yet."""
     try:
         await owner.declare_person_step(thread_id, f"Sign in to {urlsplit(login.site).netloc} yourself.")
     except BrowserSessionError as exc:
