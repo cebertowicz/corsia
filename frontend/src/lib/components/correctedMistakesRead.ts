@@ -34,6 +34,21 @@ export async function glide(box: HTMLElement, top: number) {
 	}
 }
 
+/**
+ * Runs `apply` whenever `page` changes, until the person scrolls or presses, or the returned stop is called; then `done`.
+ * The first observer answers new content before a frame is drawn with it, the second what only layout changes.
+ */
+export function holdPlace(page: HTMLElement, apply: () => void, done: () => void) {
+	const drawn = new MutationObserver(apply);
+	drawn.observe(page, { childList: true, subtree: true, characterData: true });
+	const sized = new ResizeObserver(apply);
+	sized.observe(page);
+	const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+	const stop = () => { drawn.disconnect(); sized.disconnect(); for (const input of inputs) window.removeEventListener(input, stop); done(); };
+	for (const input of inputs) window.addEventListener(input, stop, { passive: true });
+	return stop;
+}
+
 export type Flags = Record<ListId, boolean>;
 type Return = { scope: MeasurementScope; opener: string; top: number; sectionTop: number; open: Flags; full: Flags; names: Record<string, boolean> };
 /** This section's own entry, apart from the one the Workflows table keeps. */

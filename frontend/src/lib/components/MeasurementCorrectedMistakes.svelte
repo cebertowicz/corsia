@@ -28,7 +28,7 @@
  import Spinner from './ui/Spinner.svelte';
  import { FAILED, find, LEFT, openWhereMade, type Failure, type Gone } from './correctedPointOpen';
  import { countLines, keyOf, num } from './correctedPoints';
- import { dropReturn, glide, keepReturn, read, referenceOf, superseded, takeReturn, type Flags } from './correctedMistakesRead';
+ import { dropReturn, glide, holdPlace, keepReturn, read, referenceOf, superseded, takeReturn, type Flags } from './correctedMistakesRead';
 
  const FIRST = 5;
  /** One more than is shown first: "Show all" is offered only when it would add two rows or more. */
@@ -69,6 +69,8 @@
  /** The app's pacing for a read that keeps failing: it gives up after its last try. */
  const again = createReviewBarRetry(() => void load('timer'));
  let returning = saved;
+ /** The row a return went to, until the lists have been read again: that can take the row, and the focus with it. */
+ let returnedTo = saved?.opener;
  let stopHolding: (() => void) | null = null;
 
  const scopeKey = $derived(keyFor($measurementScope));
@@ -150,6 +152,10 @@
    }, by === 'press');
    restore();
    await Promise.all(countLines(counts).filter((line) => open[line.id] && !busy[line.id]).map((line) => renew(line.id)));
+   await tick();
+   if (controller !== next || !returnedTo) return;
+   const row = returnedTo; returnedTo = undefined;
+   if (document.activeElement === document.body) (rowOf(row) ?? standIn(row.split(':')[0] as ListId))?.focus({ preventScroll: true });
   } catch (problem) {
    if (controller !== next) return;
    console.warn('[corrected-mistakes] load failed', problem);
@@ -235,19 +241,11 @@
   const box = scroller();
   const page = root?.parentElement;
   if (!box || !page) return;
-  const pressed = () => root?.querySelector<HTMLElement>(`[data-opener="${CSS.escape(opener)}"]`);
-  const apply = () => { const row = pressed(); const off = row ? topOf(box, row) - top : topOf(box) - sectionTop; if (Math.abs(off) >= 0.5) box.scrollTop += off; };
+  const apply = () => { const row = rowOf(opener); const off = row ? topOf(box, row) - top : topOf(box) - sectionTop; if (Math.abs(off) >= 0.5) box.scrollTop += off; };
   apply();
-  pressed()?.focus({ preventScroll: true });
+  rowOf(opener)?.focus({ preventScroll: true });
   // What is above can still change height as it is read again: the row, or the section once the row is gone, keeps its place until the person moves.
-  // The first observer answers their new content before a frame is drawn with it, the second what only layout changes.
-  const drawn = new MutationObserver(apply);
-  drawn.observe(page, { childList: true, subtree: true, characterData: true });
-  const sized = new ResizeObserver(apply);
-  sized.observe(page);
-  const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
-  stopHolding = () => { drawn.disconnect(); sized.disconnect(); for (const input of inputs) window.removeEventListener(input, stopHolding!); stopHolding = null; };
-  for (const input of inputs) window.addEventListener(input, stopHolding, { passive: true });
+  stopHolding = holdPlace(page, apply, () => { stopHolding = null; });
  }
  // Drawn from the last read, a return takes its place before the first paint.
  onMount(() => { if (shown) restore(); });
@@ -265,6 +263,9 @@
  }
  const listOf = (id: ListId) => root?.querySelector<HTMLElement>(`[data-list="${id}"]`) ?? undefined;
  const countOf = (id: ListId) => root?.querySelector<HTMLElement>(`[data-opener="${id}"]`) ?? undefined;
+ const rowOf = (opener: string) => root?.querySelector<HTMLElement>(`[data-opener="${CSS.escape(opener)}"]`);
+ /** What takes the focus of a row that left. A list that emptied can still be on the page, closing up, and can't take it. */
+ const standIn = (id: ListId) => lines.some((line) => line.id === id) ? countOf(id) : heading();
  async function showFewer(id: ListId) {
   const box = scroller();
   const line = listOf(id)?.querySelector<HTMLElement>('.line');
@@ -291,8 +292,7 @@
   leaving = false;
   if (lines.some((line) => line.id === id) && rows[id]?.items.some((other) => keyOf(other) === keyOf(item))) return false;
   toasts.show(LEFT[why]);
-  // A list that emptied is still on the page while it closes up, and can't take the focus.
-  (lines.some((line) => line.id === id) ? countOf(id) : heading())?.focus({ preventScroll: true });
+  standIn(id)?.focus({ preventScroll: true });
   return true;
  }
 

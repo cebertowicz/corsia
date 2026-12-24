@@ -33,7 +33,7 @@ afterEach(() => {
 	measurementScope.set({ project: 'all', agent: null });
 });
 
-async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Point[]>> = {}) {
+async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Point[]>> = {}, scroller = false) {
 	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 	vi.stubGlobal('fetch', vi.fn(async (address: string) => {
 		const url = new URL(address, 'http://x');
@@ -46,6 +46,7 @@ async function shown(counts: Partial<Counts>, lists: Partial<Record<ListId, Poin
 		return { ok: true, status: 200, json: async () => ({ items: all.slice(from, end), next_offset: end < all.length ? end : null }) };
 	}));
 	host = document.body.appendChild(document.createElement('div'));
+	if (scroller) host.className = 'measurement-scroller';
 	component = mount(MeasurementCorrectedMistakes, { target: host });
 	await vi.waitFor(() => { flushSync(); expect(host.querySelector('.loaded')).not.toBeNull(); });
 }
@@ -212,6 +213,51 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 		await shown({}, { sorted: [{ subject_key: 'c1', point: 1, made_at: '2026-12-09T17:20:00+00:00', agent_id: 't1', agent_name: 'Research agent', private: true, source: { kind: 'message', thread_id: 't1', message_id: 'm1', seq: 4 } }] });
 		await opened('sorted');
 		expect(words(rows()[0])).toBe('Dec 9 · Research agent · in Local only work Open it to read it.');
+	});
+});
+
+describe('MeasurementCorrectedMistakes, coming back to a row that is not drawn any more', () => {
+	const some = (total: number) => ({ sorted_points: total, sorted_corrections: total });
+	/** Leaves by the row `key`, then comes back to `after`. */
+	async function back(before: Point[], key: string, after: Point[]) {
+		await shown(some(before.length), { sorted: before });
+		await opened('sorted');
+		const none = { waiting: false, sorted: false, set_aside: false };
+		keepReturn({ scope: get(measurementScope), opener: `sorted:${key}#1`, top: 0, sectionTop: 0, open: { ...none, sorted: true }, full: none, names: {} });
+		await unmount(component!);
+		host.remove();
+		await shown(some(after.length), { sorted: after }, true);
+	}
+	const row = (key: string) => host.querySelector(`[data-opener="sorted:${key}#1"]`);
+
+	it('puts the focus on the row while it is there', async () => {
+		await back(many(3), 'c1', [point({ subject_key: 'new' }), ...many(3)]);
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(4); });
+		expect(document.activeElement).toBe(row('c1'));
+	});
+	it('puts it on the count when the row left', async () => {
+		await back(many(3), 'c1', many(3).filter((item) => item.subject_key !== 'c1'));
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(2); });
+		await vi.waitFor(() => expect(document.activeElement).toBe(count('sorted')));
+	});
+	it('puts it on the count when a new correction moved the row behind "Show all"', async () => {
+		await back(many(6), 'c5', [point({ subject_key: 'new' }), ...many(6)]);
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(5); expect(row('c5')).toBeNull(); });
+		await vi.waitFor(() => expect(document.activeElement).toBe(count('sorted')));
+	});
+	it('puts it on the heading when the count left too', async () => {
+		await back(many(1), 'c0', []);
+		await vi.waitFor(() => { flushSync(); expect(count('sorted')).toBeNull(); });
+		await vi.waitFor(() => expect(document.activeElement?.id).toBe('corrected-title'));
+	});
+	it('leaves it where the person has put it since', async () => {
+		const elsewhere = document.body.appendChild(document.createElement('button'));
+		await back(many(3), 'c1', many(1));
+		elsewhere.focus();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(1); });
+		await new Promise((done) => setTimeout(done, 20));
+		expect(document.activeElement).toBe(elsewhere);
+		elsewhere.remove();
 	});
 });
 

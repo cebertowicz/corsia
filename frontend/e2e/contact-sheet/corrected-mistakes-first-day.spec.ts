@@ -337,6 +337,40 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 				seen.push(`back${more ? ', with a new correction above it' : ''}: the pressed row at the same height (${at}) with the focus, all ${all} names still shown`);
 			}
 		});
+		for (const [now, what] of [['gone', 'its row left'], ['folded', 'new corrections moved it behind "Show all"'], ['empty', 'its list left']] as const) await step(`5f. Coming back when the pressed row is not drawn any more: ${what}`, 'ideal', async (page, seen) => {
+			const id = now === 'empty' ? 'set_aside' : 'sorted';
+			let left = false;
+			let pressedKey = '';
+			await page.route('**/corrected-mistakes**', async (route) => {
+				const url = new URL(route.request().url());
+				const counts = countsBody('ideal');
+				const more = now === 'folded' ? 2 : -1;
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: !left ? counts : now === 'empty' ? { ...counts, set_aside: 0 } : { ...counts, sorted_points: counts.sorted_points + more, sorted_corrections: counts.sorted_corrections + more } });
+				const body = listBody('ideal', seeded, url);
+				if (!left || url.searchParams.get('list') !== id) return route.fulfill({ json: body });
+				if (now === 'empty') return route.fulfill({ json: { items: [], next_offset: null } });
+				if (now === 'gone') return route.fulfill({ json: { ...body, items: body.items.filter((item) => `sorted:${item.subject_key}#${item.point}` !== pressedKey) } });
+				return route.fulfill({ json: { ...body, items: [...[1, 2].map((index) => ({ ...body.items[1], subject_key: `came-meanwhile-${index}` })), ...body.items] } });
+			});
+			await openList(page, id);
+			await settle(page);
+			const drawn = await listItems(page, id).count();
+			const pressed = listItems(page, id).nth(now === 'gone' ? 2 : drawn - 1).locator('button.link').first();
+			pressedKey = (await pressed.getAttribute('data-opener'))!;
+			await pressed.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+			await settle(page);
+			const sectionTop = await top(section(page));
+			await pressed.click();
+			await expect(scroller(page)).toHaveCount(0);
+			left = true;
+			await openSidebarLink(page);
+			await expect(section(page).locator(`button[data-opener="${pressedKey}"]`)).toHaveCount(0, { timeout: 20_000 });
+			await page.waitForTimeout(1200);
+			await holdsFocus(page, now === 'empty' ? section(page).locator('#corrected-title') : countButton(page, 'sorted'), 'back');
+			expect(Math.abs((await top(section(page))) - sectionTop), 'the section moved').toBeLessThanOrEqual(1);
+			await shot(page, `back-row-${now}`);
+			seen.push(`the focus went to ${now === 'empty' ? 'the heading' : 'the count'}, and the section kept its place (${sectionTop})`);
+		});
 		await step('6b. A chat that was deleted: its row leaves with its count', 'ideal', async (page, seen) => {
 			await openList(page, 'sorted');
 			const before = await listItems(page, 'sorted').count();
