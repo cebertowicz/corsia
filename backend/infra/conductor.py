@@ -20,7 +20,6 @@ from typing import NotRequired, TypedDict
 from infra.corsia_agent import (
     SETTINGS_KEY as _CORSIA_AGENT_KEY,
     corsia_agent_thread_id,
-    ensure_corsia_agent,
     get_corsia_agent,
     set_corsia_agent,
 )
@@ -190,66 +189,6 @@ def ensure_project_conductor(
             if not set_project_conductor(project_id, thread["id"], db=conn):
                 raise RuntimeError(f"unknown project conductor scope: {project_id!r}")
             return thread["id"]
-    finally:
-        if not db:
-            _db.close()
-
-
-def backfill_coordination_scopes(db=None) -> list[tuple[str, str]]:
-    """Heal scopes that predate creation-time designations, once per install.
-
-    The CORSIA agent is owned by the install's first account. Each healed
-    project's conductor thread is owned by that project's earliest
-    account-backed thread owner — an existing member, so healing grants no
-    new project membership through ``user_in_project``. A project with no
-    account-backed member has no owner to prefer and falls back to the first
-    account. Installs with no accounts are left untouched: projects cannot
-    predate their creator's account.
-
-    No startup or upgrade path calls this. A deliberate
-    ``PUT /api/conductor`` clear (``thread_id: null``) must survive every
-    later restart, so no recurring startup pass may treat a missing
-    designation as one to heal.
-    """
-    _db = db or get_db()
-    try:
-        healed: list[tuple[str, str]] = []
-        with write_transaction(_db, scope="coordination_backfill") as conn:
-            first_user = conn.execute(
-                "SELECT id FROM users ORDER BY created_at, id LIMIT 1"
-            ).fetchone()
-            if first_user is None:
-                return healed
-
-            if get_corsia_agent(db=conn) is None:
-                # Healing is a migration with no turn waiting on the thread;
-                # the user chooses its model when they first open it.
-                thread_id = ensure_corsia_agent(
-                    first_user["id"], model=None, db=conn
-                )
-                if thread_id is not None:
-                    healed.append((WORKSPACE_SCOPE, thread_id))
-
-            rows = conn.execute(
-                "SELECT id FROM projects WHERE conductor_thread_id IS NULL "
-                "ORDER BY name, id"
-            ).fetchall()
-            for row in rows:
-                owner = conn.execute(
-                    "SELECT t.user_id FROM threads t "
-                    "JOIN users u ON u.id = t.user_id "
-                    "WHERE t.project_id = ? ORDER BY t.created_at, t.id LIMIT 1",
-                    (row["id"],),
-                ).fetchone()
-                thread_id = ensure_project_conductor(
-                    row["id"],
-                    owner["user_id"] if owner else first_user["id"],
-                    model=None,
-                    db=conn,
-                )
-                if thread_id is not None:
-                    healed.append((row["id"], thread_id))
-        return healed
     finally:
         if not db:
             _db.close()
