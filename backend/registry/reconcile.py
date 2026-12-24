@@ -5,7 +5,7 @@ revalidates the exact path and identity version immediately before mutating
 lifecycle — only an authoritative ENOENT/ENOTDIR result qualifies; any other
 I/O outcome is a visible skip and never a mutation. It never deletes a file
 and never infers relocation. Every attempt produces a durable receipt keyed by
-(artifact, identity version, owner session); only an ``applied`` receipt acts as
+(artifact, identity version, owner thread); only an ``applied`` receipt acts as
 an idempotency barrier, so a replayed apply never double-mutates while a
 transient I/O failure or a lost race never permanently blocks a later repair.
 An unresolved receipt is cleared again as soon as its path verifies healthy, so

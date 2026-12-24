@@ -5,6 +5,8 @@ import sqlite3
 
 import pytest
 
+from infra.learning_schema import LEARNING_INDEX_SQL
+
 
 def _db() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
@@ -92,6 +94,7 @@ def _db() -> sqlite3.Connection:
             UNIQUE(artifact_id, parent_thread_id)
         );
         """
+        + LEARNING_INDEX_SQL
     )
     conn.execute(
         "INSERT INTO threads (id, user_id, project_id, updated_at) "

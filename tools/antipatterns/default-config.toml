@@ -77,7 +77,7 @@ allow_calls = [
     ["backend/api/settings_restart.py", "_launch_settings_restart", "open"],  # pid file
     ["backend/api/thread_cache_warm.py", "_prove_warm_target", "get_db"],  # admission check
     ["backend/api/thread_cache_warm.py", "_start_warm_owner", "_admission_check"],
-    ["backend/api/thread_cache_warm.py", "warm_session_cache", "_load_warm_target"],
+    ["backend/api/thread_cache_warm.py", "warm_thread_cache", "_load_warm_target"],
     ["backend/api/thread_runtime.py", "active_turn_state", "get_db"],
     ["backend/api/uploads.py", "serve_upload", "_canonical_upload_path"],
     ["backend/api/uploads.py", "upload_file", "_thread_upload_root"],

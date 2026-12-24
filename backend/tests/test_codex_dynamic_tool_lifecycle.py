@@ -78,16 +78,6 @@ class _EmergencyStopSession:
 
 
 async def _invoke_destructive(path: str, thread_id: str, live) -> object:
-    if path == "hard_preempt":
-        return await codex_runtime._hard_preempt_live_turn(
-            thread_id,
-            live,
-            successor_turn_id=f"turn-replacement-{thread_id}",
-            text="replacement",
-            project_id=None,
-            model="gpt-5-codex",
-            held_lock=codex_runtime._LIVE.lock(thread_id),
-        )
     if path == "stop":
         return await codex_runtime.stop(
             thread_id,
@@ -171,7 +161,6 @@ async def test_stale_app_server_exit_settles_old_tool_debt_without_quarantining_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("path", "keeps_resume"), [
-    ("hard_preempt", False),
     ("retire", False),
     ("mark_dead", False),
     ("shutdown", True),
@@ -183,12 +172,6 @@ async def test_destructive_callers_share_request_result_terminal_fence(
     thread_id = f"codex-fence-{path}"
     session = _FenceSession(thread_id)
     live = _active_live(thread_id, session)
-    monkeypatch.setattr(
-        codex_runtime, "_spawn_turn", AsyncMock(return_value=None),
-    )
-    monkeypatch.setattr(
-        codex_runtime, "_retire_registered_thread_artifacts", lambda *_a, **_k: False,
-    )
     monkeypatch.setattr(
         codex_runtime_retire, "_retire_registered_thread_artifacts", lambda *_a, **_k: False,
     )
@@ -265,7 +248,7 @@ async def test_stop_settles_real_tool_debt_before_exact_runtime_retirement(
 
 
 @pytest.mark.asyncio
-async def test_natural_completion_wins_interrupt_race(isolated_db, monkeypatch):
+async def test_natural_completion_wins_interrupt_race(isolated_db):
     _reset_runtime()
     thread_id = "codex-natural-terminal-race"
     session = _FenceSession(thread_id, request_idle=True)
@@ -280,19 +263,8 @@ async def test_natural_completion_wins_interrupt_race(isolated_db, monkeypatch):
         return True
 
     session.interrupt = interrupt
-    monkeypatch.setattr(
-        codex_runtime, "_spawn_turn", AsyncMock(return_value=None),
-    )
 
-    await codex_runtime._hard_preempt_live_turn(
-        thread_id,
-        live,
-        successor_turn_id=f"turn-replacement-{thread_id}",
-        text="replacement",
-        project_id=None,
-        model="gpt-5-codex",
-        held_lock=codex_runtime._LIVE.lock(thread_id),
-    )
+    await codex_runtime.retire(thread_id)
 
     from infra.database import get_db
 

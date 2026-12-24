@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from core import turn_core
 from infra.db_async import run_in_db
-from infra.queries import get_thread_project_id, insert_message
+from infra.queries import insert_message
 from llm.context_window import WindowFacts
 from llm.resolution import ExecutionTarget, Harness
 from core.turn_core import (
@@ -38,7 +38,6 @@ from subagents.codex_runtime_terminal import (
     preserve_committed_terminal,
 )
 from subagents.codex_destination import (
-    refresh_prepared_codex_context_after_boundary as _refresh_prepared_codex_context_after_boundary,
     resolve_prepared_codex_context as _resolve_prepared_codex_context,
 )
 from subagents.codex_runtime_config import (
@@ -92,11 +91,9 @@ from subagents.codex_turn_settlement import (
     _finish_unverified_input_delivery, _settle_and_release_delivery_event_barrier,
     _start_live_turn,
 )
-from subagents.codex_live_fence import (
-    _fence_exact_live, _finish_fenced_live, _quiesce_tool_turn, _release_exact_live,
-)
+from subagents.codex_live_fence import _fence_exact_live, _release_exact_live
 from subagents.codex_runtime_retire import (
-    _mark_dead_locked, _retire_locked, _retire_registered_thread_artifacts,
+    _mark_dead_locked, _retire_locked, _retire_missing_rollout,
     _shutdown_idle_app_owner, _shutdown_live_owner,
 )
 
@@ -354,8 +351,7 @@ async def _finish_failed_app_server_spawn(
         if not live.input_delivery_unproven:
             _release_exact_live(thread_id, live)
         if isinstance(exc, CodexAppServerError) and exc.is_missing_thread_rollout:
-            _CODEX_THREADS.pop(thread_id, None)
-            _retire_registered_thread_artifacts(thread_id, db=db)
+            await _retire_missing_rollout(thread_id, live, db=db)
     if isinstance(terminal, TerminalSettlement):
         raise CommittedTerminalFailure(terminal, exc) from exc
 
@@ -533,108 +529,6 @@ async def has_thread_id(thread_id: str, db=None) -> bool:
         _CODEX_THREADS[thread_id] = str(codex_thread_id)
         return True
     return bool(await _restore_thread_id(thread_id, db))
-
-
-async def _fence_hard_preempted_live(
-    thread_id: str,
-    live: _LiveCodex,
-    bcast,
-    *,
-    db,
-) -> bool:
-    drain_result = await _quiesce_tool_turn(thread_id, live, bcast, db=db)
-    if drain_result is False:
-        return False
-    if await _finish_fenced_live(
-        thread_id,
-        live,
-        "interrupt_unconfirmed",
-        bcast,
-        db=db,
-    ):
-        return True
-    log.error(
-        "codex_runtime: %s old runtime not proven dead; refusing to start a "
-        "parallel turn",
-        thread_id,
-    )
-    return False
-
-
-async def _hard_preempt_live_turn(
-    thread_id: str,
-    live: "_LiveCodex",
-    *,
-    successor_turn_id: str,
-    current_input_message_id: str | None = None,
-    text: str,
-    project_id: str | None,
-    model: str | None,
-    catalog_model_id: str | None = None,
-    windows: WindowFacts = WindowFacts(None, None),
-    expected_reported_model: str | None = None,
-    prepared_context: PreparedContextPayload | None = None,
-    refresh_prepared_context: _PreparedRefresh | None = None,
-    binary: str | None = None,
-    effort: str | None = None,
-    broadcast=None,
-    mark_accepted: Callable[[], None] | None = None,
-    mark_ambiguous: Callable[[], None] | None = None,
-    settle_delivery: Callable[[], Awaitable[None]] | None = None,
-    transfer_delivery_to_turn: Callable[[], None] | None = None,
-    settle_delivery_terminal: _InputTerminalSettlement | None = None,
-    preadmitted_turn: TurnIdentity | None = None,
-    db=None,
-    held_lock: asyncio.Lock,
-) -> TurnIdentity | None:
-    """Terminalize, quarantine, and replace an uninterruptible turn."""
-    require_owned_accept_db(db)
-    bcast = broadcast or _default_broadcast
-    if not await _fence_hard_preempted_live(thread_id, live, bcast, db=db):
-        return None
-    _CODEX_THREADS.pop(thread_id, None)
-    _retire_registered_thread_artifacts(thread_id, db=db)
-    resolved_project_id = (
-        project_id if project_id is not None else get_thread_project_id(thread_id, db=db)
-    )
-    working_dir = _working_dir_for_reconstruction(resolved_project_id, db=db)
-    prepared_context = await _refresh_prepared_codex_context_after_boundary(
-        thread_id,
-        target_catalog_id=catalog_model_id or "",
-        current_user_text=text,
-        previous_context=prepared_context,
-        refresh_prepared_context=refresh_prepared_context,
-    )
-    replacement = await _spawn_turn(
-        thread_id,
-        text,
-        successor_turn_id=successor_turn_id,
-        current_input_message_id=current_input_message_id,
-        codex_thread_id=None,
-        binary=binary,
-        model=model,
-        catalog_model_id=catalog_model_id,
-        windows=windows,
-        expected_reported_model=expected_reported_model,
-        prepared_context=prepared_context,
-        refresh_prepared_context=refresh_prepared_context,
-        effort=effort,
-        broadcast=broadcast,
-        working_dir=working_dir,
-        project_id=resolved_project_id,
-        mark_accepted=mark_accepted,
-        mark_ambiguous=mark_ambiguous,
-        settle_delivery=settle_delivery,
-        transfer_delivery_to_turn=transfer_delivery_to_turn,
-        settle_delivery_terminal=settle_delivery_terminal,
-        preadmitted_turn=preadmitted_turn,
-        db=db, held_lock=held_lock,
-    )
-    if replacement is not None:
-        current = _LIVE.get(thread_id)
-        if current is not None and not current.provider_context_untrusted:
-            _PROVIDER_CONTEXT_UNTRUSTED.discard(thread_id)
-    return replacement
 
 
 async def _live_provider_text(

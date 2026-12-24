@@ -8,7 +8,7 @@ endpoints a remote/non-shell client would hit directly.
 Subcommands:
     corsia delegate create-thread --model M [--title T] [--project-id P]
                                    [--provider PR] [--thread-kind chat|subagent]
-                                   [--spawned-by PARENT | --from-thread-id SENDER]
+                                   [--spawned-by PARENT] [--from-thread-id SENDER]
     corsia delegate task <message...> --model M [--title T] [--provider PR]
     corsia delegate send <thread_id> <message...>
     corsia delegate set-model <thread_id> <model> [--reason R]
@@ -56,9 +56,10 @@ def cmd_create_thread(args: argparse.Namespace) -> int:
         val = getattr(args, key)
         if val:
             body[key] = val
-    if not body.get("spawned_by"):
-        # The caller's own thread: a subagent's default parent, and for every
-        # kind the agent whose Local only setting the new thread inherits.
+    if args.thread_kind == "subagent" or not body.get("spawned_by"):
+        # The caller's own thread: a subagent's parent, and for every kind the
+        # agent whose Local only setting the new thread inherits. A subagent
+        # names it beside --spawned-by too; the server compares the two.
         from_thread_id = _resolve_from_thread_id(args.from_thread_id)
         if from_thread_id:
             body["from_thread_id"] = from_thread_id

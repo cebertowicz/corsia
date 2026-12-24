@@ -73,7 +73,7 @@ def _fresh_definitions() -> dict[str, str | None]:
 
 
 def test_migration_is_wired_at_the_current_version() -> None:
-    assert SCHEMA_VERSION == 230 and MIGRATIONS[224] is migrate_224_to_225
+    assert SCHEMA_VERSION == 231 and MIGRATIONS[224] is migrate_224_to_225
 
 
 def test_database_without_the_threads_index_refuses_tool_results_after_the_old_ladder() -> None:
