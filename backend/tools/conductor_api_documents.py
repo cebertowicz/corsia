@@ -35,15 +35,18 @@ def names_a_document(path: str) -> bool:
     return not path.startswith(_HOLDS_ITSELF) and ("artifact" in path or path == _COMMENT_ROUTE)
 
 
-def _targets(route, scope: dict, payload: bytes) -> tuple[dict[str, str], dict[str, Any]]:
-    """The route's own path parameters, and everything the query and body name."""
+def _targets(route, scope: dict, payload: bytes) -> tuple[dict[str, str], tuple[dict[str, Any], ...]]:
+    """The route's own path parameters, then what the query names and what the body names.
+
+    The two stay apart: a route reads one of them, and a name in the other must not stand in for it.
+    """
     _, matched = route.matches(scope)
     query = {key: values[-1] for key, values in parse_qs(scope.get("query_string", b"").decode()).items()}
     try:
         body = json.loads(payload) if payload else {}
     except ValueError:  # the route refuses it
         body = {}
-    return dict(matched.get("path_params", {})), {**query, **(body if isinstance(body, dict) else {})}
+    return dict(matched.get("path_params", {})), (query, body if isinstance(body, dict) else {})
 
 
 def _text(values: dict[str, Any], key: str) -> str | None:
@@ -109,6 +112,14 @@ class _Check:
         return handover_refusal(
             self.actor, row, owner["parent_thread_id"] if owner else None, named=external_id, db=self.db)
 
+    def named(self, values: dict[str, Any], *, handover: bool) -> str | None:
+        """The files and the identity one place names."""
+        for key in ("path", "target_path"):
+            if (path := _text(values, key)) and (refusal := self.path(path)):
+                return refusal
+        triplet = [_text(values, key) for key in ("integration", "type", "external_id")]
+        return self.identity(*triplet, handover=handover) if all(triplet) else None
+
     def listing(self, thread_id: str | None, project_id: str | None) -> str | None:
         """A whole thread's or project's documents."""
         fence = HistoryFence.for_reader(Reader.agent(self.actor), db=self.db)
@@ -125,7 +136,7 @@ def document_route_refusal(actor: str, user_id: str, route, scope: dict, payload
     template = getattr(route, "path", "")
     if not names_a_document(template):
         return None
-    params, named = _targets(route, scope, payload)
+    params, places = _targets(route, scope, payload)
     db = get_db()
     try:
         check = _Check(actor, user_id, scope["method"], db)
@@ -135,12 +146,7 @@ def document_route_refusal(actor: str, user_id: str, route, scope: dict, payload
             return refusal
         if refusal := check.listing(params.get("thread_id"), params.get("project_id")):
             return refusal
-        for key in ("path", "target_path"):
-            if (path := _text(named, key)) and (refusal := check.path(path)):
-                return refusal
-        triplet = [_text(named, key) for key in ("integration", "type", "external_id")]
-        if all(triplet):
-            return check.identity(*triplet, handover=template in _HANDOVER_ROUTES)
-        return None
+        handover = template in _HANDOVER_ROUTES
+        return next(filter(None, (check.named(place, handover=handover) for place in places)), None)
     finally:
         db.close()

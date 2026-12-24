@@ -388,6 +388,24 @@ async def test_a_lead_is_refused_every_document_route_for_another_project(two_pr
 
 
 @pytest.mark.asyncio
+async def test_a_name_in_the_body_does_not_stand_in_for_the_one_in_the_query(two_projects):  # noqa: F811
+    path, artifact_id = await _document(two_projects)
+    mine, my_id = await _document(two_projects, slug="alpha")
+    theirs, ours = _identity(artifact_id), _identity(my_id)
+
+    for query, body, named in (
+        ({"path": str(path)}, {"path": str(mine)}, path),
+        (theirs, ours, theirs["external_id"]),
+        ({"path": str(mine)}, {"path": str(path)}, path),
+    ):
+        result = await _call("alpha-lead", "GET", "/api/artifacts/resolve", query=query, body=body)
+        assert result == f"Error: `{named}` {REFUSED}", (query, body, result[:300])
+
+    own = await _call("alpha-lead", "GET", "/api/artifacts/resolve", query={"path": str(mine)}, body=ours)
+    assert json.loads(own)["data"]["found"] is True
+
+
+@pytest.mark.asyncio
 async def test_the_agent_comment_routes_hold_a_lead_to_its_project_and_say_what_to_do(two_projects):  # noqa: F811
     _path, artifact_id = await _document(two_projects)
     comment_id = json.loads(await _comment(two_projects, "beta-lead", artifact_id=artifact_id))["comment"]["id"]
