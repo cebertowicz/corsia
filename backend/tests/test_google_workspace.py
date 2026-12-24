@@ -405,7 +405,7 @@ def test_a_start_with_its_own_gws_leaves_another_installs_version(gws_cache, mon
     """Every install on the computer shares the cache, so only a fetch may delete the version it replaces."""
     from tools import managed_runtime
 
-    managed_runtime.ensure_runtime("gws")
+    managed_runtime.ensure_runtime("gws", arch=managed_runtime.machine_key())
     monkeypatch.setattr(managed_runtime, "_download", lambda *_a, **_k: pytest.fail("already installed"))
     gws_run.install_missing_gws()
     assert gws_cache.versions() == ["0.0.1", "9.9.9"]
