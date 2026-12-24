@@ -8,7 +8,7 @@ import pytest
 from infra.database_migrations import migrate_to_current
 from infra.event_rule_schema import EVENT_RULE_SCHEMA_SQL
 from infra.schema import SCHEMA_VERSION
-from tests.v041_database import assert_upgrade_matches_fresh, database_shape, fresh_database, upgraded_v041, v041_database
+from tests.v041_database import database_shape, fresh_database, upgraded_v041, v041_database
 
 
 _RUN_RULE = ('INSERT INTO event_rules (id,created_at,updated_at,scope,connector,event_type,action,"to",'

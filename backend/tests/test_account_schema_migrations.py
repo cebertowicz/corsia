@@ -33,7 +33,7 @@ from stored_names_fixtures import (
     usage_metadata,
 )
 from tests.v041_database import assert_upgrade_matches_fresh, database_shape, fresh_database, V041_VERSION, v041_database
-from vendor_account_fixtures import accounts, claude, KEY
+from vendor_account_fixtures import accounts
 
 
 _CURRENT_POLICY_TABLES = ("provider_policies", "project_policy_overrides", "thread_vendor_account_holds")
