@@ -95,7 +95,8 @@ def frame_owner(key: int) -> int:
 
 async def search_page(page: Page, find: Callable[[Session], Awaitable[set[int]]],
                       visible: Callable[[Session, int], Awaitable[bool]], *,
-                      child_limit: Callable[[], int] | None = None) -> tuple[set[int], Documents]:
+                      child_limit: Callable[[], float] | None = None,
+                      limit: float = FRAME_LIMIT) -> tuple[set[int], Documents]:
     """`find`'s nodes in the page and every frame inside it, keyed, with each document's session."""
     found: set[int] = set()
     documents: Documents = {None: (page, True)}
@@ -110,7 +111,7 @@ async def search_page(page: Page, find: Callable[[Session], Awaitable[set[int]]]
             key = document_key(node_key(document, element), loader)
             documents[key] = (child, shown and await visible(session, element))
             pending.append(key)
-        if len(documents) > FRAME_LIMIT:
+        if len(documents) > limit:
             raise BrowserSessionError(PAGE_CHECK_FAILED)
     return found, documents
 
@@ -149,7 +150,7 @@ async def shown_documents(documents: Documents, keys: frozenset[int],
     return checked
 
 
-async def child_frames(client: Attaching, session: Session, *, limit: int | None = None) -> list[tuple[FrameSession, int, object]]:
+async def child_frames(client: Attaching, session: Session, *, limit: float | None = None) -> list[tuple[FrameSession, int, object]]:
     """Each out-of-process frame directly inside `session`'s document: its session, its frame element's
     backendNodeId and the loader id of the document it shows.
 

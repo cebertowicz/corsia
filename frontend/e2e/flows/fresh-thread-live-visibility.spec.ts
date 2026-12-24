@@ -8,8 +8,8 @@ import {
 	waitForWsConnected,
 } from '../support/corsia';
 
-test.describe('@flow:sidebar @surface:websocket fresh session live visibility', () => {
-	test('API-created chat session appears in the open sidebar without reload', async ({ page, request }, testInfo) => {
+test.describe('@flow:sidebar @surface:websocket fresh thread live visibility', () => {
+	test('API-created chat thread appears in the open sidebar without reload', async ({ page, request }, testInfo) => {
 		await loginByUrl(page);
 		await waitForWsConnected(page);
 
@@ -21,6 +21,6 @@ test.describe('@flow:sidebar @surface:websocket fresh session live visibility', 
 		await createThread(request, title);
 
 		await expect(page.getByText(title).first()).toBeVisible({ timeout: 10_000 });
-		await saveEvidenceScreenshot(page, testInfo, 'fresh-session-live-visibility');
+		await saveEvidenceScreenshot(page, testInfo, 'fresh-thread-live-visibility');
 	});
 });

@@ -37,7 +37,8 @@ and post-commit checkpoints a scoped observer therefore also beats when the
 database or WAL changed on disk or, before ``recovering``, when this process
 read from the disk. It counts reads and not writes because each beat writes this
 file. It never beats while neither moves, and is joined when the observed work
-exits. Work that does none of this between two marks does not beat.
+exits. Deleting an old backup beats as its blocks are freed. Work that does none
+of this between two marks does not beat.
 
 Writes are no-ops until ``begin`` and after ``finish`` or ``fail``, so code
 shared with tools and tests (``migrate_to_current``) publishes nothing outside

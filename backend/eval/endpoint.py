@@ -165,14 +165,16 @@ async def run_eval_turn(
     from infra.thread_driver import admit_input
     from infra.thread_execution import execute_claimed_batch
     from infra.turn_admission_driver import drive_turn_admission
+    from infra.turn_claim import run_claiming
     from infra.time import utc_now_iso
     from llm.resolution import resolve_execution_target
 
     try:
         target = await run_in_db(resolve_execution_target, model)
-        admission = await run_in_db(
+        admission = await run_claiming(
             admit_input,
             thread_id,
+            claim_of=lambda committed: committed.batch,
             role="user",
             content=prompt,
             intent="apply_now",

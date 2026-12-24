@@ -161,7 +161,7 @@ function planEnvelope(tpl: any, m: Made, nodes: any[]) {
 	entry.root_count = nodes.length;
 	entry.display = { label_key: 'waiting', tone_key: 'waiting' };
 	entry.progress = {
-		done: 0, total: nodes.length, open: nodes.length, liveness: 'waiting',
+		done: 0, total: nodes.length, open: nodes.length, open_above: nodes.length, liveness: 'waiting',
 		distribution: { ...entry.progress.distribution, done: 0, active: 1, pending_ready: nodes.length - 1, waiting: 1 },
 	};
 	env.target = { kind: 'thread', id: m.id, label: m.title };

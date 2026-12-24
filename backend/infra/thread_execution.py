@@ -188,11 +188,11 @@ async def execute_claimed_batch(
     after_manifest_before_dispatch=None, announce_claim: bool = False,
 ) -> SendResult | InboxQueuedInput:
     """Prepare and hand one claimed FIFO batch; ``announce_claim``: no sender shows it working."""
-    await _broadcast_batch(batch)
-    if announce_claim:
-        await announce_successor_turn(batch)
     evidence = ProviderWriteEvidence()
     try:
+        await _broadcast_batch(batch)
+        if announce_claim:
+            await announce_successor_turn(batch)
         return await _execute_claimed_batch(
             batch,
             evidence=evidence,
@@ -227,7 +227,11 @@ async def _execute_claimed_batch(
     after_manifest_before_dispatch=None,
 ) -> SendResult | InboxQueuedInput:
     latest = batch.items[-1]
+    queued = InboxQueuedInput(InputReceipt(batch.thread_id, latest.message_id, latest.input_order,
+                                           latest.revision, latest.created_at))
     prepared = await _prepare_batch(batch, thread_row=thread_row, target=target)
+    if shutting_down():  # nothing is written yet: the next startup claims this input again
+        return queued
     batch = prepared.batch or batch
     attempt_id = str(uuid.uuid4())
 
@@ -253,10 +257,7 @@ async def _execute_claimed_batch(
     if identity != batch.identity:
         raise RuntimeError("provider accepted a different Turn identity")
     if latest.message_id != batch.items[-1].message_id:
-        return InboxQueuedInput(InputReceipt(
-            batch.thread_id, latest.message_id, latest.input_order,
-            latest.revision, latest.created_at,
-        ))
+        return queued
     seq = await run_in_db(message_transcript_seq, batch.thread_id, latest.message_id)
     return SendResult(
         driver=driver,
@@ -336,10 +337,10 @@ async def drive_idle_thread(
     """Start one idle FIFO head, unless this process is stopping, without changing a running Turn's boundary."""
     from core.turn_core import BOOT_EPOCH
     from infra.thread_inputs import start_idle_turn
+    from infra.turn_claim import run_claiming
 
-    admission = None if shutting_down() else await run_in_db(
-        start_idle_turn,
-        thread_id,
+    admission = None if shutting_down() else await run_claiming(
+        start_idle_turn, thread_id, claim_of=lambda claim: claim,
         turn_id=str(uuid.uuid4()),
         boot_epoch=BOOT_EPOCH,
         started_at=utc_now_iso(),

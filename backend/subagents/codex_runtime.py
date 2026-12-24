@@ -318,6 +318,7 @@ async def _finish_failed_app_server_spawn(
     bcast,
     *,
     db,
+    held_lock: asyncio.Lock,
     terminalize: bool,
     settle_delivery_terminal: _InputTerminalSettlement | None = None,
 ) -> None:
@@ -351,7 +352,7 @@ async def _finish_failed_app_server_spawn(
         if not live.input_delivery_unproven:
             _release_exact_live(thread_id, live)
         if isinstance(exc, CodexAppServerError) and exc.is_missing_thread_rollout:
-            await _retire_missing_rollout(thread_id, live, db=db)
+            await _retire_missing_rollout(thread_id, live, db=db, held_lock=held_lock)
     if isinstance(terminal, TerminalSettlement):
         raise CommittedTerminalFailure(terminal, exc) from exc
 
@@ -434,7 +435,7 @@ async def _run_app_server_turn(spec: _AppServerTurnSpec) -> TurnIdentity | None:
             session,
             exc,
             bcast,
-            db=spec.db,
+            db=spec.db, held_lock=spec.held_lock,
             terminalize=live.corsia_turn is not None,
             settle_delivery_terminal=spec.settle_delivery_terminal,
         )
@@ -769,12 +770,11 @@ async def _retire_compacted_provider_context(
             thread_id,
         )
         await _retire_locked(
-            thread_id,
-            db=db,
-            broadcast=broadcast,
+            thread_id, held_lock=lock, db=db, broadcast=broadcast,
             keep_resume_handle=True,
         )
-        _PROVIDER_CONTEXT_UNTRUSTED.discard(thread_id)
+        if _LIVE.holds(thread_id, lock):  # Otherwise the mark can be a newer turn's.
+            _PROVIDER_CONTEXT_UNTRUSTED.discard(thread_id)
 
 
 async def _feed_existing_codex(
@@ -893,6 +893,7 @@ async def _prepare_dispatch_context(
     refresh_prepared_context,
     broadcast,
     db,
+    held_lock: asyncio.Lock,
 ) -> tuple[PreparedContextPayload | None, bool]:
     """Return the prepared payload and its canonical cold-start decision."""
     prepared_context, destination = await _resolve_prepared_codex_context(
@@ -915,7 +916,7 @@ async def _prepare_dispatch_context(
         )
     has_resume_handle = thread_id in _APP_SESSIONS or thread_id in _CODEX_THREADS
     if has_resume_handle and not await _retire_locked(
-        thread_id, db=db, broadcast=broadcast,
+        thread_id, held_lock=held_lock, db=db, broadcast=broadcast,
     ):
         raise CodexPreparedContextStale(
             "Codex could not retire the prior handle for its admitted cold payload"
@@ -1028,7 +1029,7 @@ async def ensure_live_then_feed(
                 thread_id, text, catalog_model_id=target.catalog_id,
                 prepared_context=prepared_context,
                 refresh_prepared_context=refresh_prepared_context,
-                broadcast=broadcast, db=db,
+                broadcast=broadcast, db=db, held_lock=lock,
             )
             return await _dispatch_prepared_codex(
                 thread_id, text, allow_fresh=allow_fresh or admitted_cold_start,
@@ -1159,9 +1160,7 @@ async def retire(thread_id: str, *, db=None, broadcast=None) -> bool:
     lock = _LIVE.lock(thread_id)
     async with lock:
         return await _retire_locked(
-            thread_id,
-            db=db,
-            broadcast=broadcast,
+            thread_id, held_lock=lock, db=db, broadcast=broadcast,
         )
 
 

@@ -98,6 +98,7 @@ from infra.sqlite_clone import (
     bytes_freed_by_deleting,
     can_clone_beside,
     clone_database,
+    delete_backup,
     next_to_delete,
 )
 from infra.database import write_transaction
@@ -220,7 +221,7 @@ _PRE_MIGRATION_BACKUPS_KEEP = max(
 #: Temporary diagnosis for #3978, log only: from here a backup deletion logs at WARNING, the level
 #: the diagnostic log keeps. One second is well below the 60 seconds of startup silence that
 #: fails an update, so a step that adds to one shows. Delete this and the WARNING level, with the "database
-#: opened" line in ``app_startup_init``, once #3978's silent startup step is named and fixed.
+#: opened" line in ``app_startup_init``, once an update of a large database has shown the fix works.
 _BACKUP_DELETION_SLOW_SECONDS = 1.0
 
 #: How long a losing starter waits for the migration's write lock.
@@ -478,7 +479,7 @@ def pre_migration_backups(source: Path) -> list[Path]:
 
 
 def _deletion_level(took: float) -> int:
-    """WARNING for a slow deletion, which reports no startup progress while it runs.
+    """WARNING for a slow deletion.
 
     The diagnostic log keeps standard-library records only from WARNING up.
     """
@@ -493,7 +494,7 @@ def _delete_backups(victims: list[Path], reason: str) -> None:
     for path in victims:
         try:
             size = path.stat().st_size
-            path.unlink()
+            delete_backup(path)
         except OSError as error:
             log.warning("Could not remove pre-migration backup %s: %s", path, error)
             continue
@@ -535,7 +536,7 @@ def _ensure_backup_room(source: Path, from_version: int) -> None:
             raise _backup_room_error(source, from_version, required - sum(frees.values()), free)
         path = next_to_delete(frees, required - free)
         started = time.monotonic()
-        path.unlink()
+        delete_backup(path)
         took = time.monotonic() - started
         log.log(_deletion_level(took),
                 "Pruned pre-migration backup %s, reclaimed %d bytes in %.1fs (making room for the backup)",
