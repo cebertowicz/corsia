@@ -117,6 +117,7 @@ def test_the_exit_code_is_there_as_soon_as_wait_answers(monkeypatch):
 
         monkeypatch.setattr(child_launch._Child, "_reap", reap_with_a_caller_already_waking)
         child = await asyncio.create_subprocess_exec("sh", "-c", "read line; exit 7", stdin=PIPE)
+        assert child.stdin is not None
         child.stdin.write(b"\n")
         await exiting.wait()
         assert await child.wait() == 7
@@ -141,6 +142,7 @@ def test_a_stopped_child_is_not_taken_for_a_finished_one():
 def test_an_exit_is_reported_while_a_grandchild_still_holds_the_pipe():
     async def main() -> None:
         child = await asyncio.create_subprocess_exec("sh", "-c", "sleep 600 & echo $!; exit 7", stdout=PIPE)
+        assert child.stdout is not None
         grandchild = int(await child.stdout.readline())
         try:
             assert await child.wait() == 7

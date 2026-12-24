@@ -96,8 +96,8 @@ class _LaunchedTransport(BaseSubprocessTransport):
         super().__init__(loop, protocol, argv, False, stdin, stdout, stderr, 0, waiter=waiter, popen=popen)
         child.exited.add_done_callback(lambda _exited: self._record_exit())
 
-    def _start(self, *, popen: subprocess.Popen, **_options: Any) -> None:
-        self._proc = popen
+    def _start(self, *_args: Any, **options: Any) -> None:
+        self._proc = options["popen"]
 
     def _record_exit(self) -> None:
         if self._returncode is None:
