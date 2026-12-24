@@ -19,6 +19,7 @@ from infra.doc_comments_schema import DOCUMENT_SCHEMA_SQL
 from infra.continuation_schema import CONTINUATION_SCHEMA_SQL
 from infra.continuity_schema import CONTINUITY_SCHEMA_SQL
 from infra.continuity_staging import STAGING_SCHEMA_SQL
+from infra.dead_letter_schema import DEAD_LETTER_SCHEMA_SQL
 from infra.delivery_foundation_schema import DELIVERY_FOUNDATION_SCHEMA_SQL
 from infra.artifact_relocation_schema import ARTIFACT_RELOCATION_SCHEMA_SQL
 from infra.held_replies_schema import HELD_REPLIES_SCHEMA_SQL
@@ -44,7 +45,7 @@ from infra.thread_updates_schema import THREAD_UPDATES_SCHEMA_SQL
 from infra.usage_schema import USAGE_SCHEMA_SQL
 from infra.webhook_delivery_schema import WEBHOOK_DELIVERY_SCHEMA_SQL
 from infra.write_hold_indexes import WRITE_HOLD_INDEX_SQL
-SCHEMA_VERSION = 231
+SCHEMA_VERSION = 232
 SCHEMA_SQL = f"""
     {SETTINGS_SCHEMA_SQL}
     {BULLETIN_SCHEMA_SQL}
@@ -316,17 +317,7 @@ SCHEMA_SQL = f"""
     );
     {WEBHOOK_DELIVERY_SCHEMA_SQL}
 
-    CREATE TABLE IF NOT EXISTS dead_letter_events (
-        id TEXT PRIMARY KEY,
-        internal_event TEXT NOT NULL,
-        external_id TEXT,
-        reason TEXT NOT NULL,
-        payload_json TEXT,
-        status TEXT NOT NULL DEFAULT 'parked',
-        created_at TEXT NOT NULL, code_named INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS idx_dead_letter_status
-        ON dead_letter_events(status, created_at);
+    {DEAD_LETTER_SCHEMA_SQL}
     {CONNECTION_SCHEMA_SQL}
     {VENDOR_SUBSCRIPTION_SCHEMA_SQL}
     {EXPECTED_EVENT_WATCH_SCHEMA_SQL}

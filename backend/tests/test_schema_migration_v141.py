@@ -113,7 +113,7 @@ def test_a_full_v140_install_takes_the_step_and_ends_where_a_fresh_install_start
     from infra.database_migrations import MIGRATIONS, migrate_to_current
     from infra.schema import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 231 and MIGRATIONS[140] is migrate_140_to_141
+    assert SCHEMA_VERSION == 232 and MIGRATIONS[140] is migrate_140_to_141
     db = sqlite3.connect(":memory:")
     initialize_schema(db)
     db.execute("DROP TABLE activity_draft_acknowledgements")  # Added after schema 140.
@@ -123,7 +123,7 @@ def test_a_full_v140_install_takes_the_step_and_ends_where_a_fresh_install_start
     db.execute("PRAGMA user_version=140")
     db.commit()
     result = migrate_to_current(db, SCHEMA_VERSION)
-    assert (result.migrated, result.from_version, result.to_version) == (True, 140, 231)
+    assert (result.migrated, result.from_version, result.to_version) == (True, 140, 232)
     fresh = sqlite3.connect(":memory:")
     initialize_schema(fresh)
     # Step 221 adds action_drafts.discarded_by by ALTER, whose stored text is laid out unlike the fresh DDL:

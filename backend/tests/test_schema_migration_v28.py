@@ -40,7 +40,7 @@ def _legacy_database(tmp_path):
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 231
+    assert SCHEMA_VERSION == 232
 
 
 def test_migration_retires_lingering_waiting_retry_turns(tmp_path):
