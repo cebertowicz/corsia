@@ -26,10 +26,9 @@ from core.size_rating import (
 STATUSES = ("usable", "unknown", "stale", "conflict", "retracted", "malformed")
 
 def _nodes_sql(node: str, source: str, extra: str) -> str:
-    """Each outcome node's period, plan revision, declared size and newest evidence, then one ``extra`` column."""
+    """Each outcome node's period, plan revision and declared size, then one ``extra`` column."""
     return f"""
-    SELECT {node} AS id,o.period,n.plan_id,n.revision,n.size,
-      COALESCE(({LATEST_EVIDENCE_SQL.format(column='id', node=node)}),'{NO_EVIDENCE}') AS evidence_event_id,{extra}
+    SELECT {node} AS id,o.period,n.plan_id,n.revision,n.size,{extra}
     FROM {source} o JOIN plan_nodes n ON n.id={node}
 """
 
@@ -39,13 +38,18 @@ def _newest_facts_sql(nodes: str) -> str:
 
     Equal-time disagreement stays visible instead of being broken by an arbitrary id. This is
     the one rule that decides which rating counts; every reader of a size class uses it.
+
+    Each row carries its node's newest evidence, which only a rating is checked against. Finding it
+    parses the node's plan events, so it is looked up here and never for a node without a rating.
     """
     return f"""
     nodes AS ({nodes}), facts AS (
       SELECT nodes.id AS node_id,f.observed_ts,f.attributes,f.retracted_at,
         MAX(f.observed_ts) OVER (PARTITION BY nodes.id) AS newest
       FROM nodes JOIN outcome_events f ON f.subject_key='{SUBJECT_PREFIX}'||nodes.id AND f.event_name='{SIZE_EVENT}'
-    ) SELECT node_id,attributes,retracted_at FROM facts WHERE observed_ts=newest
+    ) SELECT node_id,attributes,retracted_at,
+      COALESCE(({LATEST_EVIDENCE_SQL.format(column='id', node='facts.node_id')}),'{NO_EVIDENCE}') AS evidence_event_id
+    FROM facts WHERE observed_ts=newest
 """
 
 
@@ -101,11 +105,14 @@ def _node_size(
 def _classified(nodes: list, fact_rows: list) -> list[tuple[str, str, Any, str, dict | None, str | None]]:
     """Each node row: (id, period, its extra column, status, usable attributes, size class), by the newest facts."""
     facts: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
-    for node_id, attributes, retracted in fact_rows:
+    evidence: dict[str, str] = {}
+    for node_id, attributes, retracted, evidence_event_id in fact_rows:
         facts[node_id].append((attributes, retracted))
+        evidence[node_id] = evidence_event_id
     return [
-        (node_id, period, extra, *_node_size(node_size, facts.get(node_id), (plan_id, int(revision), evidence_event_id)))
-        for node_id, period, plan_id, revision, node_size, evidence_event_id, extra in nodes
+        (node_id, period, extra, *_node_size(
+            node_size, facts.get(node_id), (plan_id, int(revision), evidence.get(node_id, NO_EVIDENCE))))
+        for node_id, period, plan_id, revision, node_size, extra in nodes
     ]
 
 
