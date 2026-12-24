@@ -195,13 +195,13 @@ def activity_queue(db, user_id: str, *, project_id: str | None = None, view: str
                    draft_subjects: bool = True):
     """Compose and rank one authorized view's tasks; return uncapped rows, ranker and scope.
 
-    Activity's Notifications list is never ranked, so the ranker and its wake see tasks only.
+    The ranker and its note see tasks only, without one its agent set aside: that waits in Later, not for an order.
     """
-    rows, _, ranker, scope = activity_lists(db, user_id, project_id=project_id, view=view, draft_subjects=draft_subjects)
+    rows, _, ranker, scope = activity_lists(db, user_id, project_id=project_id, view=view, draft_subjects=draft_subjects, later_asks=False)
     return rows, ranker, scope
 
 
-def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str | None = None, draft_subjects: bool = True):
+def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str | None = None, draft_subjects: bool = True, later_asks: bool = True):
     """Return (ranked tasks, notifications newest first, ranker, scope), both lists uncapped."""
     from collections import Counter
     from loguru import logger
@@ -212,7 +212,7 @@ def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str
 
     if project_id:
         public.check_operator_project(project_id, public.PlanActor(None, user_id, None, kind='user'), db=db)
-    later = view == 'activity'  # its list has the Later section an agent's set-aside ask waits in
+    later = later_asks and view == 'activity'  # its list has the Later section an agent's set-aside ask waits in
     annotated = public.annotate_attention(_authorized_raised(None, user_id, db=db, later_asks=later), db=db, later_asks=later)
     rows = [shape(row) for row in _queue_for(user_id, db=db, raw=True, annotated=annotated)]
     notifications: list[dict] = []
@@ -220,7 +220,7 @@ def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str
         from doceditor.activity_reply_rows import document_rows
         from infra.activity_approval_rows import approval_rows
         from infra.activity_draft_rows import draft_rows, merge_draft_reviews
-        projected = mark_activity_browser_steps(db, public.activity_plan_rows(db, user_id, annotated))
+        projected = mark_activity_browser_steps(db, public.activity_plan_rows(db, user_id, annotated, later))
         documents = document_rows(db, user_id)
         rows.extend(public.dedupe_activity_comment_tasks(db, user_id, projected, documents))
         rows.extend(approval_rows(db, user_id))

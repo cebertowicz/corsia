@@ -160,9 +160,8 @@ def test_a_paused_plan_still_defers_the_ask(db, ask, monkeypatch, parked):  # no
 
 
 @pytest.mark.parametrize("parked", [False, True])
-def test_a_paused_task_still_defers_the_ask(db, person, monkeypatch, parked):  # noqa: F811
+def test_a_paused_task_still_defers_the_ask(db, ask, monkeypatch, parked):  # noqa: F811
     client = _client(db, monkeypatch)
-    ask = _review_ask(db)
     if parked:
         _park(db, ask)
     _node_op(db, ask["plan"], ask["node"], "pause_node", PERSON)
@@ -183,6 +182,20 @@ def test_a_draft_whose_review_its_agent_set_aside_waits_in_later(db, person):  #
     _park(db, ask)
     assert placed(artifact_id) == ("later", SET_ASIDE)
     assert placed(None) == ("today", None)
+
+
+def test_the_ranking_agent_sees_no_ask_its_agent_set_aside(db, ask):  # noqa: F811
+    """``activity_queue`` feeds the ranking tool and its new-items note; neither says which item waits in Later."""
+    from api.attention import activity_queue
+
+    def keys():
+        return [row["key"] for row in activity_queue(db, "user", view="activity")[0]]
+
+    assert ask["key"] in keys()
+    _park(db, ask)
+    assert ask["key"] not in keys()
+    _park(db, ask, later=False)
+    assert ask["key"] in keys()
 
 
 def test_every_other_reader_still_treats_a_parked_ask_as_asking_no_one(db, ask):  # noqa: F811

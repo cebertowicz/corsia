@@ -14,18 +14,6 @@ def seed(db):
     return f'task:{node.id}'
 
 
-def _pause(db, node_id, hold_id=None):
-    """The person pauses one task, which takes its ask off the list, or resumes it."""
-    from plans.boundary import PlanActor, mutate
-    node = db.execute('SELECT plan_id, revision FROM plan_nodes WHERE id=?', (node_id,)).fetchone()
-    params = {'node_id': node_id, 'expected_revision': node['revision'], **({'hold_id': hold_id} if hold_id else {})}
-    mutate(node['plan_id'], 'resume_node' if hold_id else 'pause_node', params, provenance='test',
-           actor=PlanActor(None, 'user-1', None, kind='user'), mutation_id=f"{node_id}:{node['revision']}", db=db)
-    db.commit()
-    hold = db.execute('SELECT id FROM plan_node_holds WHERE node_id=? AND cleared_at IS NULL', (node_id,)).fetchone()
-    return hold and hold['id']
-
-
 def test_rank_tool_is_loadable_from_real_harness_registry(tmp_path):
     from subagents.harness_tool_bridge import build_tool_registry
     from tests.test_agent_tool_surface import _loaded_schemas
@@ -306,16 +294,16 @@ def test_an_old_task_that_falls_due_after_the_last_note_is_new(db):
     from automation.continuation.sources import activity_ranking
     seed(db)
     plan = service.ensure_plan('thread', 'root', db=db)
-    waiting = service.add_node(plan.id, kind='task', title='Paused step', acceptance_criteria='Done',
-                               assignee='user', db=db)
+    waiting = service.add_node(plan.id, kind='task', title='Later step', acceptance_criteria='Done',
+                               assignee='user', later=True, db=db)
     db.execute('UPDATE plan_nodes SET created_at=? WHERE id=?', ('2025-12-01T00:00:00+00:00', waiting.id))
     db.commit()
-    hold = _pause(db, waiting.id)
     source = activity_ranking.ActivityRankingSource()
     assert source.prepare('2026-01-01T00:00:00+00:00', db=db) == []
     assert source.prepare('2026-01-01T00:01:00+00:00', db=db) == []
-    # Created long before the last note, it is new to the queue once it is resumed.
-    _pause(db, waiting.id, hold)
+    # Created long before the last note, it is new to the queue once it leaves Later.
+    db.execute('UPDATE plan_nodes SET later=0 WHERE id=?', (waiting.id,))
+    db.commit()
     assert source.prepare('2026-01-01T00:02:00+00:00', db=db) == []
     assert len(_notes(db)) == 2
     seen = json.loads(db.execute('SELECT seen_keys FROM activity_rank_nudges').fetchone()[0])
@@ -330,10 +318,12 @@ def test_an_item_that_leaves_and_comes_back_unranked_after_a_set_is_noted(db, mo
     node_id = key.split(':', 1)[1]
     source = activity_ranking.ActivityRankingSource()
     assert source.prepare('2026-01-01T00:00:00+00:00', db=db) == []
-    # The item is paused; the ranker's set reads the queue without it, dropping its rank.
-    hold = _pause(db, node_id)
+    # The item goes into Later; the ranker's set reads the queue without it, dropping its rank.
+    db.execute('UPDATE plan_nodes SET later=1 WHERE id=?', (node_id,))
+    db.commit()
     assert 'Ranked 0' in attention_rank._run('root', {'user_id':'user-1', 'project_id':'project-1'}, 'set', [])
-    _pause(db, node_id, hold)
+    db.execute('UPDATE plan_nodes SET later=0 WHERE id=?', (node_id,))
+    db.commit()
     # Back in the queue unranked, it is new again.
     assert source.prepare('2026-01-01T00:01:00+00:00', db=db) == []
     assert len(_notes(db)) == 2
