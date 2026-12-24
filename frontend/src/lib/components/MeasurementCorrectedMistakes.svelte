@@ -26,7 +26,7 @@
  import Button from './ui/Button.svelte';
  import ErrorReference from './ui/ErrorReference.svelte';
  import Spinner from './ui/Spinner.svelte';
- import { blocked, FAILED, LEFT, openWhereMade, type Failure, type Gone } from './correctedPointOpen';
+ import { FAILED, find, LEFT, openWhereMade, type Failure, type Gone } from './correctedPointOpen';
  import { countLines, keyOf, num } from './correctedPoints';
  import { dropReturn, glide, keepReturn, read, referenceOf, superseded, takeReturn, type Flags } from './correctedMistakesRead';
 
@@ -303,7 +303,8 @@
    pressed.focus({ preventScroll: true });
   };
   opening = row; failure = null;
-  const why = await blocked(item);
+  const found = await find(item);
+  const why = found.why;
   // The person closed the list, or left, while this was asking.
   if (!pressed.isConnected) { opening = null; return; }
   if (why && why !== 'unreachable' && await letGo(id, item, why)) { opening = null; return; }
@@ -311,7 +312,7 @@
   const box = scroller();
   keepReturn({ scope: get(measurementScope), opener: row, top: box ? topOf(box) : 0, open, full });
   try {
-   await openWhereMade(item);
+   await openWhereMade(item, found.why ? undefined : found.document);
   } catch (problem) {
    console.warn('[corrected-mistakes] open failed', problem);
    await stay('unreachable');

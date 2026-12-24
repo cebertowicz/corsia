@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Browser, Locator, Page } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { COMMENT, countButton, CORRECTING, countsBody, listBody, listItems, openList, openSidebarLink, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
+import { COMMENT, countButton, CORRECTING, countsBody, leaveDocument, listBody, listItems, narrow, openList, openSidebarLink, RESEARCH_CORRECTING, section, seedScope, showAll } from '../support/corrected-mistakes-fixture';
 import { openState, states } from './corrected-mistakes';
 
 // Frames of every state of "Mistakes you corrected" at the widths it is reviewed at, then a press walk. Run through
@@ -237,14 +237,50 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await page.waitForTimeout(1000);
 			await shot(page, 'document');
 			seen.push('the document opened with the comment shown; whether its words are readable is judged from the frame');
+			if (narrow(page)) await leaveDocument(page);
+			await openSidebarLink(page);
+			// The same document kind with no comment to land on.
+			await listItems(page, 'sorted').filter({ hasText: 'on “Quote comparison”' }).locator('button.link').first().click();
+			await expect(scroller(page)).toHaveCount(0);
+			await expect(page.getByText('Three quotes for the autumn order').first()).toBeVisible({ timeout: 20_000 });
+			await page.waitForTimeout(1000);
+			await shot(page, 'document-no-comment');
+			seen.push('a document with no comment to show opened as itself');
 		});
-		await step('5c. A correction from Local only work opens its chat', 'ideal', async (page, seen) => {
+		await step('5c. A correction from a Local only chat opens at its message', 'ideal', async (page, seen) => {
 			await openList(page, 'sorted');
 			await listItems(page, 'sorted').filter({ hasText: 'Open it to read it.' }).locator('button.link').click();
 			await expect(scroller(page)).toHaveCount(0);
+			const landed = page.locator('.chat-message-landed');
+			await expect(landed).toContainText(RESEARCH_CORRECTING, { timeout: 20_000 });
+			await expect(landed).toBeInViewport();
+			await shot(page, 'private-message');
+			seen.push('the chat opened at the marked message');
+		});
+		await step('5c2. A correction on a Local only document opens at the comment', 'ideal', async (page, seen) => {
+			// All the server says of it: the ids, and no name, path or words.
+			const row = {
+				subject_key: 'private-letter', point: 1, points: 1, made_at: '2026-12-15T17:20:00+00:00', agent_id: seeded.writerThreadId, agent_name: 'Correspondence agent', private: true,
+				source: { kind: 'doc_comment', thread_id: seeded.writerThreadId, artifact_id: seeded.letter.artifact_id, comment_id: seeded.letter.comment_id },
+			};
+			await page.route('**/corrected-mistakes/list**', (route) => route.fulfill({ json: { items: [row], next_offset: null } }));
+			let lookups = 0;
+			page.on('request', (sent) => { if (new URL(sent.url()).pathname === `/api/artifacts/${seeded.letter.artifact_id}`) lookups += 1; });
+			await openList(page, 'sorted');
+			await settle(page);
+			expect(lookups, 'the document was looked up before the press').toBe(0);
+			await expect(section(page)).not.toContainText(seeded.letter.title);
+			await link(page, 0).click();
+			await expect(scroller(page)).toHaveCount(0);
+			await expect(page.getByText(COMMENT).first()).toBeVisible({ timeout: 20_000 });
 			await page.waitForTimeout(1000);
-			await expect(page.locator('.chat-message-landed')).toHaveCount(0);
-			seen.push('the chat opened, with no message marked');
+			await shot(page, 'private-document');
+			seen.push('nothing asked for the document until the press; then it opened with the comment shown');
+			if (narrow(page)) await leaveDocument(page);
+			await openSidebarLink(page);
+			await expect(section(page)).toContainText('Open it to read it.');
+			await expect(section(page)).not.toContainText(seeded.letter.title);
+			seen.push('back: the row still says nothing of the document');
 		});
 		await step('5d. A message that is no longer in its chat is said', 'ideal', async (page, seen) => {
 			const gone = {

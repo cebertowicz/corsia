@@ -182,7 +182,7 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 		expect(text).not.toContain('About');
 	});
 	it('says a stated rule had no wrong call', async () => {
-		expect(await said({ went_wrong: null, about: [], ended: 'instruction' })).toContain('You stated a rule. Nothing went wrong.');
+		expect(await said({ went_wrong: null, about: [], ended: 'instruction' })).toContain('You stated a rule. No mistake was recorded.');
 	});
 	it('names no task or file from Local only work', async () => {
 		const text = await said({ about: [{ task_id: 'k1', title: 'Welcome letters', step_id: 's', step_title: 'Draft' }, { task_id: 'k2', title: null, step_id: null, step_title: null, private: true }], instruction_file: { path: null, name: null, private: true } });
@@ -197,7 +197,7 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 	});
 
 	it('made in Local only work gives its date, its agent and the way there, and nothing else', async () => {
-		await shown({}, { sorted: [{ subject_key: 'c1', point: 1, made_at: '2026-12-09T17:20:00+00:00', agent_id: 't1', agent_name: 'Research agent', private: true, thread_id: 't1' }] });
+		await shown({}, { sorted: [{ subject_key: 'c1', point: 1, made_at: '2026-12-09T17:20:00+00:00', agent_id: 't1', agent_name: 'Research agent', private: true, source: { kind: 'message', thread_id: 't1', message_id: 'm1', seq: 4 } }] });
 		await opened('sorted');
 		expect(words(rows()[0])).toBe('Dec 9 · Research agent · in Local only work Open it to read it.');
 	});

@@ -190,9 +190,9 @@ function listsFor(state: string): Lists {
 function placed(item: Item, seeded: Seeded): Point {
 	const { doc, ...point } = item;
 	const thread = item.agent_name === AGENT ? seeded.threadId : seeded.writerThreadId;
-	if (item.private) return { ...point, agent_id: thread, thread_id: thread };
 	const file = doc === 'letter' ? seeded.letter : doc === 'quotes' ? seeded.quotes : null;
 	const source: Source = item.source ? { ...item.source, thread_id: thread }
+		: file && item.private ? { kind: 'doc_comment', thread_id: thread, artifact_id: file.artifact_id, comment_id: file.comment_id }
 		: file ? { kind: 'doc_comment', thread_id: thread, ...file }
 		: { kind: 'message', thread_id: thread, message_id: seeded.said[thread].id, seq: seeded.said[thread].seq };
 	return { ...point, agent_id: thread, source };
@@ -324,6 +324,12 @@ export async function droppableSocket(page: Page) {
 export const narrow = (page: Page) => (page.viewportSize()?.width ?? 0) <= 768;
 export const section = (page: Page) => page.getByTestId('measurement-corrected-mistakes');
 
+/** On a phone a document covers the chat, and its comments cover the document: closes both by their own buttons. */
+export async function leaveDocument(page: Page) {
+	const comments = page.getByRole('button', { name: 'Close comments', exact: true });
+	if (await comments.isVisible()) { await comments.click(); await expect(comments).toHaveCount(0); }
+	await page.locator('button.h-back-phone').click();
+}
 export async function openSidebarLink(page: Page) {
 	if (narrow(page)) await page.getByRole('button', { name: /^Toggle sidebar/ }).click();
 	await page.getByRole('link', { name: 'Measurement', exact: true }).click();
@@ -368,6 +374,8 @@ export async function showAll(page: Page, list: ListId) {
 
 /** Opens one listed point, then comes back by the sidebar. */
 export async function openAndReturn(page: Page, list: ListId, index: number) {
+	// Pressed while the list is still opening, a row is scrolled to inside it, and the frame would differ from run to run.
+	await listItems(page, list).first().evaluate((row) => Promise.all(row.closest('.under')!.getAnimations({ subtree: true }).map((item) => item.finished.catch(() => undefined))));
 	await listItems(page, list).nth(index).locator('button.link').click();
 	await expect(page.locator('.measurement-scroller')).toHaveCount(0);
 	await openSidebarLink(page);
