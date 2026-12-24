@@ -108,8 +108,11 @@ async def test_registering_a_missing_path_names_no_path(ownership_scope, monkeyp
     assert (response.status_code, response.json()["detail"]) == (404, "No such file")
 
 
-def test_reading_a_missing_path_names_no_path(ownership_scope):
+def test_reading_a_missing_path_names_no_path_and_logs_the_reason(ownership_scope, caplog):
     from api.files_load import checked_read_path
+    path = ownership_scope["category"] / "never.md"
     with pytest.raises(HTTPException) as refused:
-        checked_read_path(str(ownership_scope["category"] / "never.md"), "project-alpha", ownership_scope["db"])
+        checked_read_path(str(path), "project-alpha", ownership_scope["db"])
     assert (refused.value.status_code, refused.value.detail) == (404, "No such file")
+    # The server's log handlers keep WARNING and above: below that the reason would be recorded nowhere.
+    assert [r.levelname for r in caplog.records if str(path) in r.getMessage()] == ["WARNING"]

@@ -55,7 +55,7 @@ def _live_open_setup(p: Path, project_id: str | None, thread_id: str | None, db)
 
 def missing_file(exc: Exception) -> HTTPException:
     """The 404 for a path that doesn't resolve. The system's reason names a local path, so only the log keeps it."""
-    log.info("No such file: %s", exc)
+    log.warning("No such file: %s", exc)
     return HTTPException(404, "No such file")
 
 
