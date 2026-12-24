@@ -268,7 +268,7 @@ def _queue_response(user_id: str, project_id: str | None, view: str | None, *, d
         # Activity's tasks split into Today and Later at read; the badge counts Today only.
         # Orphans are counted only on a full unscoped read, where every kind is listed.
         every_key = None if project_id else [r['key'] for r in rows] + [n['key'] for n in notifications]
-        places = public.annotate_places(db, user_id, rows, ranker, every_key=every_key) if view == 'activity' else {}
+        places = public.annotate_places(db, user_id, rows, every_key=every_key) if view == 'activity' else {}
         response = {'current': rows[0] if rows else None, 'count': len(rows),
                     'items': rows[:QUEUE_ITEMS_CAP], 'ranker': ranker, **places}
         if view == 'activity':

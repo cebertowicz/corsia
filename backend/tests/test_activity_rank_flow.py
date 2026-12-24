@@ -21,7 +21,7 @@ def test_rank_tool_is_loadable_from_real_harness_registry(tmp_path):
     registry = build_tool_registry(str(tmp_path))
     schema = _loaded_schemas(registry, 'automations')['attention_rank']
     assert schema == registry.get('attention_rank').to_schema()['function']
-    assert schema['parameters']['properties']['operation']['enum'] == ['read', 'set']
+    assert schema['parameters']['properties']['operation']['enum'] == ['read', 'set', 'place']
 
 
 def test_ranker_set_is_authorized_atomic_and_replaces(db, monkeypatch):

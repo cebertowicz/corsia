@@ -3,9 +3,10 @@
 One select on ``ask_places`` by the person (primary-key prefix), one read of the stored zone, and
 one select for asks whose node sits in its own agent's Later (LP9). The placement rules
 (``plans.ask_place_rules``) run in memory. A row from an earlier instance of a per-document ask
-counts as no row: the listed per-document keys that carry a row have their instance read in one
-batch before the loop (``ask_place_sources.instances``). The lead side's standing is resolved only
-for rows that carry one.
+counts as no row. The listed keys that carry a row on a document, or a lead's Later, have their
+sources read in one batch before the loop (``ask_place_sources.read_asks``). A lead side's standing
+is worked out against the lead of the ask's own project, looked up once per project
+(``ask_place_lead``), so an ask sits in the same section in its project's list and the workspace's.
 
 The list keeps its order inside each section; Today comes first, then Later with dated asks by
 date. Places come in the same read as the list, so a failure here fails the read (no flat list).
@@ -22,18 +23,19 @@ from __future__ import annotations
 import json
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Any, Collection
+from typing import Any, Collection, Mapping
 
 from loguru import logger
 
 from plans import ask_place, ask_place_rules as rules, user_ask
-from plans.ask_place_sources import instances, probe, split_key
+from plans.ask_place_lead import Leads
+from plans.ask_place_sources import SourceAsk, read_asks, split_key
 
 #: Orphan rows seen per kind, summed over full reads since the process started.
 ORPHANS: Counter[str] = Counter()
 
 
-def annotate(db, user_id: str, rows: list[dict], ranker: dict | None, *,
+def annotate(db, user_id: str, rows: list[dict], *,
              now: datetime | None = None, every_key: Collection[str] | None = None) -> dict[str, Any]:
     """Add ``place``, ``place_reason`` and ``overdue_days`` to each row, reorder by section, and
     return the list-level fields: counts, ``next_change_at``, ``server_now`` and ``time_zone``.
@@ -45,17 +47,18 @@ def annotate(db, user_id: str, rows: list[dict], ranker: dict | None, *,
     stored = {str(r["ask_key"]): dict(r) for r in db.execute("SELECT * FROM ask_places WHERE user_id=?", (user_id,))}
     if every_key is not None:
         count_orphans(stored, every_key)
-    agent_later = _agent_later(db, rows)
-    current = instances(db, user_id, [row["key"] for row in rows if row["key"] in stored])
-    lead_thread = ranker["thread_id"] if ranker else None
+    set_aside = agent_later(db, rows)
+    current = read_asks(db, user_id, [row["key"] for row in rows if _needs_source(row["key"], stored)])
+    leads = Leads(db, user_id)
     in_force: list[dict[str, Any]] = []
     for row in rows:
         place_row = _current_row(row["key"], stored.get(row["key"]), current)
         if place_row is not None:
             in_force.append(place_row)
+        project_id = (row.get("source") or {}).get("project_id")
         placed = rules.place_ask(
-            place_row, today, zone, lead=_lead_view(db, user_id, row["key"], place_row, lead_thread),
-            agent=agent_later.get(row["key"]),
+            place_row, today, zone, lead=leads.view(place_row, current.get(row["key"]), project_id),
+            agent=set_aside.get(row["key"]),
         )
         row["place"] = placed.place
         row["place_reason"] = placed.as_reason()
@@ -68,6 +71,16 @@ def annotate(db, user_id: str, rows: list[dict], ranker: dict | None, *,
         "next_change_at": rules.day_start(change.isoformat(), zone).isoformat() if change else None,
         "server_now": now.isoformat(), "time_zone": zone_name,
     }
+
+
+def lead_line(db, user_id: str, key: str, row: Mapping[str, Any], ask: SourceAsk, *, cleared: bool) -> str:
+    """What a lead's ``place`` answers: where the ask now is, by the rules every list read uses."""
+    today, zone, _ = ask_place.person_today(db, user_id)
+    kind, ident = split_key(key)
+    detail = {"node_id": ask.node_id} if ask.node_id else {"artifact_id": ident}
+    agent = agent_later(db, [{"key": key, "kind": kind, "detail": detail}]).get(key)
+    lead = Leads(db, user_id).of_ask(row, ask)
+    return rules.lead_line(key, row, today, zone, lead=lead, agent=agent, cleared=cleared)
 
 
 def count_orphans(stored: Collection[str], every_key: Collection[str]) -> dict[str, int]:
@@ -88,28 +101,20 @@ def _section_order(row: dict) -> tuple:
     return (1, reason.get("date") or "9999-99-99")
 
 
-def _current_row(key: str, stored: dict | None, current: dict[str, str | None]) -> dict | None:
-    """The stored row, or None when it was written for an earlier instance of a per-document ask.
+def _needs_source(key: str, stored: Mapping[str, dict]) -> bool:
+    """Whether the ask's own source decides if its row still counts: its instance, or a lead's version."""
+    row = stored.get(key)
+    return row is not None and (split_key(key)[0] in ask_place.PER_DOCUMENT or row["lead_place"] == rules.LATER)
 
-    ``current`` holds each placed per-document key's instance, read in one batch before the loop.
-    """
+
+def _current_row(key: str, stored: dict | None, current: Mapping[str, SourceAsk]) -> dict | None:
+    """The stored row, or None when it was written for an earlier instance of a per-document ask."""
     if stored is None or split_key(key)[0] not in ask_place.PER_DOCUMENT:
         return stored
-    return stored if stored.get("ask_instance") == current.get(key) else None
+    return stored if stored.get("ask_instance") == current[key].instance else None
 
 
-def _lead_view(db, user_id: str, key: str, place_row: dict | None, lead_thread: str | None) -> rules.LeadView | None:
-    if not place_row or place_row.get("lead_place") != rules.LATER:
-        return None
-    from plans.pause_authority import thread_paused_since
-
-    lead_id = place_row.get("lead_id")
-    current = bool(lead_id) and lead_id == lead_thread and thread_paused_since(db, lead_id) is None
-    marker = probe(db, user_id, key).marker if current else None
-    return rules.LeadView(current=current, marker_same=marker is not None and marker == place_row.get("lead_marker"))
-
-
-def _agent_later(db, rows: list[dict]) -> dict[str, rules.AgentLater]:
+def agent_later(db, rows: list[dict]) -> dict[str, rules.AgentLater]:
     """Asks whose node sits in its own agent's Later: a task's or decision's node, or the node
     whose open review request is on a review's or draft's document (one per document)."""
     by_node: dict[str, str] = {}

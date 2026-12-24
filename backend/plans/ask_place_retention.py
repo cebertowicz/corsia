@@ -27,7 +27,7 @@ from typing import Any, Callable, NamedTuple
 from loguru import logger
 
 from plans.ask_place import PER_DOCUMENT
-from plans.ask_place_sources import instances, probe, split_key
+from plans.ask_place_sources import probe, read_asks, split_key
 
 #: How long a row stays an orphan before it is removed (L10, agreed with the store's owner).
 ORPHAN_DAYS = 30
@@ -64,11 +64,11 @@ def remove_orphans(db, list_keys: ListKeys, *, now: datetime | None = None) -> O
 
 def orphans(db, user_id: str, stored: dict[str, dict[str, Any]], listed: set[str]) -> set[str]:
     """The stored keys that are orphans against this full list of Activity's keys."""
-    current = instances(db, user_id, [key for key in stored if key in listed])
+    current = read_asks(db, user_id, [key for key in stored if key in listed and split_key(key)[0] in PER_DOCUMENT])
     return {
         key for key, row in stored.items()
         if key not in listed
-        or (split_key(key)[0] in PER_DOCUMENT and row.get("ask_instance") != current.get(key))
+        or (key in current and row.get("ask_instance") != current[key].instance)
     }
 
 

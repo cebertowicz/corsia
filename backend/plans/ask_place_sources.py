@@ -1,20 +1,25 @@
-"""One ask's own source, read by its Activity key: is it still open, which instance, what marker.
+"""Asks' own sources, read by their Activity keys: open or not, which instance, what marker, who asks.
 
-A key's prefix names its kind, so each probe reads one source by id, never the composition of
-every Activity source. ``plans.ask_place`` calls ``probe`` before its write transaction, and again
-inside it before the upsert, so a close that lands between the two refuses the write.
+A key's prefix names its kind, so a read touches only the kinds its keys name, by id, never the
+composition of every Activity source. ``read_asks`` reads any number of keys with one query per
+kind (a chunk at a time for documents); ``probe`` is its one-key case. ``plans.ask_place`` probes
+before its write transaction, and again inside it before the upsert, so a close that lands between
+the two refuses the write.
 
 The instance is set only for per-document keys (``review:`` the earliest open hold, ``doc:`` the
 oldest unread reply): a row written for an earlier ask on the same document counts as no row.
 The marker is what the source already carries for a change (task revision, newest hold, the
 decision's or draft's recorded revision, the held reply's version, the fill id, the newest reply).
+The thread is the one the ask's Activity row names as its source, whose project is the ask's scope.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+from collections import defaultdict
 from dataclasses import dataclass
-from typing import Callable, Collection
+from typing import Any, Callable, Iterable
 
 from plans.errors import PlanInputError
 
@@ -28,6 +33,13 @@ class SourceAsk:
     open: bool
     instance: str | None = None
     marker: str | None = None
+    thread_id: str | None = None
+    node_id: str | None = None  # the plan step a task or decision ask sits on
+
+    @property
+    def version(self) -> str | None:
+        """A short hash of the marker: it changes whenever the ask does."""
+        return None if self.marker is None else hashlib.sha256(self.marker.encode()).hexdigest()[:8]
 
 
 CLOSED = SourceAsk(False)
@@ -45,110 +57,110 @@ def split_key(ask_key: str) -> tuple[str, str]:
 
 def probe(db, user_id: str, ask_key: str) -> SourceAsk:
     """Whether the ask behind a key is still open on the person, read from its own source."""
-    kind, ident = split_key(ask_key)
-    return _PROBES[kind](db, user_id, ident)
+    return read_asks(db, user_id, (ask_key,))[ask_key]
 
 
-def instances(db, user_id: str, ask_keys: Collection[str]) -> dict[str, str | None]:
-    """The current instance of many per-document keys, by the same rule ``probe`` reads one by.
-
-    One read for every ``review:`` key and one per chunk of ``doc:`` keys, whatever their count.
-    A key whose document has nothing open maps to None; keys of other kinds are left out.
-    """
-    from doceditor.activity_reply_rows import _replies
-    from doceditor.feedback_state import _SCOPE_CHUNK
-    from plans.public import open_asks_sql
-
-    wanted: dict[str, dict[str, str]] = {"review": {}, "doc": {}}
+def read_asks(db, user_id: str, ask_keys: Iterable[str]) -> dict[str, SourceAsk]:
+    """What each key's source says now, ``CLOSED`` for one that has left Activity."""
+    wanted: dict[str, dict[str, str]] = defaultdict(dict)
     for key in ask_keys:
         kind, ident = split_key(key)
-        if kind in wanted:
-            wanted[kind][ident] = key
-    found: dict[str, str | None] = {key: None for keys in wanted.values() for key in keys.values()}
-    reviews, docs = wanted["review"], list(wanted["doc"])
-    holds = [] if not reviews else db.execute(
-        open_asks_sql("l.artifact_id, h.id AS hold_id", by="all")
-        + " AND l.artifact_id IN (SELECT value FROM json_each(?)) ORDER BY h.created_at, h.id",
-        (json.dumps(list(reviews)),),
-    ).fetchall()
-    for hold in holds:  # oldest first: the first per document is its instance
-        key = reviews[str(hold["artifact_id"])]
-        found[key] = found[key] or str(hold["hold_id"])
-    for start in range(0, len(docs), _SCOPE_CHUNK):
-        replies = _replies(db, user_id, tuple(docs[start:start + _SCOPE_CHUNK]))
-        for reply in sorted(replies, key=lambda r: (str(r["created_at"]), str(r["reply_id"]))):
-            key = wanted["doc"][str(reply["artifact_id"])]
-            found[key] = found[key] or str(reply["reply_id"])
+        wanted[kind][ident] = key
+    found: dict[str, SourceAsk] = {}
+    for kind, idents in wanted.items():
+        asks = _READS[kind](db, user_id, list(idents))
+        found.update({key: asks.get(ident, CLOSED) for ident, key in idents.items()})
     return found
 
 
-def _task(db, _user_id: str, node_id: str) -> SourceAsk:
+def _tasks(db, _user_id: str, node_ids: list[str]) -> dict[str, SourceAsk]:
     from plans.public import TERMINAL_STATES
 
-    row = db.execute(
-        "SELECT n.state, n.archived_at, n.revision, p.state AS plan_state FROM plan_nodes n"
-        " JOIN plans p ON p.id=n.plan_id WHERE n.id=?", (node_id,),
-    ).fetchone()
-    if row is None or row["archived_at"] or row["plan_state"] == "archived" or row["state"] in TERMINAL_STATES:
-        return CLOSED
-    return SourceAsk(True, None, str(row["revision"]))
+    rows = db.execute(
+        "SELECT n.id, n.state, n.revision, p.owner_id FROM plan_nodes n JOIN plans p ON p.id=n.plan_id"
+        " WHERE n.id IN (SELECT value FROM json_each(?)) AND n.archived_at IS NULL AND p.state<>'archived'",
+        (json.dumps(node_ids),),
+    )
+    return {str(row["id"]): SourceAsk(True, None, str(row["revision"]), row["owner_id"], str(row["id"]))
+            for row in rows if row["state"] not in TERMINAL_STATES}
 
 
-def _review(db, _user_id: str, artifact_id: str) -> SourceAsk:
-    from plans.public import open_ask_artifacts
+def _reviews(db, _user_id: str, artifact_ids: list[str]) -> dict[str, SourceAsk]:
+    from plans.public import open_asks_sql
 
-    holds = open_ask_artifacts(db, artifact_id)
-    if not holds:
-        return CLOSED
-    return SourceAsk(True, str(holds[0]["hold_id"]), str(holds[-1]["hold_id"]))
-
-
-def _decision(db, _user_id: str, external_id: str) -> SourceAsk:
-    row = db.execute(
-        "SELECT metadata FROM artifact_identities WHERE external_id=? AND state='active'", (external_id,),
-    ).fetchone()
-    if row is None:
-        return CLOSED
-    try:
-        metadata = json.loads(row["metadata"] or "{}")
-    except ValueError:
-        return CLOSED
-    if not isinstance(metadata, dict) or metadata.get("attention_state") != "raised":
-        return CLOSED
-    return SourceAsk(True, None, str(metadata.get("revision") or metadata.get("raised_at") or ""))
+    holds: dict[str, list[Any]] = defaultdict(list)
+    for row in db.execute(
+        open_asks_sql("l.artifact_id, h.id AS hold_id, p.owner_id", by="all")
+        + " AND l.artifact_id IN (SELECT value FROM json_each(?)) ORDER BY h.created_at, h.id",
+        (json.dumps(artifact_ids),),
+    ):
+        holds[str(row["artifact_id"])].append(row)
+    return {artifact: SourceAsk(True, str(rows[0]["hold_id"]), str(rows[-1]["hold_id"]), rows[-1]["owner_id"])
+            for artifact, rows in holds.items()}
 
 
-def _held_reply(db, user_id: str, reply_id: str) -> SourceAsk:
-    row = db.execute(
-        "SELECT version FROM held_replies WHERE id=? AND user_id=? AND state='held'", (reply_id, user_id),
-    ).fetchone()
-    return CLOSED if row is None else SourceAsk(True, None, str(row["version"] or reply_id))
+def _decisions(db, _user_id: str, decision_ids: list[str]) -> dict[str, SourceAsk]:
+    from plans.attention_detail import active_identities
+    from plans.decision_projection import DECISION_TYPE
+
+    found = {}
+    for row in active_identities(db, "i.external_id, i.metadata",
+                                 [("local", DECISION_TYPE, ident) for ident in decision_ids]):
+        try:
+            metadata = json.loads(row["metadata"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(metadata, dict) or metadata.get("attention_state") != "raised":
+            continue
+        body = metadata.get("plan_decision")
+        body = body if isinstance(body, dict) else {}
+        marker = str(metadata.get("revision") or metadata.get("raised_at") or "")
+        found[str(row["external_id"])] = SourceAsk(True, None, marker, body.get("thread_id"), body.get("node_id"))
+    return found
 
 
-def _approval(_db, user_id: str, fill_id: str) -> SourceAsk:
+def _held_replies(db, user_id: str, reply_ids: list[str]) -> dict[str, SourceAsk]:
+    from core.thread_identity import root_visible_thread_ids
+
+    rows = db.execute(
+        "SELECT id, version, sender_thread_id FROM held_replies WHERE user_id=? AND state='held'"
+        " AND id IN (SELECT value FROM json_each(?))", (user_id, json.dumps(reply_ids)),
+    ).fetchall()
+    # Shown on its sender's nearest visible chat, as ``plans.held_attention.pending`` does.
+    roots = root_visible_thread_ids([str(row["sender_thread_id"]) for row in rows], db=db)
+    return {str(row["id"]): SourceAsk(True, None, str(row["version"] or row["id"]),
+                                      roots.get(str(row["sender_thread_id"])) or row["sender_thread_id"])
+            for row in rows}
+
+
+def _approvals(_db, user_id: str, fill_ids: list[str]) -> dict[str, SourceAsk]:
     from infra.activity_approval_rows import waiting  # Activity's own source for these rows
 
-    return SourceAsk(True, None, fill_id) if waiting(user_id, fill_id) else CLOSED
+    return {fill["id"]: SourceAsk(True, None, fill["id"], fill["thread_id"])
+            for fill in waiting(user_id) if fill["id"] in fill_ids}
 
 
-def _draft(db, _user_id: str, draft_id: str) -> SourceAsk:
-    row = db.execute(
-        "SELECT recorded_revision FROM action_drafts WHERE id=? AND state='open'", (draft_id,),
-    ).fetchone()
-    return CLOSED if row is None else SourceAsk(True, None, str(row["recorded_revision"]))
+def _drafts(db, _user_id: str, draft_ids: list[str]) -> dict[str, SourceAsk]:
+    rows = db.execute(
+        "SELECT id, recorded_revision, thread_id FROM action_drafts WHERE state='open'"
+        " AND id IN (SELECT value FROM json_each(?))", (json.dumps(draft_ids),),
+    )
+    return {str(row["id"]): SourceAsk(True, None, str(row["recorded_revision"]), row["thread_id"]) for row in rows}
 
 
-def _doc(db, user_id: str, artifact_id: str) -> SourceAsk:
+def _docs(db, user_id: str, artifact_ids: list[str]) -> dict[str, SourceAsk]:
     from doceditor.activity_reply_rows import _replies
+    from doceditor.feedback_state import _SCOPE_CHUNK
 
-    replies = _replies(db, user_id, (artifact_id,))
-    if not replies:
-        return CLOSED
-    ids = sorted(replies, key=lambda r: (str(r["created_at"]), str(r["reply_id"])))
-    return SourceAsk(True, str(ids[0]["reply_id"]), str(ids[-1]["reply_id"]))
+    replies: dict[str, list[Any]] = defaultdict(list)  # newest first within each document
+    for start in range(0, len(artifact_ids), _SCOPE_CHUNK):
+        for row in _replies(db, user_id, tuple(artifact_ids[start:start + _SCOPE_CHUNK])):
+            replies[str(row["artifact_id"])].append(row)
+    return {artifact: SourceAsk(True, str(rows[-1]["reply_id"]), str(rows[0]["reply_id"]), rows[0]["author_thread_id"])
+            for artifact, rows in replies.items()}
 
 
-_PROBES: dict[str, Callable[..., SourceAsk]] = {
-    "task": _task, "review": _review, "decision": _decision, "held-reply": _held_reply,
-    "approval": _approval, "draft": _draft, "doc": _doc,
+_READS: dict[str, Callable[[Any, str, list[str]], dict[str, SourceAsk]]] = {
+    "task": _tasks, "review": _reviews, "decision": _decisions, "held-reply": _held_replies,
+    "approval": _approvals, "draft": _drafts, "doc": _docs,
 }
