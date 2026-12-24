@@ -23,7 +23,8 @@ def _no_presence_state():
 @pytest.fixture(autouse=True)
 def _no_frame_listing(monkeypatch):
     # These page fakes contain no frames and do not implement flattened CDP sessions.
-    async def empty_walk(page):
+    async def empty_walk(page, *, limited=True):
+        assert limited, "an action with the pane open keeps the frame limit"
         page.attached = []
         return browser_dom_frames.FrameWalk([], 0)
 
