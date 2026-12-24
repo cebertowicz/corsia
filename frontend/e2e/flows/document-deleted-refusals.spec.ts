@@ -4,8 +4,9 @@ import { execFileSync } from 'node:child_process';
 import { test, expect } from '../support/test';
 import type { Page } from '@playwright/test';
 import { createThread } from '../support/corsia';
-import { chooseThread, openSuggestionDocument } from '../support/docSuggestions';
+import { chooseThread, openSuggestionDocument, setEvidenceViewport } from '../support/docSuggestions';
 import { openLiveDocument, seedLiveDocument, typeAtDocumentEnd } from '../support/liveDocument';
+import { enterDocumentEdit } from '../support/documentReading';
 import { expectCommentsShown, openComments, showAllThreads } from '../support/commentDrawer';
 import { backToChat } from '../support/documentBar';
 
@@ -26,6 +27,28 @@ test('save after deletion keeps typed text and explains the refusal', async ({ p
 	await expect(status).toHaveText('Couldn’t save because this document was deleted. Your text stays here until you close it, so copy it to keep it.');
 	await expect(status).toBeVisible();
 	await page.screenshot({ path: info.outputPath('missing-save.png') });
+});
+
+test('a live document says plainly that its file was deleted, with no path or system error', async ({ page, request }, info) => {
+	await setEvidenceViewport(page, info);
+	const doc = await openSuggestionDocument(page, request, original, []);
+	const bar = page.locator('.live-line, .live-block').filter({ hasText: 'deleted' });
+	// A phone opens the document for reading; Edit turns typing on.
+	if (info.project.name.includes('mobile')) await enterDocumentEdit(page);
+	await doc.editor.click();
+	await expect(doc.editor).toHaveAttribute('contenteditable', 'true');
+	fs.unlinkSync(doc.docPath);
+	await page.keyboard.press('ControlOrMeta+End');
+	await page.keyboard.type('\nUnsaved writing.');
+	await expect(bar.filter({ hasText: 'Couldn’t save because this document was deleted. Your text stays here until you close it, so copy it to keep it.' })).toBeVisible();
+	await expect(doc.editor).toContainText('Unsaved writing.');
+	await page.screenshot({ path: info.outputPath('missing-live-save.png') });
+	const shown = await page.locator('body').innerText();
+	expect(shown).not.toContain('Errno');
+	expect(shown).not.toContain(doc.docPath);
+	expect(shown).not.toContain('Not saved to the file:');
+	// The file-is-gone notice can show just before this refusal; the two read apart.
+	expect(shown).not.toContain('.Couldn');
 });
 
 test('a deleted file refusal disables Accept and leaves Reject available', async ({ page, request }, info) => {

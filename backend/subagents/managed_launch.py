@@ -43,6 +43,8 @@ _CODEX_APP_SERVER_DISABLED_FEATURES = (
     "image_generation",
     # CORSIA owns memory; Codex-native memories would inject a second store.
     "memories",
+    # Vendor-set feature switches would change a pinned version's behavior remotely.
+    "statsig_gates",
 )
 # CORSIA delivers every instruction a managed Claude Code session receives.
 # These match at any depth, so they drop the user, ancestor, working-directory,
