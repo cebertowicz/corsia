@@ -19,7 +19,7 @@ def test_a_full_v142_install_takes_the_step_and_ends_where_a_fresh_install_start
     from infra.database_migrations import MIGRATIONS, migrate_to_current
     from infra.schema import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 232 and MIGRATIONS[142] is migrate_142_to_143
+    assert SCHEMA_VERSION == 233 and MIGRATIONS[142] is migrate_142_to_143
     fresh = sqlite3.connect(":memory:")
     initialize_schema(fresh)
     db = sqlite3.connect(":memory:")
@@ -41,7 +41,7 @@ def test_a_full_v142_install_takes_the_step_and_ends_where_a_fresh_install_start
 
     result = migrate_to_current(db, SCHEMA_VERSION)
 
-    assert (result.migrated, result.from_version, result.to_version) == (True, 142, 232)
+    assert (result.migrated, result.from_version, result.to_version) == (True, 142, 233)
     # Step 221 adds action_drafts.discarded_by by ALTER, whose stored text is laid out unlike the fresh DDL:
     # that table is compared by columns, every other object by its SQL.
     schema = ("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "

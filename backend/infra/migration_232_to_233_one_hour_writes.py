@@ -1,4 +1,4 @@
-"""Schema 231 -> 232: add the 1-hour sum and its live-start index.
+"""Schema 232 -> 233: add the 1-hour sum and its live-start index.
 
 ``llm_usage_hourly`` and ``llm_usage_node_groups`` gain
 ``cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0``: the part of
@@ -13,7 +13,7 @@ a later change to the live schema must not move this step.
 from __future__ import annotations
 
 
-def migrate_231_to_232(conn) -> None:
+def migrate_232_to_233(conn) -> None:
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     for table in ("llm_usage_hourly", "llm_usage_node_groups"):
         if table not in tables:

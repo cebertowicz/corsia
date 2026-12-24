@@ -442,7 +442,7 @@ def test_migrations_touching_usage_have_a_reviewed_rollup_disposition():
         # Adds two nullable cache-write split columns; not a rollup grain or value.
         "migration_230_to_231_cache_write_split.py": False,
         # Adds a ledger index and summary columns without changing existing ledger rows.
-        "migration_231_to_232_one_hour_writes.py": False,
+        "migration_232_to_233_one_hour_writes.py": False,
     }
     pattern = re.compile(r"\bllm_usage\b")
     found = set()
