@@ -7,9 +7,6 @@ import sqlite3
 
 import pytest
 
-from infra.database_migrations import MIGRATIONS
-from infra.migration_143_to_144_sent_back_corrections import migrate_143_to_144
-from infra.schema import SCHEMA_VERSION
 from plans import service
 from tests.test_plan_rejection_revision import _db as rejection_db, _reject, _returned
 
@@ -128,38 +125,6 @@ def test_a_fact_counts_against_the_nearest_agent_and_never_drops_an_unresolvable
         db.close()
 
 
-def test_the_migration_records_each_earlier_verdict_once_and_is_idempotent():
-    db = rejection_db(None)
-    try:
-        first = _seed_rejection(db, "worker")
-        second = _seed_rejection(db, "worker")
-        _seed_rejection(db, "worker", revision=False)  # a returned leaf is not a verdict
-
-        migrate_143_to_144(db)
-        assert [row["subject_key"] for row in _facts(db)] == sorted(
-            f"plan-review-rejected:{event}" for event in (first, second)
-        )
-        migrate_143_to_144(db)
-        assert len(_facts(db)) == 2
-        assert {row["agent_thread_id"] for row in _facts(db)} == {"parent"}
-        assert db.row_factory is sqlite3.Row
-    finally:
-        db.close()
-
-
-def test_the_migration_leaves_a_live_fact_alone_and_the_step_is_registered():
-    from core.sent_back_corrections import record_rejection_correction
-
-    db = rejection_db(None)
-    try:
-        assert record_rejection_correction(db, _seed_rejection(db, "worker"))
-        migrate_143_to_144(db)
-        assert len(_facts(db)) == 1
-        assert SCHEMA_VERSION == 232 and MIGRATIONS[143] is migrate_143_to_144
-    finally:
-        db.close()
-
-
 def test_sent_back_facts_are_attributed_to_the_corrected_node():
     from core.correction_attribution import attributed_facts
     from core.sent_back_corrections import record_rejection_correction
@@ -180,21 +145,5 @@ def test_sent_back_facts_are_attributed_to_the_corrected_node():
         assert facts[0].is_correction
         assert attributed_facts(db, node_ids={facts[0].node_id}) == facts
         assert attributed_facts(db, node_ids={"another-node"}) == []
-    finally:
-        db.close()
-
-
-def test_a_v143_install_records_its_earlier_verdicts_when_it_starts():
-    from infra.database_migrations import migrate_to_current
-
-    db = rejection_db(None)
-    try:
-        event_id = _seed_rejection(db, "worker")
-        db.execute("PRAGMA user_version=143")
-        db.commit()
-
-        assert migrate_to_current(db, SCHEMA_VERSION).migrated
-        assert [row["subject_key"] for row in _facts(db)] == [f"plan-review-rejected:{event_id}"]
-        assert not migrate_to_current(db, SCHEMA_VERSION).migrated
     finally:
         db.close()

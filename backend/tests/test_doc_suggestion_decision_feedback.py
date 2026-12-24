@@ -13,9 +13,9 @@ from doceditor.comment_resolve_rule import PERSON_COMMENT_RESOLVE_RULE
 from infra.database import get_db, write_transaction
 from infra.database_migrations import migrate_to_current
 from infra.schema import SCHEMA_VERSION
-from tests.schema_rewind import rewind_to_v88_policy
 from plans import lifecycle, service
 from plans.feedback_nodes import USER_FRAMING
+from tests.v041_database import v041_database
 
 
 def _decide(db, suggestion: dict, decision: str, reason: str | None = None) -> dict:
@@ -424,45 +424,14 @@ async def test_direct_redecision_is_refused_until_the_rejected_suggestion_reopen
         db.close()
 
 
-def test_migration_preserves_reopened_rows_and_admits_rejected_rows(isolated_db):
-    db = get_db()
+def test_an_upgrade_keeps_a_reopened_feedback_item():
+    db = v041_database()
     try:
-        seed_thread(db, "owner")
-        seed_thread(db, "author")
-        artifact_id = seed_document(db, "owner")
-        comment, _ = add_comment(db, artifact_id)
-        batch = batches(db, state="open")[0]
-        db.execute("UPDATE doc_feedback_batch_items SET event='reopened' WHERE batch_id=?", (batch["id"],))
-        db.execute("DROP INDEX idx_doc_feedback_batch_items_comment")
-        db.execute("ALTER TABLE doc_feedback_batch_items RENAME TO doc_feedback_batch_items_v83")
-        db.execute(
-            """CREATE TABLE doc_feedback_batch_items (
-                batch_id TEXT NOT NULL REFERENCES doc_feedback_batches(id) ON DELETE CASCADE,
-                comment_id TEXT NOT NULL REFERENCES doc_comments(id) ON DELETE CASCADE,
-                event TEXT CHECK (event IS NULL OR event='reopened'),
-                event_at TEXT,
-                event_by TEXT,
-                PRIMARY KEY (batch_id, comment_id)
-            )"""
-        )
-        db.execute(
-            """INSERT INTO doc_feedback_batch_items(batch_id,comment_id,event,event_at,event_by)
-               SELECT batch_id,comment_id,event,event_at,event_by FROM doc_feedback_batch_items_v83"""
-        )
-        db.execute("DROP TABLE doc_feedback_batch_items_v83")
-        db.execute("CREATE INDEX idx_doc_feedback_batch_items_comment ON doc_feedback_batch_items(comment_id)")
-        rewind_to_v88_policy(db)
-        db.execute('ALTER TABLE project_vendor_accounts DROP COLUMN switch_on_limit')
-        db.execute("PRAGMA user_version=82")
+        db.execute("UPDATE doc_feedback_batch_items SET event='reopened',event_at='t',event_by='person'")
         db.commit()
-
         assert migrate_to_current(db, SCHEMA_VERSION).migrated
-        assert SCHEMA_VERSION == 232
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-        assert db.execute(
-            "SELECT event FROM doc_feedback_batch_items WHERE comment_id=?", (comment["id"],)
-        ).fetchone()[0] == "reopened"
-        # Decision events are no longer valid feedback-batch items.
+        rows = db.execute("SELECT comment_id,event,event_at,event_by FROM doc_feedback_batch_items").fetchall()
+        assert [tuple(row) for row in rows] == [("comment-1", "reopened", "t", "person")]
     finally:
         db.close()
 

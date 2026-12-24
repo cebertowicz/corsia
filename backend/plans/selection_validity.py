@@ -74,8 +74,8 @@ def row_blocker(node, plan) -> str | None:
     # take it into its executor slot: doing so bills the agent's tool cost to
     # the user's task, and -- because the slot is one per plan and executor --
     # queues the agent's own work behind something only the user can settle.
-    # `projections.liveness_signal` and the v6->v7 migration already exclude
-    # it; this is the same rule at selection.
+    # `projections.liveness_signal` already excludes it; this is the same
+    # rule at selection.
     if node["assignee"] == "user":
         return USER_ASSIGNED
     if plan["state"] != "active":
