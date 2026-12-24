@@ -137,10 +137,10 @@ class ProcessMetadata:
     pid: int
     parent_pid: int
     name: str
-    executable: str
+    executable: str | None
     arguments: tuple[str, ...]
     create_time: float
-    executable_fingerprint: str
+    executable_fingerprint: str | None
 
 
 @dataclass(slots=True)
