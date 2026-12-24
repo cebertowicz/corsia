@@ -102,8 +102,10 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 		fs.mkdirSync(OUT, { recursive: true });
 		const shot = (page: Page, name: string) => page.screenshot({ path: path.join(OUT, `walk-${name}-${size.width}.png`) });
 		const report: string[] = [];
+		const only = process.env.CORRECTED_STEPS?.split(',');
 		const failed: string[] = [];
 		const step = async (name: string, state: string, run: (page: Page, seen: string[]) => Promise<void>, reduced = false) => {
+			if (only && !only.includes(name.split('.')[0])) return;
 			const seen: string[] = [];
 			const errors: string[] = [];
 			const recording = RECORDED[name.slice(0, 2)];
@@ -297,6 +299,44 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await shot(page, 'missing');
 			seen.push('the notice was shown over the chat');
 		});
+		await step('5e. After "Show all" under About, coming back keeps the place, with a correction that came in meanwhile', 'ideal', async (page, seen) => {
+			let came = false;
+			await page.route('**/corrected-mistakes**', async (route) => {
+				const url = new URL(route.request().url());
+				const counts = countsBody('ideal');
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: came ? { ...counts, sorted_points: counts.sorted_points + 1, sorted_corrections: counts.sorted_corrections + 1 } : counts });
+				const body = listBody('ideal', seeded, url);
+				if (url.searchParams.get('list') !== 'sorted') return route.fulfill({ json: body });
+				const about = Array.from({ length: 9 }, (_, index) => ({ task_id: `t${index}`, title: `Community events venue booking and holiday closure checks, part ${index + 1}`, step_id: null, step_title: null }));
+				const items = [{ ...body.items[0], about }, ...body.items.slice(1)];
+				return route.fulfill({ json: { ...body, items: came ? [{ ...body.items[1], subject_key: 'came-meanwhile' }, ...items] : items } });
+			});
+			await openList(page, 'sorted');
+			await settle(page);
+			const names = (row: Locator) => row.locator('.name').count();
+			const unfolded = listItems(page, 'sorted').filter({ hasText: 'part 1' });
+			await unfolded.getByRole('button', { name: /^Show all/ }).click();
+			await settle(page);
+			const all = await names(unfolded);
+			const opener = section(page).locator(`button[data-opener="${await link(page, 2).getAttribute('data-opener')}"]`);
+			for (const more of [false, true]) {
+				await opener.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+				await settle(page);
+				const at = await top(opener);
+				await opener.click();
+				await expect(scroller(page)).toHaveCount(0);
+				came = more;
+				await openSidebarLink(page);
+				await expect(listItems(page, 'sorted').first()).toBeVisible();
+				if (more) await expect(countButton(page, 'sorted')).toHaveText(`${countsBody('ideal').sorted_points + 1} points`);
+				await page.waitForTimeout(1200);
+				await holdsFocus(page, opener, 'back');
+				expect(await names(unfolded), 'the names folded again').toBe(all);
+				expect(Math.abs((await top(opener)) - at), 'the pressed row moved').toBeLessThanOrEqual(1);
+				await shot(page, more ? 'back-with-one-more' : 'back-unfolded');
+				seen.push(`back${more ? ', with a new correction above it' : ''}: the pressed row at the same height (${at}) with the focus, all ${all} names still shown`);
+			}
+		});
 		await step('6b. A chat that was deleted: its row leaves with its count', 'ideal', async (page, seen) => {
 			await openList(page, 'sorted');
 			const before = await listItems(page, 'sorted').count();
@@ -329,6 +369,25 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			await holdsFocus(page, link(page, 1), 'after the row stayed');
 			await shot(page, 'still-listed');
 			seen.push('the row stayed and said what happens next');
+		});
+		await step('6d. A chat that was deleted takes the only row of its list: the list leaves and the heading takes the focus', 'ideal', async (page, seen) => {
+			await openList(page, 'sorted');
+			await openList(page, 'set_aside');
+			await settle(page);
+			await expect(listItems(page, 'set_aside')).toHaveCount(1);
+			await page.route('**/api/delegation/threads/*/status*', (route) => route.fulfill({ status: 404, json: { detail: 'gone' } }));
+			await page.route('**/corrected-mistakes**', async (route) => {
+				const url = new URL(route.request().url());
+				if (!url.pathname.endsWith('/list')) return route.fulfill({ json: { ...countsBody('ideal'), set_aside: 0 } });
+				return route.fulfill({ json: url.searchParams.get('list') === 'set_aside' ? { items: [], next_offset: null } : listBody('ideal', seeded, url) });
+			});
+			await listItems(page, 'set_aside').first().locator('button.link').click();
+			await expect(page.locator('.toast')).toContainText('That chat was deleted, so its corrections are no longer listed.', { timeout: 20_000 });
+			await expect(countButton(page, 'set_aside')).toHaveCount(0);
+			await holdsFocus(page, section(page).locator('#corrected-title'), 'after the list left');
+			await expect(countButton(page, 'sorted')).toHaveAttribute('aria-expanded', 'true');
+			await shot(page, 'deleted-only-row');
+			seen.push('the row left with its line, the other list stayed open, and the heading took the focus');
 		});
 		await step('7. Nothing pops: heights over time as a list opens and closes, a row says why it failed, and the mark leaves', 'ideal', async (page, seen) => {
 			// Reads a height on every frame until it holds for ten, and says how many different ones were drawn on the way.

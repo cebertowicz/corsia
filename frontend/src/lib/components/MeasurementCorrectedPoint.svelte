@@ -3,15 +3,14 @@
  import { dayLabel } from '$lib/time';
  import { factsOf, num, placeOf, wentWrongText, type ListId, type Point } from './correctedPoints';
 
- /** `opener`: this row's own name, by which a return finds it. `opening`: this row, or another, is being opened. `goes`: how the row leaves its list. */
- let { item, list, opener, opening, failed, goes, onopen }: {
-  item: Point; list: ListId; opener: string; opening: 'this' | 'another' | null; failed: string | null;
+ /** `all`: whether it shows every name. `opener`: this row's own name, by which a return finds it. `opening`: this row, or another, is being opened. `goes`: how the row leaves its list. */
+ let { item, list, all = $bindable(), opener, opening, failed, goes, onopen }: {
+  item: Point; list: ListId; all: boolean | undefined; opener: string; opening: 'this' | 'another' | null; failed: string | null;
   goes: (node: HTMLElement) => { duration?: number }; onopen: (event: MouseEvent) => void;
  } = $props();
 
  /** The lines a label shows first. One more is shown without a button, which would take its place. */
  const FIRST = 3;
- let all = $state(false);
  const day = $derived(dayLabel(item.made_at));
  const place = $derived(placeOf(item));
 </script>

@@ -35,10 +35,10 @@ export async function glide(box: HTMLElement, top: number) {
 }
 
 export type Flags = Record<ListId, boolean>;
-type Return = { scope: MeasurementScope; opener: string; top: number; open: Flags; full: Flags };
+type Return = { scope: MeasurementScope; opener: string; top: number; sectionTop: number; open: Flags; full: Flags; names: Record<string, boolean> };
 /** This section's own entry, apart from the one the Workflows table keeps. */
 const RETURN = 'corrected-mistakes-return';
-/** `opener`: the row that was pressed. `top`: how far down the window it was. */
+/** `opener`: the row that was pressed. `top`, `sectionTop`: how far down the window it and the section were. `names`: the rows showing all their names. */
 export const keepReturn = (left: Return) => sessionStorage.setItem(RETURN, JSON.stringify(left));
 export const dropReturn = () => sessionStorage.removeItem(RETURN);
 export function takeReturn(): Return | null {

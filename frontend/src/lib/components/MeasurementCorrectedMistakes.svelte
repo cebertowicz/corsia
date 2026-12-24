@@ -57,6 +57,8 @@
  let rows = $state.raw<Partial<Record<ListId, Page>>>(saved ? rowsKept(firstKey, saved.open) : {});
  let open = $state<Flags>(saved?.open ?? none());
  let full = $state<Flags>(saved?.full ?? none());
+ /** The rows showing all their names, kept here so a return draws them as they were left. */
+ let names = $state<Record<string, boolean>>(saved?.names ?? {});
  let busy = $state<Partial<Record<ListId, 'opening' | 'all'>>>({});
  let listFailed = $state<Partial<Record<ListId, { reference?: string; all: boolean }>>>({});
  let opening = $state<string | null>(null);
@@ -66,7 +68,7 @@
  const listReads = new Map<ListId, AbortController>();
  /** The app's pacing for a read that keeps failing: it gives up after its last try. */
  const again = createReviewBarRetry(() => void load('timer'));
- let returning: { opener: string; top: number } | null = saved;
+ let returning = saved;
  let stopHolding: (() => void) | null = null;
 
  const scopeKey = $derived(keyFor($measurementScope));
@@ -120,7 +122,7 @@
  }
  function closeLists() {
   stopLists();
-  open = none(); full = none(); rows = {}; busy = {}; listFailed = {}; failure = null;
+  open = none(); full = none(); names = {}; rows = {}; busy = {}; listFailed = {}; failure = null;
  }
 
  /** `scope`: the page opened or its project or agent changed. `timer`: reading again without being asked. `press`: Retry. */
@@ -226,17 +228,18 @@
   void reveal(id, false);
  }
 
- const topOf = (box: HTMLElement) => (root?.getBoundingClientRect().top ?? 0) - box.getBoundingClientRect().top;
+ const topOf = (box: HTMLElement, of = root) => (of?.getBoundingClientRect().top ?? 0) - box.getBoundingClientRect().top;
  function restore() {
   if (!returning) return;
-  const { opener, top } = returning; returning = null;
+  const { opener, top, sectionTop } = returning; returning = null;
   const box = scroller();
   const page = root?.parentElement;
   if (!box || !page) return;
-  const apply = () => { const off = topOf(box) - top; if (Math.abs(off) >= 0.5) box.scrollTop += off; };
+  const pressed = () => root?.querySelector<HTMLElement>(`[data-opener="${CSS.escape(opener)}"]`);
+  const apply = () => { const row = pressed(); const off = row ? topOf(box, row) - top : topOf(box) - sectionTop; if (Math.abs(off) >= 0.5) box.scrollTop += off; };
   apply();
-  root?.querySelector<HTMLElement>(`[data-opener="${CSS.escape(opener)}"]`)?.focus({ preventScroll: true });
-  // The sections above reach their height after this one has its lines; the section keeps its place until the person moves.
+  pressed()?.focus({ preventScroll: true });
+  // What is above can still change height as it is read again: the row, or the section once the row is gone, keeps its place until the person moves.
   // The first observer answers their new content before a frame is drawn with it, the second what only layout changes.
   const drawn = new MutationObserver(apply);
   drawn.observe(page, { childList: true, subtree: true, characterData: true });
@@ -288,7 +291,8 @@
   leaving = false;
   if (lines.some((line) => line.id === id) && rows[id]?.items.some((other) => keyOf(other) === keyOf(item))) return false;
   toasts.show(LEFT[why]);
-  (countOf(id) ?? heading())?.focus({ preventScroll: true });
+  // A list that emptied is still on the page while it closes up, and can't take the focus.
+  (lines.some((line) => line.id === id) ? countOf(id) : heading())?.focus({ preventScroll: true });
   return true;
  }
 
@@ -310,7 +314,7 @@
   if (why && why !== 'unreachable' && await letGo(id, item, why)) { opening = null; return; }
   if (why) return stay(why);
   const box = scroller();
-  keepReturn({ scope: get(measurementScope), opener: row, top: box ? topOf(box) : 0, open, full });
+  keepReturn({ scope: get(measurementScope), opener: row, top: box ? topOf(box, pressed) : 0, sectionTop: box ? topOf(box) : 0, open, full, names });
   try {
    await openWhereMade(item, found.why ? undefined : found.document);
   } catch (problem) {
@@ -349,7 +353,7 @@
        <div id={`corrected-${line.id}`} class="under">
         {#if open[line.id] && page}
          <div transition:unfold>
-         <ul aria-label={`${line.count}${line.rest}`}>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} {goes} opener={row} opening={opening === null ? null : opening === row ? 'this' : 'another'} failed={failure?.row === row ? FAILED[failure.why] : null} onopen={(event) => void openPoint(event, line.id, item)} />{/each}</ul>
+         <ul aria-label={`${line.count}${line.rest}`}>{#each visible as item (keyOf(item))}{@const row = `${line.id}:${keyOf(item)}`}<MeasurementCorrectedPoint {item} list={line.id} {goes} bind:all={names[row]} opener={row} opening={opening === null ? null : opening === row ? 'this' : 'another'} failed={failure?.row === row ? FAILED[failure.why] : null} onopen={(event) => void openPoint(event, line.id, item)} />{/each}</ul>
          {#if folds && !problem}<button class="link all press-tint" type="button" aria-busy={busy[line.id] === 'all'} aria-disabled={busy[line.id] === 'all'} onclick={() => { if (!busy[line.id]) void (full[line.id] ? showFewer(line.id) : reveal(line.id, true)); }}>{#if busy[line.id] === 'all'}<Spinner />{/if}{full[line.id] ? 'Show fewer' : `Show all ${num(line.total)}`}</button>{/if}
          </div>
         {/if}

@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
 import { measurementScope } from '$lib/stores/measurement';
 import { toasts } from '$lib/stores/toast';
+import { keepReturn } from './correctedMistakesRead';
 import type { Counts, ListId, Point } from './correctedPoints';
 import MeasurementCorrectedMistakes from './MeasurementCorrectedMistakes.svelte';
 
@@ -159,6 +160,17 @@ describe('MeasurementCorrectedMistakes, what a row says', () => {
 		flushSync();
 		expect(names()).toHaveLength(10);
 		expect(words(all)).toBe('Show fewer');
+	});
+	it('still shows every task it showed when the person comes back', async () => {
+		const about = Array.from({ length: 9 }, (_, index) => ({ task_id: `k${index}`, title: `Letter ${index + 1}`, step_id: null, step_title: null }));
+		await said({ about });
+		const none = { waiting: false, sorted: false, set_aside: false };
+		keepReturn({ scope: get(measurementScope), opener: 'sorted:c1#1', top: 0, sectionTop: 0, open: { ...none, sorted: true }, full: none, names: { 'sorted:c1#1': true } });
+		await unmount(component!);
+		host.remove();
+		await shown({}, { sorted: [point({ about })] });
+		expect(names()).toHaveLength(10);
+		expect(button('Show fewer')).toBeDefined();
 	});
 	it('offers no "Show all" for a fourth task alone', async () => {
 		await said({ about: Array.from({ length: 4 }, (_, index) => ({ task_id: `k${index}`, title: `Letter ${index + 1}`, step_id: null, step_title: null })) });
