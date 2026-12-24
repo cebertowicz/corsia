@@ -10,7 +10,7 @@ Approved file keep and cleanup design, project owner's decision 2026-12-01.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -21,6 +21,7 @@ import stat
 from loguru import logger
 
 from core.file_cleanup_state import CleanupReport, failure_category
+from registry.entry_index import EntryIndex
 from registry.holding import has_holding_prefix
 from registry.keep_areas import PLATFORM_ENTRIES, WorkAreas
 from registry.keep_state import collect_marks, keep_state, leave_date
@@ -162,18 +163,24 @@ def list_entries(areas: WorkAreas, report: CleanupReport) -> list[Entry]:
     return entries
 
 
+def spelled_index(entries: Iterable[Entry], *, held: Mapping[Path, Path] | None = None) -> EntryIndex:
+    """An index that finds these entries in any spelling; ``held`` as ``Respelling`` takes it."""
+    return EntryIndex(Respelling((entry.path for entry in entries), held=held))
+
+
 class Standing:
     """What the registry says about a batch of entries, read once.
 
-    ``held`` is the holding folder a removal has moved its one entry into. Raises
-    what the readers raise; ``areas.valid`` is False when an inventory read failed.
+    ``index`` is from ``spelled_index``; a caller that reads again for the same entries
+    keeps it. Raises what the readers raise; ``areas.valid`` is False when an inventory
+    read failed.
     """
 
-    def __init__(self, db, areas: WorkAreas, entries: list[Entry], *, held: Path | None = None):
+    def __init__(self, db, areas: WorkAreas, entries: list[Entry], index: EntryIndex):
         self._db, self._areas = db, areas
-        respell = Respelling((entry.path for entry in entries), held=held)
+        respell = index.respell
         keys = {str(entry.path): entry.path for entry in entries}
-        allowed = areas.entries_for(list(keys), resolved=keys, respell=respell)
+        allowed = areas.entries_for(list(keys), resolved=keys, index=index)
         repos = {respell(repo) for repo in areas.repos}
         # A project's own folder inside an entry is as little the cleanup's as a repository.
         inside = repos | {respell(scope) for scope in areas.scopes}
@@ -185,7 +192,7 @@ class Standing:
         }
         self._marks = collect_marks(
             db, [entry.location for entry in entries if entry.path in self._allowed],
-            areas=areas, respell=respell)
+            areas=areas, index=index)
 
     def allows(self, entry: Entry) -> bool:
         """Whether this is a work-area entry that no repository, project or person holds."""

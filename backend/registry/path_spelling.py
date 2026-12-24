@@ -10,7 +10,7 @@ which only keeps more.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 import os
 from pathlib import Path
 
@@ -31,12 +31,13 @@ def _surely_different(first: Path, second: Path) -> bool:
 class Respelling:
     """Rewrites a path in the spelling of the entry, or folder above one, that it names or is inside.
 
-    ``held`` is the folder the entries sit in now, when a removal has moved them
-    from their own; their names are then compared there.
+    ``held`` gives the folder an entry sits in now, for one a removal has moved from
+    its own; its name is then compared there.
     """
 
-    def __init__(self, entries: Iterable[Path], *, held: Path | None = None):
-        self._held = held
+    def __init__(self, entries: Iterable[Path], *, held: Mapping[Path, Path] | None = None):
+        self.held = held or {}
+        self._near: dict[str, list[Path]] = {}
         self._entries: dict[str, list[Path]] = {}
         for entry in dict.fromkeys(entries):
             self._entries.setdefault(containment_key(entry), []).append(entry)
@@ -64,8 +65,17 @@ class Respelling:
             return above
         return path
 
+    def could_name(self, path: str) -> list[Path]:
+        """The entries ``path`` might name or be inside, by its text alone; the volume is not asked."""
+        near = self._near.get(path)
+        if near is None:
+            keys = containment_key(Path(path)).split(os.sep)
+            near = self._near[path] = [entry for depth in self._depths if depth <= len(keys)
+                                       for entry in self._entries.get(os.sep.join(keys[:depth]), ())]
+        return near
+
     def _names(self, top: Path, entry: Path) -> bool:
         if top.parent != entry.parent and _surely_different(top.parent, entry.parent):
             return False
-        place = self._held or entry.parent
+        place = self.held.get(entry, entry.parent)
         return top.name == entry.name or not _surely_different(place / top.name, place / entry.name)

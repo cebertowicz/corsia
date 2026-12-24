@@ -35,6 +35,7 @@ from loguru import logger
 
 from core.thread_lifecycle_paths import remove_tree
 from registry import keep_state as reader
+from registry.entry_index import EntryIndex
 from registry.keep_areas import WorkAreas
 
 #: The reader holds this entry: its Keep period has not ended.
@@ -60,7 +61,8 @@ _WORKING = "working"
 
 
 def keep_verdicts(db, workspace: Path, now: datetime,
-                  paths: list[Path], *, facts: dict | None = None) -> dict[Path, str]:
+                  paths: list[Path], *, facts: dict | None = None,
+                  index: EntryIndex | None = None) -> dict[Path, str]:
     """Answer KEPT, NOT_KEPT, PROTECTED or UNKNOWN for each path, reading the reader once.
 
     One ``WorkAreas`` for the batch, one ``entries_for``, one ``collect_marks`` and
@@ -72,7 +74,8 @@ def keep_verdicts(db, workspace: Path, now: datetime,
     answer, so a path is answered under exactly the spelling the deleter holds.
 
     ``facts`` gives ``registry.keep_walk.entry_facts`` for entries the caller has
-    already walked; an entry it leaves out is walked here.
+    already walked; an entry it leaves out is walked here. A caller that asks again
+    for the same paths passes the ``index`` it keeps.
     """
     if not paths:
         return {}
@@ -82,10 +85,11 @@ def keep_verdicts(db, workspace: Path, now: datetime,
         areas = WorkAreas(db, workspace=workspace)
         if not areas.valid:  # A registration or a project could not be read.
             return _unknown(paths)
-        locations = areas.entries_for(list(given), protected=protected)
+        index = index or EntryIndex()
+        locations = areas.entries_for(list(given), protected=protected, index=index)
         if not areas.valid:  # The ownership lookup failed on the way here.
             return _unknown(paths)
-        marks = reader.collect_marks(db, list(locations.values()), areas=areas)
+        marks = reader.collect_marks(db, list(locations.values()), areas=areas, index=index)
         rollout = reader.rollout_date(db)
     except _UNREADABLE as exc:
         logger.warning("Keep reader could not answer for {} paths: {!r}", len(paths), exc)

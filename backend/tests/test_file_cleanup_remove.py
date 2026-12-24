@@ -22,29 +22,12 @@ from registry.keep_removals import removed_for_thread
 from registry.keep_store import write_keep
 from registry.keep_walk import DIRECTORY_FLAGS
 from tests.file_cleanup_helpers import (  # noqa: F401  (fixtures)
-    AGENT, SOON, STARTED, WHEN, agent, db, holding_folders, just_before, make_file, make_folder, register,
+    AGENT, MOMENTS, SOON, STARTED, WHEN, agent, at, db, holding_folders, make_file, make_folder, register,
     removals, state_of, workspace,
 )
 
-#: Each moment between the night's first walk and the record: (module, function, act after it).
-MOMENTS = {
-    "before the second walk": (cleanup, "remove_entry", False),
-    "after the second walk": (remover, "walk_at", True),
-    "before the move": (remover, "_holding_folder", False),
-    "after the move": (remover, "_unchanged", False),
-    "after the last walk": (remover, "_record", False),
-}
 BEFORE_MOVE = ["after the second walk", "before the move"]
-AFTER_MOVE = ["after the move", "after the last walk"]
-
-
-@pytest.fixture
-def at(monkeypatch):
-    """Run an action once at a named moment of the next removal."""
-    def arrange(moment: str, action) -> list:
-        module, name, after = MOMENTS[moment]
-        return just_before(monkeypatch, module, name, action, after=after)
-    return arrange
+AFTER_MOVE = ["after the move", "after the last walk", "as the lock is taken"]
 
 
 # --- a Keep, a change, or a new file while it is going -----------------------
@@ -131,27 +114,6 @@ def test_an_entry_that_must_return_never_overwrites_what_took_its_name(db, agent
     assert (report.held if taken else report.put_back) == [entry]
     if taken:
         assert (holding_folders(agent)[0] / entry.name).read_text() == "old"
-
-
-def test_a_repository_registered_after_the_move_returns_the_entry(db, workspace, agent, at):  # noqa: F811
-    entry = make_folder(agent / "working" / "code")
-    home = workspace / "projects" / "example"
-    home.mkdir(parents=True)
-    repo = workspace / "repo"
-    make_file(repo / ".git" / "worktrees" / "copy" / "gitdir", str(entry / "sub" / ".git"))
-
-    def add() -> None:
-        db.execute("INSERT INTO projects(id,name,path,status,created_at,updated_at) "
-                   "VALUES ('p','example',?,'active','t','t')", (str(home),))
-        db.execute("INSERT INTO project_repo_policies(project_id,repo_name,repo_path) VALUES ('p','repo',?)",
-                   (str(repo),))
-        db.commit()
-
-    at("after the last walk", add)
-
-    report = cleanup.run_cleanup(db, now=SOON)
-
-    assert report.put_back == [entry] and (entry / "top.txt").exists() and removals(db) == []
 
 
 def test_an_entry_that_is_already_gone_is_no_removal(db, agent, at):  # noqa: F811

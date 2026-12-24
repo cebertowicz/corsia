@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -24,30 +25,34 @@ def _names_nothing(path: str) -> bool:
     return False
 
 
-def _taken(connection, path: Path, *, is_folder: bool, held: Path) -> list[tuple[str, bool, bool]]:
-    """The active identities of an entry moved from ``path`` into the folder ``held``.
+def active_identities(db) -> list[tuple[str, str]]:
+    """The id and path, as registered, of every active identity that names a file."""
+    return [(row[0], row[1]) for row in db.execute(
+        "SELECT id, path FROM artifact_identities WHERE state='active' AND path IS NOT NULL "
+        "AND path != '' AND instr(path, '://')=0 ORDER BY id")]
 
-    Each is ``(id, names the entry itself, still names a file)``. The move is what
-    makes this readable from the volume: the entry's names are compared where it
-    sits now, and a path that still names a file belongs to one made since.
+
+def taken_with(path: Path, identities: Iterable[tuple[str, str]], *, is_folder: bool,
+               held: Path) -> list[tuple[str, str, bool]]:
+    """Which ``identities`` name an entry moved from ``path`` into the folder ``held``, or something in it.
+
+    Each is ``(id, path as registered, names the entry itself)``. The move is what
+    makes this readable from the volume: names are compared where the entry sits now.
     """
-    respell = Respelling([path], held=held)
+    respell = Respelling([path], held={path: held})
     taken = []
-    for artifact_id, text in connection.execute(
-            "SELECT id, path FROM artifact_identities WHERE state='active' AND path IS NOT NULL "
-            "AND path != '' AND instr(path, '://')=0 ORDER BY id"):
+    for artifact_id, text in identities:
         named = respell(Path(text))
         if named == path or (is_folder and path in named.parents):
-            taken.append((artifact_id, named == path, not _names_nothing(text)))
+            taken.append((artifact_id, text, named == path))
     return taken
 
 
 def _identities(connection, canonical: str, *, is_folder: bool,
-                held: Path | None) -> tuple[list, str, tuple[str, ...]]:
+                taken: list[tuple[str, str, bool]] | None) -> tuple[list, str, tuple[str, ...]]:
     """The identities this removal retires, and the SQL and values matching every one it showed."""
-    if held is not None:
-        taken = _taken(connection, Path(canonical), is_folder=is_folder, held=held)
-        return ([(row[0], canonical if row[1] else None) for row in taken if not row[2]],
+    if taken is not None:
+        return ([(row[0], canonical if row[2] else None) for row in taken if _names_nothing(row[1])],
                 "i.id IN (SELECT value FROM json_each(?))", (json.dumps([row[0] for row in taken]),))
     # A removed folder takes every identity at or under its canonical path:
     # its own row plus anything below it. The range's upper bound is the
@@ -74,22 +79,23 @@ def is_recorded(db, path: Path, at: datetime) -> bool:
 
 
 def record_removal(path: str | Path, *, owner_thread_id: str | None, is_folder: bool,
-                   db, now: datetime | None = None, held: Path | None = None) -> int:
+                   db, now: datetime | None = None,
+                   taken: list[tuple[str, str, bool]] | None = None) -> int:
     """Record one removed entry and retire its identities in the same transaction.
 
-    With ``held``, the holding folder the entry was moved into, ``path`` is its
-    canonical path and is used as given. Every list that showed the entry gets the
-    record, but an identity whose path names a file again belongs to that new file
-    and stays active.
+    With ``taken``, what ``taken_with`` found for an entry moved aside, ``path`` is
+    its canonical path and is used as given. Every list that showed the entry gets
+    the record, but an identity whose path names a file again belongs to that new
+    file and stays active.
     """
     now = now or datetime.now(timezone.utc)
-    canonical = str(path) if held is not None else str(Path(path).expanduser().resolve(strict=False))
+    canonical = str(path) if taken is not None else str(Path(path).expanduser().resolve(strict=False))
     with write_transaction(db, scope="record_cleanup_removal") as connection:
         from registry.keep_facts import invalidate
 
         invalidate(connection, canonical)
         identities, pane_match, match_parameters = _identities(
-            connection, canonical, is_folder=is_folder, held=held)
+            connection, canonical, is_folder=is_folder, taken=taken)
         ids = [row[0] for row in identities]
         where, parameters = _pane_visible_where()
         # Bind the thread slot to each registration's own thread to apply the

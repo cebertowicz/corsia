@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Iterator
 from pathlib import Path
 import logging
 import os
@@ -13,6 +13,7 @@ from core.workspace_layout import uploads_root_for_path
 from infra import config
 from infra.path_resolve import resolve_with_memo
 from infra.project_repo_policy import RepoPolicyQueryError, list_registered_repo_policies
+from registry.entry_index import EntryIndex
 from registry.holding import has_holding_prefix
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.shared_principals import UI_PRINCIPAL
@@ -84,6 +85,16 @@ def _repo_inventory(db, workspace: Path, policies=None) -> list[Path]:
     return protected
 
 
+def scope_folders(db, workspace: Path) -> Iterator[Path]:
+    """The workspace's folder and each project's; ``ValueError`` at a project that has none."""
+    yield workspace
+    for row in db.execute("SELECT name,path FROM projects"):
+        root = project_row_folder(workspace, row)
+        if root is None:
+            raise ValueError("project root is unavailable")
+        yield root.resolve(strict=False)
+
+
 class WorkAreas:
     """A request's snapshot of scope roots and protected repository inventory."""
 
@@ -96,12 +107,8 @@ class WorkAreas:
         self._repos: frozenset[Path] = frozenset()
         self._above_repos: frozenset[Path] = frozenset()
         try:
-            self.scopes = [self.workspace]
-            for row in db.execute("SELECT name,path FROM projects"):
-                root = project_row_folder(self.workspace, row)
-                if root is None:
-                    raise ValueError("project root is unavailable")
-                self.scopes.append(root.resolve(strict=False))
+            for scope in scope_folders(db, self.workspace):  # One at a time: those before a failure are kept.
+                self.scopes.append(scope)
             if policy_invalid:
                 raise RepoPolicyQueryError("repository policy is malformed")
             self.repos = _repo_inventory(db, self.workspace, policies)
@@ -150,7 +157,7 @@ class WorkAreas:
 
     def entries_for(self, paths: list[str | Path], *, resolved: dict[str, Path] | None = None,
                     protected: set[str] | None = None,
-                    respell: Callable[[Path], Path] | None = None) -> dict[str, tuple[Path, Path]]:
+                    index: EntryIndex | None = None) -> dict[str, tuple[Path, Path]]:
         """Resolve rows once and check person-owned paths in batches of entries.
 
         A path left out of the answer is one cleanup cannot reach, which is not the
@@ -160,33 +167,41 @@ class WorkAreas:
         something at or under it, it is an uploads folder holding a file, or it is or is
         in a holding folder, which only the removal that made it may touch.
 
-        ``respell`` rewrites an owned path in an entry's own spelling
-        (``registry.path_spelling``); without it, paths are compared as written.
+        A caller that compares other spellings, or reads again for the same entries,
+        passes its ``index``.
         """
         if not self.valid:
             return {}
-        locations = {}
-        unreached: dict[str, tuple[Path, Path]] = {}
-        never: set[str] = set()
-        memo: dict[Path, Path] = {}
-        for path in paths:
-            candidate = resolved[str(path)] if resolved is not None else resolve_with_memo(path, memo)
-            result = self._entry(candidate)
-            if result is None:
-                if protected is not None:
-                    self._no_entry(str(path), candidate, never, unreached)
-            elif has_holding_prefix(result[1].name) or self._meets_repository(result[1]):
-                never.add(str(path))
-            else:
-                locations[str(path)] = result
+        index = index or EntryIndex()
+        if resolved is None:
+            resolved = {str(path): resolve_with_memo(path, index.memo) for path in paths}
+        locations, unreached, never = self._sorted_out(paths, resolved, platform=protected is not None)
         asked = {**locations, **unreached}
-        owned = self._person_owned(list(dict.fromkeys(asked.values())), memo, respell)
+        owned = self._person_owned(list(dict.fromkeys(asked.values())), index)
         if owned is None:
             return {}
         never.update(path for path, location in asked.items() if location[1] in owned)
         if protected is not None:
             protected.update(never)
         return {path: location for path, location in locations.items() if location[1] not in owned}
+
+    def _sorted_out(self, paths: list[str | Path], resolved: dict[str, Path], *, platform: bool,
+                    ) -> tuple[dict[str, tuple[Path, Path]], dict[str, tuple[Path, Path]], set[str]]:
+        """Each path's entry; with ``platform``, also the platform's own; and the paths never to remove."""
+        locations: dict[str, tuple[Path, Path]] = {}
+        unreached: dict[str, tuple[Path, Path]] = {}
+        never: set[str] = set()
+        for path in paths:
+            candidate = resolved[str(path)]
+            result = self._entry(candidate)
+            if result is None:
+                if platform:
+                    self._no_entry(str(path), candidate, never, unreached)
+            elif has_holding_prefix(result[1].name) or self._meets_repository(result[1]):
+                never.add(str(path))
+            else:
+                locations[str(path)] = result
+        return locations, unreached, never
 
     def _no_entry(self, key: str, candidate: Path, never: set[str],
                   unreached: dict[str, tuple[Path, Path]]) -> None:
@@ -205,12 +220,10 @@ class WorkAreas:
         if location is not None:
             unreached[key] = location
 
-    def _person_owned(self, unique: list[tuple[Path, Path]], memo: dict[Path, Path],
-                      respell: Callable[[Path], Path] | None = None) -> set[Path] | None:
-        """The entries holding something the person owns; None when that cannot be read."""
-        owned_entries: set[Path] = set()
+    def _person_owned(self, unique: list[tuple[Path, Path]], index: EntryIndex) -> set[Path] | None:
+        """The entries holding something the person owns, or inside it; None when that cannot be read."""
         if not unique:
-            return owned_entries
+            return set()
         try:
             states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
             rows = self.db.execute(
@@ -225,21 +238,12 @@ class WorkAreas:
             log.warning('WorkAreas ownership lookup failed: %r', error)
             self.valid = False
             return None
-        # Set lookups in place of a test of every owned path against every entry:
+        # The index's lookups in place of a test of every owned path against every entry:
         # that test took 20.8 s for 600 entries against 2,000 owned paths, where the
         # whole ask now takes 0.4 s (measured for cebertowicz/corsia#4264).
-        owned_paths = _spelled_paths([row[0] for row in rows], memo, respell)
-        entries = {entry for _root, entry in unique}
-        for owned in owned_paths:  # The entry is what is owned, or holds it.
-            owned_entries.update(path for path in (owned, *owned.parents) if path in entries)
-        for root, entry in unique:  # Something owned holds the entry, inside its root.
-            above = entry
-            while above != root and above != above.parent:
-                above = above.parent
-                if above in owned_paths:
-                    owned_entries.add(entry)
-                    break
-        return owned_entries
+        index.include(unique)
+        asked = set(unique)
+        return {location[1] for row in rows for location in index.touched(row[0], follow=True) if location in asked}
 
     def is_working_root(self, root: Path) -> bool:
         """Whether this is a scope or agent's designated working folder."""
@@ -256,16 +260,6 @@ class WorkAreas:
 
     def entry_for(self, path: str | Path) -> tuple[Path, Path] | None:
         return self.entries_for([path]).get(str(path))
-
-
-def _spelled_paths(paths: list[str], memo: dict[Path, Path],
-                   respell: Callable[[Path], Path] | None) -> set[Path]:
-    """Where registered paths lead, in an entry's own spelling when ``respell`` is given."""
-    resolved = {resolve_with_memo(path, memo) for path in paths}
-    if respell is None:
-        return resolved
-    # As registered too: a link that is itself the entry resolves away.
-    return {respell(path) for path in (*resolved, *map(Path, paths))}
 
 
 def is_in_work_area(path: str | Path, db, *, areas: WorkAreas | None = None) -> bool:

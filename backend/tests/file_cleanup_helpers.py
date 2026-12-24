@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from core import file_cleanup as cleanup, file_cleanup_remove as remover
 from core.file_cleanup_state import activate
 from infra.database import get_db
 from registry import models
@@ -23,6 +24,17 @@ AGENT = "cleanup-agent"
 STARTED = datetime.now(timezone.utc)
 SOON = STARTED + 20 * DAY  # an unkept entry made now is due, a kept one is not
 WHEN = STARTED + 200 * DAY
+
+
+#: Each moment between the night's first walk and the record: (module, function, act after it).
+MOMENTS = {
+    "before the second walk": (cleanup, "remove_entry", False),
+    "after the second walk": (remover, "walk_at", True),
+    "before the move": (remover, "_holding_folder", False),
+    "after the move": (remover, "_unchanged", False),
+    "after the last walk": (remover, "_record", False),
+    "as the lock is taken": (remover, "write_transaction", False),
+}
 
 
 @pytest.fixture
@@ -106,3 +118,12 @@ def just_before(monkeypatch, module, name: str, action, *, after: bool = False) 
 
     monkeypatch.setattr(module, name, wrapped)
     return done
+
+
+@pytest.fixture
+def at(monkeypatch):
+    """Run an action once at a named moment of the next removal."""
+    def arrange(moment: str, action) -> list:
+        module, name, after = MOMENTS[moment]
+        return just_before(monkeypatch, module, name, action, after=after)
+    return arrange

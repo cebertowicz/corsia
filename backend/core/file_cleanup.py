@@ -18,7 +18,8 @@ from datetime import datetime, timedelta, timezone
 
 from loguru import logger
 
-from core.file_cleanup_judge import Entry, Standing, list_entries
+from core.file_cleanup_judge import Entry, Standing, list_entries, spelled_index
+from core.file_cleanup_registry import Registry
 from core.file_cleanup_remove import remove_entry, settle_held
 from core.file_cleanup_state import INVENTORY, NOT_ACTIVATED, CleanupReport, failure_category, is_activated
 from infra.database import TransactionOwnershipError
@@ -43,16 +44,18 @@ def run_cleanup(db, *, now: datetime | None = None) -> CleanupReport:
         return report
     areas = WorkAreas(db)
     entries = list_entries(areas, report) if areas.valid else []
-    standing = Standing(db, areas, entries)
+    standing = Standing(db, areas, entries, spelled_index(entries))
     if not areas.valid:
         report.stopped = INVENTORY
         return report
     entries = [entry for entry in entries if standing.allows(entry)]
     report.entries = len(entries)
     rollout = rollout_date(db)
-    for entry in _due(entries, standing, now, rollout, report):
+    due = _due(entries, standing, now, rollout, report)
+    registry = Registry(db, due, now)
+    for entry in due:
         try:
-            remove_entry(db, entry, now, rollout, report)
+            remove_entry(db, registry, entry, now, rollout, report)
         except OSError as error:  # Its work area can no longer be opened.
             logger.warning("file cleanup could not reach an entry: {}", failure_category(error))
             report.unread.append(entry.path)
@@ -60,16 +63,20 @@ def run_cleanup(db, *, now: datetime | None = None) -> CleanupReport:
 
 
 def _due(entries: list[Entry], standing: Standing, now: datetime, rollout: str,
-         report: CleanupReport) -> list[Entry]:
-    """The entries due by ``now``; an agent's own that leave soon after go in ``report.leaving``."""
-    due = []
+         report: CleanupReport) -> dict[Entry, tuple[float, float | None]]:
+    """The entries due by ``now``, each with the facts it was walked with.
+
+    An agent's own entries that leave soon after go in ``report.leaving``.
+    """
+    due = {}
     horizon = now + LEAVING_WINDOW
     for entry in entries:
         if not standing.may_leave_by(entry, horizon):
             continue
         report.walked += 1
         try:
-            leaves = standing.leaves(entry, entry_facts(entry.path), now, rollout)
+            facts = entry_facts(entry.path)
+            leaves = standing.leaves(entry, facts, now, rollout)
         except FileNotFoundError:
             continue  # Gone, or changing right now: the next run judges it.
         except OSError as error:
@@ -77,7 +84,7 @@ def _due(entries: list[Entry], standing: Standing, now: datetime, rollout: str,
             report.unread.append(entry.path)
             continue
         if leaves <= now:
-            due.append(entry)
+            due[entry] = facts
         elif leaves <= horizon and entry.folder.owner is not None:
             report.leaving.setdefault(entry.folder.owner, []).append((entry.path, leaves))
     return due

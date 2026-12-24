@@ -4,10 +4,12 @@ In this order, so that a stop at any point leaves the file either listed or unde
 Deleted, never neither:
 
 1. its work area is opened by handle, never through a link, and the entry walked;
-2. the registry is read fresh, and must still allow the removal;
+2. the registry, as it stands now, must still allow the removal
+   (``core.file_cleanup_registry``);
 3. the entry moves into a holding folder beside it (``registry.holding``);
 4. it is walked again, and must be exactly what was checked;
-5. the Deleted record is written, in one transaction that reads Keep once more;
+5. the Deleted record is written, in one transaction that first checks that the
+   registry still says so;
 6. the held bytes are deleted.
 
 Before the record, any doubt puts the entry back. After it, the file has left, and
@@ -35,9 +37,10 @@ import stat
 
 from loguru import logger
 
-from core.file_cleanup_judge import Entry, Standing, WorkFolder, open_folder, work_folders
+from core.file_cleanup_judge import Entry, WorkFolder, open_folder, work_folders
+from core.file_cleanup_registry import Registry, Unchecked, read_stamp
 from core.file_cleanup_state import INVENTORY, CleanupReport, failure_category
-from core.thread_lifecycle_keep import KEPT, NOT_KEPT, UNKNOWN, keep_verdicts
+from core.thread_lifecycle_keep import KEPT, NOT_KEPT, UNKNOWN
 from core.workspace_scaffolding import AtomicRenameUnavailableError, atomic_rename_noreplace_at
 from infra.database import TransactionOwnershipError, write_transaction
 from registry.holding import has_holding_prefix, holding_instant, holding_name
@@ -48,14 +51,8 @@ from registry.keep_walk import DIRECTORY_FLAGS, item_signature, open_directory, 
 #: A rename the folder or its volume refuses.
 _REFUSED = (OSError, AtomicRenameUnavailableError)
 
-
-class _Unchecked(Exception):
-    """A check before the record could not be made; its cause says why. Never "could not be removed"."""
-
-
-def _generation(db) -> int:
-    """Raised by every change to a Keep, a registration or a registered repository."""
-    return db.execute("SELECT value FROM file_keep_generation WHERE singleton=1").fetchone()[0]
+#: How often a removal reads a registry that keeps changing before it gives the entry back.
+_TRIES = 3
 
 
 def _signatures(found: dict) -> dict:
@@ -65,7 +62,7 @@ def _signatures(found: dict) -> dict:
     return signatures
 
 
-def remove_entry(db, entry: Entry, now: datetime, rollout: str, report: CleanupReport) -> None:
+def remove_entry(db, registry: Registry, entry: Entry, now: datetime, rollout: str, report: CleanupReport) -> None:
     """Remove one entry that was due when judged; its outcome goes in ``report``.
 
     An entry already gone is no removal: nothing is recorded or reported.
@@ -79,9 +76,7 @@ def remove_entry(db, entry: Entry, now: datetime, rollout: str, report: CleanupR
                 report.unread.append(entry.path)
             return
         facts = walked_facts(entry.name, found)
-        generation = _generation(db)
-        areas = WorkAreas(db)
-        verdict = _check(db, areas, entry, facts, now, rollout)
+        verdict = _check(db, registry, entry, facts, now, rollout)
         if verdict != NOT_KEPT:
             (report.unread if verdict == UNKNOWN else report.kept).append(entry.path)
             return
@@ -96,7 +91,7 @@ def remove_entry(db, entry: Entry, now: datetime, rollout: str, report: CleanupR
                 os.fsync(held_fd)
                 os.fsync(folder_fd)
                 recorded = _unchanged(held_fd, entry.name, found) and _record(
-                    db, entry, held, at, stat.S_ISDIR(found[()].st_mode), facts, now, rollout, areas, generation)
+                    db, registry, entry, held, at, stat.S_ISDIR(found[()].st_mode), facts, now, rollout)
             except Exception as error:
                 recorded = _after_failure(db, entry, at, error, report)
             if recorded is None:
@@ -108,31 +103,13 @@ def remove_entry(db, entry: Entry, now: datetime, rollout: str, report: CleanupR
                 _put_back(folder_fd, held_fd, entry.name, entry.path, report)
 
 
-def _check(db, areas: WorkAreas, entry: Entry, facts: tuple, now: datetime, rollout: str) -> str:
-    """The shared Keep answer, given only for an entry this cleanup finds due itself.
-
-    ``NOT_KEPT`` also covers the platform's own entries and entries not yet due, so
-    the work-area check and the leave date come first.
-    """
+def _check(db, registry: Registry, entry: Entry, facts: tuple, now: datetime, rollout: str) -> str:
+    """``NOT_KEPT`` when the entry may leave now, ``UNKNOWN`` when that cannot be read, else ``KEPT``."""
     try:
-        if not _still_due(db, areas, entry, facts, now, rollout):
-            return KEPT
-    except _Unchecked as error:
+        return NOT_KEPT if registry.current().still_due(db, entry, facts, now, rollout) else KEPT
+    except Unchecked as error:
         _log("could not be checked", error)
         return UNKNOWN
-    return keep_verdicts(db, areas.workspace, now, [entry.path], facts={entry.path: facts})[entry.path]
-
-
-def _still_due(db, areas: WorkAreas, entry: Entry, facts: tuple, now: datetime, rollout: str,
-               held: Path | None = None) -> bool:
-    """Whether nothing holds the entry and its date has come, read now; ``_Unchecked`` when unreadable."""
-    try:
-        standing = Standing(db, areas, [entry], held=held)
-        if not areas.valid:
-            raise OSError("the work-area inventory could not be read")
-        return standing.allows(entry) and standing.leaves(entry, facts, now, rollout) <= now
-    except (sqlite3.Error, OSError, RuntimeError, ValueError) as error:
-        raise _Unchecked from error
 
 
 def _unchanged(held_fd: int, name: str, found: dict) -> bool:
@@ -140,7 +117,7 @@ def _unchanged(held_fd: int, name: str, found: dict) -> bool:
     try:
         return _signatures(walk_at(held_fd, name)) == _signatures(found)
     except OSError as error:
-        raise _Unchecked from error
+        raise Unchecked from error
 
 
 @contextmanager
@@ -173,17 +150,31 @@ def _holding_folder(entry: Entry, folder_fd: int, report: CleanupReport) -> Iter
             os.rmdir(name, dir_fd=folder_fd)
 
 
-def _record(db, entry: Entry, held: Path, at: datetime, is_folder: bool, facts: tuple, now: datetime,
-            rollout: str, areas: WorkAreas, generation: int) -> bool:
-    """Write the Deleted record unless something holds the entry now; say whether it was written."""
-    with write_transaction(db, scope="file_cleanup_record") as connection:
-        if _generation(connection) != generation:
-            areas = WorkAreas(connection)  # A repository may have been registered since.
-        if not _still_due(connection, areas, entry, facts, now, rollout, held):
-            return False
-        record_removal(entry.path, owner_thread_id=entry.folder.owner, is_folder=is_folder,
-                       db=connection, now=at, held=held)
-    return True
+def _record(db, registry: Registry, entry: Entry, held: Path, at: datetime, is_folder: bool, facts: tuple,
+            now: datetime, rollout: str) -> bool:
+    """Write the Deleted record unless something holds the entry now; say whether it was written.
+
+    The registry is read before the write lock is taken. Under it the reading is only
+    checked: one that is out of date gives the lock up and is made again.
+    """
+    where = {entry.path: held}
+    for _try in range(_TRIES):
+        snapshot = registry.current(where)
+        taken = snapshot.taken(entry, held, is_folder=is_folder)
+        with write_transaction(db, scope="file_cleanup_record") as connection:
+            if not snapshot.is_current(connection):
+                continue
+            if not snapshot.still_due(connection, entry, facts, now, rollout, where):
+                return False
+            record_removal(entry.path, owner_thread_id=entry.folder.owner, is_folder=is_folder,
+                           db=connection, now=at, taken=taken)
+            stamp = read_stamp(connection)
+        # Nothing else can write before the commit, so the reading stays true but for what just left.
+        # Set only after it: a commit that failed leaves the stamp as it was.
+        snapshot.stamp = stamp
+        return True
+    logger.warning("file cleanup: the registry changed at every try to record a removal")
+    raise Unchecked
 
 
 def _after_failure(db, entry: Entry, at: datetime, error: Exception, report: CleanupReport) -> bool | None:
@@ -198,7 +189,7 @@ def _after_failure(db, entry: Entry, at: datetime, error: Exception, report: Cle
     except sqlite3.Error:
         return None
     if not recorded:
-        (report.unread if isinstance(error, _Unchecked) else report.refused).append(entry.path)
+        (report.unread if isinstance(error, Unchecked) else report.refused).append(entry.path)
     return recorded
 
 
