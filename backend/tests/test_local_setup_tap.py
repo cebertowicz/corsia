@@ -35,6 +35,8 @@ def test_source_install_verifies_the_shared_wheel_before_install(monkeypatch, tm
     local_setup_executable.ensure_omlx(lambda _stage: None)
     assert f"/v{OMLX_VERSION}/omlx-{OMLX_VERSION}-" in commands[0][-3]
     assert commands[2][1:4] == ["-m", "pip", "install"]
+    constraint = Path(commands[2][commands[2].index("--constraint") + 1])
+    assert f"omlx=={OMLX_VERSION}" in constraint.read_text().splitlines()
     assert (environment / ".installed").read_text() == OMLX_VERSION
 
 

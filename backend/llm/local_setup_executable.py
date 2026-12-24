@@ -16,6 +16,8 @@ from typing import Callable
 from llm import managed_omlx_binary as managed
 from llm.omlx_release import OMLX_SHA256, OMLX_VERSION
 
+# Shared with the macOS bundle; scripts/update_omlx_lock.py rewrites it for each oMLX release.
+OMLX_REQUIREMENTS = Path(__file__).with_name("omlx_requirements.lock")
 _BROKEN_RETURN_CODES = (126, 127)
 _broken_cache: dict[tuple, bool] = {}
 _broken_cache_lock = threading.Lock()
@@ -128,7 +130,8 @@ def install_omlx() -> None:
         steps = [
             ("download", ["curl", "--fail", "--location", "--silent", "--show-error", url, "--output", str(wheel)]),
             ("prepare", [sys.executable, "-m", "venv", str(environment)]),
-            ("install", [str(environment / "bin" / "python"), "-m", "pip", "install", "--no-cache-dir", str(wheel)]),
+            ("install", [str(environment / "bin" / "python"), "-m", "pip", "install", "--no-cache-dir",
+                         "--constraint", str(OMLX_REQUIREMENTS), str(wheel)]),
         ]
         for index, (action, command) in enumerate(steps):
             try:

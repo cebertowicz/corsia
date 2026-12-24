@@ -7,6 +7,7 @@ v0.7.1rc1 recommender output and replaces every install, start and download.
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 import httpx
@@ -62,6 +63,10 @@ def test_every_oMLX_pin_site_names_the_same_release():
     assert 'source "$ROOT/backend/llm/omlx_release.py"' in script
     assert 'readonly OMLX_VERSION OMLX_SHA256' in script
     assert 'fetch_verified "$OMLX_URL" "$BUILD_ROOT/downloads/$OMLX_WHEEL" "$OMLX_SHA256"' in script
+    assert '--constraint "$ROOT/backend/llm/omlx_requirements.lock" "$BUILD_ROOT/downloads/$OMLX_WHEEL"' in script
+    pins = [line for line in local_setup_executable.OMLX_REQUIREMENTS.read_text().splitlines() if line[0] != "#"]
+    assert f"omlx=={omlx_release.OMLX_VERSION}" in pins, "run scripts/update_omlx_lock.py for the new oMLX release"
+    assert all(re.fullmatch(r"[a-z0-9-]+==[^=\s]+", pin) for pin in pins)
     assert local_setup_executable.OMLX_VERSION == omlx_release.OMLX_VERSION
     assert local_setup_executable.OMLX_SHA256 == omlx_release.OMLX_SHA256
     assert FIXTURE["tag"] == f"v{local_model.OMLX_RECOMMENDER_MIN}"
