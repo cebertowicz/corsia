@@ -1,5 +1,7 @@
 """Shared HTTP refusal mapping for document suggestion decisions."""
 
+from urllib.parse import quote
+
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
@@ -31,12 +33,9 @@ def comment_action_status(exc: CommentActionError) -> int:
 def _agent_remedy(exc: CommentActionError) -> dict[str, str] | None:
     """The header ``corsia_api`` passes on to its caller, which otherwise sees only a status.
 
-    It drops a remedy that isn't plain text of this length, and a header can't hold every file name.
+    A header holds plain ASCII and a project or file can have any name, so it is percent-encoded.
     """
-    text = exc.message
-    if exc.kind != "other_project" or len(text) > 512 or not (text.isascii() and text.isprintable()):
-        return None
-    return {"X-Corsia-Agent-Remedy": text}
+    return {"X-Corsia-Agent-Remedy": quote(exc.message)} if exc.kind == "other_project" else None
 
 
 def action_exception(exc: CommentActionError) -> HTTPException:

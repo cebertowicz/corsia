@@ -1,13 +1,14 @@
-"""Hold ``corsia_api``'s document routes to the document tools' project rule.
+"""Hold ``corsia_api``'s document and file routes to the document and file tools' project rule.
 
 These routes also serve the signed-in person, so they don't ask which agent is calling. This asks for
 them, before the route runs: it turns what the call names (an id, a comment, a path, an identity, a
-thread or a project) into a document and puts the tools' own question to it. It holds no rule of its own.
+thread or a project) into a file and puts the tools' own question to it. It holds no rule of its own.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -18,7 +19,6 @@ from infra.database import get_db
 from infra.project_fence import HistoryFence, thread_refusal
 from infra.queries import get_thread_for_user
 from infra.thread_confinement import Reader
-from infra.workspace_paths import resolve_registered_path
 from registry import models, service
 from tools.artifact_tool_helpers import artifact_file, handover_refusal, other_project_refusal, record_refusal, tool_path
 from tools.document_comment_target import document_refusal
@@ -26,13 +26,16 @@ from tools.document_comment_target import document_refusal
 #: Routes that hold the calling agent themselves (``api/delegation_docs``, ``api/doc_reviews``).
 _HOLDS_ITSELF = "/api/delegation/docs/"
 _COMMENT_ROUTE = "/api/comments/{comment_id}"
+#: Routes that open, save or list files by path, as the file tools do.
+_FILE_ROUTES = ("/api/files/", "/api/fs/")
 #: The two routes a document's current owner may always use, wherever that agent works now.
 _HANDOVER_ROUTES = frozenset({"/api/artifacts/rehome", "/api/artifacts/release"})
 
 
-def names_a_document(path: str) -> bool:
-    """Whether a registered route reaches documents, by its path template."""
-    return not path.startswith(_HOLDS_ITSELF) and ("artifact" in path or path == _COMMENT_ROUTE)
+def holds_to_project(path: str) -> bool:
+    """Whether a registered route reaches documents or files, by its path template."""
+    return path.startswith(_FILE_ROUTES) or path == _COMMENT_ROUTE or (
+        "artifact" in path and not path.startswith(_HOLDS_ITSELF))
 
 
 def _targets(route, scope: dict, payload: bytes) -> tuple[dict[str, str], tuple[dict[str, Any], ...]]:
@@ -85,9 +88,12 @@ class _Check:
             "SELECT * FROM artifact_identities WHERE id=?", (comment["artifact_id"],)).fetchone()
         return self.document(row, comment_id) if row else None
 
+    def file(self, path: str) -> str | None:
+        """A path a file route opens. It reads it from the server's own folder, and has no review exception."""
+        return other_project_refusal(self.actor, str(Path(path).expanduser().resolve()), db=self.db)
+
     def path(self, path: str) -> str | None:
-        if "://" in path:
-            return None
+        """A path a document route takes. An address lands in no project's folder, so it needs no exception."""
         file = tool_path(path, config.WORKSPACE)
         if self.reads:
             return document_refusal(service.resolve_file_identity(file, db=self.db), file, self.actor, self.db)
@@ -99,10 +105,7 @@ class _Check:
             (integration, type_, external_id)).fetchone()
         if row is None:
             # Not registered yet: a workspace identity still names a file.
-            try:
-                file = resolve_registered_path(external_id, None) if integration == "workspace" else None
-            except ValueError:  # malformed, or another workspace's: it names no file here
-                file = None
+            file = artifact_file({"external_id": external_id, "path": None}) if integration == "workspace" else None
             return other_project_refusal(self.actor, file, db=self.db, names={file: external_id})
         if not handover:
             return self.document(row, external_id)
@@ -120,6 +123,14 @@ class _Check:
         triplet = [_text(values, key) for key in ("integration", "type", "external_id")]
         return self.identity(*triplet, handover=handover) if all(triplet) else None
 
+    def opened(self, values: dict[str, Any]) -> str | None:
+        """The file, and the document, chat and project it is opened through, that one place names."""
+        if (path := _text(values, "path")) and (refusal := self.file(path)):
+            return refusal
+        if (artifact_id := _text(values, "artifact_id")) and (refusal := self.artifact(artifact_id)):
+            return refusal
+        return self.listing(_text(values, "thread_id"), _text(values, "project_id"))
+
     def listing(self, thread_id: str | None, project_id: str | None) -> str | None:
         """A whole thread's or project's documents."""
         fence = HistoryFence.for_reader(Reader.agent(self.actor), db=self.db)
@@ -134,8 +145,9 @@ class _Check:
 def document_route_refusal(actor: str, user_id: str, route, scope: dict, payload: bytes) -> str | None:
     """Why this agent may not make this call, or None."""
     template = getattr(route, "path", "")
-    if not names_a_document(template):
+    if not holds_to_project(template):
         return None
+    opens_files = template.startswith(_FILE_ROUTES)
     params, places = _targets(route, scope, payload)
     db = get_db()
     try:
@@ -146,6 +158,8 @@ def document_route_refusal(actor: str, user_id: str, route, scope: dict, payload
             return refusal
         if refusal := check.listing(params.get("thread_id"), params.get("project_id")):
             return refusal
+        if opens_files:
+            return next(filter(None, (check.opened(place) for place in places)), None)
         handover = template in _HANDOVER_ROUTES
         return next(filter(None, (check.named(place, handover=handover) for place in places)), None)
     finally:

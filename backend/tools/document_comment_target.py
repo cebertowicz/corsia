@@ -20,7 +20,7 @@ from doceditor.review_lifecycle import pending_request
 from infra.auth import may_access_artifact
 from registry import models as registry_models
 from registry import service as registry_service
-from tools.artifact_tool_helpers import artifact_file
+from tools.artifact_tool_helpers import artifact_file, names_local_file
 
 
 def json_result(data: dict[str, Any]) -> str:
@@ -54,7 +54,7 @@ def document_refusal(
     """
     from tools.project_fence import fence_for_thread
 
-    if actor_thread_id is None or not path or "://" in path:
+    if actor_thread_id is None or not path or not names_local_file(path):
         return None
     fence = fence_for_thread(actor_thread_id, db=db)
     root = fence.matching_root(Path(path))

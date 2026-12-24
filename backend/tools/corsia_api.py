@@ -6,7 +6,7 @@ import json
 import logging
 import re
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
 from starlette.routing import Match
 
@@ -147,12 +147,7 @@ async def call_application(app, scope: dict, payload: bytes, user_id: str, actor
     if status >= 400:
         result: dict[str, Any] = {"status": status, "error": "API request failed; check the route schema, target and current state"}
         if status == 403 and (remedy := response_headers.get(b"x-corsia-agent-remedy")):
-            try:
-                text = remedy.decode("ascii")
-            except UnicodeDecodeError:
-                text = ""
-            if text and len(text) <= 512 and text.isprintable():
-                result["remedy"] = text
+            result["remedy"] = unquote(remedy.decode("latin-1"))  # percent-encoded where it can hold a name
         if status == 422:
             try:
                 details = json.loads(response).get("detail", [])
