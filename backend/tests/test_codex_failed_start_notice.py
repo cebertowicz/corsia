@@ -86,6 +86,24 @@ async def test_cancelled_start_tells_the_parent_nothing(worker):
     assert wakes(worker.db) == [] and worker.driven == []
 
 
+async def test_failed_start_with_a_message_waiting_tells_the_parent_nothing(worker, monkeypatch):
+    """The waiting message becomes the worker's next Turn, so the worker has not stopped."""
+    from infra import thread_execution
+    from infra.thread_driver import admit_input
+
+    next_turn = AsyncMock()
+    monkeypatch.setattr(thread_execution, "drive_claimed_batch", next_turn)
+    admit_input("worker", role="user", content="more", intent="apply_now", message_id="next",
+                turn_id="unused", boot_epoch="boot", admitted_at="t", db=worker.db)
+    worker.db.commit()
+
+    await _fail_start(worker, ValueError("start refused"))
+
+    assert _status(worker.db) == "error"
+    next_turn.assert_awaited_once()
+    assert wakes(worker.db) == [] and worker.driven == []
+
+
 async def test_unproven_delivery_is_not_reported_as_a_failed_start(worker):
     worker.live.input_delivery_unproven = True
 
