@@ -18,12 +18,19 @@ import { waitForMainSlideToSettle } from '../support/sidebar';
 import { setFocusMode } from '../support/focusMode';
 import path from 'node:path';
 
-process.env.TZ = 'America/Los_Angeles';
+/** The zone where it is midday now, so a wait that ends at 11:46 PM is always hours away and still today. */
+function middayZone(): string {
+	const ahead = 12 - new Date().getUTCHours();
+	// Etc zones carry the opposite sign: Etc/GMT-5 is five hours ahead of UTC.
+	return ahead === 0 ? 'Etc/GMT' : `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}`;
+}
+const ZONE = middayZone();
+process.env.TZ = ZONE;
 
 const OUT = process.env.WAITS_OUT;
 const AFTER = true;
 
-test.use({ timezoneId: 'America/Los_Angeles', locale: 'en-US', seedPerTest: true });
+test.use({ timezoneId: ZONE, locale: 'en-US', seedPerTest: true });
 // Each frame sets its own viewport; under the touch profile a 1440 viewport sends with Enter, which a touch composer ignores.
 test.beforeEach(({}, info) => test.skip(info.project.name === 'chromium-mobile', 'the frames set their own viewports on the desktop project'));
 
