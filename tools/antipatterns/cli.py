@@ -41,9 +41,17 @@ def _add_backend_to_path() -> None:
 
 
 def _has_workspace() -> bool:
-    """Whether this machine names a CORSIA workspace; a plain clone has nowhere to record the event."""
-    # os.path.exists answers False, never raises, where a sandbox denies the home folder.
-    return bool(os.environ.get("CORSIA_WORKSPACE")) or os.path.exists(Path.home() / ".corsia" / "config.json")
+    """Whether this machine may name a CORSIA workspace; a plain clone has nowhere to record the event."""
+    if os.environ.get("CORSIA_WORKSPACE"):
+        return True
+    try:
+        # Not exists(): it can answer False for a file this process may not look at.
+        os.stat(Path.home() / ".corsia" / "config.json")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True  # there may be one, so let the import below fail and be reported
+    return True
 
 
 def _emit_invocation_event(

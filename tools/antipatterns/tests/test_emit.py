@@ -126,7 +126,7 @@ def test_real_helper_skips_when_disabled(monkeypatch):
     )
 
 
-def _scan(tmp_path, source, config=None):
+def _scan(tmp_path, source, config=None, deny=None):
     """Run the real command on one file, as a clone with no CORSIA variables does."""
     target = tmp_path / "sample.py"
     target.write_text(source)
@@ -136,10 +136,16 @@ def _scan(tmp_path, source, config=None):
         (home / ".corsia" / "config.json").write_text(config)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CORSIA_")}
     env |= {"HOME": str(home), "PYTHONPATH": str(Path(ap_cli.__file__).parents[1])}
-    return subprocess.run(
-        [sys.executable, "-m", "antipatterns", "--repo-root", str(tmp_path), "--paths", str(target)],
-        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False,
-    )
+    if deny is not None:
+        deny.chmod(0)
+    try:
+        return subprocess.run(
+            [sys.executable, "-m", "antipatterns", "--repo-root", str(tmp_path), "--paths", str(target)],
+            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False,
+        )
+    finally:
+        if deny is not None:
+            deny.chmod(0o700)
 
 
 @pytest.mark.parametrize(("source", "exit_code"), [
@@ -159,6 +165,16 @@ def test_a_broken_config_is_reported_and_does_not_fail_a_clean_scan(tmp_path):
 
     assert done.returncode == 0, done.stderr
     assert "antipatterns_invoked not recorded" in done.stderr and "Failed to read" in done.stderr
+    assert "Traceback" not in done.stderr
+
+
+def test_a_config_it_may_not_read_is_reported_and_does_not_fail_a_clean_scan(tmp_path):
+    """A sandbox that denies the home folder is not a plain clone: the lost event is named."""
+    private = tmp_path / "home" / ".corsia"
+    done = _scan(tmp_path, "x = 1\n", config="{}", deny=private)
+
+    assert done.returncode == 0, done.stderr
+    assert "antipatterns_invoked not recorded" in done.stderr
     assert "Traceback" not in done.stderr
 
 
