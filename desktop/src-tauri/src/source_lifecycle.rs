@@ -345,7 +345,6 @@ impl SourceLifecycle {
             }
             StartupFailure::Restarted => "the existing install restarted while it was starting".into(),
             StartupFailure::Exited { .. } => "the existing install stopped while it was starting".into(),
-            StartupFailure::DataTooOld(refused) => refused.message,
             StartupFailure::PidUnreadable(error) => error,
         })
     }
@@ -544,11 +543,6 @@ impl adoption::Lifecycle for SourceLifecycle {
             // backend owns the version, so the app holds no copy of it).
             Some(5) => Err(ReadyError::Failed(
                 "adoption refused before changes: your data is newer than this app".into(),
-            )),
-            // Exit 6 carries the backend's words and the release that still upgrades the data.
-            Some(6) => Err(serde_json::from_slice(&output.stderr).map_or_else(
-                |error| ReadyError::Failed(format!("could not read why the existing data was refused: {error}")),
-                ReadyError::DataTooOld,
             )),
             // Exit 3 carries a refusal written to be shown: names and byte counts only.
             Some(3) => Err(ReadyError::Refused(
@@ -783,7 +777,7 @@ impl adoption::Lifecycle for SourceLifecycle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{adoption::Lifecycle, startup_failure::{DataTooOld, Release}};
+    use crate::adoption::Lifecycle;
     use std::{
         fs,
         io::{Read, Write},
@@ -1694,14 +1688,6 @@ mod tests {
         );
         assert!(matches!(ready("exit 1"), Err(ReadyError::Failed(_))));
         assert_eq!(ready("exit 4"), Err(ReadyError::Restarting));
-        assert_eq!(
-            ready(r#"echo '{"message": "Too old.", "release": {"version": "1.0", "url": "https://example.test/1.0"}}' >&2; exit 6"#),
-            Err(ReadyError::DataTooOld(DataTooOld {
-                message: "Too old.".into(),
-                release: Release { version: "1.0".into(), url: "https://example.test/1.0".into() },
-            }))
-        );
-        assert!(matches!(ready("echo garbage >&2; exit 6"), Err(ReadyError::Failed(_))));
         // Data from a newer schema: the backend owns the version, the app only maps its answer.
         assert_eq!(
             ready("exit 5"),

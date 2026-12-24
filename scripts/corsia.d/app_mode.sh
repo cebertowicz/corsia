@@ -646,8 +646,6 @@ app_mode_install_overrides() {
     prepare_redeploy() { app_mode_stage_update; }
     discard_redeploy_build() { app_mode_discard_staged; }
     ensure_current_frontend_release() { :; }
-    # Its next steps are for a source checkout; the app's own startup screen refuses old data.
-    refuse_update_of_data_too_old() { :; }
     restart_current_release() { bounce_server; }
     restart_prepared() { app_mode_restart_prepared; }
 }

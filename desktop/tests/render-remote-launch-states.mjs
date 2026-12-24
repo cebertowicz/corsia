@@ -70,10 +70,8 @@ try {
 		const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
 		await page.addInitScript((answers) => {
 			window.__calls = [];
-			window.__opened = [];
-			window.__TAURI__ = { core: { invoke: async (command, given) => {
+			window.__TAURI__ = { core: { invoke: async (command) => {
 				window.__calls.push(command);
-				if (command === 'plugin:opener|open_url') window.__opened.push(given);
 				const answer = answers[command];
 				if (answer?.reject) throw answer.reject;
 				return answer ?? (command === 'disconnect_remote' ? { state: 'requires_approval' } : undefined);
@@ -143,30 +141,7 @@ try {
 	await returned.click('#retry');
 	await returned.waitForTimeout(50);
 	expectCalls('returned failure card, Retry', { calls: (await returned.evaluate(() => window.__calls)).filter(notLogLookup) }, ['start_local_service']);
-	// Data too old to upgrade is told in the backend's words. Its main button opens the page of the release that
-	// still upgrades the data, and nothing offers Retry. If the page can't be opened, the card shows its address. Any
-	// other failed start keeps the usual line.
-	const release = { version: '1.0', url: 'https://example.test/releases/1.0' };
-	const words = 'This data is too old. Get another version.';
-	for (const opens of [true, false]) {
-		const tooOld = await press({ kind: 'unreachable', name: 'Studio', cause: 'network' }, '#set-up-local', {
-			disconnect_remote: { state: 'data_too_old', message: words, release },
-			...(opens ? {} : { 'plugin:opener|open_url': { reject: 'not allowed' } }),
-		});
-		await tooOld.page.click('#retry');
-		await tooOld.page.waitForTimeout(50);
-		const seen = await tooOld.page.evaluate(() => {
-			const shown = (id) => { const element = document.getElementById(id); return element.checkVisibility() ? element.textContent : null; };
-			return { line: shown('line'), note: shown('note'), details: shown('details'), buttons: [...document.querySelectorAll('button')].filter((button) => button.checkVisibility()).map((button) => button.textContent), opened: window.__opened, noScroll: document.documentElement.scrollHeight <= window.innerHeight };
-		});
-		const expected = { line: words, note: opens ? null : `CORSIA couldn’t open the page. In your browser, go to ${release.url}`, details: null, buttons: ['Quit', 'Get CORSIA 1.0', 'Save a report'], opened: [{ url: release.url }], noScroll: true };
-		if (JSON.stringify(seen) !== JSON.stringify(expected)) throw new Error(`data too old (page opens ${opens}): ${JSON.stringify(seen)}`);
-		expectCalls('data too old, main button', { calls: (await tooOld.page.evaluate(() => window.__calls)).filter(notLogLookup) }, ['disconnect_remote', 'plugin:opener|open_url']);
-	}
-	const ordinary = await press({ kind: 'unreachable', name: 'Studio', cause: 'network' }, '#set-up-local', { disconnect_remote: { reject: 'the CORSIA service stopped while it was starting' } });
-	const ordinaryLine = await ordinary.page.locator('#line').textContent();
-	if (ordinaryLine !== 'CORSIA couldn’t start on this computer. Choose Retry. If it keeps failing, restart this computer.') throw new Error(`ordinary failed start: ${ordinaryLine}`);
-	console.log(`remote launch actions: ${clicks + 8} clicks reached their action`);
+	console.log(`remote launch actions: ${clicks + 5} clicks reached their action`);
 } finally {
 	await browser.close();
 }

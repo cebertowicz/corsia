@@ -285,12 +285,6 @@
 				},
 				switched: { title: 'CORSIA switched over and is still starting.', button: 'Check again' },
 			};
-			// Data too old for this app to upgrade: the backend names the release that still upgrades it, and the main
-			// button opens its page. The same data is refused every time, so no screen for it offers Retry.
-			const RELEASE_COPY = {
-				button: (release) => `Get CORSIA ${release.version}`,
-				notOpened: (release) => `CORSIA couldn’t open the page. In your browser, go to ${release.url}`,
-			};
 			// The one-time move of CORSIA's data folder, and what a skipped move says.
 			const MOVE_COPY = {
 				title: 'Moving CORSIA’s data',
@@ -485,15 +479,15 @@
 				const detail = typeof reason === 'string' && reason ? reason : 'CORSIA couldn’t switch over.';
 				const outcome = given.outcome;
 				const settled = outcome === 'untouched' || outcome === 'restored';
-				// A refusal that names an action the app can run (start it, restart it, get a release) offers that action.
-				const offered = outcome === 'untouched' && ['start_it', 'restart_it', 'get_release'].includes(given.recovery);
+				// A refusal that names an action the app can run (start it, restart it) offers that action.
+				const offered = outcome === 'untouched' && (given.recovery === 'start_it' || given.recovery === 'restart_it');
 				const kind = offered ? given.recovery : settled ? null : outcome === 'switched' ? 'check' : given.recovery === 'start_again' || given.recovery === 'try_again' ? given.recovery : 'reopen';
 				quitFailure = false;
 				adoptionPrompt = false;
 				freshAction = null;
 				startFreshButton.hidden = true;
 				freshList.hidden = true;
-				adoptionRecovery = kind ? { kind, failure: { message: detail, outcome, recovery: given.recovery, release: given.release } } : null;
+				adoptionRecovery = kind ? { kind, failure: { message: detail, outcome, recovery: given.recovery } } : null;
 				backgroundApproval.hidden = true;
 				const recovery = ADOPTION_COPY.recoveries[kind];
 				if (kind === 'check') {
@@ -518,7 +512,7 @@
 				quit.hidden = false;
 				saveReport.hidden = true;
 				retry.hidden = false;
-				retry.textContent = kind === 'check' ? ADOPTION_COPY.switched.button : kind === 'get_release' ? RELEASE_COPY.button(given.release) : recovery ? recovery.button : 'Retry';
+				retry.textContent = kind === 'check' ? ADOPTION_COPY.switched.button : recovery ? recovery.button : 'Retry';
 				actions.hidden = false;
 				try { logPath.textContent = await invoke('get_service_log_path'); } catch { logPath.textContent = 'Service log location unavailable'; }
 				retry.disabled = false;
@@ -527,7 +521,6 @@
 
 			// The failure screen's button: each recovery is an action the app runs, never an instruction.
 			async function runRecovery({ kind, failure }) {
-				if (kind === 'get_release') return openRelease(failure.release);
 				showStarting();
 				status.textContent = ADOPTION_COPY.recoveries[kind]?.working ?? 'Starting CORSIA…';
 				try {
@@ -548,16 +541,6 @@
 					}
 				} catch (error) {
 					await showAdoptionFailure(error);
-				}
-			}
-
-			async function openRelease(release) {
-				note.hidden = true;
-				try {
-					await invoke('plugin:opener|open_url', { url: release.url });
-				} catch {
-					note.textContent = RELEASE_COPY.notOpened(release);
-					note.hidden = false;
 				}
 			}
 
@@ -701,11 +684,6 @@
 					await showFreshOffer(startup.reason, startup.details);
 				} else if (startup.state === 'start_fresh_failed') {
 					showFreshFailure(startup.failure);
-				} else if (startup.state === 'data_too_old') {
-					const shown = showFailure(undefined, false, () => openRelease(startup.release));
-					line.textContent = startup.message;
-					retry.textContent = RELEASE_COPY.button(startup.release);
-					await shown;
 				} else if (startup.state === 'disk_image') {
 					status.textContent = 'Move CORSIA to Applications';
 					line.textContent = 'Drag CORSIA into your Applications folder, then open it from there.';

@@ -61,11 +61,6 @@ const settled = (message, outcome) => ({ message, outcome, recovery: null, advic
 // A refusal that is the whole line, with the action that fixes its cause (or none).
 const standalone = (message, recovery) => ({ message, outcome: 'untouched', recovery, advice: true, standalone: true });
 const ready = { state: 'ready', url: '/index.html#started' };
-// Data too old for this app: the main button opens the page of the release that still upgrades it.
-const tooOldText = 'This data is too old. Get another version.';
-const release = { version: '1.0', url: 'https://example.test/releases/1.0' };
-const tooOld = { ...refused(tooOldText), recovery: 'get_release', release };
-const tooOldShown = { title, line: `${untouched} ${tooOldText}`, note: null, details: null, button: 'Get CORSIA 1.0' };
 
 // `line` null means the line is hidden; `note` null means the secondary line is hidden; `details`
 // null means Details is hidden.
@@ -87,7 +82,6 @@ const cases = [
 	{ name: '4a-not-running', failure: standalone(notRunningLine, 'start_it'), title, line: notRunningLine, note: null, details: null, button: 'Start it' },
 	{ name: '4b-stuck-restarting', failure: standalone(stuckLine, 'restart_it'), title, line: stuckLine, note: null, details: null, button: 'Restart it' },
 	{ name: '4c-wrong-folder', failure: standalone(wrongFolderLine, null), title, line: wrongFolderLine, note: null, details: null, button: 'Retry' },
-	{ name: '3g-data-too-old', failure: tooOld, ...tooOldShown },
 	{ name: '4d-failed-start', failure: unconfirmed(failedStart, 'try_again'), title, line: failedStartLine, note: null, details: failedStart, button: 'Retry' },
 ];
 
@@ -157,23 +151,6 @@ const actions = [
 		calls: ['adopt_existing_install', 'restart_source_install'],
 		after: { title, line: failedStartLine, note: null, details: '`corsia restart` exited 1', button: 'Retry' },
 	},
-	// Getting the release leaves the card as it is; a page that can't be opened adds its address.
-	{
-		name: 'get-release-opens-its-page',
-		failure: tooOld,
-		script: { 'plugin:opener|open_url': 'ok' },
-		calls: ['adopt_existing_install', 'plugin:opener|open_url'],
-		opened: [{ url: release.url }],
-		after: tooOldShown,
-	},
-	{
-		name: 'get-release-shows-the-address',
-		failure: tooOld,
-		script: { 'plugin:opener|open_url': 'not allowed' },
-		calls: ['adopt_existing_install', 'plugin:opener|open_url'],
-		opened: [{ url: release.url }],
-		after: { ...tooOldShown, note: `CORSIA couldn’t open the page. In your browser, go to ${release.url}` },
-	},
 	{
 		name: 'check-again-succeeds',
 		failure: settled(startingText, 'switched'),
@@ -203,10 +180,8 @@ async function open(theme, failure, script = {}) {
 	const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, colorScheme: theme });
 	await page.addInitScript(([thrown, scripted]) => {
 		window.__calls = [];
-		window.__opened = [];
-		window.__TAURI__ = { core: { invoke: async (command, given) => {
+		window.__TAURI__ = { core: { invoke: async (command) => {
 			window.__calls.push(command);
-			if (command === 'plugin:opener|open_url') window.__opened.push(given);
 			if (command === 'get_service_log_path') return '/x/service.log';
 			if (command === 'adoption_progress') return null;
 			if (command === 'start_fresh_preview') return { moves: ['~/work'], code: [], work: [], backups: '~/CORSIA backups' };
@@ -267,7 +242,6 @@ for (const theme of ['light', 'dark']) {
 		// The raw reason never leaks into the line, except a refusal written for the person.
 		const reason = typeof failure === 'string' ? failure : failure.message;
 		if (shown.line && !failure.advice && shown.line.includes(reason)) fail(`${theme} ${name}: the reason is in the line`);
-		if (/\bRetry\b/.test(shown.body) && failure === tooOld) fail(`${theme} ${name}: offers Retry`);
 		if (failed === before) console.log(`ok   ${theme} ${name}`);
 		if (screenshots && ['3b-refused-keys', '3c-refused-space', '3d-start-again', '3e-reopen', '3f-still-starting'].includes(name)) {
 			// Details open shows the reason a person can read or send on.
@@ -306,7 +280,7 @@ for (const theme of ['light', 'dark']) {
 		if (failed === before) console.log(`ok   ${theme} ${name}`);
 		await page.close();
 	}
-	for (const { name, failure, script, calls, opened = [], after, hash } of actions) {
+	for (const { name, failure, script, calls, after, hash } of actions) {
 		const page = await open(theme, failure, script);
 		const before = failed;
 		await page.click('#retry');
@@ -314,8 +288,6 @@ for (const theme of ['light', 'dark']) {
 		await page.waitForTimeout(150);
 		const made = (await page.evaluate(() => window.__calls)).filter((command) => !pageReads.includes(command));
 		if (JSON.stringify(made) !== JSON.stringify(calls)) fail(`${theme} ${name}: ran ${JSON.stringify(made)}, expected ${JSON.stringify(calls)}`);
-		const pages = await page.evaluate(() => window.__opened ?? []);
-		if (JSON.stringify(pages) !== JSON.stringify(opened)) fail(`${theme} ${name}: opened ${JSON.stringify(pages)}, expected ${JSON.stringify(opened)}`);
 		if (hash && (await page.evaluate(() => window.location.hash)) !== hash) fail(`${theme} ${name}: did not continue to the service`);
 		if (after) compare(`${theme} ${name}`, await read(page), after);
 		if (failed === before) console.log(`ok   ${theme} ${name}`);

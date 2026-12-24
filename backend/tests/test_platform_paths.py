@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib
-import json
 import os
 import re
 import shlex
@@ -279,7 +278,6 @@ def _adoptable_state(tmp_path, stored: dict[str, str]) -> Path:
             connection.execute(
                 "insert into key_store_entries values (?, 'now', ?)", (name, reference)
             )
-        connection.execute(f"PRAGMA user_version={importlib.import_module('infra.schema').SCHEMA_VERSION}")
         # A row with no value, and a leftover from the key store's temporary file.
         connection.execute("insert into key_store_entries values ('provider-groq', 'now', null)")
     (state / "keys" / "values.json").write_text(json.dumps(values))
@@ -338,42 +336,12 @@ def test_adoption_preflight_refuses_data_from_a_newer_schema_than_the_backend_op
     for version, expected in ((schema.SCHEMA_VERSION, 0), (schema.SCHEMA_VERSION - 1, 0), (schema.SCHEMA_VERSION + 1, snapshots.DATA_NEWER)):
         with sqlite3.connect(database) as connection:
             connection.execute(f"PRAGMA user_version={version}")
+        assert snapshots.database_schema_version(database) == version
         assert snapshots.preflight_main([str(state)]) == expected
     assert snapshots.DATA_NEWER == 5
     assert capsys.readouterr().err == ""  # nothing to forward: the app words this itself
-
-
-def test_adoption_preflight_refuses_data_too_old_to_upgrade_and_leaves_it_alone(tmp_path, monkeypatch, capsys):
-    snapshots = importlib.import_module("infra.adoption_snapshot")
-    migrations = importlib.import_module("infra.database_migrations")
-    state = _adoptable_state(tmp_path, {})
-    monkeypatch.setattr(snapshots, "backup_room", lambda database: (0, 1 << 60))
-    database = state / "corsia.db"
-    floor = min(migrations.MIGRATIONS)
-
-    with sqlite3.connect(database) as connection:
-        connection.execute(f"PRAGMA user_version={floor - 1}")
-    connection.close()
-    before = database.read_bytes()
-    assert snapshots.preflight_main([str(state)]) == snapshots.DATA_OLDER
-    shown = json.loads(capsys.readouterr().err)
-    assert f"can’t upgrade it. Get CORSIA {shown['release']['version']}" in shown["message"]
-    assert shown["release"]["url"] not in shown["message"]  # the screen's button opens it
-    assert "wasn’t changed" not in shown["message"]  # the takeover screen already says nothing was changed
-    assert database.read_bytes() == before
-
-    with sqlite3.connect(database) as connection:
-        connection.execute(f"PRAGMA user_version={floor}")
-    assert snapshots.preflight_main([str(state)]) == 0
-
-
-def test_adoption_preflight_stops_when_the_data_version_cannot_be_read(tmp_path, monkeypatch, capsys):
-    snapshots = importlib.import_module("infra.adoption_snapshot")
-    state = _adoptable_state(tmp_path, {})
-    monkeypatch.setattr(snapshots, "backup_room", lambda database: (0, 1 << 60))
-    (state / "corsia.db").write_bytes(b"not a database" * 100)
-    assert snapshots.preflight_main([str(state)]) == snapshots.REFUSED
-    assert capsys.readouterr().err == "CORSIA couldn’t read your existing data. Choose Retry.\n"
+    # A file whose header cannot be read is not called newer.
+    assert snapshots.database_schema_version(state / "missing.db") is None
 
 
 def _restart_request(state: Path, status: str) -> None:

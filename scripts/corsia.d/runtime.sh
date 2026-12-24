@@ -130,19 +130,6 @@ read_startup_progress() {
     echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"
 }
 
-# The words for the person when the process this start launched refused their data
-# as too old. Its pid is the service's, or the one start_backend recorded; a
-# refusal another process left in the file is not this start's.
-read_startup_refusal() {
-    local progress pid
-    progress="$(read_startup_progress)" || return 1
-    pid="${progress%% *}"
-    [ "${progress##* }" = failed ] || return 1
-    [ "$pid" = "$1" ] || [ "$pid" = "${_corsia_direct_backend_pid:-}" ] || return 1
-    "$PYTHON" -I -c 'import json, sys
-print(json.load(open(sys.argv[1], encoding="utf-8"))["refusal"]["terminal"])' "$(startup_progress_file)" 2>/dev/null
-}
-
 # launchd's process for the service being started, or nothing when no job is
 # loaded or this shell does not manage one.
 startup_service_pid() {
@@ -166,7 +153,7 @@ startup_ceiling_seconds() {
 # startup; after a minute with no progress; or at the ceiling.
 wait_for_backend_health() {
     local started_at now elapsed idle_since ceiling tty=0 line_open=0
-    local pid first_pid="" progress last_progress="" phase="" shown_phase="" refusal why=idle
+    local pid first_pid="" progress last_progress="" phase="" shown_phase="" why=idle
     [ -t 1 ] && tty=1
     started_at="$(runtime_epoch_seconds)"
     idle_since="$started_at"
@@ -179,10 +166,6 @@ wait_for_backend_health() {
         now="$(runtime_epoch_seconds)"
         elapsed=$(( now - started_at ))
         pid="$(startup_service_pid)"
-        if refusal="$(read_startup_refusal "${first_pid:-$pid}")"; then
-            why=refused
-            break
-        fi
         if [ -n "$first_pid" ] && [ "$pid" != "$first_pid" ]; then
             if [ -n "$pid" ]; then
                 why=restarted
@@ -235,10 +218,6 @@ wait_for_backend_health() {
     done
     [ "$line_open" -eq 0 ] || echo
     case "$why" in
-        refused)
-            fail "$refusal"
-            return 1
-            ;;
         restarted) fail "CORSIA stopped while starting, and launchd started it again." ;;
         exited) fail "CORSIA stopped while starting." ;;
         failed) fail "CORSIA reported that it could not start." ;;
@@ -814,7 +793,6 @@ start_backend() {
         -u CORSIA_TEST_MODE -u CORSIA_ALLOW_HOME_WORKSPACE_IN_CI \
         CORSIA_DEVICES_DISABLE=1 BACKEND_PORT="$BACKEND_PORT" \
         nohup "$PYTHON" -m uvicorn main:app --host "$bind" --port "$BACKEND_PORT" > "$BACKEND_LOG" 2>&1 7>&- &
-    _corsia_direct_backend_pid=$!
 }
 
 read_backend_start_iso() {
@@ -1372,34 +1350,9 @@ ensure_current_frontend_release() {
 # Pre-stop checks run in the owning shell so their failure reason is retained.
 # Drain while the old release is intact. The lifecycle owner invokes frontend
 # activation only after it has confirmed that no old backend remains.
-# Refuse data this build is too old to upgrade while the running service is still up:
-# the new code is already on disk, and starting it would only meet the same refusal with
-# nothing left running. An answer that can't be read goes on; startup checks again.
-refuse_update_of_data_too_old() {
-    local reason status=0
-    reason="$("$PYTHON" -I -B -c '
-import sys
-sys.path.insert(0, sys.argv[1])
-from infra.data_version import update_check_main
-sys.exit(update_check_main(sys.argv[2]))' "$BACKEND_DIR" "$CORSIA_STATE_DIR" 2>/dev/null)" || status=$?
-    [ "$status" -eq 3 ] && [ -n "$reason" ] || return 0
-    fail "$reason"
-    lifecycle_say "Let your agents finish what they’re working on first: the restart below can cut it off."
-    lifecycle_say "In $(serving_checkout_root), run:"
-    lifecycle_say "  scripts/corsia discard-prepared"
-    lifecycle_say "  git fetch origin tag v0.5.3 && git checkout v0.5.3"
-    lifecycle_say "  scripts/corsia restart"
-    # What that release prints when its rebuild outlasts its one-minute wait, without and with a service.
-    lifecycle_say "The first start rebuilds the app and can take a few minutes. If it says CORSIA “didn’t finish starting” or “stopped making progress”, that isn’t a failure: keep waiting."
-    lifecycle_say "When CORSIA opens, update:"
-    lifecycle_say "  git checkout main && scripts/corsia redeploy"
-    return 1
-}
-
 restart_prepared() {
     local checkout fe stage prepared backup absent original_force reason
     local drain_attempted=false
-    refuse_update_of_data_too_old || return 1
     checkout="$(serving_checkout_root)"
     IFS=$'\t' read -r fe stage prepared backup absent \
         <<< "$(frontend_release_paths "$checkout")"
@@ -1507,7 +1460,6 @@ restart_current_release() {
         restart_prepared
         return $?
     fi
-    refuse_update_of_data_too_old || return 1
     bounce_server
 }
 

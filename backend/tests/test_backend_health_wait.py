@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-import sys
-
-import pytest
-
-from infra.migration_plan import DataTooOldError
 from service_script_fixtures import run_bash
 
 _PREAMBLE = """
@@ -140,39 +135,3 @@ def test_another_process_progress_is_not_progress(tmp_path) -> None:
     lines = result.stdout.splitlines()
     assert lines[-1] == "rc=1"
     assert "CORSIA didn't finish starting within 60 seconds." in lines
-
-
-# The service refuses data too old to upgrade three seconds in. ``refuse`` writes what it leaves
-# behind: a failed phase with words for the person.
-_REFUSES = f"""
-PYTHON={sys.executable}
-HEALTHY_AT=500
-publishing() {{ [ "$T" -lt 3 ]; }}
-refuse() {{
-    mkdir -p "$CORSIA_STATE_DIR/runtime"
-    printf '{{"schema": 1, "pid": %s, "seq": 9, "phase": "failed", "refusal": {{"terminal": "%s"}}}}\\n' \\
-        "$1" "{DataTooOldError()}" > "$CORSIA_STATE_DIR/runtime/startup-progress.json"
-}}
-"""
-
-
-@pytest.mark.parametrize("after", ["", 'SERVICE_PID=""', "SERVICE_PID=5151"], ids=["running", "exited", "restarted"])
-def test_a_refusal_of_old_data_is_printed_whatever_its_process_did_next(tmp_path, after) -> None:
-    result = _wait(
-        tmp_path,
-        _REFUSES + f'tick() {{ [ "$T" -ne 3 ] || {{ refuse 4242; {after or ":"}; }}; }}\n'
-        'kill() { [ -n "$SERVICE_PID" ]; }',
-    )
-
-    assert result.stdout.splitlines()[-2:] == [str(DataTooOldError()), "rc=1"], result.stdout
-    assert "corsia logs" not in result.stdout
-
-
-def test_a_start_without_a_service_prints_the_refusal_of_the_process_it_launched(tmp_path) -> None:
-    no_service = _REFUSES + "service_is_loaded() { return 1; }\npublishing() { return 1; }\n"
-    result = _wait(tmp_path, no_service + '_corsia_direct_backend_pid=777\ntick() { [ "$T" -ne 3 ] || refuse 777; }')
-    assert result.stdout.splitlines()[-2:] == [str(DataTooOldError()), "rc=1"], result.stdout
-
-    # What an earlier start left behind says nothing of this one.
-    result = _wait(tmp_path, no_service + "HEALTHY_AT=5\n_corsia_direct_backend_pid=778\nrefuse 777")
-    assert result.stdout.splitlines() == ["  Starting CORSIA…", "rc=0"]

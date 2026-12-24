@@ -15,12 +15,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from automation.restart_rule import parse, row_is_active
-from infra.data_version import data_too_old, stored_data_version
 from infra.database import write_transaction
 from infra.database_migrations import backup_room, pre_migration_backups
 from infra.fs_durability import fsync_directory, fsync_file
 from infra.ignored_environment import IGNORED_VARIABLES
-from infra.migration_plan import APP_TAKEOVER_NEXT_STEP, DATA_TOO_OLD, UPGRADING_RELEASE
 from infra.sqlite_clone import CloneInconsistent, CloneUnsupported, clone_database
 
 log = logging.getLogger(__name__)
@@ -34,9 +32,6 @@ RESTARTING = 4
 #: Exit status when the source's data is from a newer schema than this backend opens: the app
 #: says so in its own words, so nothing is printed for it to show.
 DATA_NEWER = 5
-#: Exit status when the source's data is too old for this backend to upgrade: the printed JSON holds
-#: the message to show and the release that still upgrades it.
-DATA_OLDER = 6
 
 
 class AdoptionRefused(Exception):
@@ -45,10 +40,6 @@ class AdoptionRefused(Exception):
 
 class AdoptionDataNewer(AdoptionRefused):
     """The database's schema is newer than this backend's own ``SCHEMA_VERSION``."""
-
-
-class AdoptionDataOlder(AdoptionRefused):
-    """The database is older than the first upgrade step this backend has."""
 
 
 class AdoptionRestarting(AdoptionRefused):
@@ -176,6 +167,21 @@ def restart_in_flight_age(state_root: Path) -> float | None:
     return min(ages) if ages else None
 
 
+def database_schema_version(database: Path) -> int | None:
+    """The ``user_version`` in the 100-byte header, or ``None`` when the header cannot be read.
+
+    Only the header is read: the file can be gigabytes, and the source service holds it open.
+    """
+    try:
+        with open(database, "rb") as handle:
+            header = handle.read(100)
+    except OSError:
+        return None
+    if len(header) < 64 or not header.startswith(b"SQLite format 3\0"):
+        return None
+    return int.from_bytes(header[60:64], "big")
+
+
 def restart_in_flight(state_root: Path) -> bool:
     """Whether the source install is partway through restarting itself (a read-only look)."""
     return restart_in_flight_age(state_root) is not None
@@ -191,14 +197,9 @@ def check_adoption_preflight(state_root: Path, variables: list[str]) -> None:
     state_root = Path(state_root).resolve()
     from infra.schema import SCHEMA_VERSION
 
-    try:
-        found = stored_data_version(state_root / "corsia.db")
-    except (OSError, sqlite3.Error):
-        raise AdoptionRefused("CORSIA couldn’t read your existing data. Choose Retry.") from None
+    found = database_schema_version(state_root / "corsia.db")
     if found is not None and found > SCHEMA_VERSION:
         raise AdoptionDataNewer("The existing data is newer than this app.")
-    if data_too_old(found):
-        raise AdoptionDataOlder(f"{DATA_TOO_OLD} {APP_TAKEOVER_NEXT_STEP}")
     present = set(variables)
     wanted = {variable: entry for entry, variable in IGNORED_VARIABLES.items() if variable in present}
     stored = stored_key_names(state_root)
@@ -233,7 +234,7 @@ def check_adoption_preflight(state_root: Path, variables: list[str]) -> None:
 
 
 def preflight_main(arguments: list[str]) -> int:
-    """Entry for the app: ``[state_root, *key_variable_names]``. Exit 0 ready, 3 refused, 4 restarting, 5 data newer, 6 data too old."""
+    """Entry for the app: ``[state_root, *key_variable_names]``. Exit 0 ready, 3 refused, 4 restarting, 5 data newer."""
     try:
         check_adoption_preflight(Path(arguments[0]), arguments[1:])
     except AdoptionRestarting as restarting:
@@ -241,9 +242,6 @@ def preflight_main(arguments: list[str]) -> int:
         return RESTARTING
     except AdoptionDataNewer:
         return DATA_NEWER
-    except AdoptionDataOlder as refusal:
-        print(json.dumps({"message": str(refusal), "release": UPGRADING_RELEASE}), file=sys.stderr)
-        return DATA_OLDER
     except AdoptionRefused as refusal:
         print(refusal, file=sys.stderr)
         return REFUSED

@@ -16,8 +16,6 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::startup_failure::{DataTooOld, Release};
-
 const JOURNAL: &str = "adoption.json";
 /// The launchd label of the source install's service.
 pub const SOURCE_LABEL: &str = "com.corsia.prod";
@@ -556,8 +554,6 @@ pub enum Recovery {
     RestartIt,
     /// Starting or restarting it did not work: the only honest next step is to look again.
     TryAgain,
-    /// Its data is too old for this app: get the release that still upgrades it. Asking again changes nothing.
-    GetRelease,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -578,9 +574,6 @@ pub struct AdoptionError {
     /// that nothing was changed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub running: bool,
-    /// With `Recovery::GetRelease`: the release to get.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub release: Option<Release>,
 }
 
 impl AdoptionError {
@@ -591,13 +584,6 @@ impl AdoptionError {
     /// An untouched refusal whose message tells the person what to do.
     pub fn refusal(message: impl Into<String>) -> Self {
         Self::with(message, Outcome::Untouched, None, true).confirmed_running()
-    }
-
-    /// The existing data is too old for this app; the window opens the page of the release that still upgrades it.
-    pub fn data_too_old(refused: DataTooOld) -> Self {
-        let mut error = Self::with(refused.message, Outcome::Untouched, Some(Recovery::GetRelease), true);
-        error.release = Some(refused.release);
-        error.confirmed_running()
     }
 
     /// Marks an untouched failure that came after the install was proven loaded.
@@ -662,7 +648,6 @@ impl AdoptionError {
             advice,
             standalone: false,
             running: false,
-            release: None,
         }
     }
 }
@@ -687,8 +672,6 @@ impl From<&str> for AdoptionError {
 pub enum ReadyError {
     /// A whole sentence for the person, with what to do next.
     Refused(String),
-    /// The data is too old for this app to upgrade.
-    DataTooOld(DataTooOld),
     /// Anything else that went wrong while checking: detail for the log.
     Failed(String),
     /// The job is not loaded.
@@ -781,7 +764,6 @@ fn wait_until_ready(
         match lifecycle.check_ready(&plan.source.state, variable_names) {
             Ok(()) => return Ok(()),
             Err(ReadyError::Refused(message)) => return Err(AdoptionError::refusal(message)),
-            Err(ReadyError::DataTooOld(refused)) => return Err(AdoptionError::data_too_old(refused)),
             Err(ReadyError::Failed(message)) => return Err(AdoptionError::untouched(message)),
             Err(ReadyError::NotRunning) => {
                 return Err(AdoptionError::standalone(
@@ -2331,26 +2313,6 @@ mod tests {
 
     fn error_json(error: &AdoptionError) -> serde_json::Value {
         serde_json::to_value(error).unwrap()
-    }
-
-    #[test]
-    fn data_too_old_for_this_app_offers_the_release_that_still_upgrades_it_and_changes_nothing() {
-        let (_home, plan) = plan(false);
-        let mut fake = fake_for(&plan, None);
-        fake.ready_script = vec![ReadyError::DataTooOld(DataTooOld {
-            message: "Too old.".into(),
-            release: Release { version: "1.0".into(), url: "https://example.test/1.0".into() },
-        })];
-        let error = adopt_quietly(&plan, &mut fake).0.unwrap_err();
-        assert!(fake.events.is_empty());
-        assert_eq!(journal_step(&plan), None);
-        assert_eq!(
-            error_json(&error),
-            serde_json::json!({
-                "message": "Too old.", "outcome": "untouched", "recovery": "get_release", "advice": true, "running": true,
-                "release": { "version": "1.0", "url": "https://example.test/1.0" },
-            })
-        );
     }
 
     #[test]

@@ -190,7 +190,7 @@ impl RecoveryHost for SystemRecovery<'_> {
     }
 
     fn wait_for_startup(&self) -> Result<(), String> {
-        Ok(crate::wait_for_service(self.port, self.app_dir)?)
+        crate::wait_for_service(self.port, self.app_dir)
     }
 }
 

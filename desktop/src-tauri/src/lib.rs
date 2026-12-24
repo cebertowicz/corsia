@@ -49,7 +49,7 @@ mod startup_failure;
 mod state_move;
 #[cfg(test)]
 mod test_tls;
-use startup_failure::{DataTooOld, StartupFailure};
+use startup_failure::StartupFailure;
 mod trust;
 mod unfinished_setup;
 mod version_check;
@@ -217,9 +217,6 @@ enum ServiceStartup {
     Ready { url: String },
     RequiresApproval,
     DiskImage,
-    /// The service refused data too old for it to upgrade; the window shows the backend's words and opens the
-    /// page of the release that still upgrades it.
-    DataTooOld(DataTooOld),
     /// An existing install this app can adopt: the window asks the person first.
     AdoptionOffered { workspace: String },
     /// An earlier adoption's undo could not finish; the window offers the recovery the backend chose.
@@ -637,9 +634,9 @@ fn bundled_resource_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<
     }
 }
 
-fn wait_for_service(port: u16, app_dir: &Path) -> Result<(), StartupFailure> {
-    let log = service_log_path(app_dir).map_err(StartupFailure::PidUnreadable)?;
-    let state = app_paths::state_dir_for(app_dir).map_err(StartupFailure::PidUnreadable)?;
+fn wait_for_service(port: u16, app_dir: &Path) -> Result<(), String> {
+    let log = service_log_path(app_dir)?;
+    let state = app_paths::state_dir_for(app_dir)?;
     let progress = state.join("runtime").join("startup-progress.json");
     let database_bytes = std::fs::metadata(state.join("corsia.db")).map_or(0, |metadata| metadata.len());
     let target = format!("gui/{}/{}", unsafe { libc::geteuid() }, service_label());
@@ -651,6 +648,7 @@ fn wait_for_service(port: u16, app_dir: &Path) -> Result<(), StartupFailure> {
         startup_ceiling(database_bytes),
         Some(ProgressWatch { file: &progress, stall: STARTUP_STALL }),
     )
+    .map_err(|failure| failure.to_string())
 }
 
 fn startup_ceiling(database_bytes: u64) -> Duration {
@@ -675,9 +673,6 @@ struct StartupProgress {
     phase: String,
     done: Option<u64>,
     total: Option<u64>,
-    /// Why the backend refused this data, and the release that still upgrades it. It reaches the page as a startup outcome only.
-    #[serde(default, skip_serializing)]
-    refusal: Option<DataTooOld>,
 }
 
 fn read_startup_progress_file(file: &Path) -> Option<StartupProgress> {
@@ -711,22 +706,16 @@ pub(crate) fn wait_for_startup(
     let mut initial_pid = None;
     let mut last_seq = None;
     let mut idle_since = began;
-    // The service exits moments after it writes a refusal, so one can land between two polls.
-    let refused_by = |pids: &[u32]| {
-        let watch = progress.as_ref()?;
-        let refusal = pids.iter().find_map(|pid| current_startup_progress(watch.file, Some(*pid))?.refusal);
-        refusal.map(StartupFailure::DataTooOld)
-    };
     loop {
         if probe_health(port) {
             return Ok(());
         }
         match (initial_pid, service_pid().map_err(StartupFailure::PidUnreadable)?) {
             (Some(expected), Some(actual)) if actual != expected => {
-                return Err(refused_by(&[expected, actual]).unwrap_or(StartupFailure::Restarted));
+                return Err(StartupFailure::Restarted);
             }
             (Some(expected), None) if release_proof::pid_is_gone(expected) => {
-                return Err(refused_by(&[expected]).unwrap_or_else(|| StartupFailure::exited(log)));
+                return Err(StartupFailure::exited(log));
             }
             (None, None) if began.elapsed() >= not_running => {
                 return Err(StartupFailure::exited(log));
@@ -738,7 +727,7 @@ pub(crate) fn wait_for_startup(
             if let Some(reading) = current_startup_progress(watch.file, Some(pid)) {
                 // A failed startup exits next; the log may name a refusal.
                 if reading.phase == "failed" {
-                    return Err(reading.refusal.map_or_else(|| StartupFailure::exited(log), StartupFailure::DataTooOld));
+                    return Err(StartupFailure::exited(log));
                 }
                 if last_seq != Some(reading.seq) {
                     last_seq = Some(reading.seq);
@@ -1016,10 +1005,7 @@ fn start_service_in<R: tauri::Runtime>(
 
     match register_or_report_status(port)? {
         service_management::ServiceStatus::Enabled => {
-            match wait_for_service(port, &app_dir) {
-                Err(StartupFailure::DataTooOld(refused)) => return Ok(ServiceStartup::DataTooOld(refused)),
-                outcome => outcome?,
-            }
+            wait_for_service(port, &app_dir)?;
             local_service_ready(app, service, port)
         }
         service_management::ServiceStatus::RequiresApproval => Ok(ServiceStartup::RequiresApproval),
@@ -1109,7 +1095,7 @@ async fn configure_work_folder(app: tauri::AppHandle, path: PathBuf) -> Result<(
                 )
             },
             restart_service,
-            || Ok(wait_for_service(port, &app_dir)?),
+            || wait_for_service(port, &app_dir),
         )?;
         Ok::<_, String>((app_dir, port))
     })
@@ -1297,22 +1283,10 @@ fn proxy_failure(error: proxy::ProxyError) -> classify::ConnectFailure {
 /// the window is left on a page whose service is gone, so the startup shell takes over with a card and its action.
 fn restore_local_service<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let service = app.state::<AppServiceState>();
-    show_restored_service(app, run_service_command("register").and_then(|()| start_service(app, &service)));
-}
-
-/// A start that failed or refused old data leaves no service, so the startup shell shows which it was.
-fn show_restored_service<R: tauri::Runtime>(app: &tauri::AppHandle<R>, restored: Result<ServiceStartup, String>) {
-    match restored {
-        Ok(refused @ ServiceStartup::DataTooOld(_)) => {
-            if let Err(error) = show_disconnected_startup(app, false, &refused) {
-                log::error!("could not show why the local service did not come back: {error}");
-            }
-        }
-        Ok(_) => {}
-        Err(error) => {
-            log::error!("could not bring the local service back after a failed connect: {error}");
-            show_shell_failure(app, &error);
-        }
+    let restored = run_service_command("register").and_then(|()| start_service(app, &service).map(drop));
+    if let Err(error) = restored {
+        log::error!("could not bring the local service back after a failed connect: {error}");
+        show_shell_failure(app, &error);
     }
 }
 
@@ -1919,7 +1893,7 @@ fn adopt_existing_install_blocking(app: &tauri::AppHandle) -> Result<ServiceStar
     // Adoption is done: from here a failure is the app's own service still coming up, never the old install.
     let switched = |message: &str| adoption::AdoptionError::switched(message);
     *service.app_dir.lock().map_err(|_| switched("service state is unavailable"))? = Some(app_dir.clone());
-    wait_for_service(port, &app_dir).map_err(adoption::AdoptionError::switched)?;
+    wait_for_service(port, &app_dir).map_err(|error| switched(&error))?;
     local_service_ready(app, &service, port).map_err(|error| switched(&error))
 }
 
@@ -2739,7 +2713,7 @@ mod tests {
 
         assert_eq!(current_startup_progress(&file, Some(41)), None, "stale PID is ignored");
         let current = current_startup_progress(&file, Some(42)).unwrap();
-        assert_eq!(current, StartupProgress { schema: 1, pid: 42, seq: 7, phase: "migrating".into(), done: Some(3), total: Some(9), refusal: None });
+        assert_eq!(current, StartupProgress { schema: 1, pid: 42, seq: 7, phase: "migrating".into(), done: Some(3), total: Some(9) });
         let response = serde_json::to_value(current).unwrap();
         assert!(response.get("error").is_none());
         assert!(response.get("from_version").is_none());
@@ -2748,7 +2722,7 @@ mod tests {
 
     #[test]
     fn a_progress_reading_without_an_address_is_the_bare_record() {
-        let progress = StartupProgress { schema: 1, pid: 42, seq: 7, phase: "migrating".into(), done: Some(3), total: None, refusal: None };
+        let progress = StartupProgress { schema: 1, pid: 42, seq: 7, phase: "migrating".into(), done: Some(3), total: None };
         let bare = serde_json::to_value(&progress).unwrap();
         let reading = ProgressReading { progress: Some(progress), ready_url: None };
         assert_eq!(serde_json::to_value(&reading).unwrap(), bare);
@@ -2898,102 +2872,6 @@ mod tests {
         let (outcome, elapsed) = wait_on_progress(&file, Duration::from_secs(10));
         assert_eq!(outcome.unwrap_err(), StartupFailure::Exited { refusal: None });
         assert!(elapsed < Duration::from_millis(300));
-    }
-
-    #[test]
-    fn a_startup_that_refused_old_data_ends_the_wait_with_the_backends_words() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("startup-progress.json");
-        fs::write(
-            &file,
-            serde_json::json!({
-                "schema": 1, "pid": std::process::id(), "seq": 3, "phase": "failed",
-                "error": "private diagnostic",
-                "refusal": { "message": "This data is too old.", "terminal": "For a terminal.", "release": { "version": "1.0", "url": "https://example.test/1.0" } },
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let (outcome, elapsed) = wait_on_progress(&file, Duration::from_secs(10));
-        let refused = DataTooOld {
-            message: "This data is too old.".into(),
-            release: startup_failure::Release { version: "1.0".into(), url: "https://example.test/1.0".into() },
-        };
-        assert_eq!(outcome.unwrap_err(), StartupFailure::DataTooOld(refused.clone()));
-        assert!(elapsed < Duration::from_millis(300));
-        let reading = current_startup_progress(&file, Some(std::process::id())).unwrap();
-        assert!(serde_json::to_value(reading).unwrap().get("refusal").is_none());
-        assert_eq!(
-            serde_json::to_value(ServiceStartup::DataTooOld(refused)).unwrap(),
-            serde_json::json!({
-                "state": "data_too_old", "message": "This data is too old.",
-                "release": { "version": "1.0", "url": "https://example.test/1.0" },
-            })
-        );
-    }
-
-    /// Follows `first`, then finds `then` in its place, with a refusal from `author` written between the two polls.
-    fn wait_past_a_late_refusal(first: u32, then: Option<u32>, author: u32) -> StartupFailure {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("startup-progress.json");
-        let mut polls = 0;
-        wait_for_startup(
-            closed_port(),
-            None,
-            || {
-                polls += 1;
-                if polls == 1 {
-                    return Ok(Some(first));
-                }
-                fs::write(
-                    &file,
-                    serde_json::json!({
-                        "schema": 1, "pid": author, "seq": 3, "phase": "failed",
-                        "refusal": { "message": "This data is too old.", "release": { "version": "1.0", "url": "https://example.test/1.0" } },
-                    })
-                    .to_string(),
-                )
-                .unwrap();
-                Ok(then)
-            },
-            Duration::from_secs(30),
-            Duration::from_secs(10),
-            Some(ProgressWatch { file: &file, stall: Duration::from_secs(10) }),
-        )
-        .unwrap_err()
-    }
-
-    /// The PID of a process that has already ended.
-    fn ended_pid() -> u32 {
-        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
-        child.wait().unwrap();
-        child.id()
-    }
-
-    fn late_refusal() -> StartupFailure {
-        StartupFailure::DataTooOld(DataTooOld {
-            message: "This data is too old.".into(),
-            release: startup_failure::Release { version: "1.0".into(), url: "https://example.test/1.0".into() },
-        })
-    }
-
-    #[test]
-    fn a_refusal_written_just_before_the_service_exits_is_still_read() {
-        let ended = ended_pid();
-        assert_eq!(wait_past_a_late_refusal(ended, None, ended), late_refusal());
-    }
-
-    #[test]
-    fn a_refusal_from_either_side_of_a_restart_is_still_read() {
-        let (before, after) = (ended_pid(), std::process::id());
-        assert_eq!(wait_past_a_late_refusal(before, Some(after), before), late_refusal());
-        assert_eq!(wait_past_a_late_refusal(before, Some(after), after), late_refusal());
-    }
-
-    #[test]
-    fn a_refusal_from_an_unrelated_process_leaves_an_exit_an_exit() {
-        let ended = ended_pid();
-        assert_eq!(wait_past_a_late_refusal(ended, None, std::process::id()), StartupFailure::Exited { refusal: None });
     }
 
     #[test]
@@ -3210,15 +3088,8 @@ mod tests {
         let app = acl_test_app();
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
         for command in commands {
-            let answer = invoke_from(&webview, command, "tauri://localhost");
-            if command.starts_with("plugin:") {
-                // This app loads no plugin, so a granted plugin command fails for another reason than the grant.
-                let error = answer.unwrap_err().to_string();
-                assert!(!error.contains("not allowed"), "{command} is not granted to the startup shell: {error}");
-                continue;
-            }
             assert!(SHELL_COMMANDS.contains(&command), "{command} is not a registered app command");
-            assert!(answer.is_ok(), "{command} is not granted to the startup shell");
+            assert!(invoke_from(&webview, command, "tauri://localhost").is_ok(), "{command} is not granted to the startup shell");
         }
     }
 
@@ -3519,14 +3390,14 @@ mod tests {
     }
 
     #[test]
-    fn startup_shell_local_and_proxy_opener_receive_http_scopes() {
+    fn local_and_proxy_opener_receive_http_scopes() {
         let plugin = tauri::plugin::Builder::<tauri::test::MockRuntime>::new("opener")
             .invoke_handler(tauri::generate_handler![open_url]).build();
         let app = tauri::test::mock_builder().plugin(plugin).build(generated_context()).unwrap();
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
         local_service_ready(app.handle(), &AppServiceState::default(), 47895).unwrap();
         grant_remote_proxy_origin(app.handle(), 47911).unwrap();
-        for origin in ["tauri://localhost".to_owned(), service_url(47895), service_url(47911)] {
+        for origin in [service_url(47895), service_url(47911)] {
             for (target, expected) in [("https://example.com", true), ("file:///etc/hosts", false)] {
                 let response = tauri::test::get_ipc_response(&webview, tauri::webview::InvokeRequest {
                     cmd: "plugin:opener|open_url".into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1),
@@ -3777,26 +3648,6 @@ mod tests {
         show_disconnected_startup(app.handle(), false, &ServiceStartup::RequiresApproval).unwrap();
         assert_eq!(launch_state(&app), shell_state::LaunchState::LocalStartup { startup: ServiceStartup::RequiresApproval });
         assert!(is_shell_origin(app.get_webview_window("main").unwrap().url().unwrap().as_str()), "the window did not return to the startup shell");
-    }
-
-    #[test]
-    fn a_failed_connect_shows_why_the_local_service_did_not_come_back() {
-        let refused = ServiceStartup::DataTooOld(DataTooOld {
-            message: "This data is too old.".into(),
-            release: startup_failure::Release { version: "1.0".into(), url: "https://example.test/1.0".into() },
-        });
-        let remote = shell_state::LaunchState::Remote { name: "Studio".into() };
-        for (restored, shown) in [
-            (Ok(refused.clone()), shell_state::LaunchState::LocalStartup { startup: refused }),
-            (Err("it exited".to_owned()), shell_state::LaunchState::ServiceFailed { reason: "it exited".into() }),
-            (Ok(ServiceStartup::RequiresApproval), remote.clone()),
-            (Ok(ServiceStartup::Ready { url: "http://127.0.0.1:1".into() }), remote),
-        ] {
-            let app = launch_app();
-            app.state::<RemoteRuntime>().shell.lock().unwrap().connected("Studio");
-            show_restored_service(app.handle(), restored);
-            assert_eq!(launch_state(&app), shown);
-        }
     }
 
     #[test]

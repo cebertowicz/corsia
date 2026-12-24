@@ -486,7 +486,6 @@ case "${1:-status}" in
         case "${2:-status}" in
             install|uninstall|start|stop|restart)
                 [ -z "${3:-}" ] || { fail "Unexpected instance selector: $3"; exit 1; }
-                [ "$2" != restart ] || refuse_update_of_data_too_old || exit 1
                 "service_$2"
                 ;;
             status)
