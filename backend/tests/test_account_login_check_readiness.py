@@ -573,6 +573,13 @@ async def test_the_picker_and_the_release_sweep_both_recheck_it(claude):
     assert ("claude-code", subject) not in limited_accounts(db=db)
     assert ("claude-code", subject) not in limited_accounts(no_reset_only=True, db=db)
 
+    # One model's limit on a usable account: opening the picker asks again, as for the account's own.
+    harness_usage.record_limited(provider="claude-code", reason="usage_limited", source="turn_error",
+                                 resets_at="2100-01-01T00:00:00+00:00", scope_model="fable", receipt=receipt, db=db)
+    db.commit()
+    assert ("claude-code", subject) in limited_accounts(db=db)
+    assert ("claude-code", subject) not in limited_accounts(no_reset_only=True, db=db)
+
 
 async def test_a_process_asks_an_account_once_and_the_next_ask_waits_the_throttle(claude, monkeypatch):
     """The scheduling owner is the single flight plus the five-minute throttle."""

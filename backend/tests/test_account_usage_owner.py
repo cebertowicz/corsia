@@ -604,6 +604,89 @@ def test_model_scoped_rejection_limits_only_its_tier(isolated_db):
     assert harness_usage.active_limit(provider="claude-code", account_id=default_id("claude-code")) is None
 
 
+_FAR_RESET = "2100-01-01T00:00:00+00:00"
+
+
+def _tier_limited(tier: str = "fable", *, account: bool = False) -> Any:
+    """A login whose ``tier`` (and, with ``account``, whole plan) was refused until a far reset."""
+    _seed("claude-code")
+    receipt = default_receipt("claude-code")
+    for scope in (tier, None) if account else (tier,):
+        harness_usage.record_limited(provider="claude-code", reason="usage_limited", resets_at=_FAR_RESET,
+                                     source="turn_error", scope_model=scope, receipt=receipt)
+    return receipt
+
+
+def _usable(model: str) -> bool:
+    usage = harness_usage.stored_usage(provider="claude-code", account_id=default_id("claude-code"))
+    return harness_usage.project_for_model(usage, model=model, provider="claude-code")["usable"]
+
+
+def _reset_reply(**limits: object) -> dict:
+    return _report({"five_hour": {"utilization": 0}, "seven_day": {"utilization": 0}, **limits})
+
+
+@pytest.mark.parametrize(("tier", "limits"), [
+    ("fable", {"model_scoped": [{"display_name": "Fable", "utilization": 0, "resets_at": None}]}),
+    ("opus", {"seven_day_opus": {"utilization": 99, "resets_at": None}}),
+])
+def test_a_reply_showing_a_tier_with_room_reopens_it_after_an_early_reset(isolated_db, no_stops, tier, limits):
+    receipt = _tier_limited(tier, account=True)
+    assert not _usable(f"claude-code/{tier}")
+
+    claude_usage.apply_usage_response(_reset_reply(**limits), receipt=receipt)
+
+    assert _usable(f"claude-code/{tier}")
+    assert harness_usage.active_limit(provider="claude-code", account_id=default_id("claude-code")) is None
+
+
+@pytest.mark.parametrize("limits", [
+    {},
+    {"model_scoped": None},
+    {"model_scoped": []},
+    {"model_scoped": {"display_name": "Fable", "utilization": 0}},
+    {"model_scoped": ["Fable", {"utilization": 0}, {"display_name": None, "utilization": 0}]},
+    {"model_scoped": [{"display_name": "Fable", "utilization": None}]},
+    {"model_scoped": [{"display_name": "Fable", "utilization": True}]},
+    {"model_scoped": [{"display_name": "Fable", "utilization": "0"}]},
+    {"model_scoped": [{"display_name": "Fable", "utilization": 100}]},
+    {"model_scoped": [{"display_name": "Fable", "utilization": 4, "status": "rejected"}]},
+    {"model_scoped": [{"display_name": "Fable", "utilization": 100}, {"display_name": "Fable", "utilization": 0}]},
+    {"model_scoped": [{"display_name": "Opus", "utilization": 0}]},
+    {"seven_day_fable": {"utilization": 100}, "model_scoped": [{"display_name": "Fable", "utilization": 0}]},
+])
+def test_a_tier_the_reply_does_not_show_with_room_stays_limited(isolated_db, no_stops, limits):
+    receipt = _tier_limited()
+
+    claude_usage.apply_usage_response(_reset_reply(**limits), receipt=receipt)
+
+    assert not _usable("claude-code/fable")
+    assert _usable("claude-code/sonnet")
+
+
+def test_a_tier_with_room_never_clears_the_accounts_own_limit(isolated_db, no_stops):
+    receipt = _tier_limited()
+    claude_usage.apply_usage_response(_report({
+        "seven_day": {"utilization": 100, "resets_at": _FAR_RESET},
+        "model_scoped": [{"display_name": "Fable", "utilization": 0}],
+    }), receipt=receipt)
+
+    assert not _usable("claude-code/fable") and not _usable("claude-code/sonnet")
+
+
+def test_reopening_a_tier_releases_the_work_it_held(isolated_db, no_stops, monkeypatch):
+    released = []
+    monkeypatch.setattr("infra.connection_limit_drive.schedule_scope_release",
+                        lambda subject: released.append(subject.scope_key))
+    receipt = _tier_limited()
+    reply = _reset_reply(model_scoped=[{"display_name": "Fable", "utilization": 0}])
+
+    claude_usage.apply_usage_response(reply, receipt=receipt)
+    claude_usage.apply_usage_response(reply, receipt=receipt)
+
+    assert released == ["fable"]
+
+
 def test_untyped_rejection_is_an_observation_not_a_verdict(isolated_db):
     from connections import harness_usage
     from connections.models import ConnectionStatus, ConnectionType, upsert_connection

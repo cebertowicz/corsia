@@ -23,6 +23,7 @@ _Changes merged since the last release. Each PR that changes what you see or do 
 - Starting a turn in a very long chat no longer holds up other saves for a second or more on an install updated to v0.5.2 or later. That update rebuilt some of the database's indexes, and since then CORSIA read the whole chat, while other saves waited, each time it recorded what the agent had been given. Nothing was lost.
 - When an agent adds a task in front of another one in its plan, or splits a task in two, the new task now lands right beside it. Before, it landed lower down whenever something above had already finished.
 - When several chats start or resume together right after CORSIA starts, their first replies no longer fail because CORSIA was still setting up how it reads model answers. Before, a chat on a local model, or on a model used through an API key, could end in an error then, and CORSIA didn't try again.
+- When your Claude plan resets one model's weekly limit early, that model is available again on the account as soon as CORSIA next reads its usage. Opening the model picker now starts that read. Before, CORSIA kept showing the model as used up, and kept its work off that account, until the original reset time.
 
 ## v0.5.3 — Steadier updates for large databases, fixes for several slow-disk freezes, and a shorter model list
 
