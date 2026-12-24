@@ -6,6 +6,7 @@ import type { AttentionDestination } from '$lib/api/attentionQueue';
 import type { PagerState } from '$lib/messagePager';
 import type { RunLoad, RunStub } from '$lib/focusRuns';
 import { commentLanding } from './chatUnreadTargets';
+import { readerPlaced } from './messageListScrollControl';
 
 export type JumpPort = {
 	pager: () => PagerState;
@@ -70,6 +71,7 @@ export function createChatReplyJumper(port: JumpPort) {
 		chatReplyJump.set(null);
 		if (!landing) return false;
 		landing.scrollIntoView({ block: 'center' });
+		if (element) readerPlaced(element);
 		landing.focus({ preventScroll: true });
 		const landedClass = mark ? 'chat-reply-mark-landed' : 'chat-reply-landed';
 		landing.classList.add(landedClass);
