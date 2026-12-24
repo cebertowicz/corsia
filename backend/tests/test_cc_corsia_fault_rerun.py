@@ -304,6 +304,7 @@ async def test_a_refused_result_save_reruns_once_with_the_result_kept(isolated_d
         assert result.synthetic_tool_result is (case == "never_saved")
         if case != "refused":
             assert not _continues(db, "thread-1") and len(_notices(db, "thread-1")) == 1
+            assert len(_own_inputs(db, "thread-1")) == 1  # the unanswered-message wake, as before
             return
         # A person's message started this Turn: the re-run answers it, so no second wake asks for that.
         assert _own_inputs(db, "thread-1") == [PREFIX + identity.turn_id]
