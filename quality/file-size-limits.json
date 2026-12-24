@@ -29,7 +29,7 @@
     "backend/host_access/supervisor.py": 1626,
     "backend/infra/host_access_leases.py": 1083,
     "backend/infra/project_repo_policy.py": 1014,
-    "backend/infra/schema.py": 461,
+    "backend/infra/schema.py": 452,
     "backend/infra/send_dispatch.py": 642,
     "backend/llm/isolated_structured.py": 2156,
     "backend/registry/durable_writes.py": 692,
