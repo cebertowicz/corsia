@@ -11,6 +11,7 @@ from infra.product_events import emit_product_event
 from infra.db_async import run_in_db
 from infra.activity_rank_scope import ranker_for
 from infra.activity_ranking import REASON_MAX_CHARS, replace_ranks, validate_order
+from plans.public import withhold_for_activity
 from tools.base import Tool
 from tools.delegation import _require_context
 
@@ -84,7 +85,7 @@ def _run(thread_id: str, actor: dict, operation: str, items: list | None) -> str
         queue_project = None if scope == 'workspace' else project_id
         rows, _, _ = activity_queue(db, user_id, project_id=queue_project, view='activity')
         if operation == 'read':
-            return _read(scope, rows)
+            return _read(scope, withhold_for_activity(rows, recipient=thread_id, db=db))
         return _set(db, thread_id, user_id, project_id, scope, rows, items)
     finally:
         db.close()
