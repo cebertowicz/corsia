@@ -51,7 +51,7 @@ mlx-metal==0.32.5
 mlx==0.32.5
 multiprocess==0.70.19
 numpy==2.3.5
-omlx==0.8.8
+omlx==0.8.9
 onnxruntime==1.32.0
 openai-harmony==0.0.8
 opencv-python==5.1.0.95

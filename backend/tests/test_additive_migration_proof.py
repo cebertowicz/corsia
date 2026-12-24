@@ -166,9 +166,8 @@ _PINNED_BODIES = {
 #: The first from-version the additive mechanism can reach: the runner skips the
 #: whole-database check only when *every* step in a migration's range is
 #: additive, and 208 is the lowest step ever listed. Steps below it take the full
-#: check whatever their author wrote. The whole ladder is squashed into one clean
-#: schema before release, so this floor moves with the squash -- when leading
-#: steps leave MIGRATIONS, raise it to the lowest one that survives.
+#: check whatever their author wrote. If the leading steps that leave MIGRATIONS
+#: ever reach past it, raise it to the lowest one that survives.
 _CLASSIFICATION_FLOOR = 208
 
 #: Steps at or above the floor whose author chose the whole-database

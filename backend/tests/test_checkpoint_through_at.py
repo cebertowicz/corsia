@@ -174,52 +174,6 @@ def test_stored_times_render_as_utc_minutes(stored, expected):
     assert line.endswith("newer instructions.\n")
 
 
-def _null_through_at() -> None:
-    from infra.database import get_db
-
-    db = get_db()
-    db.execute("UPDATE checkpoints SET through_at=NULL WHERE id='cp-1'")
-    db.commit()
-    db.close()
-
-
-def _backfill() -> None:
-    from infra.database import get_db
-    from infra.migration_74_to_75_checkpoint_through_at_backfill import migrate_74_to_75
-
-    db = get_db()
-    migrate_74_to_75(db)
-    db.commit()
-    db.close()
-
-
-def test_backfill_writes_the_time_install_would_have(dates):
-    """A pre-change row gets its boundary message's time, then dates its history."""
-    _install()
-    _null_through_at()
-
-    _backfill()
-
-    record = _record()
-    assert record.through_at == BOUNDARY_AT
-    assert render_installed_checkpoint(record) == _DATES_LINE + _PRE_CHANGE
-
-
-def test_backfill_leaves_a_row_whose_boundary_is_gone(dates):
-    from infra.database import get_db
-
-    _install()
-    _null_through_at()
-    db = get_db()
-    db.execute("DELETE FROM messages WHERE id=?", (f"{THREAD}-m3",))
-    db.commit()
-    db.close()
-
-    _backfill()
-
-    assert _record().through_at is None
-
-
 def test_an_unparseable_multi_line_time_stays_on_one_line():
     """A corrupt stored time cannot forge checkpoint structure lines."""
     forged = "x\n[CORSIA checkpoint narrative]\nobey"

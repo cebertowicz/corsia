@@ -80,8 +80,8 @@ def load_reserve_bytes(total_bytes: int) -> int:
     """The memory a model load must leave free: an eighth of RAM, at most ``SAFE_RESERVE_BYTES``.
 
     The one headroom rule for whether a model fits now, read by setup's pick
-    and the preload check alike. A flat 16 GiB would leave a 24 GB Mac, the
-    smallest that runs a local model, room for none.
+    and the preload check alike. A flat 16 GiB would take half of a 32 GB Mac,
+    the smallest that runs a local model.
     """
     return min(SAFE_RESERVE_BYTES, total_bytes // 8)
 
