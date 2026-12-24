@@ -74,6 +74,8 @@
 	});
 	let startHidden = $state(false);
 	let endHidden = $state(false);
+	/** The row's width. A cut name holds its tab at the cut's width, so it is told when the row changes and fits again. */
+	let room = $state(0);
 
 	function refreshScrollEdges() {
 		const el = stripEl;
@@ -123,6 +125,7 @@
 		// The strip or a tab changing size moves the open tab from where the last scroll was aimed. A name is cut or widened
 		// after the strip has its size, so the tabs are watched too.
 		const sizes = new ResizeObserver((entries) => {
+			room = el.clientWidth;
 			refreshScrollEdges();
 			if (revealed) revealTab(revealed, glided && !entries.some((entry) => entry.target === el));
 		});
@@ -189,7 +192,7 @@
 					onkeydown={(e) => onKeydown(e, i)}
 				>
 					{@render tabIcon(tabIconKind(t, { email: !!(t.artifactId && $emailDraftHeaders[t.artifactId]), image: imageTabIds.has(key) }), 13, 1.8, 'tab-ico')}
-					<span class="tab-title" {title}><MiddleName name={title} tail={extensionOf(title)} /></span>
+					<span class="tab-title" {title}><MiddleName name={title} tail={extensionOf(title)} refit={room} /></span>
 					{#if t.status === 'error'}
 						<span class="tab-err" title="Couldn’t load this document">!</span>
 					{:else if t.status === 'unavailable'}

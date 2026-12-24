@@ -197,6 +197,17 @@ test('the open file keeps its name among many tabs', async ({ page, request }, i
 		}
 	}
 
+	// Closing the side panel gives the row its room without resizing the window.
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await width('Review the sign', alone.name);
+	const drawn = openTab.getByTestId('middle-name-shown');
+	await expect(drawn, 'beside the side panel the name is cut').toContainText('…');
+	const panel = page.getByRole('button', { name: 'Toggle panel', exact: true });
+	await panel.click();
+	await expect(drawn, 'the name takes the room the side panel gave back').toHaveText(alone.name);
+	await panel.click();
+	await width('Review the plan', shared.name);
+
 	// An image publishes no tools of its own, so its row is shorter than a document's in the same window.
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await settled(page);
@@ -204,6 +215,6 @@ test('the open file keeps its name among many tabs', async ({ page, request }, i
 	await expect(openTab).toContainText(imageName);
 	await settled(page);
 	await page.screenshot({ path: path.join(process.env.ACTIVITY_OUT ?? info.outputDir, 'names-image.png'), animations: 'disabled' });
-	await expect(openTab.getByTestId('middle-name-shown')).toHaveText(imageName);
+	await expect(drawn).toHaveText(imageName);
 	await expect(close).toBeInViewport({ ratio: 0.99 });
 });
