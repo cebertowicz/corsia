@@ -281,7 +281,7 @@ def setup_refusal(thread_id: str | None, *folders: str | Path, project_name: str
     giving a project a folder that is, or holds, another project's would take it from that project.
     ``project_name`` is a new project's name, which picks its folder under ``projects/``.
     """
-    from api.project_scaffolding import project_folder
+    from infra.project_folder import project_folder
 
     paths = [Path(folder) for folder in folders]
     if project_name is not None:

@@ -21,7 +21,7 @@
   ],
   "limits": {
     "backend/api/project_repos.py": 681,
-    "backend/api/project_scaffolding.py": 449,
+    "backend/api/project_scaffolding.py": 433,
     "backend/core/step_handler.py": 416,
     "backend/core/thread_lifecycle.py": 432,
     "backend/host_access/processes.py": 1292,
