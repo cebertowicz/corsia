@@ -17,12 +17,27 @@ send-back finds the revision, and so does one arriving before it.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from unittest.mock import AsyncMock
 
+import pytest
+
+from automation.continuation import runner
+from automation.continuation.sources.harvest import HarvestSource
 from doc_feedback_helpers import add_comment, add_person_comment, batches, seed_document, seed_thread
 from doceditor import feedback_batches
 from infra.database import get_db
-from plans import archival, artifact_links, closure, comment_task_spot, related_work, rejection, service
+from plans import (
+    archival,
+    artifact_links,
+    closure,
+    comment_task_spot,
+    mutations,
+    related_work,
+    rejection,
+    service,
+)
 from registry import models as registry_models, ownership
 from registry.registration_writer import RegistrationOrigin
 from tests.plan_review_helpers import submit_review_evidence
@@ -80,7 +95,7 @@ def _send_back(db, node_id: str, *, feedback: str = "Cover the rest.") -> str:
     return str(revision.id)
 
 
-def _bind(db, plan_id: str, node_id: str, external_id: str) -> str:
+def _bind(db, plan_id: str, node_id: str, external_id: str, *, thread_id: str = "owner") -> str:
     """Register the document at ``external_id`` for one step, as that step's own turn does.
 
     The turn identity is what binds the registration to the step; the step is
@@ -90,31 +105,31 @@ def _bind(db, plan_id: str, node_id: str, external_id: str) -> str:
     turn_id = f"turn-{uuid.uuid4().hex[:8]}"
     name = external_id.rsplit("/", 1)[-1]
     # One turn is live per thread, so the previous one for this thread is over.
-    db.execute("DELETE FROM active_turns WHERE thread_id='owner'")
+    db.execute("DELETE FROM active_turns WHERE thread_id=?", (thread_id,))
     db.execute(
         """INSERT INTO active_turns
            (id,thread_id,execution_epoch,model,status,started_at,boot_epoch,
             plan_id,plan_node_id,plan_attempt_id,plan_commitment_id,plan_usage_role)
            VALUES (?,?,0,'native/test','running','t0','boot',?,?,?,?,?)""",
         (
-            turn_id, "owner", plan_id, node_id, f"attempt-{turn_id}",
+            turn_id, thread_id, plan_id, node_id, f"attempt-{turn_id}",
             service._node_row(db, node_id)["commitment_id"], "execution",
         ),
     )
     db.commit()
     artifact = registry_models.register_artifact(
         integration="local", type="document", external_id=external_id,
-        parent_thread_id="owner", title=name, path=external_id,
+        parent_thread_id=thread_id, title=name, path=external_id,
         retention="ephemeral", metadata={"zone": "workspace"},
-        origin=RegistrationOrigin("owner", turn_id, "artifact_tool"), db=db,
+        origin=RegistrationOrigin(thread_id, turn_id, "artifact_tool"), db=db,
     )
     db.commit()
     return str(artifact["id"])
 
 
-def _register_for(db, plan_id: str, node_id: str, name: str) -> str:
+def _register_for(db, plan_id: str, node_id: str, name: str, *, thread_id: str = "owner") -> str:
     """Register one document for a step and return its identity."""
-    return _bind(db, plan_id, node_id, f"/workspace/shared/{name}")
+    return _bind(db, plan_id, node_id, f"/workspace/shared/{name}", thread_id=thread_id)
 
 
 def _owner(db, plan_id: str, artifact_id: str):
@@ -577,3 +592,323 @@ class _PlanRecorder:
                ("plan_nodes", "plan_node_events", "artifact_registrations", "artifact_registration_events")):
             self.plans.append([str(row[-1]) for row in self._db.execute(f"EXPLAIN QUERY PLAN {sql}", params)])
         return self._db.execute(sql, params)
+
+
+# A delegated step: the lead sends it back and the worker revises in its own plan.
+
+
+def _delegation(db) -> tuple[str, str]:
+    """The lead's plan and the plan of a worker it spawned."""
+    lead_plan = _plan(db)
+    for worker in ("worker", "other"):
+        seed_thread(db, worker)
+        db.execute("UPDATE threads SET spawned_by='owner' WHERE id=?", (worker,))
+    db.commit()
+    return lead_plan, service.ensure_plan("thread", "worker", db=db).id
+
+
+def _hand_over(db, lead_plan: str, title: str) -> str:
+    """One lead step delegated to the worker."""
+    step = _step(db, lead_plan, title, spawn_kind="claude-code")
+    _activate(db, step)
+    mutations.attach_spawned_thread(step, "worker", db=db)
+    db.commit()
+    return step
+
+
+def _return(db, *worker_steps: str) -> None:
+    """The worker puts its steps up for review, its turn ends and the return is harvested."""
+    for step in worker_steps:
+        if service.get_node(step, db=db).state == "pending":
+            service.transition_node(step, "active", actor_id="worker", db=db)
+        submit_review_evidence(step, db=db, actor_id="worker")
+    db.execute("DELETE FROM active_turns WHERE thread_id='worker'")
+    db.commit()
+    asyncio.run(runner.sweep(
+        "2026-08-01T00:00:00+00:00", db=db, sources=[HarvestSource()],
+        deliver=AsyncMock(return_value=True),
+    ))
+
+
+def _reject(db, node_id: str, feedback: str = "Cover the rest.") -> tuple[str, str]:
+    """The lead sends a returned step back: its revision and the worker's ``Revise:`` step."""
+    assert service.get_node(node_id, db=db).state == "review_requested"
+    _rejected, revision, _replayed = rejection.reject_submission(
+        node_id, feedback=feedback, actor_id="owner", db=db,
+    )
+    db.commit()
+    return str(revision.id), rejection._revision_worker_step_id(db, revision.id)
+
+
+def _document(db, worker_plan: str, step: str, name: str, how: str) -> str:
+    """One document of a worker's step: registered for it, or only its result."""
+    if how == "registered":
+        _activate(db, step)
+        return _register_for(db, worker_plan, step, name, thread_id="worker")
+    artifact_id = seed_document(db, "worker", name=name)
+    artifact_links.link(step, artifact_id, "result", actor_id=None, provenance="test", db=db)
+    db.commit()
+    return artifact_id
+
+
+def _page_task(db, artifact_id: str) -> str:
+    """A person's comment on this document, and the task it opens."""
+    add_person_comment(db, artifact_id)
+    return next(
+        str(batch["delivered_node_id"])
+        for batch in batches(db) if batch["artifact_id"] == artifact_id
+    )
+
+
+@pytest.mark.parametrize("how", ["registered", "result"])
+@pytest.mark.parametrize("rounds", [1, 3])
+def test_a_workers_document_follows_the_newest_revise_step(isolated_db, how, rounds):
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        delegated = _hand_over(db, lead_plan, "Delegate the page")
+        current = _step(db, worker_plan, "Write the page")
+        artifact_id = _document(db, worker_plan, current, "page.md", how)
+        for round_number in range(rounds):
+            _return(db, current)
+            delegated, current = _reject(db, delegated, f"Round {round_number + 1}")
+            assert _owner(db, worker_plan, artifact_id) == current
+        # Added after the sends back: an open step would keep the worker from returning.
+        later = _step(db, worker_plan, "Later work")
+
+        page_task = _page_task(db, artifact_id)
+
+        assert _owner(db, worker_plan, artifact_id) == current
+        assert _sits_right_after(db, worker_plan, current, page_task)
+        assert _top(db, worker_plan)[-1][0] == later
+        _activate(db, current)
+        assert related_work.to_page_task(db, current, page_task)
+    finally:
+        db.close()
+
+
+def test_steps_returned_together_share_the_one_revise_step(isolated_db):
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        delegated = _hand_over(db, lead_plan, "Delegate the pages")
+        first = _step(db, worker_plan, "Write one page")
+        second = _step(db, worker_plan, "Write the other page")
+        one = _document(db, worker_plan, first, "one.md", "registered")
+        two = _document(db, worker_plan, second, "two.md", "result")
+        _return(db, first, second)
+
+        _revision, revise = _reject(db, delegated)
+
+        assert _owner(db, worker_plan, one) == revise
+        assert _owner(db, worker_plan, two) == revise
+    finally:
+        db.close()
+
+
+def test_a_chain_may_mix_both_kinds_of_send_back(isolated_db):
+    """The lead sends the step back, then a review in the worker's plan sends ``Revise:`` back."""
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        delegated = _hand_over(db, lead_plan, "Delegate the page")
+        step = _step(db, worker_plan, "Write the page")
+        artifact_id = _document(db, worker_plan, step, "page.md", "result")
+        _return(db, step)
+        _revision, revise = _reject(db, delegated)
+
+        current = _send_back(db, revise, feedback="One more pass.")
+
+        assert _owner(db, worker_plan, artifact_id) == current
+    finally:
+        db.close()
+
+
+def test_two_tasks_of_one_worker_sent_back_with_the_same_words_keep_their_own(isolated_db):
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        documents, revise_steps = [], []
+        for name in ("one", "two"):
+            delegated = _hand_over(db, lead_plan, f"Delegate {name}")
+            step = _step(db, worker_plan, f"Write {name}")
+            documents.append(_document(db, worker_plan, step, f"{name}.md", "registered"))
+            _return(db, step)
+            revision, revise = _reject(db, delegated, "Cover the rest.")
+            revise_steps.append(revise)
+            # A worker holds one open step of its lead at a time.
+            _return(db, revise)
+            _accept(db, revise)
+            submit_review_evidence(revision, db=db, actor_id="owner")
+            _accept(db, revision)
+
+        assert revise_steps[0] != revise_steps[1]
+        assert [_owner(db, worker_plan, d) for d in documents] == revise_steps
+    finally:
+        db.close()
+
+
+def test_a_revision_handed_to_another_worker_takes_no_later_send_back(isolated_db):
+    """A later send-back with the same words is other work, so nothing is guessed."""
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        delegated = _hand_over(db, lead_plan, "Delegate one")
+        step = _step(db, worker_plan, "Write one")
+        artifact_id = _document(db, worker_plan, step, "one.md", "result")
+        _return(db, step)
+        revision, _revise = _reject(db, delegated, "Cover the rest.")
+        mutations.replace_spawned_thread(revision, "other", db=db)
+        db.commit()
+        assert _owner(db, worker_plan, artifact_id) is None
+
+        delegated = _hand_over(db, lead_plan, "Delegate two")
+        step = _step(db, worker_plan, "Write two")
+        _return(db, step)
+        _reject(db, delegated, "Cover the rest.")
+
+        assert _owner(db, worker_plan, artifact_id) is None
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("other_source", [False, True])
+def test_a_closed_revise_step_leaves_the_document_to_the_next_source(isolated_db, other_source):
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        delegated = _hand_over(db, lead_plan, "Delegate the page")
+        step = _step(db, worker_plan, "Write the page")
+        artifact_id = _document(db, worker_plan, step, "page.md", "registered")
+        _return(db, step)
+        _revision, revise = _reject(db, delegated)
+        expected = None
+        if other_source:
+            expected = _step(db, worker_plan, "Ask about the page")
+            artifact_links.link(
+                expected, artifact_id, "attention", actor_id=None, provenance="test", db=db,
+            )
+            db.commit()
+        closure.close_node(revise, reason="Stopped", actor_id=None, provenance="test", db=db)
+
+        assert _owner(db, worker_plan, artifact_id) == expected
+    finally:
+        db.close()
+
+
+def test_the_leads_document_for_a_delegated_step_follows_the_leads_revision(isolated_db):
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        delegated = _hand_over(db, lead_plan, "Delegate the page")
+        artifact_id = _register_for(db, lead_plan, delegated, "brief.md")
+        step = _step(db, worker_plan, "Write the page")
+        _return(db, step)
+
+        revision, _revise = _reject(db, delegated)
+
+        assert _owner(db, lead_plan, artifact_id) == revision
+    finally:
+        db.close()
+
+
+def test_a_failed_reviews_own_steps_are_not_sent_back(isolated_db):
+    """A reviewer whose verdict failed the work did its step: it is accepted and owns its document."""
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        delegated = _hand_over(db, lead_plan, "Review the page")
+        step = _step(db, worker_plan, "Read the page")
+        artifact_id = _document(db, worker_plan, step, "notes.md", "result")
+        _return(db, step)
+
+        rejection.reject_submission(
+            delegated, feedback="It misses a case.", actor_id="worker",
+            review_done_by="worker", db=db,
+        )
+        db.commit()
+
+        assert service.get_node(step, db=db).state == "accepted"
+        assert _owner(db, worker_plan, artifact_id) == step
+    finally:
+        db.close()
+
+
+class _Recording:
+    """A connection that keeps each statement it is asked to run."""
+
+    def __init__(self, db):
+        self.db, self.statements = db, []
+
+    def __getattr__(self, name):
+        return getattr(self.db, name)
+
+    def execute(self, sql, params=()):
+        self.statements.append((sql, params))
+        return self.db.execute(sql, params)
+
+
+def _sent_back_and_linked(db, lead_plan: str, worker_plan: str, rounds: int, links: int) -> list:
+    """The statements run for a chain sent back ``rounds`` times, each sent-back task a result.
+
+    The last ``Revise:`` step is closed, so every source is read and nothing owns
+    the document. ``links`` further closed tasks take it as a result too.
+    """
+    delegated = _hand_over(db, lead_plan, "Delegate the page")
+    current = _step(db, worker_plan, "Write the page")
+    artifact_id = seed_document(db, "worker", name="page.md")
+    for round_number in range(rounds):
+        artifact_links.link(current, artifact_id, "result", actor_id=None, provenance="test", db=db)
+        db.commit()
+        _return(db, current)
+        delegated, current = _reject(db, delegated, f"Round {round_number + 1}")
+    closure.close_node(current, reason="Stopped", actor_id=None, provenance="test", db=db)
+    for number in range(links):
+        extra = _step(db, worker_plan, f"Extra {number}")
+        artifact_links.link(extra, artifact_id, "result", actor_id=None, provenance="test", db=db)
+        db.commit()
+        closure.close_node(extra, reason="Stopped", actor_id=None, provenance="test", db=db)
+    db.commit()
+    recording = _Recording(db)
+    assert comment_task_spot.owning_node(recording, worker_plan, artifact_id) is None
+    return recording.statements
+
+
+@pytest.mark.parametrize(("rounds", "links"), [(1, 0), (5, 0), (20, 0), (1, 99)])
+def test_the_read_runs_the_same_statements_however_long_the_chain(isolated_db, rounds, links):
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+
+        # Three reads name the sources (none is registered), one tries the first,
+        # one walks every chain and one says which of them are in the plan's work.
+        assert len(_sent_back_and_linked(db, lead_plan, worker_plan, rounds, links)) == 6
+    finally:
+        db.close()
+
+
+def test_the_usual_case_takes_three_statements(isolated_db):
+    db = get_db()
+    try:
+        plan_id = _plan(db)
+        step = _step(db, plan_id, "Write the page")
+        artifact_id = _register_for(db, plan_id, step, "page.md")
+        recording = _Recording(db)
+
+        assert comment_task_spot.owning_node(recording, plan_id, artifact_id) is not None
+        assert len(recording.statements) == 3
+    finally:
+        db.close()
+
+
+def test_the_read_scans_no_table_that_grows(isolated_db):
+    db = get_db()
+    try:
+        lead_plan, worker_plan = _delegation(db)
+        for sql, params in _sent_back_and_linked(db, lead_plan, worker_plan, 2, 1):
+            details = [row["detail"] for row in db.execute(f"EXPLAIN QUERY PLAN {sql}", params)]
+            # Only the given ids and the walks' own working rows may be scanned.
+            scanned = {d.split()[1] for d in details if d.startswith("SCAN ")}
+            assert scanned <= {"start", "json_each", "walk", "up", "CONSTANT"}, (sql, details)
+    finally:
+        db.close()
