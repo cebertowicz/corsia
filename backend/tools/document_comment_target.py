@@ -13,7 +13,7 @@ from typing import Any
 
 from doceditor.comment_action_errors import CommentActionError, not_active_message
 from doceditor.comment_actions import validate_create
-from doceditor.comment_recipients import started_or_tagged_on_thread
+from doceditor.comment_recipients import started_or_tagged_on_thread, was_sent_thread
 from doceditor.comments import get_comment, validate_client_id
 from doceditor.feedback_state import has_pending_for_document
 from doceditor.review_lifecycle import pending_request
@@ -120,7 +120,11 @@ def validate_comment_request(body, parent_id, review, quote, replacement, doc_pa
 
 
 def resolve_comment_target(db, actor_thread_id, actor, parent_id, kwargs):
-    """Authorize the target without reading loop-owned anchor state."""
+    """Authorize the target without reading loop-owned anchor state.
+
+    A reply passes the same project check as a new comment, except in a thread this agent was sent:
+    it can always answer that.
+    """
     register_spec = doc_path = None
     if parent_id:
         parent = get_comment(parent_id, db=db)
@@ -129,6 +133,8 @@ def resolve_comment_target(db, actor_thread_id, actor, parent_id, kwargs):
             art["parent_thread_id"], actor["user_id"], db=db
         ):
             raise PermissionError("parent_id does not reference an accessible comment")
+        if not was_sent_thread(db, parent, actor_thread_id):
+            _check_project(art, art["path"], actor_thread_id, db, comment_id=parent_id, own_feedback=False)
         artifact_id = parent["artifact_id"]
     else:
         artifact_id, doc_path, register_spec = resolve_doc_target(

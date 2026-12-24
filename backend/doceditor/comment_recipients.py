@@ -143,6 +143,22 @@ def started_or_tagged_on_thread(db, artifact_id: str, comment_id: str, agent_id:
     ).fetchone() is not None
 
 
+def was_sent_thread(db, comment: dict, agent_id: str) -> bool:
+    """Whether any comment in this comment's thread was delivered to the agent.
+
+    ``CROSS JOIN`` starts from the thread's comments (idx_doc_feedback_batch_items_comment): with no
+    ANALYZE the planner otherwise starts from every delivered batch.
+    """
+    root = root_id(comment)
+    return db.execute(
+        """SELECT 1 FROM doc_comments c
+             CROSS JOIN doc_feedback_batch_items i ON i.comment_id=c.id
+             CROSS JOIN doc_feedback_batches b ON b.id=i.batch_id
+           WHERE (c.id=? OR c.parent_id=?) AND b.recipient_id=? AND b.state='delivered' LIMIT 1""",
+        (root, root, agent_id),
+    ).fetchone() is not None
+
+
 def _person_names(db, rows: list[dict]) -> dict[str, str]:
     """Display names of the accounts these rows tag, one key lookup per distinct account.
 
