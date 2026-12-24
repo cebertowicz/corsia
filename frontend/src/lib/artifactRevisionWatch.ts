@@ -164,6 +164,7 @@ async function runTabChecks(
 						revision: result.revision,
 						writable: result.writable,
 						artifactId: result.artifact_id,
+						gone: result.gone,
 					});
 				} else if (pending.absorbedHint) {
 					// The tab's baseline moved while the probe waited, so its answer is
