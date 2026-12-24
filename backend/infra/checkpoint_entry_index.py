@@ -2,9 +2,7 @@
 
 Validity is decided only by ``read_continuity_snapshot``: a snapshot the shared
 reader rejects indexes nothing, and an entry it accepts is indexed. Nothing in
-SQL restates that rule. ``checkpoints.install`` is the single live write seam;
-``backfill_checkpoint_entry_search`` is the same writer run over history; no
-upgrade step calls it now.
+SQL restates that rule. ``checkpoints.install`` is the single live write seam.
 """
 
 from __future__ import annotations
@@ -19,7 +17,6 @@ from core.continuity_render import (
     read_continuity_snapshot,
 )
 
-BACKFILL_BATCH = 200
 #: One hundred rows use 800 bind parameters, well under SQLite's supported limit.
 ENTRY_INDEX_BATCH_ROWS = 100
 
@@ -35,11 +32,6 @@ class IndexOutcome:
     indexed: int = 0
     rejected: int = 0
     skipped: int = 0
-
-    def add(self, other: "IndexOutcome") -> None:
-        self.indexed += other.indexed
-        self.rejected += other.rejected
-        self.skipped += other.skipped
 
 
 def index_checkpoint_entries(
@@ -104,31 +96,6 @@ def _write_index_rows(conn: sqlite3.Connection, rows: list[tuple]) -> None:
         placeholders = ",".join("(?,?,?,?,?,?,?,?)" for _ in batch)
         parameters = [value for index_row in batch for value in index_row]
         conn.execute(prefix + placeholders + suffix, parameters)
-
-
-def backfill_checkpoint_entry_search(conn: sqlite3.Connection) -> IndexOutcome:
-    """Index every installed checkpoint through the same writer, in batches."""
-    total = IndexOutcome()
-    after = 0
-    while True:
-        ids = conn.execute(
-            "SELECT id, generation_order FROM checkpoints "
-            "WHERE status = 'installed' AND generation_order > ? "
-            "ORDER BY generation_order LIMIT ?",
-            (after, BACKFILL_BATCH),
-        ).fetchall()
-        if not ids:
-            break
-        for checkpoint_id, _ in ids:
-            total.add(index_checkpoint_entries(conn, checkpoint_id))
-        after = ids[-1][1]
-    log.info(
-        "checkpoint_entry_index backfill indexed={} rejected_snapshots={} skipped={}",
-        total.indexed,
-        total.rejected,
-        total.skipped,
-    )
-    return total
 
 
 def delete_thread_entry_index(conn: sqlite3.Connection, thread_id: str) -> None:

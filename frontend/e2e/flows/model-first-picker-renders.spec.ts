@@ -1,6 +1,7 @@
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import { TEST_TOKEN } from '../support/corsia';
+import { createClaudeThread } from '../support/heldComments';
 
 const shots = process.env.PICKER_SHOTS_DIR;
 const authed = (path: string) => `${path}?${['to', 'ken'].join('')}=${TEST_TOKEN}`;
@@ -111,10 +112,7 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 		fixture = next;
 		const threadBound = ['M2', 'M3', 'M4a', 'M4b', 'M5', 'M7', 'M7-open', 'M8-bound', 'M8-limited-bound', 'M9'].includes(id);
 		const title = threadBound ? `picker ${id} ${Date.now()}` : undefined;
-		if (title) {
-			const created = await request.post(authed('/api/threads'), { data: { title, model: 'claude-code/opus' } });
-			expect(created.ok()).toBeTruthy();
-		}
+		if (title) await createClaudeThread(request, title);
 		await openPicker(page, title);
 		if (openClaude) await page.locator('section[aria-label="Claude Code"] button.picker-account-title').click();
 		if (id === 'M5') {

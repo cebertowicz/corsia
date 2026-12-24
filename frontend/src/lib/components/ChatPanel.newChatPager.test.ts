@@ -194,6 +194,34 @@ describe('ChatPanel new chat', () => {
 		Element.prototype.scrollIntoView = originalScroll;
 		vi.unstubAllGlobals();
 	});
+	it('goes to a new reply pressed just as the chat re-reads its newest page', async () => {
+		// A finished reply makes the chat read its newest page again. The rows stay, so the press still has somewhere to go.
+		const originalScroll = Element.prototype.scrollIntoView;
+		const landed = vi.fn();
+		Element.prototype.scrollIntoView = landed;
+		vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+			const top = this.hasAttribute('data-comment-ids') ? 20 : 100;
+			return { x: 30, y: top, left: 30, right: 100, top, bottom: top + 20, width: 70, height: 20, toJSON() {} } as DOMRect;
+		});
+		const row = { id: 'new', thread_id: 'thread-b', role: 'assistant', content: 'newer', created_at: 't', seq: 2, metadata: { for_user: true }, chat_comments: [{
+			id: 'new-comment', cid: 'c2', user_message_id: 'sender', quote: 'newer', note: '', from_off: 1, to_off: 6, created_at: 't',
+			answers: [{ author_kind: 'agent', user_message_id: 'sender', cid: 'c2', assistant_message_id: 'a', text: 'the new answer', created_at: 't', unread: true }] }] };
+		globalThis.fetch = withEmptyAttentionQueue(vi.fn(async (input: RequestInfo | URL) => ({
+			ok: true, status: 200,
+			json: async () => String(input).includes('/messages?') ? { messages: [row], has_more: false, oldest_id: 'new' } : { thread_kind: 'chat' },
+		} as Response)) as typeof fetch);
+		component = mount(ChatPanel, { target: host, props: { onOpenLightbox: () => {} } });
+		flushSync();
+		await (component as Record<string, any>).selectThread('thread-b');
+		const control = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Go to the next new reply above"]');
+		await vi.waitFor(() => expect(control()).not.toBeNull());
+		landed.mockClear();
+		control()!.click();
+		await (component as Record<string, any>).fetchThreadMessages('thread-b');
+		await vi.waitFor(() => expect(landed.mock.contexts.some(el => (el as Element).hasAttribute('data-comment-ids'))).toBe(true));
+		await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('the new answer'));
+		Element.prototype.scrollIntoView = originalScroll;
+	});
 	it('does not commit a first-run opener after the websocket import yields to thread-to-null intent', async () => {
 		firstPageWithMoreHistory();
 		threads.set([
