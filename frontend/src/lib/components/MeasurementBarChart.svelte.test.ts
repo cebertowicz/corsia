@@ -285,7 +285,7 @@ describe('MeasurementBarChart', () => {
 
 	it('adds the reason to the screen-reader row of the marked period only', () => {
 		const chart = renderWith({ breaks: [{ before: period(2), text: 'calculation changed, Aug 24' }] }, [point(0, 8), point(1, 12), point(2, 10)]);
-		const headers = [...chart.querySelectorAll('table.sr-only tbody th')].map((th) => th.textContent);
+		const headers = [...chart.querySelectorAll('.sr-only table tbody th')].map((th) => th.textContent);
 		expect(headers).toEqual([period(0), period(1), `${period(2)}, calculation changed, Aug 24`]);
 	});
 

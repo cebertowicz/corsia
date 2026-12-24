@@ -438,6 +438,6 @@ describe('MeasurementCost', () => {
 		expect(markup.querySelectorAll('line.cmp-break')).toHaveLength(2);
 		expect(text(markup)).toContain('Dotted line: calculation changed, week of Sep 28; weeks on each side don’t compare');
 		expect(text(markup)).not.toContain('Dec 23');
-		expect([...markup.querySelectorAll('table.sr-only tbody th')].map((th) => th.textContent)).toEqual(['2026-09-21', '2026-09-28, calculation changed, week of Sep 28']);
+		expect([...markup.querySelectorAll('.sr-only table tbody th')].map((th) => th.textContent)).toEqual(['2026-09-21', '2026-09-28, calculation changed, week of Sep 28']);
 	});
 });
