@@ -254,14 +254,17 @@ export function applyTabLoadSignal(threadId: string, signal: TabLoadSignal): voi
 	mutateWithDraftAwareMerge(threadId, (ws) => applyLoadSignal(ws, signal, canMergeDuplicateTabs));
 }
 
-/** Text the person was told stays until they close the tab: unsaved or refused typing, and any open live document. */
-function tabKeepsText(instanceId: string): boolean {
-	return draftBlocksMerge(instanceId) || !!get(liveDocumentBindings)[instanceId];
+/**
+ * Whether a tab's text stays beside the message saying where its file went. Typing gets the refusal of its save.
+ * An open live document gets the file-gone line, which is never shown for a move CORSIA made itself.
+ */
+function tabKeepsText(instanceId: string, gone: RevisionCheck['gone']): boolean {
+	if (!gone) return false;
+	return draftBlocksMerge(instanceId) || (gone === 'missing' && !!get(liveDocumentBindings)[instanceId]);
 }
 
 export function applyTabRevisionCheck(threadId: string, instanceId: string, check: RevisionCheck): void {
-	// The save's refusal or the live notice says the file is gone, beside the text.
-	if (!check.exists && tabKeepsText(instanceId)) return;
+	if (!check.exists && tabKeepsText(instanceId, check.gone)) return;
 	mutateWithDraftAwareMerge(threadId, (ws) => applyRevisionCheck(ws, instanceId, check, canMergeDuplicateTabs));
 }
 

@@ -38,6 +38,7 @@ interface LoadOptions {
 	isCurrent: () => boolean;
 	onReady: (content: ViewerContent) => void;
 	onSnapshot: (text: string) => void;
+	onUnavailable: () => void;
 }
 
 /** Product Experience approved this body for a refused tab showing the file snapshot. */
@@ -113,8 +114,9 @@ async function load(options: LoadOptions): Promise<void> {
 		// admission; a document_live refusal leaves this draft available to copy.
 		const revision = await fetchRevision(target.path, target.projectId, draft.target.artifactId);
 		if (!isCurrent()) return;
+		if (!revision.exists && !revision.gone) { options.onUnavailable(); return; }
 		if (revision.artifact_id) enrichDraftTarget(target, revision.artifact_id);
-		// A gone file is saved to as well: that save's refusal is what tells the person, beside their text.
+		// With no file at the path the save is refused, and that refusal tells the person where it went, beside their text.
 		const writable = revision.writable || !revision.exists;
 		if (!writable || !await flushDraft(target)) {
 			if (isCurrent()) options.onReady({ text: existingDraft(target)?.editText ?? draft.editText,
@@ -131,9 +133,10 @@ async function load(options: LoadOptions): Promise<void> {
 			projectId: effective.projectId, threadId: effective.threadId, liveOpen: true,
 		});
 	} catch (error) {
-		// A live document already open in this tab keeps its text until the tab closes, so a gone file never takes it away.
+		// A live document open in this tab keeps its text under the file-gone line, which a move by CORSIA never shows.
 		const held = get(liveDocumentBindings)[target.instanceId];
 		if (!held || !isMissing(error)) throw error;
+		if ((await fetchRevision(target.path, target.projectId, held.artifactId)).gone !== 'missing') throw error;
 		if (isCurrent()) options.onReady({ text: held.text.toString(), artifactId: held.artifactId, writable: held.writable,
 			freshness: null, revision: null, live: held });
 		return;
