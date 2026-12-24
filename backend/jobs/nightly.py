@@ -249,6 +249,7 @@ def _kpi_window(run_date: str) -> tuple[datetime | None, datetime | None]:
     """The recorded times of the latest earlier run and of this one: the KPI step judges what settled between.
 
     Both ends are the same recorded ``ran_at`` values, so consecutive runs split time with no overlap and no gap.
+    Maintenance passes an ISO date. Cleanup keys start with ``file-cleanup:`` and sort after all ISO dates.
     """
     db = get_db()
     try:
@@ -384,10 +385,14 @@ async def _update_history_graph_safely() -> None:
 
 async def nightly_job_loop() -> None:
     """Background loop for maintenance only; correction recording is arrival-driven."""
+    from jobs.file_cleanup_job import start_if_due as start_file_cleanup
+
+    await start_file_cleanup(recovery_only=True)
     await asyncio.sleep(STARTUP_DELAY)
     logger.info("nightly_job: loop started (checking every {}s)", CHECK_INTERVAL)
     while True:
         try:
+            await start_file_cleanup()
             await _run_scheduled_update_if_due()
             if await run_in_db(_should_run_nightly):
                 logger.info("nightly_job: nightly trigger fired (02:00 window)")

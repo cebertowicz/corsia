@@ -17,6 +17,7 @@ from infra.database import get_db
 from registry import models
 from registry.holding import has_holding_prefix
 from registry.keep_walk import entry_facts
+from tests.project_ref_helpers import select_workspace
 
 DAY = timedelta(days=1)
 SECOND = timedelta(seconds=1)
@@ -41,7 +42,7 @@ MOMENTS = {
 def workspace(tmp_path, monkeypatch):
     root = (tmp_path / "workspace").resolve()
     root.mkdir()
-    monkeypatch.setattr("infra.config.WORKSPACE", root)
+    select_workspace(monkeypatch, root)
     return root
 
 

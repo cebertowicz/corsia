@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 STOPPED = 86  # an exit code nothing else uses
 
@@ -99,13 +100,55 @@ def _look(request: dict) -> dict:
     }
 
 
+def _night(request: dict) -> dict:
+    from infra.database import get_db
+    from jobs import file_cleanup_run as run
+
+    if stop := request.get("stop"):
+        _stop_at(stop)
+    if gate := request.get("gate"):
+        original = run._attempt
+
+        def wait_before_attempt(*args):
+            Path(gate).touch()
+            until = time.monotonic() + 20
+            release = Path(gate + ".release")
+            while not release.exists() and time.monotonic() < until:
+                time.sleep(0.01)
+            assert release.exists(), "the competing process did not release the attempt"
+            return original(*args)
+
+        run._attempt = wait_before_attempt
+    run.run_once(get_db(), datetime.fromisoformat(request["now"]), recovery_only=request.get("recover", False))
+    return {}
+
+
+def _message_then_stop(request: dict) -> None:
+    from infra import message_link_keep
+    from infra.database import get_db, write_transaction
+    from infra.reply_not_visible_wake import _show_hidden_words
+    from infra.queries import insert_message
+    from infra.write_effects import after_commit
+
+    db = get_db()
+    message_link_keep.after_commit = lambda connection, _ignored: after_commit(connection, _stop)
+    if message_id := request.get("flip"):
+        with write_transaction(db, scope="test_message_flip") as connection:
+            row = connection.execute("SELECT id,created_at FROM messages WHERE id=?", (message_id,)).fetchone()
+            _show_hidden_words(connection, request["thread"], row)
+    else:
+        insert_message(request["thread"], "assistant", request["text"], {"turn_id": "test-turn", "for_user": True},
+                       created_at=request["at"], db=db)
+
+
 def main() -> None:
     from infra import config, database
 
     path = Path(sys.argv[1])
     config.DB_PATH = database.DB_PATH = path
     request = json.loads(sys.argv[2])
-    steps = {"remove": _remove, "settle": _settle, "look": _look}
+    steps = {"remove": _remove, "settle": _settle, "look": _look,
+             "night": _night, "message_then_stop": _message_then_stop}
     print("ANSWER " + json.dumps([steps[step](request) for step in request["do"]]))
 
 

@@ -8,6 +8,7 @@ import logging
 import os
 import sqlite3
 
+from core.file_cleanup_state import failure_category
 from core.project_context import project_row_folder
 from core.workspace_layout import uploads_root_for_path
 from infra import config
@@ -95,6 +96,17 @@ def scope_folders(db, workspace: Path) -> Iterator[Path]:
         yield root.resolve(strict=False)
 
 
+def person_owned_paths(db) -> list[str]:
+    states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
+    return [row[0] for row in db.execute(
+        f"""SELECT i.path FROM artifact_identities i JOIN artifact_registrations r ON r.artifact_id=i.id
+            WHERE i.state='active' AND r.parent_thread_id=? AND r.retired_at IS NULL
+              AND r.relationship_state IN ({states}) AND i.path IS NOT NULL
+              AND i.path != '' AND instr(i.path, '://')=0""",
+        (UI_PRINCIPAL, *OWNER_REGISTRATION_STATES),
+    )]
+
+
 class WorkAreas:
     """A request's snapshot of scope roots and protected repository inventory."""
 
@@ -120,7 +132,7 @@ class WorkAreas:
         except (OSError, ValueError, UnicodeError, sqlite3.Error, RepoPolicyQueryError) as error:
             # Registry failures cannot be read as an empty inventory.
             self.error = error
-            log.warning('WorkAreas inventory failed: %r', error)
+            log.warning('WorkAreas inventory failed: %s', failure_category(error))
             return
         self.valid = True
 
@@ -225,17 +237,10 @@ class WorkAreas:
         if not unique:
             return set()
         try:
-            states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
-            rows = self.db.execute(
-                f"""SELECT i.path FROM artifact_identities i JOIN artifact_registrations r ON r.artifact_id=i.id
-                    WHERE i.state='active' AND r.parent_thread_id=? AND r.retired_at IS NULL
-                      AND r.relationship_state IN ({states}) AND i.path IS NOT NULL
-                      AND i.path != '' AND instr(i.path, '://')=0""",
-                (UI_PRINCIPAL, *OWNER_REGISTRATION_STATES),
-            ).fetchall()
+            paths = person_owned_paths(self.db)
         except sqlite3.Error as error:
             self.error = error
-            log.warning('WorkAreas ownership lookup failed: %r', error)
+            log.warning('WorkAreas ownership lookup failed: %s', failure_category(error))
             self.valid = False
             return None
         # The index's lookups in place of a test of every owned path against every entry:
@@ -243,7 +248,7 @@ class WorkAreas:
         # whole ask now takes 0.4 s (measured for cebertowicz/corsia#4264).
         index.include(unique)
         asked = set(unique)
-        return {location[1] for row in rows for location in index.touched(row[0], follow=True) if location in asked}
+        return {location[1] for path in paths for location in index.touched(path, follow=True) if location in asked}
 
     def is_working_root(self, root: Path) -> bool:
         """Whether this is a scope or agent's designated working folder."""

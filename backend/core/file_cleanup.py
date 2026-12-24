@@ -31,12 +31,12 @@ from registry.keep_walk import entry_facts
 LEAVING_WINDOW = timedelta(days=2)
 
 
-def run_cleanup(db, *, now: datetime | None = None) -> CleanupReport:
-    """Run the cleanup once on a clean connection and report what it found and did."""
+def run_cleanup(db, *, now: datetime | None = None, report: CleanupReport | None = None) -> CleanupReport:
+    """Run once on a clean connection, accumulating findings even if a later step fails."""
     if db.in_transaction:
         raise TransactionOwnershipError("the file cleanup requires a clean connection")
     now = now or datetime.now(timezone.utc)
-    report = settle_held(db)
+    report = settle_held(db, report)
     if not is_activated(db):
         report.stopped = NOT_ACTIVATED
         return report
