@@ -22,7 +22,7 @@ from infra.continuity_store import (
     store_revision,
 )
 from infra.database import get_db, write_transaction
-from infra.db_async import run_in_db, run_off_db
+from infra.db_async import run_in_db, run_off_db, run_read
 import tools.continuity_learning as continuity_learning
 import tools.continuity_runtime as continuity_runtime
 from tools.base import Tool
@@ -185,7 +185,7 @@ def _run(
             from core.placement_keepable import check_keepable
 
             check_keepable(db, thread_id, params, operation=operation)
-        # An inspect only reads, so it neither waits for a save nor holds one up.
+        # An inspect only reads, so it neither waits for the write lock nor holds it.
         inspecting = operation == "inspect"
         with _read_snapshot(db) if inspecting else write_transaction(db, scope="continuity_edit") as connection:
             if checkpoint_id:
@@ -307,8 +307,10 @@ class ContinuityEditTool(Tool):
         thread_id, _ = context
         params = {key: value for key, value in kwargs.items() if not key.startswith("_")}
         checkpoint_id = kwargs.get("_checkpoint_id") or current_checkpoint_id()
-        # A Git wait holds no database worker (``run_off_db``).
-        run = run_off_db if _asks_git(operation, params) else run_in_db
+        if operation == "inspect":  # never queues behind saves waiting on the default pool
+            run = run_read
+        else:  # a Git wait holds no database worker
+            run = run_off_db if _asks_git(operation, params) else run_in_db
         result = await run(
             partial(_run, thread_id, operation, params, checkpoint_id, self._registry)
         )
