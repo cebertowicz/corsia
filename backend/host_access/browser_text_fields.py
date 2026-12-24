@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Literal
 
 from host_access import browser_cdp_frames
-from host_access.browser_cdp import Rect
+from host_access.browser_cdp_box import Rect
 from host_access.browser_cdp_batch import BatchingCdpClient
 from host_access.browser_field_reveal import FIELD_GAP, border, ease_into_view, finite, run_on, show
 from host_access.browser_session_state import BrowserSessionError

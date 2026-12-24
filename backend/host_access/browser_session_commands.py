@@ -10,7 +10,7 @@ from functools import partial
 from typing import Any, Sequence
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
-from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload
+from host_access import browser_agent_verbs, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload, browser_wrapped_click
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
 from host_access.browser_url import _javascript_url
 from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
@@ -28,13 +28,6 @@ _CHROME_RESTARTED = "The browser had closed, so it was started again. Open the p
 logger = logging.getLogger(__name__)
 _SAVED_DROPDOWN_REFUSAL = ("That target is a dropdown, and in a browser session with a saved sign-in a fill can't "
                            "choose a dropdown's option. Nothing was changed. Choose it with browser_input's select.")
-
-
-def raise_cleanup_failures(failures: Sequence[BaseException | None]) -> None:
-    unresolved = [failure for failure in failures if failure is not None]
-    if unresolved:
-        pending = all(isinstance(failure, BrowserSessionCleanupError) and failure.recovery == "pending" for failure in unresolved)
-        raise BrowserSessionCleanupError("browser owner retained unresolved cleanup", recovery="pending" if pending else "restart") from unresolved[0]
 
 
 def require_settled(runtime: Any) -> None:
@@ -249,7 +242,8 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
                 if args[0] == "upload":  # attached on the checked page's own target, never by agent-browser
                     result, unfinished = browser_cli.CommandResult(0, await browser_upload.attach(command, endpoint, args[1], args[2:], timeout, thread_id), ""), False
                 else:
-                    result, unfinished = await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
+                    result, unfinished = await browser_wrapped_click.click_or_run(
+                        owner, runtime, command, endpoint, args, lease_id=lease_id, timeout=timeout)
                 finished(not unfinished and not result.timed_out)
             finally:
                 # Rule 7's marks land before the held pane restarts, and it restarts however the command ends.
@@ -376,7 +370,12 @@ async def end_session(thread_id: str, session: str, *, agent_close: bool = False
 
 
 async def _command(owner: Any, runtime: Any, lease_id: str | None, args: Sequence[str], timeout: float) -> browser_cli.CommandResult:
-    result, _unfinished = await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
+    try:
+        result, _unfinished = await owner._run_admitted(runtime, args, lease_id=lease_id, timeout=timeout)
+    except browser_cli.CommandCancelled as exc:
+        # The session has kept its evidence by now. On Python 3.11 asyncio.timeout turns only a plain CancelledError into
+        # TimeoutError, so a caller's time limit would otherwise end as a cancelled call.
+        raise asyncio.CancelledError from exc
     if result.timed_out or result.completion == "interrupted":
         raise BrowserSessionError(browser_cli.BROWSER_BUSY)
     return result
