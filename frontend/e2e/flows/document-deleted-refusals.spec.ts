@@ -19,6 +19,8 @@ const guidance = (ownerId: string, workspace: string) => {
 
 test('save after deletion keeps typed text and explains the refusal', async ({ page, request }, info) => {
 	const doc = await openSuggestionDocument(page, request, original, [], { placeAt: guidance });
+	// With nothing typed yet, the tab's own check that its file exists would put the document away; hold it until there is text.
+	await page.route('**/api/files/revision*', (route) => route.abort());
 	fs.unlinkSync(doc.docPath);
 	// A touch opening is Reading; press Edit before the first keystroke.
 	await enterDocumentEdit(page);
@@ -26,6 +28,7 @@ test('save after deletion keeps typed text and explains the refusal', async ({ p
 	await page.keyboard.press('ControlOrMeta+End');
 	await page.keyboard.type('\nUnsaved writing.');
 	await expect(doc.editor).toContainText('Unsaved writing.');
+	await page.unroute('**/api/files/revision*');
 	const status = page.locator('.save-error[role="alert"]');
 	await expect(status).toHaveText('Couldn’t save because this document was deleted. Your text stays here until you close it, so copy it to keep it.');
 	await expect(status).toBeVisible();
