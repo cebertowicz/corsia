@@ -69,7 +69,7 @@ def test_each_error_type_is_stamped_by_a_turn_that_starts_from_a_wake(db, kind):
     error = rows.error(kind)
     rows.add("system", {"type": "activity_receipt"}, "Context saved")  # nothing to read in between
 
-    assert len(error_recovery.stamp_at_turn_start(db, "t", _claim(db, type="context_event"))) == 1
+    assert len(error_recovery.stamp_at_turn_start(db, "t", "now", _claim(db, type="context_event"))) == 1
     assert _recovered(db, error) is True
 
 
@@ -78,7 +78,7 @@ def test_a_message_from_the_user_between_the_error_and_the_turn_blocks_the_stamp
     error = rows.error()
     rows.add("user", {}, "try again")
 
-    assert len(error_recovery.stamp_at_turn_start(db, "t", _claim(db, type="context_event"))) == 0
+    assert len(error_recovery.stamp_at_turn_start(db, "t", "now", _claim(db, type="context_event"))) == 0
     assert _recovered(db, error) is None
 
 
@@ -86,7 +86,7 @@ def test_a_user_message_that_starts_the_turn_blocks_the_stamp(db):
     rows = _Rows(db)
     error = rows.error()
 
-    assert len(error_recovery.stamp_at_turn_start(db, "t", _claim(db, role="user"))) == 0
+    assert len(error_recovery.stamp_at_turn_start(db, "t", "now", _claim(db, role="user"))) == 0
     assert _recovered(db, error) is None
 
 
@@ -95,7 +95,7 @@ def test_a_message_from_another_agent_does_not_block_the_stamp(db):
     error = rows.error()
     rows.add("user", {"sender_kind": "agent"}, "ping")
 
-    assert len(error_recovery.stamp_at_turn_start(db, "t", _claim(db, type="context_event"))) == 1
+    assert len(error_recovery.stamp_at_turn_start(db, "t", "now", _claim(db, type="context_event"))) == 1
     assert _recovered(db, error) is True
 
 
@@ -106,7 +106,7 @@ def test_an_update_for_the_user_or_another_notice_blocks_the_stamp(db):
     second = rows.error("cc_error")
     rows.add("system", {"type": "sandbox_denial"}, "denied")
 
-    assert len(error_recovery.stamp_at_turn_start(db, "t", _claim(db, type="context_event"))) == 0
+    assert len(error_recovery.stamp_at_turn_start(db, "t", "now", _claim(db, type="context_event"))) == 0
     assert (_recovered(db, first), _recovered(db, second)) == (None, None)
 
 
@@ -116,11 +116,11 @@ def test_an_old_error_before_a_user_message_stays_unstamped_after_many_later_tur
     rows.add("user", {}, "read it")
     for _ in range(20):
         rows.work()
-        assert len(error_recovery.stamp_at_turn_start(db, "t", _claim(db, type="context_event"))) == 0
+        assert len(error_recovery.stamp_at_turn_start(db, "t", "now", _claim(db, type="context_event"))) == 0
         db.execute("DELETE FROM messages WHERE id='claimed'")
     recent = rows.error("cc_error")
 
-    assert len(error_recovery.stamp_at_turn_start(db, "t", _claim(db, type="context_event"))) == 1
+    assert len(error_recovery.stamp_at_turn_start(db, "t", "now", _claim(db, type="context_event"))) == 1
     assert (_recovered(db, old), _recovered(db, recent)) == (None, True)
 
 
@@ -130,7 +130,7 @@ def test_consecutive_errors_are_stamped_together_and_an_earlier_one_stays_when_r
     rows.add("user", {}, "hello")
     first, second = rows.error(), rows.error("cc_error")
 
-    assert len(error_recovery.stamp_at_turn_start(db, "t", _claim(db, type="context_event"))) == 2
+    assert len(error_recovery.stamp_at_turn_start(db, "t", "now", _claim(db, type="context_event"))) == 2
     assert (_recovered(db, read), _recovered(db, first), _recovered(db, second)) == (None, True, True)
 
 
@@ -144,8 +144,8 @@ def test_a_stamped_row_is_stamped_once_and_other_threads_are_untouched(db):
     )
     claimed = _claim(db, type="context_event")
 
-    assert len(error_recovery.stamp_at_turn_start(db, "t", claimed)) == 1
-    assert len(error_recovery.stamp_at_turn_start(db, "t", claimed)) == 0
+    assert len(error_recovery.stamp_at_turn_start(db, "t", "now", claimed)) == 1
+    assert len(error_recovery.stamp_at_turn_start(db, "t", "now", claimed)) == 0
     assert _recovered(db, error) is True and _recovered(db, "other-error") is None
 
 
@@ -178,7 +178,7 @@ def _error_then_seed(db) -> tuple[_Rows, str]:
 def test_a_seed_between_an_error_and_the_next_turn_does_not_hold_it_open(db):
     _, error = _error_then_seed(db)
 
-    assert error_recovery.stamp_at_turn_start(db, "t", _claim(db, type="context_event")) == [error]
+    assert error_recovery.stamp_at_turn_start(db, "t", "now", _claim(db, type="context_event")) == [error]
     assert _recovered(db, error) is True
 
 
@@ -232,7 +232,7 @@ def test_the_backfill_keeps_an_error_a_reply_for_the_user_follows(db):
 
 
 def test_the_migration_is_registered_and_runs_the_backfill(db):
-    assert SCHEMA_VERSION == 230 and MIGRATIONS[102] is migrate_102_to_103
+    assert SCHEMA_VERSION == 231 and MIGRATIONS[102] is migrate_102_to_103
     ids = _backfill_history(db)
 
     migrate_102_to_103(db)

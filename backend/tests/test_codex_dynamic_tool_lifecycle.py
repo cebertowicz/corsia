@@ -27,6 +27,7 @@ from core.turn_core import (
 )
 from shared_send_fixtures import _insert_thread
 from subagents import codex_runtime, codex_runtime_events, codex_runtime_state
+from subagents import codex_runtime_retire
 from subagents import codex_live_fence
 from subagents import codex_turn_settlement
 
@@ -77,16 +78,6 @@ class _EmergencyStopSession:
 
 
 async def _invoke_destructive(path: str, thread_id: str, live) -> object:
-    if path == "hard_preempt":
-        return await codex_runtime._hard_preempt_live_turn(
-            thread_id,
-            live,
-            successor_turn_id=f"turn-replacement-{thread_id}",
-            text="replacement",
-            project_id=None,
-            model="gpt-5-codex",
-            held_lock=codex_runtime._LIVE.lock(thread_id),
-        )
     if path == "stop":
         return await codex_runtime.stop(
             thread_id,
@@ -170,7 +161,6 @@ async def test_stale_app_server_exit_settles_old_tool_debt_without_quarantining_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("path", "keeps_resume"), [
-    ("hard_preempt", False),
     ("retire", False),
     ("mark_dead", False),
     ("shutdown", True),
@@ -183,10 +173,7 @@ async def test_destructive_callers_share_request_result_terminal_fence(
     session = _FenceSession(thread_id)
     live = _active_live(thread_id, session)
     monkeypatch.setattr(
-        codex_runtime, "_spawn_turn", AsyncMock(return_value=None),
-    )
-    monkeypatch.setattr(
-        codex_runtime, "_retire_registered_thread_artifacts", lambda *_a, **_k: False,
+        codex_runtime_retire, "_retire_registered_thread_artifacts", lambda *_a, **_k: False,
     )
     monkeypatch.setattr("subagents.codex_shutdown_error.insert_message", lambda *_a, **_k: None)
 
@@ -261,7 +248,7 @@ async def test_stop_settles_real_tool_debt_before_exact_runtime_retirement(
 
 
 @pytest.mark.asyncio
-async def test_natural_completion_wins_interrupt_race(isolated_db, monkeypatch):
+async def test_natural_completion_wins_interrupt_race(isolated_db):
     _reset_runtime()
     thread_id = "codex-natural-terminal-race"
     session = _FenceSession(thread_id, request_idle=True)
@@ -276,19 +263,8 @@ async def test_natural_completion_wins_interrupt_race(isolated_db, monkeypatch):
         return True
 
     session.interrupt = interrupt
-    monkeypatch.setattr(
-        codex_runtime, "_spawn_turn", AsyncMock(return_value=None),
-    )
 
-    await codex_runtime._hard_preempt_live_turn(
-        thread_id,
-        live,
-        successor_turn_id=f"turn-replacement-{thread_id}",
-        text="replacement",
-        project_id=None,
-        model="gpt-5-codex",
-        held_lock=codex_runtime._LIVE.lock(thread_id),
-    )
+    await codex_runtime.retire(thread_id)
 
     from infra.database import get_db
 
@@ -1394,7 +1370,7 @@ async def test_fresh_rejected_start_is_unaccepted_and_not_reusable(
         await call
     assert isinstance(failure.value.publication_error, RuntimeError)
     assert failure.value.settlement is not None
-    assert failure.value.settlement.result is codex_runtime.TurnTerminalResult.APPLIED
+    assert failure.value.settlement.result is codex_turn_settlement.TurnTerminalResult.APPLIED
     await codex_runtime.turn_core.drive_turn_settlement(failure.value.settlement)
 
     from infra.database import get_db
@@ -1619,7 +1595,7 @@ async def test_shutdown_force_kills_resistant_tool_and_synthesizes_result(
         return None
 
     commit = AsyncMock(return_value=TurnTerminalResult.CONFLICTING_TERMINAL)
-    monkeypatch.setattr(codex_runtime, "_DYNAMIC_TOOL_DRAIN_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(codex_runtime_retire, "_DYNAMIC_TOOL_DRAIN_TIMEOUT_S", 0.01)
     monkeypatch.setattr(codex_live_fence, "_DYNAMIC_TOOL_DRAIN_TIMEOUT_S", 0.01)
     monkeypatch.setattr(
         "subagents.codex_runtime_events.run_in_db", fake_run_in_db,

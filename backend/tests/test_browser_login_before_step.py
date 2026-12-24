@@ -119,6 +119,35 @@ async def test_a_fill_already_tried_on_this_visit_gives_todays_step_and_refusal(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("command", [("tab",), ("tab", "list")])
+async def test_a_tab_list_with_no_ready_login_keeps_its_own_refusal_and_opens_no_row(ready, opened, command):
+    ready.grant = False  # the login is saved, but this agent may not fill it
+
+    async def probe(_known):
+        return _probe()
+
+    lookup = partial(browser_login_ready.ready_login, FILL_THREAD, ready.owner.runtime, None, ENDPOINT)
+    with pytest.raises(BrowserSessionError) as refused:
+        await browser_control.check_page_access(FILL_THREAD, probe, command, login_ready=lookup)
+    assert str(refused.value) == browser_control.PASSWORD_PAGE_NO_STEP
+    assert opened == [] and not lifecycle.has_step(FILL_THREAD)
+    assert browser_control._guarded_visits[FILL_THREAD]["visit-one"].seen_nodes == frozenset({42})
+
+
+@pytest.mark.asyncio
+async def test_a_tab_list_after_a_fill_tried_on_this_visit_never_names_the_fill_again(ready, opened):
+    browser_saved_fills.mark_tried_fill(FILL_THREAD, None, "visit-one")
+
+    async def probe(_known):
+        return _probe()
+
+    lookup = partial(browser_login_ready.ready_login, FILL_THREAD, ready.owner.runtime, None, ENDPOINT)
+    with pytest.raises(BrowserSessionError) as refused:
+        await browser_control.check_page_access(FILL_THREAD, probe, ("tab",), login_ready=lookup)
+    assert str(refused.value) == browser_control.PASSWORD_PAGE_NO_STEP and opened == []
+
+
+@pytest.mark.asyncio
 async def test_the_lookup_is_not_called_for_anything_else(opened):
     calls: list[str] = []
 
@@ -129,11 +158,6 @@ async def test_the_lookup_is_not_called_for_anything_else(opened):
     async def probe(_known):
         return _probe()
 
-    # A tab list on the page: today's no-step refusal, no lookup.
-    with pytest.raises(BrowserSessionError) as refused:
-        await browser_control.check_page_access(THREAD, probe, ("tab",), login_ready=counting)
-    assert str(refused.value) == browser_control.PASSWORD_PAGE_NO_STEP and opened == []
-
     # browser_open to another address leaves the page: today's R9 with no refusal text, no lookup.
     async def leaving(_known):
         return _probe(address="doc-1")
@@ -141,22 +165,24 @@ async def test_the_lookup_is_not_called_for_anything_else(opened):
                                             login_ready=counting, navigation_url="https://other.test/")
     assert opened == []
 
-    # A declined page: today's decline, no lookup, no step.
+    # A declined page: today's decline, no lookup, no step, for a tab list too.
     lifecycle._answers[THREAD] = {("password", "visit-one"): lifecycle.Answer(0, declined=True)}
-    with pytest.raises(BrowserSessionError) as refused:
-        await browser_control.check_page_access(THREAD, probe, ("snapshot",), login_ready=counting)
-    assert str(refused.value) == browser_control.PASSWORD_DECLINED and opened == []
+    for command in (("snapshot",), ("tab",)):
+        with pytest.raises(BrowserSessionError) as refused:
+            await browser_control.check_page_access(THREAD, probe, command, login_ready=counting)
+        assert str(refused.value) == browser_control.PASSWORD_DECLINED and opened == []
 
     # A page the person finished: today's R14 lets the command run, no lookup.
     lifecycle._answers[THREAD] = {("password", "visit-one"): lifecycle.Answer(1, nodes=frozenset({42}))}
     await browser_control.check_page_access(THREAD, probe, ("snapshot",), login_ready=counting)
     assert opened == []
 
-    # A step already open: today's R7 refusal, no lookup.
+    # A step already open: today's R7 refusal, no lookup, for a tab list too.
     lifecycle._steps[THREAD] = browser_steps.PasswordStep("visit-one", "example.test", PAGE)
-    with pytest.raises(BrowserSessionError) as refused:
-        await browser_control.check_page_access(THREAD, probe, ("snapshot",), login_ready=counting)
-    assert str(refused.value).startswith(browser_control.PASSWORD_PAGE) and opened == []
+    for command in (("snapshot",), ("tab",)):
+        with pytest.raises(BrowserSessionError) as refused:
+            await browser_control.check_page_access(THREAD, probe, command, login_ready=counting)
+        assert str(refused.value).startswith(browser_control.PASSWORD_PAGE) and opened == []
     assert calls == []
 
 
@@ -178,14 +204,15 @@ async def test_the_tried_mark_dies_when_the_guard_sees_another_visit(ready, open
 
 
 @pytest.mark.asyncio
-async def test_snapshot_then_fill_leaves_no_row_in_needs_you(ready, opened):
+@pytest.mark.parametrize("command", [("snapshot",), ("tab",), ("tab", "list")])
+async def test_a_look_or_a_tab_list_then_the_fill_leaves_no_row_in_needs_you(ready, opened, command):
     """The success the repair is for: the agent is refused toward browser_fill, fills, and the person is never asked."""
     async def probe(_known):
         return _probe(shown=frozenset({7}))
 
     with pytest.raises(BrowserSessionError) as refused:
         await browser_control.check_page_access(
-            FILL_THREAD, probe, ("snapshot",),
+            FILL_THREAD, probe, command,
             login_ready=partial(browser_login_ready.ready_login, FILL_THREAD, ready.owner.runtime, None, ENDPOINT))
     assert str(refused.value) == browser_control.PASSWORD_SAVED_LOGIN.format(site=SITE, username=USER)
     assert opened == [] and not lifecycle.has_step(FILL_THREAD)

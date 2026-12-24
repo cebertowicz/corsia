@@ -186,7 +186,7 @@ def test_unit_jobs_use_hosted_runners_and_controlled_shards() -> None:
     assert '"${macos_ignores[@]}"' in workflow
     assert workflow.count("--ignore-glob=") == 3
     assert workflow.index('run_backend_shard core-mlrofkjt') < workflow.index('for index in "${!pids[@]}"; do finish_shard "$index"; done')
-    assert 'shard_timeout=(timeout --kill-after=15s 41m)' in workflow
+    assert 'shard_timeout=(timeout --kill-after=15s 60m)' in workflow
     assert 'pids+=("$!")' in workflow
     assert 'wait "${pids[$index]}"' in workflow
     assert "run_with_test_capacity.py" not in workflow

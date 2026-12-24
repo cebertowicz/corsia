@@ -26,8 +26,9 @@ def _calendar(sender: str, invite: Invite, uid: str, *, method: str | None) -> C
     event.add("uid", uid)
     event.add("dtstamp", datetime.now(timezone.utc))
     event.add("summary", invite.title)
-    event.add("dtstart", invite.start_at)
-    event.add("dtend", invite.end_at)
+    # In UTC: a fixed offset would be written as a zone name this calendar doesn't define.
+    event.add("dtstart", invite.start_at.astimezone(timezone.utc))
+    event.add("dtend", invite.end_at.astimezone(timezone.utc))
     event.add("description", invite.description)
     event.add("organizer", f"mailto:{sender}")
     for address in invite.attendees:

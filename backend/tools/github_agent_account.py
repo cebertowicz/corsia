@@ -19,6 +19,30 @@ _PROMPT_SECONDS = 15.0
 _ACCOUNT_NAME = "Agents"
 _PROMPT_NEXT = "retry connect; if it repeats, update GitHub CLI or report its prompt format"
 _LOGIN_FAILURE_NEXT = "retry connect; if it exits again, check the GitHub CLI installation"
+# The causes that prove a signed-in account's login can't work; only these discard it.
+_DEAD_SIGNIN = frozenset({"credential_missing", "token_not_in_home", "token_rejected", "person_account"})
+_REPLACE_SIGNIN_NEXT = "sign_out, then connect as the agents' account"
+# For any other cause the account may be good, so its sign-in is kept.
+_KEEP_SIGNIN_NEXT = {
+    "verifying": "check, which waits for GitHub's answer; the account may be fine, so keep its sign-in",
+    "verify_failed": "check again in a minute: GitHub gave no answer; the account may be fine, so keep its sign-in",
+    "own_login_unknown": (
+        "ask the person to sign in to GitHub on this computer with their own account, so CORSIA can tell it "
+        "from the agents' account; then check"
+    ),
+    "github_executable_missing": "install, then check; the account may be fine, so keep its sign-in",
+}
+_CHECK_NEXT = "check, which reads the account again; it may be fine, so keep its sign-in"
+
+
+def _signed_in_next(cause: str | None) -> str:
+    """The step for a signed-in account that isn't ready.
+
+    A sign-in can land after the cause was read, so ``signed_out`` keeps it too.
+    """
+    if cause in _DEAD_SIGNIN:
+        return _REPLACE_SIGNIN_NEXT
+    return _KEEP_SIGNIN_NEXT.get(cause or "", _CHECK_NEXT)
 
 
 def _signin_with_next(signin: dict[str, Any]) -> dict[str, Any]:
@@ -99,8 +123,9 @@ async def _connect() -> dict[str, Any]:
         account_id = (await run_in_db(add_account, github_agent.PROVIDER, _ACCOUNT_NAME))["id"]
     row = await run_in_db(_account_row, account_id)
     if row["state"] == "signed_in":
-        # Signed in but not ready (the person's own login, or a rejected token): sign out first.
-        return await _status() | {"next": "sign_out, then connect as the agents' account"}
+        # The step comes from the same read as the cause shown beside it.
+        return github_agent.source_state(account) | {
+            "account_id": account_id, "next": _signed_in_next(account.cause)}
     started = await account_controls.start_signin(account_id)
     if started.get("status") == "waiting":
         started = await account_controls.wait_for_prompt(account_id, timeout=_PROMPT_SECONDS)
@@ -139,9 +164,6 @@ async def _sign_out() -> dict[str, Any]:
 
 class GitHubAgentAccountTool(Tool):
     """Read and drive the agents' own GitHub account through the product's sign-in."""
-
-    # A failed install or connect answers in JSON; the registry's hint, appended after it, would break that JSON.
-    self_describing_errors = True
 
     @property
     def name(self) -> str:

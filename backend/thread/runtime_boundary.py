@@ -54,7 +54,7 @@ async def retire_harness_continuations(
                 )
             )
         if require_quiescent and cc_runtime.has_pending_or_live(thread_id):
-            raise RuntimeError(f"CC runtime on session {thread_id} remained live")
+            raise RuntimeError(f"CC runtime on thread {thread_id} remained live")
     if preserve_harness != "codex":
         effects["codex_retired"] = bool(
             await codex_runtime.retire(
@@ -63,7 +63,7 @@ async def retire_harness_continuations(
             )
         )
         if require_quiescent and codex_runtime.has_pending_or_live(thread_id):
-            raise RuntimeError(f"Codex runtime on session {thread_id} remained live")
+            raise RuntimeError(f"Codex runtime on thread {thread_id} remained live")
     return effects
 
 

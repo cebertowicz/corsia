@@ -9,7 +9,13 @@ from typing import Any
 
 from infra.db_async import run_in_db
 from infra.repo_config_allowlist import repo_config_refusal
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
+
+
+def _refused(text: str) -> ToolResultText:
+    """A project_create refusal or failure; after a failure the project may exist."""
+    return ToolResultText(text, failed=True)
 
 
 def _caller_owner_and_model(db, caller_thread_id: str | None) -> tuple[str, str] | str:
@@ -17,7 +23,7 @@ def _caller_owner_and_model(db, caller_thread_id: str | None) -> tuple[str, str]
     from llm.delegation_model import eligible_delegation_model
 
     if not caller_thread_id:
-        return (
+        return _refused(
             "❌ Project creation requires the calling thread's owner "
             "as the conductor; no calling thread was provided"
         )
@@ -26,12 +32,12 @@ def _caller_owner_and_model(db, caller_thread_id: str | None) -> tuple[str, str]
         (caller_thread_id,),
     ).fetchone()
     if caller is None:
-        return f"❌ Calling thread not found: {caller_thread_id}"
+        return _refused(f"❌ Calling thread not found: {caller_thread_id}")
     # The conductor inherits the caller's model so its first input runs; a
     # model that is not ready would hold it instead.
     conductor_model, refusal = eligible_delegation_model(caller["model"])
     if conductor_model is None:
-        return (
+        return _refused(
             "❌ The project's conductor runs on your current model, "
             f"which cannot bind: {refusal} Switch to a ready model, "
             "then create the project."
@@ -110,7 +116,7 @@ class CreateProjectTool(Tool):
         repo_path_str = kwargs.get("repo_path")
 
         if status not in VALID_PROJECT_STATUSES:
-            return f"❌ Invalid status '{status}'. Must be one of: {sorted(VALID_PROJECT_STATUSES)}"
+            return _refused(f"❌ Invalid status '{status}'. Must be one of: {sorted(VALID_PROJECT_STATUSES)}")
 
         # An agent attaching a repository at creation hits the same repository-config
         # check project_repo_register does, and it runs here so nothing executes in
@@ -118,14 +124,14 @@ class CreateProjectTool(Tool):
         # unchecked: those are the person's own repositories.
         if isinstance(repo_path_str, str) and repo_path_str.strip():
             if refusal := await asyncio.to_thread(repo_config_refusal, Path(repo_path_str)):
-                return f"❌ {refusal}"
+                return _refused(f"❌ {refusal}")
 
         def _run():
             db = get_db()
             try:
                 existing = db.execute("SELECT id FROM projects WHERE name = ?", (name,)).fetchone()
                 if existing:
-                    return f"❌ Project '{name}' already exists (id: {existing['id']})"
+                    return _refused(f"❌ Project '{name}' already exists (id: {existing['id']})")
                 resolved = _caller_owner_and_model(db, caller_thread_id)
                 if isinstance(resolved, str):
                     return resolved
@@ -162,7 +168,7 @@ class CreateProjectTool(Tool):
                 })
 
             except Exception as e:
-                return f"❌ Failed to create project: {e}"
+                return _refused(f"❌ Failed to create project: {e}")
             finally:
                 db.close()
 

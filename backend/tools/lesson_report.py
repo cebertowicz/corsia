@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from core.lesson_report_pool import report_for_tool
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 
@@ -62,5 +63,5 @@ class LessonReportTool(Tool):
                 next_step = "Refresh without cursor using the same scope and filters."
             else:
                 next_step = "Use the reported cause and tool schema to correct the request."
-            return json.dumps({"error": str(exc), "next": next_step}, separators=(",", ":"))
+            return ToolResultText(json.dumps({"error": str(exc), "next": next_step}, separators=(",", ":")), failed=True)
         return json.dumps(result, separators=(",", ":"))
