@@ -1058,36 +1058,40 @@ async def test_a_slow_history_lookup_never_costs_a_lesson_its_place(worker_env) 
     assert (marked["state"], marked["placement_state"]) == ("retired", "written")
 
 
+def _fail_once_landed(monkeypatch, where: str) -> list[str]:
+    """Break the first save after its commit: while it reports the save, or while it settles the entry."""
+    from core import placement_outcomes
+    from infra import guidance_git
+
+    failed: list[str] = []
+    module, name = {"report": (guidance_git, "after_save"), "settle": (placement_outcomes, "settle")}[where]
+    real = getattr(module, name)
+
+    def fails_once(*args, **kwargs):
+        if not failed:
+            failed.append(where)
+            raise RuntimeError("the database stayed busy")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, fails_once)
+    return failed
+
+
+@pytest.mark.parametrize("where", ["report", "settle"])
 @pytest.mark.parametrize("placement", [
     {},
     {"q2": "task_start", "skill_name": "small-tests", "skill_description": "Use before a push."},
 ])
-async def test_a_save_that_landed_but_never_settled_is_not_written_twice(worker_env, placement) -> None:
-    """The file itself says the lesson landed: selected again, the entry retires with no second copy."""
-    from core import placement_outcomes
-    from infra.placement_marks import set_mark
-
+async def test_a_save_that_landed_but_never_settled_is_not_written_twice(worker_env, placement, where) -> None:
+    """It keeps its selection, so no later answer can reword it, and the file shows it landed."""
     worker, db, workspace, tray, select, monkeypatch = worker_env
-    real = placement_outcomes.settle
-    failed: list[str] = []
-
-    def settle_fails_once(entry, outcome, reason, **kwargs):
-        if outcome == "written" and not failed:
-            failed.append(outcome)
-            raise RuntimeError("the database stayed busy")
-        return real(entry, outcome, reason, **kwargs)
-
-    monkeypatch.setattr(placement_outcomes, "settle", settle_fails_once)
+    failed = _fail_once_landed(monkeypatch, where)
     answer = _raw(**placement)
     entry = select({**_lesson("small commits"), "rationale": "r"}, placement=answer)
     await _drain(worker)
-    assert failed and _mark(db, entry)["placement_state"] is None
+    assert failed and _mark(db, entry)["placement_state"] == "selected"
     landed = _log(workspace)
 
-    set_mark(db, thread_id="thread-1", history_epoch=0, entry_id=entry, state="selected",
-             revision=_mark(db, entry)["revision"],
-             detail=json.dumps({"checkpoint": "checkpoint:cp-2", "answer": {"placement": answer, "room": None}}))
-    db.commit()
     await _drain(worker)
 
     marked = _mark(db, entry)
@@ -1095,6 +1099,53 @@ async def test_a_save_that_landed_but_never_settled_is_not_written_twice(worker_
     assert _log(workspace) == landed
     written = [path for path in tray.rglob("*.md") if answer["text"] in path.read_text()]
     assert [path.read_text().count(answer["text"]) for path in written] == [1]
+
+
+@pytest.mark.parametrize("item", ["- 2026-01-01: Keep commits small.", "  * Keep commits small."])
+async def test_a_landed_fold_is_not_followed_by_a_second_copy(worker_env, item) -> None:
+    """A fold leaves the lesson inside a longer line, and its room can leave space for another copy."""
+    from core.placement_decide import CONTEXT_WORDS
+
+    worker, db, workspace, tray, select, monkeypatch = worker_env
+    context = tray / "context"
+    context.mkdir(parents=True)
+    path = context / "RESPONSIBILITY.md"
+    filler = " ".join(["word"] * (CONTEXT_WORDS - 20))
+    base = f"# R\n\n## Notes\nThe filler goes away.\n{filler} The filler goes away.\n\n## Lessons\n{item}\n"
+    path.write_text(base)
+    answer = _raw()
+    fold = f"Keep commits small. {answer['text']}"
+    room = {"base": base, "operations": [
+        {"op": "fold", "start": 8, "end": None, "text": fold},
+        {"op": "remove", "start": 5, "end": None, "basis": "superseded-by", "quote": "The filler goes away."},
+    ]}
+    failed = _fail_once_landed(monkeypatch, "settle")
+    entry = select({**_lesson("small commits"), "rationale": "r"}, placement=answer, room=room)
+    await _drain(worker)
+    assert failed and fold in path.read_text() and filler not in path.read_text()
+    landed = _log(workspace)
+
+    await _drain(worker)
+
+    assert _mark(db, entry)["placement_state"] == "already"
+    assert _log(workspace) == landed and path.read_text().count(answer["text"]) == 1
+
+
+async def test_a_save_that_fails_before_it_lands_is_offered_again(worker_env) -> None:
+    """Only a lesson that is in its file keeps the selection; any other failure frees it."""
+    worker, db, _, tray, select, monkeypatch = worker_env
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("no commit was made")
+
+    monkeypatch.setattr("infra.guidance_git._save", broken)
+    entry = select({**_lesson("small commits"), "rationale": "r"})
+
+    await _drain(worker)
+
+    assert not (tray / "context" / "RESPONSIBILITY.md").exists()
+    marked = _mark(db, entry)
+    assert (marked["state"], marked["placement_state"]) == ("active", None)
 
 
 async def test_a_longer_line_that_contains_the_lesson_does_not_stand_for_it(worker_env) -> None:

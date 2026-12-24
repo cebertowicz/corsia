@@ -46,21 +46,26 @@ def relative_path(path: Path) -> str:
         return str(path)
 
 
-#: What ``append_lesson``, ``append_to_skill`` and ``append_to_reference`` put before a lesson.
-_LESSON_PREFIX = re.compile(r"^- (?:\d{4}-\d\d-\d\d: )?")
+#: What an append or a fold leaves before the text it writes on a line, once spacing is folded.
+_LINE_PREFIX = re.compile(r"(?:[-*] )?(?:\d{4}-\d\d-\d\d: )?")
 
 
-def _already_says(current: str | None, decision: Decision) -> bool:
-    """Whether the file says the lesson: the line quoted as its duplicate, or the lesson on its own line.
+def _already_says(current: str | None, decision: Decision, room: Room | None = None) -> bool:
+    """Whether the file says the lesson: the line quoted as its duplicate, or a line this answer writes.
 
-    Its own line is also how a save that landed but never settled is recognized when the lesson is
-    selected again. The whole line must match, since a longer one can say the opposite."""
+    That line is the lesson itself, or the fold in ``room`` that carries it. It is also how a save that
+    landed but never settled is recognized when its answer runs again. The whole line must match, since
+    a longer one can say the opposite."""
     if current is None:
         return False
     if decision.duplicate_of and says(current, decision.duplicate_of):
         return True
-    lesson = squash(decision.text)
-    return any(squash(_LESSON_PREFIX.sub("", row)) == lesson for row in current.split("\n"))
+    folds = [op.text for op in room.operations if op.op == "fold" and op.text] if room else []
+    texts = [squash(text) for text in (decision.text, *(t for t in folds if says(t, decision.text)))]
+    return any(
+        row.endswith(text) and _LINE_PREFIX.fullmatch(row.removesuffix(text))
+        for row in map(squash, current.split("\n")) for text in texts
+    )
 
 
 def room_request(
@@ -110,7 +115,7 @@ def commit_plan(
     assert path is not None
     raw = read_regular(path)  # the expectation of the text read below, taken before it
     current = path.read_text() if path.exists() else None
-    if _already_says(current, decision):
+    if _already_says(current, decision, room):
         return ALREADY
     over = _over_cap(destination.kind, current, decision)
     if over is None:
