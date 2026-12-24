@@ -9,8 +9,6 @@ def notify_ask_not_run(connection, thread_id: str, *, turn_id: str, error: str) 
     would say something false, and that next Turn cannot answer for a message it never received.
     The Turn is the identity, so this never stands in for a later notice that the worker stopped.
     """
-    from infra.failed_wake_surface import child_failure_reported
-    from infra.plan_limit_continue import rerun_queued
     from infra.thread_confinement import ChildOutput
     from plans.delegation_notice import _wake_parent
     from plans.delegation_turn_end import parent_waiting
@@ -30,10 +28,8 @@ def notify_ask_not_run(connection, thread_id: str, *, turn_id: str, error: str) 
            ORDER BY m.input_order""",
         (parent_plan_id, turn_id),
     )]
-    if not lost or child_failure_reported(connection, parent_plan_id, turn_id, ()):
+    if not lost:
         return
-    if rerun_queued(turn_id, db=connection):
-        return  # its one re-run is queued: the re-run answers
     _wake_parent(
         connection, parent_plan_id, worker, kind="child_turn_errored",
         template=text.CHILD_ASK_NOT_RUN, subject_id=f"{worker}:{turn_id}", child_plan_id=str(plan["id"]),

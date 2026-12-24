@@ -162,6 +162,28 @@ async def test_native_worker_reports_the_lost_message_too(worker, next_turn):
     assert worker.driven == ["parent"]
 
 
+async def test_a_wake_lost_in_the_same_turn_does_not_hide_the_lost_message(worker, next_turn):
+    """The wake's own report names only the wake, so the parent still needs to hear of its message."""
+    from events.delivery import enqueue_event_wake
+    from infra.failed_child_admission import settle_failed_batch
+
+    enqueue_event_wake("worker", "system.restart.recovery", "recover", message_id="wake")
+    _wait_behind(worker, "asked")
+    await _fail_start(worker, ValueError("first refused"))
+    mixed = next_turn.await_args.args[0]
+    assert [item.message_id for item in mixed.items] == ["wake", "asked"]
+    _wait_behind(worker, "last")
+
+    await settle_failed_batch(mixed, ValueError("second refused"))
+
+    reports = worker.db.execute(
+        "SELECT content FROM messages WHERE thread_id='parent' AND id LIKE 'wake-failed:wake:%'").fetchall()
+    assert len(reports) == 1 and "asked" not in reports[0]["content"]
+    told = [row["content"] for row in wakes(worker.db)]
+    assert len(told) == 2
+    assert "second refused" in told[1] and '"failed_message_ids": ["asked"]' in told[1]
+
+
 async def test_unproven_delivery_is_not_reported_as_a_failed_start(worker):
     worker.live.input_delivery_unproven = True
 
