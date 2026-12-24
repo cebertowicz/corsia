@@ -108,6 +108,23 @@ def _line(result: str) -> str | None:
     return result.split("\n\n")[-1] if "\n\n" in result else None
 
 
+def _workflows(lead: str) -> str:
+    """Every workflow ``lead`` can run, as the line lists them: CORSIA's own with the workspace's.
+
+    Read from the product so that a workflow CORSIA ships later does not fail these tests; the
+    sentences around the list stay written out.
+    """
+    from tools.workflow_owners import thread_workflow_owners
+
+    db = get_db()
+    try:
+        names = sorted(thread_workflow_owners(lead, db))
+    finally:
+        db.close()
+    assert "ship" in names and "general-work" in names, names
+    return ", ".join(names)
+
+
 async def _save(workspace, path, text, agent, **extra):
     return await WriteFileTool(workspace=workspace).execute(
         str(path), text, _thread_id=agent, reason=REASON, **extra)
@@ -139,9 +156,10 @@ async def test_a_name_no_workflow_uses_lists_every_one(own):
 
     assert _line(saved) == (
         'Nothing uses this name yet: none of your workflows is named "shipp", so no agent is handed '
-        "this file. Your workflows: apply-feedback, decision-brief, general-work, instruction-review, "
-        "ship, tidy. If you meant one of those, add your line to that workflow's standard."
+        f"this file. Your workflows: {_workflows(agent)}. "
+        "If you meant one of those, add your line to that workflow's standard."
     )
+    assert "ship, tidy." in _line(saved)
 
 
 async def test_a_local_only_chat_is_told_the_names_without_the_offer(own):
@@ -158,8 +176,7 @@ async def test_a_local_only_chat_is_told_the_names_without_the_offer(own):
 
     assert _line(saved) == (
         'Nothing uses this name yet: none of your workflows is named "shipp", so no agent is handed '
-        "this file. Your workflows: apply-feedback, decision-brief, general-work, instruction-review, "
-        "ship, tidy."
+        f"this file. Your workflows: {_workflows(agent)}."
     )
 
 
@@ -177,6 +194,37 @@ async def test_a_workflow_list_that_cannot_be_read_says_so(own, monkeypatch):
         'CORSIA could not check whether a workflow uses the name "ship", '
         "so it can't tell whether agents are handed this file."
     )
+    assert path.read_text() == "Be careful.\n"
+
+
+async def test_an_owner_that_cannot_be_recorded_says_so(own, monkeypatch):
+    """The save stands, and the line does not name a standard whose owner was never recorded."""
+    workspace, agent = own
+    path = _own_standards(workspace, agent, "ship")
+
+    def refuse(*_args, **_kwargs):
+        raise RuntimeError("the registry is unreachable")
+
+    monkeypatch.setattr("registry.instruction_owners.ensure_owner", refuse)
+    saved = await _save(workspace, path, "Be careful.\n", agent)
+
+    assert saved.startswith("Successfully wrote "), saved
+    assert _line(saved) == (
+        'CORSIA could not check whether a workflow uses the name "ship", '
+        "so it can't tell whether agents are handed this file."
+    )
+    assert path.read_text() == "Be careful.\n"
+
+
+async def test_a_refused_save_of_a_standards_file_carries_no_line(own):
+    workspace, agent = own
+    path = _own_standards(workspace, agent, "ship")
+    await _save(workspace, path, "Be careful.\n", agent)
+
+    refused = await _save(workspace, path, "Mine now.\n", mk_thread("other-agent"))
+
+    assert refused.startswith("Error"), refused
+    assert "workflow" not in refused
     assert path.read_text() == "Be careful.\n"
 
 
@@ -218,7 +266,8 @@ async def test_nothing_else_is_told(own):
 
 async def test_a_save_through_the_open_document_carries_no_line(
     ownership_scope, tmp_path, monkeypatch):
-    """A standards file the person has open is saved by the document's own route, which adds no line."""
+    """A limit of this change: a standards file the person has open is saved by the open document's
+    own route, which adds no line. The same save with the document closed carries one."""
     from doceditor.live_runtime import LiveDocuments
     from tools.filesystem_rw import ReadFileTool, WriteFileTool
 
@@ -247,6 +296,8 @@ async def test_a_save_through_the_open_document_carries_no_line(
         assert "standards_check" not in result
     finally:
         await manager.close()
+    closed = await WriteFileTool(workspace=workspace).execute(str(path), "Be careful again.\n", **context)
+    assert json.loads(closed)["standards_check"].startswith("Nothing uses this name yet: "), closed
 
 
 async def test_a_file_owned_by_another_thread_is_not_a_standard(world):
@@ -289,7 +340,29 @@ async def test_a_projects_file_uses_the_projects_words(world):
     )
     assert json.loads(unmatched)["standards_check"] == (
         "Nothing uses this name yet: no workflow this project uses is named \"client-letters\", so no "
-        "agent is handed this file. Workflows this project uses: apply-feedback, decision-brief, "
-        "general-work, instruction-review, ship. If you meant one of those, add your line to that "
-        "workflow's standard."
+        f"agent is handed this file. Workflows this project uses: {_workflows('cond')}. "
+        "If you meant one of those, add your line to that workflow's standard."
+    )
+
+
+async def test_a_project_with_no_lead_cannot_be_checked(world):
+    """With nobody leading the file's place there is no list of workflows to check the name against."""
+    from infra.conductor import set_scope_coordinator
+    from registry.instruction_owners import classify
+    from tools.file_write_completion import _standards_line
+
+    _skill(world, "ship")
+    path = _standards_folder(world / "projects" / "alpha") / "ship.md"
+    await _save(world, path, "Be careful.\n", "cond", _thread_project_id="alpha", **SHARED_ARGS)
+    db = get_db()
+    try:
+        assert set_scope_coordinator("alpha", None, db=db)
+        db.commit()
+        line = _standards_line(classify(path, workspace=world, db=db), thread_id="cond", db=db, repaired=True)
+    finally:
+        db.close()
+
+    assert line == (
+        'CORSIA could not check whether a workflow uses the name "ship", '
+        "so it can't tell whether agents are handed this file."
     )
