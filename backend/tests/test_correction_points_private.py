@@ -1,0 +1,101 @@
+"""Nothing an agent wrote about a Local only correction leaves the server (``core.correction_points_private``)."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from infra.database import get_db
+from plans import service
+from tests import correction_points_fixtures as seed
+from tests.correction_points_fixtures import listed
+
+SECRETS = {
+    "sentence": "It used the private figure.", "title": "Private letter title", "path": "private-letter.md",
+    "reason": "The private reason.", "task": "Private task title", "file": "private-instruction.md",
+}
+PRIVATE_KEYS = {"subject_key", "point", "points", "made_at", "agent_id", "agent_name", "private", "source"}
+
+
+@pytest.fixture
+def db(isolated_db, tmp_path, monkeypatch):
+    seed.use_workspace(monkeypatch, tmp_path)
+    connection = get_db()
+    seed.add_project(connection, "home")
+    seed.add_project(connection, "sealed", local_only=True)
+    seed.add_thread(connection, "agent", project="home")
+    seed.add_thread(connection, "switched", project="home", local_only=True)
+    seed.add_thread(connection, "inside", project="sealed")
+    seed.add_thread(connection, "moved-out", project="home", cut=0)
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+def _task(db, owner: str) -> str:
+    plan = service.ensure_plan("thread", owner, db=db)
+    return service.add_node(plan.id, kind="task", title=SECRETS["task"], acceptance_criteria="Done", db=db).id
+
+
+def _sorted_twice(db, subject: str, task: str) -> None:
+    seed.sort(db, subject, 1, went_wrong=SECRETS["sentence"], about=[{"task_id": task}])
+    seed.sort(db, subject, 2, tier="not_correction")
+    seed.close(db, subject, 1, outcome="dropped", reason=SECRETS["reason"],
+               instruction_file=f"projects/sealed/{SECRETS['file']}")
+
+
+def _assert_sealed(reply: dict, subject: str, thread: str) -> None:
+    text = json.dumps(reply)
+    assert [name for name, secret in SECRETS.items() if secret in text] == []
+    (item,) = reply["items"]
+    assert item.keys() == PRIVATE_KEYS
+    assert item["private"] is True and item["source"] == {"thread_id": thread}
+    assert (item["subject_key"], item["agent_id"]) == (subject, thread)
+
+
+@pytest.mark.parametrize("thread", ["switched", "inside", "moved-out"])
+def test_a_local_only_chat_shows_that_and_where_but_nothing_said(db, thread):
+    subject = seed.message(db, "m1", thread)
+    _assert_sealed(listed(db, "waiting"), subject, thread)
+    _sorted_twice(db, subject, _task(db, thread))
+
+    for name in ("sorted", "set_aside"):
+        reply = listed(db, name)
+        _assert_sealed(reply, subject, thread)
+        assert reply["items"][0]["points"] == 2
+
+
+def test_a_document_in_a_local_only_project_is_sealed_under_an_ordinary_agent(db, tmp_path):
+    letter = seed.document(db, "agent", tmp_path / "projects" / "sealed" / SECRETS["path"], title=SECRETS["title"])
+    subject = seed.doc_comment(db, "d1", "agent", letter)
+    _assert_sealed(listed(db, "waiting"), subject, "agent")
+    _sorted_twice(db, subject, _task(db, "agent"))
+
+    _assert_sealed(listed(db, "sorted"), subject, "agent")
+
+
+def test_a_local_only_task_and_file_lose_their_names_in_an_ordinary_row(db):
+    hidden, shown = _task(db, "inside"), "ordinary"
+    subject = seed.message(db, "m1", "agent")
+    seed.sort(db, subject, went_wrong="It took the older price.", about=[{"task_id": hidden, "step_id": hidden}, {"task_id": shown}])
+    seed.close(db, subject, outcome="instruction", instruction_file=f"projects/sealed/{SECRETS['file']}")
+
+    reply = listed(db, "sorted")
+    assert [name for name, secret in SECRETS.items() if secret in json.dumps(reply)] == []
+    (item,) = reply["items"]
+    assert item["private"] is False and item["went_wrong"] == "It took the older price."
+    assert item["about"] == [
+        {"task_id": hidden, "title": None, "step_id": hidden, "step_title": None, "private": True},
+        {"task_id": shown, "title": None, "step_id": None, "step_title": None, "private": False},
+    ]
+    assert item["instruction_file"] == {"path": None, "name": None, "private": True}
+
+
+def test_the_same_document_is_shown_once_its_project_allows_cloud_models(db, tmp_path):
+    letter = seed.document(db, "agent", tmp_path / "projects" / "sealed" / SECRETS["path"], title=SECRETS["title"])
+    seed.doc_comment(db, "d1", "agent", letter)
+    db.execute("UPDATE project_inference_policies SET cloud_models_off=0")
+
+    (item,) = listed(db, "waiting")["items"]
+    assert item["private"] is False and item["source"]["title"] == SECRETS["title"]
