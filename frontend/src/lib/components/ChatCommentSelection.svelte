@@ -18,6 +18,7 @@
 	import { placeHighlightDot } from './comments/highlightDot';
 	import { createChatSheetReveal } from '$lib/chatSheetReveal.svelte';
 	import { keepAboveSheet, transcriptBounds } from './chatCommentViewport';
+	import { readerPlaced } from './messageListScrollControl';
 	import { focusTrap } from '$lib/actions/focusTrap';
 	import type { MarginComposer } from '$lib/docMarginSource';
 	import { coarsePointer, selectionButtonPlace } from '$lib/selectionButtonPlace';
@@ -232,7 +233,7 @@
 			}
 		}
 		const resumedBody = resumed && bodyOf(root, resumed.messageId);
-		if (resumedBody) (painted.get(resumedBody)?.get('draft')?.wraps.find(wrap => wrap.isConnected) ?? resumedBody).scrollIntoView({ block: 'center', behavior: 'instant' });
+		if (resumedBody) { (painted.get(resumedBody)?.get('draft')?.wraps.find(wrap => wrap.isConnected) ?? resumedBody).scrollIntoView({ block: 'center', behavior: 'instant' }); readerPlaced(root); }
 		if (focusedId && focusedMessageId) {
 			const row = root.querySelector<HTMLElement>(`.message[data-message-id="${CSS.escape(focusedMessageId)}"]`);
 			const replacement = [...(row?.querySelectorAll<HTMLElement>('[data-comment-ids][role="button"]') ?? [])]
