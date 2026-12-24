@@ -336,6 +336,24 @@ def test_a_missing_gws_is_not_found_and_nothing_is_fetched(monkeypatch, tmp_path
     )
 
 
+@pytest.mark.parametrize(("in_home", "bundled", "told"), [(True, False, True), (False, False, False), (True, True, False)])
+def test_a_missing_gws_names_the_installer_only_on_the_install_it_sets_up(
+    monkeypatch, tmp_path, no_download, in_home, bundled, told,
+):
+    from infra import platform_paths
+    from tools import managed_runtime
+
+    install = tmp_path / ".corsia"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(gws_run, "CHECKOUT", (install if in_home else tmp_path / "elsewhere").resolve())
+    monkeypatch.setattr(platform_paths, "app_bundle_root", lambda *_a, **_k: tmp_path / "Empty.app" if bundled else None)
+    monkeypatch.setattr(managed_runtime, "installed_runtime_path", lambda kind, **_k: None)
+    with pytest.raises(GwsUnavailable) as caught:
+        gws_run.gws_program()
+    assert str(caught.value).startswith(gws_messages.NOT_FOUND)
+    assert ("bash ~/.corsia/scripts/install.sh" in str(caught.value)) is told
+
+
 def test_the_installed_lookup_fetches_nothing_and_finds_only_a_verified_pin(monkeypatch, tmp_path, no_download):
     from tools import managed_runtime
 

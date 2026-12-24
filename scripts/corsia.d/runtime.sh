@@ -1078,6 +1078,20 @@ redeploy_sync_python_dependencies() {
     fi
 }
 
+# Fetch the gws the pulled release pins, as the installer does. The tool never downloads it, and the rest of
+# CORSIA works without it, so a failed download warns and the update goes on.
+redeploy_fetch_gws() {
+    echo "  Checking Google Workspace support ..."
+    PYTHONPATH="$1/backend" "$PYTHON" -c '
+import sys
+from tools.managed_runtime import ManagedRuntimeError, ensure_runtime, machine_key
+try:
+    ensure_runtime("gws", arch=machine_key())
+except ManagedRuntimeError as error:
+    sys.exit(f"  gws: {error}")
+' || warn "Couldn’t install Google Workspace support. The next update tries again."
+}
+
 UPDATE_PREPARE_FETCH_FAILED=41
 UPDATE_PREPARE_BUILD_FAILED=42
 # Refusals before any pull: nothing can change by retrying until the person acts.
@@ -1132,6 +1146,7 @@ prepare_redeploy_locked() {
     fi
     [ -z "$pull_output" ] || printf '%s\n' "$pull_output"
     redeploy_sync_python_dependencies "$checkout" || return "$UPDATE_PREPARE_BUILD_FAILED"
+    redeploy_fetch_gws "$checkout"
     redeploy_build "$checkout" || return "$UPDATE_PREPARE_BUILD_FAILED"
     echo "  Pull + dependency check + build OK"
 }

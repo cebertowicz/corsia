@@ -3416,6 +3416,7 @@ handoff_redeploy_restart() {
 }
 wait_for_backend_health() { return 0; }
 redeploy_sync_python_dependencies() { printf 'STEP:dependencies\\n' >> "$TRACE"; return "${DEPS_RC:-0}"; }
+redeploy_fetch_gws() { printf 'STEP:gws\\n' >> "$TRACE"; }
 redeploy_build() { printf 'STEP:build\\n' >> "$TRACE"; return "${BUILD_RC:-0}"; }
 """
 
@@ -3467,7 +3468,7 @@ def test_redeploy_pulls_builds_then_bounces_in_order(tmp_path: Path) -> None:
     # Pull BEFORE dependency check BEFORE build BEFORE the updated-runtime
     # handoff; the handoff owns drain and bounce.
     assert body.index("STEP:pull") < body.index("STEP:dependencies")
-    assert body.index("STEP:dependencies") < body.index("STEP:build")
+    assert body.index("STEP:dependencies") < body.index("STEP:gws") < body.index("STEP:build")
     assert body.index("STEP:build") < body.index("STEP:handoff")
     assert body.index("STEP:handoff") < body.index("STEP:drain")
     assert body.index("STEP:drain") < body.index("STEP:bounce")

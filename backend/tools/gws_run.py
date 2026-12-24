@@ -15,8 +15,9 @@ from typing import NamedTuple
 
 import certifi
 
-from tools.gws_messages import NOT_FOUND
+from tools.gws_messages import NOT_FOUND, RUN_INSTALLER
 
+CHECKOUT = Path(__file__).resolve().parents[2]
 TIMEOUT_SECONDS = 120
 CACHE_NAME = "corsia-gws"
 _TOKEN_SHAPE = re.compile(r"ya29\.[A-Za-z0-9._\-]+")
@@ -66,7 +67,7 @@ def config_dir(account_id: str) -> Path:
 
 
 def gws_program() -> Path:
-    """The gws that ships with CORSIA: the app's bundled copy, else the one the installer set up.
+    """The gws that ships with CORSIA: the app's bundled copy, else the one the installer or an update set up.
 
     Never downloads anything.
     """
@@ -79,7 +80,8 @@ def gws_program() -> Path:
         return bundled
     if (installed := installed_runtime_path("gws")) is not None:
         return installed
-    raise GwsUnavailable(NOT_FOUND)
+    from_installer = bundle is None and CHECKOUT == (Path.home() / ".corsia").resolve()
+    raise GwsUnavailable(NOT_FOUND + RUN_INSTALLER if from_installer else NOT_FOUND)
 
 
 def _launch(words: list[str], account_id: str, token: str | None, workdir: Path | None):
