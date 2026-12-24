@@ -141,7 +141,9 @@ async def test_abandon_retires_a_held_generation_and_detaches_its_turn():
 
     assert reg.abandon("s1", "turn-2") is None
     assert reg.get("s1") is handle
+    assert reg.abandoned_at(reg.lock("s1")) is None
     assert reg.abandon("s1", "turn-1") is handle
+    assert reg.abandoned_at(stalled) is not None
 
     assert reg.get("s1") is None
     # The harness caller releases the checkpoint wait it knows how to stop.

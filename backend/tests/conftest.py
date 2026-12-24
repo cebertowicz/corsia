@@ -196,6 +196,24 @@ def _seed_test_model_catalog(conn: sqlite3.Connection) -> None:
 
 
 @pytest.fixture
+def denied_bootstrap(tmp_path):
+    """A saved workspace config in a folder this process may not open.
+
+    Really denied, not a fake path that raises: ``Path.exists()`` stopped
+    raising for a denied file in Python 3.14, and a fake hid that.
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root opens any folder")
+    folder = tmp_path / "denied-home"
+    folder.mkdir()
+    config = folder / "config.json"
+    config.write_text("{}", encoding="utf-8")
+    folder.chmod(0)
+    yield config
+    folder.chmod(0o700)
+
+
+@pytest.fixture
 def measurement_clock(monkeypatch):
     """Pin the Measurement page's today to Tuesday 2026-09-29, so seeded September data sits in
     known periods: the last completed week is 2026-09-21 and the last completed day 2026-09-28."""
@@ -492,10 +510,16 @@ def _imported_bindings_bound_before_any_patch():
 
     Tests replace these source-module attributes. A lazy first import inside a
     replacement would retain that fake for the rest of the worker after the patch
-    restores, so every such consumer is bound here once against the normal getter.
+    restores, so every such consumer is bound here once against the real function.
     """
+    import api.thread_runtime  # noqa: F401
+    import core.context_preview  # noqa: F401
+    import doceditor.feedback_delivery  # noqa: F401
     import infra.checkpoint_install_preflight  # noqa: F401
     import infra.checkpoint_queries  # noqa: F401
+    import infra.execution_class  # noqa: F401
+    import infra.runtime_truth  # noqa: F401
+    import infra.send_service  # noqa: F401
     import llm.providers.omlx_cache  # noqa: F401
     import llm.providers.omlx_lifecycle  # noqa: F401
     import llm.providers.omlx_settings  # noqa: F401

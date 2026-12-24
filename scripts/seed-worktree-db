@@ -98,18 +98,6 @@ def _import_backend_module(module_path: str):
     return importlib.import_module(module_path)
 
 
-def _home_bootstrap_status() -> bool | None:
-    """Whether ~/.corsia/config.json exists: True/False, or None if a
-    sandbox denies even a stat of it (pathlib's ``exists()`` only swallows
-    ENOENT-class errnos, not EPERM). Never used to read production data —
-    only to decide whether the distinct-target guard below has anything to
-    compare against."""
-    try:
-        return _HOME_BOOTSTRAP_PATH.exists()
-    except PermissionError:
-        return None
-
-
 def _resolve_prod_state_root() -> Path | None:
     """The real prod state root when it's conclusively known, or None when
     the bootstrap plainly doesn't exist.
@@ -117,12 +105,12 @@ def _resolve_prod_state_root() -> Path | None:
     Raises RuntimeError/OSError/ValueError when verification is impossible
     (sandbox-denied stat, or an existing bootstrap that fails to parse) —
     the caller must not treat "unverifiable" the same as "safe"."""
-    status = _home_bootstrap_status()
+    platform_paths = _import_backend_module("infra.platform_paths")
+    status = platform_paths.stat_bootstrap(_HOME_BOOTSTRAP_PATH)
     if status is False:
         return None
     if status is None:
         raise RuntimeError("a sandbox denies even a stat of it")
-    platform_paths = _import_backend_module("infra.platform_paths")
     return platform_paths.load_bootstrap(_HOME_BOOTSTRAP_PATH).state_root
 
 

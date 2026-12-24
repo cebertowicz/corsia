@@ -74,8 +74,7 @@ test.describe('@flow:chat-comments an unsent chat comment outlives the page', ()
 			await page.locator('.sel-comment').click();
 			await commentEditor(page).fill('Which phrase did you mean?');
 			const left = await leave(page, way, title, rowId);
-			await select(left.row, PASSAGE);
-			await left.page.locator('.sel-comment').click();
+			// A chat with a kept comment opens its comment box on its own; no re-selection is needed to find the draft.
 			await expect(commentEditor(left.page), 'the text typed before is there').toHaveValue('Which phrase did you mean?');
 		});
 

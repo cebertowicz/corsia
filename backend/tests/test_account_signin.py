@@ -118,11 +118,13 @@ case "$*" in
     [ -n "$STATUS_EXIT" ] && exit "$STATUS_EXIT"
     [ -n "$STATUS_GARBLED" ] && { echo "not json"; exit 0; }
     if [ -f "$home/signed" ]; then
+      echo in >> "$VENDOR_LOG.answers"
       if [ -f "$home/identity.json" ]; then cat "$home/identity.json"; exit 0; fi
       identity=$(basename "$(dirname "$home")")
       echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"person@example.test","orgId":"org-synthetic-1","orgName":"Example Team","subscriptionType":"team","analyticsDisabled":false,"configDirectory":"/x","projectsDirectory":"/x/projects"}' | sed "s/person@/$identity@/"
       exit 0
     fi
+    echo out >> "$VENDOR_LOG.answers"
     echo '{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty","analyticsDisabled":false,"configDirectory":"/x","projectsDirectory":"/x/projects"}'
     exit 1;;
   "auth login")
@@ -237,11 +239,27 @@ def _calls(log: Path) -> list[tuple[str, str]]:
     return [(home, args) for home, _, args in pairs]
 
 
-async def _baseline_read(log: Path) -> None:
-    """Wait until a held Claude Code login's status has been read once, before the person signs in."""
-    async with asyncio.timeout(30):
-        while "auth status" not in [args for _, args in _calls(log)]:
-            await asyncio.sleep(0.01)
+def _answers(log: Path) -> list[str]:
+    """What each scripted Claude Code status read decided, "in" or "out", in order."""
+    answers = log.with_name(log.name + ".answers")
+    return answers.read_text().split() if answers.exists() else []
+
+
+async def _answered(log: Path, answer: str, count: int = 1) -> None:
+    """Wait until ``count`` status reads have decided ``answer``.
+
+    The call log is not enough: the script logs a call before it looks for the
+    credentials, so a login let go on that line can still change the read's answer (#4195).
+    """
+    try:
+        async with asyncio.timeout(30):
+            while _answers(log).count(answer) < count:
+                await asyncio.sleep(0.01)
+    except TimeoutError:
+        pytest.fail(
+            f"waited 30s for {count} status reads to answer {answer!r}; "
+            f"they answered {_answers(log)} and the vendor CLI logged {[args for _, args in _calls(log)]}"
+        )
 
 
 async def _started(log: Path, count: int = 1) -> None:
@@ -699,8 +717,8 @@ async def test_a_claude_login_that_stored_its_credentials_but_never_exits_comple
     await account_controls.start_signin(account["id"])
     await _started(scripted_vendor_clis["log"])
     process = account_controls._SIGNINS[account["id"]].process
-    await _baseline_read(scripted_vendor_clis["log"])
-    hold.touch()  # the person signs in after the baseline read
+    await _answered(scripted_vendor_clis["log"], "out")
+    hold.touch()  # the person signs in after the baseline read answered
     finished = await asyncio.wait_for(_finished(account["id"]), 10)
     assert finished["status"] == "completed" and finished["cause"] is None
     assert _account(account["id"])["state"] == "signed_in"
@@ -721,10 +739,10 @@ async def test_a_claude_login_that_exits_inside_the_linger_window_is_not_killed(
     await account_controls.start_signin(account["id"])
     await _started(scripted_vendor_clis["log"])
     process = account_controls._SIGNINS[account["id"]].process
-    await _baseline_read(scripted_vendor_clis["log"])
+    await _answered(scripted_vendor_clis["log"], "out")
     hold.touch()
-    while [args for _, args in _calls(scripted_vendor_clis["log"])].count("auth status") < 3:
-        await asyncio.sleep(0.01)
+    # Two reads that answered signed in open the linger window; the login then exits inside it.
+    await _answered(scripted_vendor_clis["log"], "in", 2)
     release.touch()
     finished = await asyncio.wait_for(_finished(account["id"]), 10)
     assert finished["status"] == "completed"
@@ -1909,8 +1927,10 @@ async def test_account_catalog_usage_leaves_other_accounts_alone(
         assert result.status == 'ready'
         usage = harness_usage.stored_usage(provider='claude-code', account_id=default['id'])
         capacity = harness_usage.project_for_model(usage, model='claude-code/opus')
-        assert capacity['state'] == ('allowed' if reading == 'allowed' else 'limited')
-        assert harness_usage.project_for_model(usage, model='claude-code/sonnet')['state'] == 'limited'
+        expected = 'allowed' if reading == 'allowed' else 'limited'
+        assert capacity['state'] == expected
+        # The reply shows Sonnet's own window at 10%, so its old limit goes with the account's.
+        assert harness_usage.project_for_model(usage, model='claude-code/sonnet')['state'] == expected
         assert all(subject.account_id == default['id'] for subject in releases)
     scheduled.assert_not_called()
     assert _added_state(accounts) == before

@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from host_access import browser_dom_frames, browser_dom_hit, browser_dom_write
+from host_access import browser_dom_frames, browser_dom_hit, browser_dom_write, browser_wrapped_click
 from host_access.browser_cli import CommandResult
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_session_state import BrowserSessionError, CdpCallError
 
 # The link inside the frame as agent-browser reports it (from the frame's corner), and the frame's content box
 # on the page, so on the page the link is at (56, 102).
@@ -17,6 +17,8 @@ RAW = [48, 34, 148, 34, 148, 54, 48, 54]
 TOP_HIT = (RAW_BOX["x"] + 50, RAW_BOX["y"] + 10)
 FRAMED_HIT = (56 + 50, 102 + 10)
 OWNER, LINK, TOP, COVER = 50, 7, 8, 9
+HIDDEN_OWNER, BOXLESS = 51, 10
+NO_BOX = "no box"  # a node Chrome lays out no box for: display: none, or display: contents
 PAGE_URL, FRAME_URL = "ws://page.test/devtools/page/1", "ws://frame.test/devtools/page/frame"
 
 
@@ -28,6 +30,12 @@ class Target:
         self.covers = covers or {}
         # The frames (by world) whose document holds an element with the target's box, whatever covers it.
         self.holds = set(holds)
+        # Per frame, how many elements its document has, when that matters.
+        self.elements = {}
+        # Per frame, the lines of its wrapped element when the middle of the target's box is blank.
+        self.lines = {}
+        # The parent of a node, when climbing from a hit matters.
+        self.above = {}
         self.calls = []
         self.worlds = []
         self.resolved = []
@@ -83,25 +91,35 @@ class Target:
             return {"backendNodeId": hit}
         if method == "DOM.getBoxModel":
             quads = self.boxes.get(params.get("backendNodeId"))
+            if quads == NO_BOX:
+                raise CdpCallError("This page couldn't be checked", "Could not compute box model.")
             if quads is None:
                 raise BrowserSessionError("This page couldn't be checked")
             return {"model": quads}
+        if method == "DOM.describeNode" and "objectId" in params:
+            return {"node": {"backendNodeId": int(params["objectId"].removeprefix("node-"))}}
         if method == "DOM.describeNode":
             return {"node": {"backendNodeId": params.get("backendNodeId"), "nodeName": self.covers.get(params.get("backendNodeId"))}}
         if method == "Page.createIsolatedWorld":
             self.worlds.append(params["frameId"])
             return {"executionContextId": len(self.worlds)}
+        if method == "Runtime.callFunctionOn" and "getClientRects" in params["functionDeclaration"]:
+            return {"result": {"type": "object", "value": self.lines.get(self.worlds[params["executionContextId"] - 1], [])}}
         if method == "Runtime.callFunctionOn" and "querySelectorAll" in params["functionDeclaration"]:
             self.hold_reads += 1
             frame = self.worlds[params["executionContextId"] - 1]
-            return {"result": {"type": "boolean", "value": frame in self.holds}}
+            limit = params["arguments"][1]["value"]
+            over = limit is not None and self.elements.get(frame, 0) > limit
+            return {"result": {"type": "boolean", "value": over or frame in self.holds}}
         if method == "DOM.resolveNode":
             self.resolved.append(params["backendNodeId"])
             return {"object": {"objectId": "field"}}
         if method == "Runtime.callFunctionOn" and "labels" in params["functionDeclaration"]:
             return {"result": {"type": "object", "subtype": "null"}}
         if method == "Runtime.callFunctionOn" and "parentElement" in params["functionDeclaration"]:
-            # Climbing from a hit to its parent finds none.
+            # Climbing from a hit to its parent finds none, unless the test names one.
+            if parent := self.above.get(self.resolved[-1]):
+                return {"result": {"type": "object", "objectId": f"node-{parent}"}}
             return {"result": {"type": "object", "subtype": "null"}}
         if method == "Runtime.callFunctionOn":
             self.written.append(params["objectId"])
@@ -188,6 +206,181 @@ async def test_a_write_into_a_frame_does_not_scroll_the_persons_page_first(monke
 
     assert await browser_dom_write.shared_action(run, PAGE_URL, ("click", "@e2")) == "ok"
     assert page.written == ["field"] and not [command for command in commands if command[0] == "scrollintoview"]
+
+
+# The link's text wraps: its two lines, from the frame's corner, leave the middle of its box blank.
+LINES = [{"x": 108, "y": 34, "width": 40, "height": 8}, {"x": 48, "y": 46, "width": 40, "height": 8}]
+LINE_HIT = (128, 38)
+FRAMED_LINE_HIT = (8 + 128, 68 + 38)
+
+
+@pytest.mark.asyncio
+async def test_a_click_on_a_wrapped_link_in_a_same_origin_frame_finds_it_by_a_line(monkeypatch):
+    page = _page(hit=COVER, frames=("child",), owners={"child": OWNER})
+    page.hits[FRAMED_LINE_HIT], page.lines = LINK, {"child": LINES}
+    _connect(monkeypatch, **{PAGE_URL: page})
+    assert await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2")) == "ok"
+    assert page.resolved[-1] == LINK and page.worlds[-1] == "child" and page.written == ["field"]
+
+
+@pytest.mark.asyncio
+async def test_a_click_on_a_wrapped_link_in_a_cross_site_frame_finds_it_by_a_line(monkeypatch):
+    page = _page(hit=OWNER, frames=(), owners={"oopif": OWNER})
+    page.hits[FRAMED_LINE_HIT] = OWNER
+    frame = _frame(hit=COVER)
+    frame.hits[LINE_HIT], frame.lines = LINK, {"oopif": LINES}
+    _connect(monkeypatch, **{PAGE_URL: page, FRAME_URL: frame})
+    assert await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2")) == "ok"
+    assert frame.written == ["field"] and page.written == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("covered_line", [False, True])
+async def test_a_line_that_something_covers_is_not_clicked(monkeypatch, covered_line):
+    page = _page(hit=COVER, frames=("child",), owners={"child": OWNER})
+    page.hits[FRAMED_LINE_HIT] = COVER if covered_line else LINK
+    page.lines = {"child": LINES[:1]}
+    _connect(monkeypatch, **{PAGE_URL: page})
+    if not covered_line:
+        assert await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2")) == "ok"
+        return
+    with pytest.raises(browser_dom_write.DomWriteRefused):
+        await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2"))
+    assert page.written == []
+
+
+def _wrapped_on_page(*, holds=()):
+    """The page itself holds the wrapped link; a frame may hold a look-alike."""
+    page = _page(frames=("child",), owners={"child": OWNER}, holds={"main", *holds})
+    page.hits = {TOP_HIT: COVER, LINE_HIT: LINK, FRAMED_HIT: COVER}
+    page.boxes[LINK], page.lines = {"border": RAW}, {"main": LINES}
+    return page
+
+
+@pytest.mark.asyncio
+async def test_a_wrapped_link_on_the_page_is_clicked_by_a_line_when_no_frame_holds_a_look_alike(monkeypatch):
+    page = _wrapped_on_page()
+    _connect(monkeypatch, **{PAGE_URL: page})
+    assert await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2")) == "ok"
+    # The frame and the page itself are each searched once.
+    assert page.resolved[-1] == LINK and page.written == ["field"] and page.hold_reads == 2
+
+
+@pytest.mark.asyncio
+async def test_a_wrapped_link_on_the_page_with_a_look_alike_in_a_frame_is_refused(monkeypatch):
+    page = _wrapped_on_page(holds={"child"})
+    _connect(monkeypatch, **{PAGE_URL: page})
+    with pytest.raises(browser_dom_write.DomWriteRefused, match="more than one frame"):
+        await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2"))
+    assert page.written == []
+
+
+class _NoNativeClick:
+    async def _run_admitted(self, *_args, **_kwargs):
+        raise AssertionError("the native click would miss this link")
+
+
+async def _click_with_the_pane_closed(monkeypatch, page, **frames):
+    _connect(monkeypatch, **{PAGE_URL: page}, **frames)
+    monkeypatch.setattr(browser_wrapped_click, "CdpClient", lambda _endpoint: page)
+    result, _ = await browser_wrapped_click.click_or_run(
+        _NoNativeClick(), None, _run, PAGE_URL, ("click", "@e2"), lease_id=None, timeout=5)
+    return json.loads(result.stdout)["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cross_site", [False, True])
+async def test_with_the_pane_closed_a_wrapped_link_is_clicked_on_a_page_with_more_frames_than_the_limit(monkeypatch, cross_site):
+    names = [f"frame-{number}" for number in range(browser_dom_frames.browser_cdp_frames.FRAME_LIMIT + 6)]
+    page, frames = _wrapped_on_page(), {}
+    page.owners = {name: 100 + number for number, name in enumerate(names)}
+    page.boxes.update({owner: {"content": FRAME_CONTENT} for owner in page.owners.values()})
+    page.frame_tree["childFrames"] = [] if cross_site else [{"frame": {"id": name}} for name in names]
+    if cross_site:
+        frames = {f"{FRAME_URL}/{name}": Target({}, {}, {"frame": {"id": name}}) for name in names}
+    assert await _click_with_the_pane_closed(monkeypatch, page, **frames) == {"clicked": "@e2"}
+    assert page.written == ["field"] and page.hold_reads + sum(frame.hold_reads for frame in frames.values()) == len(names) + 1
+
+
+@pytest.mark.asyncio
+async def test_with_the_pane_closed_a_wrapped_link_is_clicked_beside_a_frame_with_more_elements_than_the_limit(monkeypatch):
+    page = _wrapped_on_page()
+    page.elements = {"child": browser_dom_frames._HOLDS_LIMIT + 1}
+    assert await _click_with_the_pane_closed(monkeypatch, page) == {"clicked": "@e2"}
+    assert page.written == ["field"]
+
+
+@pytest.mark.asyncio
+async def test_with_the_pane_closed_a_wrapped_link_in_a_cross_site_frame_is_clicked(monkeypatch):
+    """Chrome names a cross-site frame once per connection, so the look and the click share one walk."""
+    page = _page(hit=OWNER, owners={"oopif": OWNER})
+    page.hits[FRAMED_LINE_HIT] = OWNER
+    frame = _frame(hit=COVER)
+    frame.hits[LINE_HIT], frame.lines = LINK, {"oopif": LINES}
+    assert await _click_with_the_pane_closed(monkeypatch, page, **{FRAME_URL: frame}) == {"clicked": "@e2"}
+    assert frame.written == ["field"] and page.written == []
+
+
+@pytest.mark.asyncio
+async def test_with_the_pane_closed_a_wrapped_link_on_the_page_is_clicked_after_the_clicks_own_walk_of_a_cross_site_frame(monkeypatch):
+    """The look finds the link in the page before it walks any frame, so the click has no walk to reuse."""
+    page, frame = _wrapped_on_page(), _frame(hit=COVER)
+    page.owners, page.frame_tree["childFrames"] = {"oopif": OWNER}, []
+    assert await _click_with_the_pane_closed(monkeypatch, page, **{FRAME_URL: frame}) == {"clicked": "@e2"}
+    # The frame attached as a target of its own and was searched for a look-alike.
+    assert [target["sessionId"] for target in page.attached] == ["oopif"] and frame.hold_reads == 1
+    assert page.written == ["field"] and frame.written == []
+
+
+async def _click(monkeypatch, page, pane_open, **frames):
+    if not pane_open:
+        return await _click_with_the_pane_closed(monkeypatch, page, **frames)
+    _connect(monkeypatch, **{PAGE_URL: page}, **frames)
+    return await browser_dom_write.shared_action(_run, PAGE_URL, ("click", "@e2"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pane_open", [False, True])
+@pytest.mark.parametrize("cross_site", [False, True])
+@pytest.mark.parametrize("in_a_frame", [False, True])
+async def test_a_wrapped_link_is_clicked_on_a_page_that_also_holds_a_frame_with_no_box(monkeypatch, in_a_frame, cross_site, pane_open):
+    """A display: none frame is still in the page's frame tree, and Chrome refuses to give its owner's box."""
+    page = _page(hit=COVER, owners={"child": OWNER}) if in_a_frame else _wrapped_on_page()
+    if in_a_frame:
+        page.hits[FRAMED_LINE_HIT], page.lines = LINK, {"child": LINES}
+    page.owners["hidden"], page.boxes[HIDDEN_OWNER] = HIDDEN_OWNER, NO_BOX
+    page.frame_tree["childFrames"] = [{"frame": {"id": name}} for name in (["child"] if cross_site else ["child", "hidden"])]
+    frames = {FRAME_URL: Target({}, {}, {"frame": {"id": "hidden"}})} if cross_site else {}
+    assert await _click(monkeypatch, page, pane_open, **frames)
+    assert page.resolved[-1] == LINK and page.written == ["field"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pane_open", [False, True])
+async def test_a_wrapped_link_is_clicked_beside_a_frame_whose_content_sits_in_an_element_with_no_box(monkeypatch, pane_open):
+    """The frame's hit test climbs from what it hit through a display: contents wrapper."""
+    page = _wrapped_on_page()
+    page.above, page.boxes[BOXLESS] = {COVER: BOXLESS}, NO_BOX
+    assert await _click(monkeypatch, page, pane_open)
+    assert BOXLESS in page.resolved and page.resolved[-1] == LINK and page.written == ["field"]
+
+
+@pytest.mark.asyncio
+async def test_a_frame_whose_box_cant_be_read_for_another_reason_still_refuses_the_click(monkeypatch):
+    page = _wrapped_on_page()
+    del page.boxes[OWNER]
+    with pytest.raises(browser_dom_write.DomWriteRefused) as refused:
+        await _click(monkeypatch, page, pane_open=True)
+    assert refused.value.reason == "page_error" and page.written == []
+
+
+@pytest.mark.asyncio
+async def test_only_a_click_looks_for_a_line(monkeypatch):
+    page = _wrapped_on_page()
+    _connect(monkeypatch, **{PAGE_URL: page})
+    with pytest.raises(browser_dom_write.DomWriteRefused):
+        await browser_dom_write.shared_action(_run, PAGE_URL, ("fill", "@e2", "text"))
+    assert page.written == []
 
 
 @pytest.mark.asyncio

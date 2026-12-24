@@ -90,6 +90,17 @@ export function sidebarThread(page: Page, title: string) {
 	return page.locator('aside.sidebar').getByText(title, { exact: true });
 }
 
+/**
+ * Opens the phone drawer before a press on the sidebar. The phone shell keeps the sidebar under the chat
+ * until the person taps the menu (HomeShell slides `.main` aside only when the drawer is open), so a spec
+ * that presses a rail control as its first move must open the drawer the way `openSettings` does.
+ */
+export async function openSidebar(page: Page) {
+	if ((page.viewportSize()?.width ?? 0) <= 768) {
+		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+	}
+}
+
 export async function openSettings(page: Page) {
 	const settingsButton = page.locator('button[title="Settings"]').first();
 	if ((page.viewportSize()?.width ?? 0) <= 768) {
@@ -312,6 +323,9 @@ export function captureConsoleErrors(page: Page): string[] {
 		// The disposable test token is not a human user, so the lease list (`require_human_user` in
 		// backend/api/host_access.py) answers 403 and HostAccessLeaseControl hides that failure; only the browser logs it.
 		if (msg.text().includes('403 (Forbidden)') && msg.location().url.includes('/api/host-access/leases')) return;
+		// A page reload cuts off the client-timing upload in flight, and the browser reports that as "Failed to fetch".
+		// Only that whole message is set aside; it reads the same when the server can't be reached without a reload.
+		if (/^\[client timing\] post_failed:network \(\w+\): Failed to fetch$/.test(msg.text())) return;
 		errors.push(msg.text());
 	});
 	page.on('pageerror', (err) => {
