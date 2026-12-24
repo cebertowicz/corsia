@@ -183,6 +183,7 @@ function commitTab(ws: ThreadArtifactWorkspace, idx: number, next: ArtifactTab, 
 		status: next.status,
 		loadedRevision: keepIdx === idx ? next.loadedRevision : tabs[keepIdx].loadedRevision,
 		latestRevision: next.latestRevision ?? tabs[keepIdx].latestRevision,
+		visitId: tabs[keepIdx].visitId && tabs[dropIdx].visitId, // the chat's, if either was
 	};
 	const droppedId = tabs[dropIdx].instanceId;
 	const merged = tabs.filter((_, i) => i !== dropIdx);

@@ -16,6 +16,7 @@
 	import {
 		threadWorkspaces, emptyWorkspace,
 	} from '$lib/stores/artifactWorkspace';
+	import { endActivityVisit } from '$lib/activityVisit';
 	import { docPickerTarget } from '$lib/stores/docPickerTarget';
 	import { toasts } from '$lib/stores/toast';
 	import { toastAnchorSurface } from '$lib/stores/toastAnchor';
@@ -121,6 +122,8 @@
 		return () => phoneNavOver.set(false);
 	});
 	$effect(() => closesPhoneNav(() => { sidebarOpen = false; }));
+	// Before the next view draws, so a chat never shows a tab that Activity opened and is about to close.
+	$effect.pre(() => { if (activeView !== 'activity') endActivityVisit(); });
 	const workspace = $derived($activeThreadId ? ($threadWorkspaces[$activeThreadId] ?? emptyWorkspace()) : emptyWorkspace());
 	// Only a composed chat surface with a visible leaf may protect split minima.
 	const protectArtifactSplit = $derived(activeView === 'chat' && workspace.tabs.length > 0 && workspace.visible);

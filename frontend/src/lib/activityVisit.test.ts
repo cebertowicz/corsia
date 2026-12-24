@@ -1,0 +1,155 @@
+import { get } from 'svelte/store';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('$lib/api/docFeedback', async (original) => ({
+	...(await original<typeof import('$lib/api/docFeedback')>()), sendDocFeedback: vi.fn(async () => ({})),
+}));
+
+import { endActivityVisit, startActivityVisit } from './activityVisit';
+import { landOnChat } from './artifactVisitTabs';
+import { sendDocFeedback } from '$lib/api/docFeedback';
+import {
+	closeArtifactTab, mutateWorkspace, openAgentDocumentTab, openArtifactTab, openBrowserPane, openLinkLoadingTab,
+	resolveArtifactTab, setActiveSurface, setActiveTab, setLeafVisible, settleLinkLoadingTab, threadWorkspaces,
+} from '$lib/stores/artifactWorkspace';
+
+const CHAT = 'thread-1';
+const LINK = { href: 'notes.md', projectId: 'project-1' };
+
+const doc = (id: string) => ({ artifactId: `art-${id}`, path: `/docs/${id}.md`, title: `${id}.md` });
+const ws = () => get(threadWorkspaces)[CHAT];
+const paths = () => (ws()?.tabs ?? []).map((tab) => tab.path);
+const front = () => ws()?.tabs.find((tab) => tab.instanceId === ws().activeTabId);
+
+function open(id: string): string {
+	openArtifactTab(CHAT, doc(id));
+	return front()!.instanceId;
+}
+
+beforeEach(() => threadWorkspaces.set({}));
+afterEach(() => {
+	endActivityVisit();
+	vi.clearAllMocks();
+});
+
+describe('a visit from Activity to a chat’s tabs', () => {
+	it('gives the chat its own view back at once, before any tab has closed', () => {
+		const mine = open('mine');
+		open('other');
+		setActiveTab(CHAT, mine);
+		setLeafVisible(CHAT, false);
+		setActiveSurface(CHAT, 'chat');
+		startActivityVisit(CHAT);
+		open('item');
+		endActivityVisit();
+		expect(ws()).toMatchObject({ activeTabId: mine, visible: false, activeSurface: 'chat' });
+	});
+
+	it('closes what was opened, and sends the comments waiting on it', async () => {
+		open('mine');
+		startActivityVisit(CHAT);
+		open('item');
+		endActivityVisit();
+		await vi.waitFor(() => expect(paths()).toEqual(['/docs/mine.md']));
+		expect(vi.mocked(sendDocFeedback).mock.calls).toEqual([['art-item']]);
+	});
+
+	it('ends once: a late end of an earlier visit leaves the next one alone', async () => {
+		const first = startActivityVisit(CHAT);
+		open('first');
+		startActivityVisit(CHAT);
+		open('second');
+		endActivityVisit(first);
+		await vi.waitFor(() => expect(paths()).toEqual(['/docs/second.md']));
+		expect(ws().visit).toBeDefined();
+	});
+
+	it('closes a link that is still loading, and opens nothing when it resolves later', async () => {
+		open('mine');
+		startActivityVisit(CHAT);
+		const loading = openLinkLoadingTab(CHAT, LINK, 'notes.md')!;
+		endActivityVisit();
+		await vi.waitFor(() => expect(paths()).toEqual(['/docs/mine.md']));
+		settleLinkLoadingTab(CHAT, loading, doc('notes'));
+		expect(paths()).toEqual(['/docs/mine.md']);
+	});
+
+	it('closes a link’s tab after it resolved to a file', async () => {
+		startActivityVisit(CHAT);
+		settleLinkLoadingTab(CHAT, openLinkLoadingTab(CHAT, LINK, 'notes.md')!, doc('notes'));
+		expect(paths()).toEqual(['/docs/notes.md']);
+		endActivityVisit();
+		await vi.waitFor(() => expect(paths()).toEqual([]));
+	});
+
+	it('keeps the chat’s tab when a link resolves to the file it shows', async () => {
+		const mine = open('mine');
+		open('other');
+		startActivityVisit(CHAT);
+		settleLinkLoadingTab(CHAT, openLinkLoadingTab(CHAT, LINK, 'mine.md')!, doc('mine'));
+		expect(front()?.instanceId).toBe(mine);
+		endActivityVisit();
+		await Promise.resolve();
+		expect(paths()).toEqual(['/docs/mine.md', '/docs/other.md']);
+		expect(front()?.path).toBe('/docs/other.md');
+	});
+
+	it.each([['the chat’s first', true], ['the visit’s first', false]])('keeps the chat’s tab when two turn out to be one file, %s', async (_name, chatFirst) => {
+		const byPath = { artifactId: null, path: '/docs/moved.md', title: 'moved.md' };
+		if (chatFirst) open('same');
+		startActivityVisit(CHAT);
+		openArtifactTab(CHAT, byPath);
+		const opened = front()!.instanceId;
+		if (!chatFirst) openAgentDocumentTab(CHAT, doc('same'));
+		expect(ws().tabs).toHaveLength(2);
+		resolveArtifactTab(CHAT, opened, 'art-same');
+		expect(ws().tabs).toHaveLength(1);
+		endActivityVisit();
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(ws().tabs).toHaveLength(1);
+		expect(ws().tabs[0].visitId).toBeUndefined();
+	});
+
+	it('leaves the chat a tab the person had opened once its agent opens it too', async () => {
+		open('mine');
+		startActivityVisit(CHAT);
+		const opened = open('item');
+		openAgentDocumentTab(CHAT, doc('item'));
+		endActivityVisit();
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(paths()).toEqual(['/docs/mine.md', '/docs/item.md']);
+		expect(front()?.instanceId).toBe(opened);
+	});
+
+	it('closes a browser pane the person opened, and keeps one an agent opened', async () => {
+		startActivityVisit(CHAT);
+		openBrowserPane(CHAT);
+		endActivityVisit();
+		await vi.waitFor(() => expect(ws().tabs).toEqual([]));
+		startActivityVisit(CHAT);
+		openBrowserPane(CHAT, true);
+		endActivityVisit();
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(ws().tabs.map((tab) => tab.kind)).toEqual(['browser']);
+	});
+
+	it('puts another of the chat’s tabs in front when its front tab was closed meanwhile', () => {
+		open('left');
+		const mine = open('mine');
+		startActivityVisit(CHAT);
+		open('item');
+		closeArtifactTab(CHAT, mine);
+		endActivityVisit();
+		expect(front()?.path).toBe('/docs/left.md');
+	});
+
+	it('shows the chat itself on a phone after Open chat, not the document it had in front', () => {
+		const mine = open('mine');
+		expect(ws().activeSurface).toBe('artifact');
+		startActivityVisit(CHAT);
+		open('item');
+		mutateWorkspace(CHAT, landOnChat);
+		endActivityVisit();
+		expect(ws()).toMatchObject({ activeSurface: 'chat', activeTabId: mine });
+	});
+});

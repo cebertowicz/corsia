@@ -256,6 +256,8 @@ export function clearDraft(target: TargetIdentity): void {
 export interface CloseGateCallbacks {
 	onClose: () => void;
 	onBringIntoView: () => void;
+	/** Asked once the save is in, for a close the person didn't press: they may be using the tab again by then. */
+	stillCloses?: () => boolean;
 }
 
 /**
@@ -274,6 +276,7 @@ export async function closeTabWithSaveGate(
 		callbacks.onBringIntoView();
 		return { closed: false };
 	}
+	if (callbacks.stillCloses?.() === false) return { closed: false };
 	clearDraft(target);
 	// 4.1: the close sync and doc_close go now; closing never waits on their ack.
 	closeLiveDocument(target.instanceId);

@@ -34,6 +34,7 @@ export async function requestArtifactTabClose(
 	threadId: string,
 	tab: ArtifactTab,
 	onBringIntoView: () => void,
+	stillCloses?: () => boolean,
 ): Promise<void> {
 	if (tab.kind !== 'document') {
 		closeArtifactTab(threadId, tab.instanceId);
@@ -44,10 +45,10 @@ export async function requestArtifactTabClose(
 		return;
 	}
 	const result = await closeTabWithSaveGate({ instanceId: tab.instanceId }, {
-		onClose: () => {},
+		onClose: () => closeArtifactTab(threadId, tab.instanceId),
 		onBringIntoView,
+		stillCloses,
 	});
 	if (!result.closed) return;
-	closeArtifactTab(threadId, tab.instanceId);
 	if (tab.artifactId) await sendWaitingComments(tab.artifactId);
 }

@@ -32,7 +32,7 @@ const doc = { kind: 'document', instanceId: 'tab-1', artifactId: 'art-1', path: 
 
 beforeEach(() => {
 	for (const mock of Object.values(mocks)) mock.mockReset();
-	mocks.closeTabWithSaveGate.mockResolvedValue({ closed: true });
+	mocks.closeTabWithSaveGate.mockImplementation(async (_target, { onClose }) => { onClose(); return { closed: true }; });
 	mocks.flushDraft.mockResolvedValue(true);
 	mocks.sendDocFeedback.mockResolvedValue({ woken: [], undelivered_batches: [], open_count: 0, document_held_count: 0, image_held_count: 0 });
 });
@@ -78,7 +78,7 @@ describe('requestArtifactTabClose', () => {
 	});
 
 	it('neither sends nor closes when the pending save fails', async () => {
-		mocks.closeTabWithSaveGate.mockResolvedValue({ closed: false });
+		mocks.closeTabWithSaveGate.mockImplementation(async () => ({ closed: false }));
 		await requestArtifactTabClose('t1', doc, vi.fn());
 		expect(mocks.sendDocFeedback).not.toHaveBeenCalled();
 		expect(mocks.closeArtifactTab).not.toHaveBeenCalled();

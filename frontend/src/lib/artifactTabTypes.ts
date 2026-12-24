@@ -39,6 +39,8 @@ export interface ArtifactTab {
 	landOnCommentId?: string;
 	/** A pressed link still resolving to a file: the tab shows its loading state until then (`artifactLinkTabs`). */
 	link?: ArtifactLink;
+	/** The Activity visit the person opened this tab in; it closes with the visit. Absent on the chat's own tabs. */
+	visitId?: string;
 }
 
 /** A link as pressed, before it names a file: its target and the scope it was pressed in. */
@@ -52,6 +54,8 @@ export interface ThreadArtifactWorkspace {
 	activeTabId: string | null;
 	visible: boolean;
 	activeSurface: 'chat' | 'artifact';
+	/** While Activity shows this chat's tabs: the visit, and the chat's own view to return to (`artifactVisitTabs`). */
+	visit?: { id: string } & Pick<ThreadArtifactWorkspace, 'activeTabId' | 'visible' | 'activeSurface'>;
 }
 
 export interface OpenArtifactInput {

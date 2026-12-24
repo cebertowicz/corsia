@@ -26,8 +26,10 @@ import ActivityView from './ActivityView.svelte';
 import { startArtifactRevisionWatch } from '$lib/artifactRevisionWatch';
 import { activityPhoneItem } from '$lib/stores/activityPhoneItem';
 import {
-	applyTabLoadSignal, openArtifactTab, openSubagentConversationTab, setActiveTab, threadWorkspaces,
+	applyTabLoadSignal, openArtifactTab, openBrowserPane, openSubagentConversationTab, setActiveSurface, setActiveTab,
+	setLeafVisible, threadWorkspaces,
 } from '$lib/stores/artifactWorkspace';
+import { existingDraft, setDraftText } from '$lib/stores/docSaveQueue';
 import { token } from '$lib/stores/auth';
 import { connectionState } from '$lib/stores/connection';
 import { threads } from '$lib/stores/threads';
@@ -46,6 +48,9 @@ let revisionReads: string[] = [];
 let asked: string[] = [];
 /** Documents with an answer the person hasn't read, so the viewer draws its "1 new" control. */
 let unread: string[] = [];
+let refuseSaves = false;
+/** A save waits for this before it answers. */
+let holdSaves: Promise<void> | null = null;
 const instant = Element.prototype.animate;
 
 function respond(status: number, body: unknown): Response {
@@ -127,6 +132,12 @@ async function openNotification(at: number) {
 	await settle();
 }
 
+/** The person leaves Activity. */
+function leave() {
+	unmount(component!);
+	component = null;
+}
+
 /** A document the person already has open in the chat. */
 function openInChat(id: string): string {
 	openArtifactTab(CHAT, { artifactId: id, path: `/docs/${id}.md`, title: `${id}.md` });
@@ -141,6 +152,8 @@ beforeEach(() => {
 	revisionReads = [];
 	asked = [];
 	unread = [];
+	refuseSaves = false;
+	holdSaves = null;
 	mobile.store!.set(false);
 	connectionState.set('connected');
 	token.set('signed-in');
@@ -148,8 +161,12 @@ beforeEach(() => {
 	threadWorkspaces.set({});
 	threads.set([{ id: CHAT, project_id: 'project-1' }] as never);
 	uiScope.set({ id: 'project-1', name: 'Project 1', color: '#000' });
-	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+	vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 		const url = String(input);
+		if (url.includes('/api/files/content') && init?.method === 'PUT') {
+			await holdSaves;
+			return refuseSaves ? respond(500, { detail: 'No.' }) : respond(200, { ok: true, revision: 'r1' });
+		}
 		if (url.includes('/api/attention/queue')) return respond(200, activityQueueBody(served, notes));
 		const artifact = url.match(/\/api\/artifacts\/(art-[^/?]+)(?:\?|$)/);
 		if (artifact) return respond(200, { artifact: { id: artifact[1], title: `${artifact[1]}.md`, path: `/docs/${artifact[1]}.md` } });
@@ -219,17 +236,108 @@ describe('Activity opens a document where its chat keeps it', () => {
 		expect(inFront()?.instanceId).toBe(mine);
 	});
 
-	it('closes none of the chat’s tabs when the person moves on or leaves Activity', async () => {
+	it('closes what the person opened when they move on or leave, and leaves the chat as it was', async () => {
+		const mine = openInChat('art-mine');
+		openInChat('art-other');
+		setActiveTab(CHAT, mine);
+		setLeafVisible(CHAT, false);
+		setActiveSurface(CHAT, 'chat');
+		const before = get(threadWorkspaces)[CHAT];
+		await render();
+		await openNotification(0);
+		openArtifactTab(CHAT, { artifactId: 'art-linked', path: '/docs/art-linked.md', title: 'art-linked.md' });
+		await settle();
+		expect(artifacts()).toEqual(['art-mine', 'art-other', 'art-plan-pane', 'art-linked']);
+		rows()[1].click();
+		await vi.waitFor(() => expect(artifacts()).toEqual(['art-mine', 'art-other', 'art-tabs']));
+		expect(inFront()?.artifactId).toBe('art-tabs');
+		leave();
+		await vi.waitFor(() => expect(artifacts()).toEqual(['art-mine', 'art-other']));
+		expect(get(threadWorkspaces)[CHAT]).toMatchObject({
+			activeTabId: before.activeTabId, visible: false, activeSurface: 'chat',
+		});
+		expect(get(threadWorkspaces)[CHAT].visit).toBeUndefined();
+	});
+
+	it('keeps a document the chat already had open, and puts the chat’s front tab back', async () => {
+		openInChat('art-plan-pane');
+		const mine = openInChat('art-mine');
+		await render();
+		await openNotification(0);
+		expect(inFront()?.artifactId).toBe('art-plan-pane');
+		leave();
+		await settle();
+		expect(artifacts()).toEqual(['art-plan-pane', 'art-mine']);
+		expect(inFront()?.instanceId).toBe(mine);
+	});
+
+	it('keeps a tab an agent opened meanwhile, in front when it took the view', async () => {
 		openInChat('art-mine');
 		await render();
 		await openNotification(0);
+		openBrowserPane(CHAT, true);
+		await settle();
+		leave();
+		await vi.waitFor(() => expect(artifacts()).toEqual(['art-mine', null]));
+		expect(inFront()?.kind).toBe('browser');
+	});
+
+	it('shows one tab when the next item is the same document, and closes it on leaving', async () => {
+		served = [review('art-first'), { ...review('art-first'), key: 'review:again', title: 'Again' }];
+		await render();
+		await vi.waitFor(() => expect(inFront()?.artifactId).toBe('art-first'));
+		const visit = inFront()!.visitId;
 		rows()[1].click();
+		await vi.waitFor(() => {
+			expect(artifacts()).toEqual(['art-first']);
+			expect(inFront()?.visitId).not.toBe(visit);
+		});
 		await settle();
-		expect(artifacts()).toEqual(['art-mine', 'art-plan-pane', 'art-tabs']);
-		unmount(component!);
-		component = null;
+		expect(artifacts()).toEqual(['art-first']);
+		leave();
+		await vi.waitFor(() => expect(tabs()).toEqual([]));
+	});
+
+	it('keeps the tab in front in its chat when its text can’t be saved', async () => {
+		openInChat('art-mine');
+		await render();
+		await openNotification(0);
+		const opened = inFront()!;
+		refuseSaves = true;
+		await vi.waitFor(() => expect(existingDraft({ instanceId: opened.instanceId })).toBeTruthy());
+		setDraftText({ instanceId: opened.instanceId }, 'Words typed here');
+		leave();
+		await vi.waitFor(() => expect(inFront()?.instanceId).toBe(opened.instanceId));
+		await vi.waitFor(() => expect(inFront()?.visitId).toBeUndefined());
+		expect(artifacts()).toEqual(['art-mine', 'art-plan-pane']);
+		expect(existingDraft({ instanceId: opened.instanceId })?.editText).toBe('Words typed here');
+	});
+
+	it('keeps a tab the person opens in the chat while its save is still running', async () => {
+		await render();
+		await openNotification(0);
+		const opened = inFront()!;
+		await vi.waitFor(() => expect(existingDraft({ instanceId: opened.instanceId })).toBeTruthy());
+		let release = () => {};
+		holdSaves = new Promise<void>((resolve) => { release = resolve; });
+		setDraftText({ instanceId: opened.instanceId }, 'Words typed here');
+		leave();
+		openInChat('art-plan-pane');
+		release();
 		await settle();
-		expect(artifacts()).toEqual(['art-mine', 'art-plan-pane', 'art-tabs']);
+		await settle();
+		expect(artifacts()).toEqual(['art-plan-pane']);
+		expect(inFront()?.instanceId).toBe(opened.instanceId);
+	});
+
+	it('saves the chat as it was for a restart while an item is open', async () => {
+		const mine = openInChat('art-mine');
+		await render();
+		await openNotification(0);
+		const saved = JSON.parse(localStorage.getItem('corsia:artifactWorkspace:v1')!).threads[CHAT];
+		expect(saved.tabs.map((tab: { artifactId: string }) => tab.artifactId)).toEqual(['art-mine']);
+		expect(saved.activeTabId).toBe(mine);
+		expect(saved.visit).toBeUndefined();
 	});
 
 	it('sends the comments waiting on the item’s document when the person moves on or leaves Activity', async () => {

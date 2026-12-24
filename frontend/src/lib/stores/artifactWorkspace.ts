@@ -9,6 +9,7 @@ import {
 import { openBrowserTab, openDecisionTab as openAuxiliaryDecisionTab } from '$lib/artifactAuxiliaryTabs';
 import { openLinkTab, settleLinkTab } from '$lib/artifactLinkTabs';
 import type { ArtifactLink, OpenDecisionInput } from '$lib/artifactTabTypes';
+import { openedByAgent, openedByPerson, withoutVisit } from '$lib/artifactVisitTabs';
 import { clearDraft, existingDraft, relocateDraftTarget } from '$lib/stores/docSaveQueue';
 import { closeLiveDocument } from '$lib/stores/liveDocuments';
 import { token } from '$lib/stores/auth';
@@ -53,9 +54,8 @@ const persisted = loadPersisted();
 export const threadWorkspaces = writable<Record<string, ThreadArtifactWorkspace>>(persisted.threads);
 export const splitWidth = writable<number | null>(persisted.splitWidth);
 
-function persistentWorkspace(
-	workspace: ThreadArtifactWorkspace,
-): ThreadArtifactWorkspace | null {
+function persistentWorkspace(current: ThreadArtifactWorkspace): ThreadArtifactWorkspace | null {
+	const workspace = withoutVisit(current);
 	// A link still resolving has no file to reopen.
 	const tabs = workspace.tabs.filter((tab) => tab.kind === 'document' && !tab.link);
 	if (tabs.length === 0) return null;
@@ -144,15 +144,24 @@ function mutate(
 	}
 	return removed;
 }
+export { mutate as mutateWorkspace };
+
+/** Every open or pick by the person, so a tab they opened in Activity is known as that (`artifactVisitTabs`). */
+function mutateByPerson(threadId: string, update: (ws: ThreadArtifactWorkspace) => ThreadArtifactWorkspace | null): void {
+	mutate(threadId, (ws) => {
+		const next = update(ws);
+		return next && openedByPerson(ws, next);
+	});
+}
 
 export function openArtifactTab(threadId: string, input: OpenArtifactInput): void {
-	mutate(threadId, (ws) => openTab(ws, input));
+	mutateByPerson(threadId, (ws) => openTab(ws, input));
 }
 
 /** Shows a pressed link's tab loading at once; null when that link is already loading (its tab is selected). */
 export function openLinkLoadingTab(threadId: string, link: ArtifactLink, title: string): string | null {
 	let instanceId: string | null = null;
-	mutate(threadId, (ws) => {
+	mutateByPerson(threadId, (ws) => {
 		const opened = openLinkTab(ws, link, title, newInstanceId);
 		if (opened.started) instanceId = opened.instanceId;
 		return opened.ws;
@@ -162,12 +171,15 @@ export function openLinkLoadingTab(threadId: string, link: ArtifactLink, title: 
 
 /** The pressed link named this document: its loading tab becomes the document's tab. */
 export function settleLinkLoadingTab(threadId: string, instanceId: string, input: OpenArtifactInput): void {
-	mutate(threadId, (ws) => settleLinkTab(ws, instanceId, input));
+	mutateByPerson(threadId, (ws) => settleLinkTab(ws, instanceId, input));
 }
 
 /** Applies an agent request without overriding the user's chosen canvas surface. */
 export function openAgentDocumentTab(threadId: string, input: OpenArtifactInput): void {
-	mutate(threadId, (ws) => ({ ...openTab(ws, input), activeSurface: ws.activeSurface }));
+	mutate(threadId, (ws) => {
+		const opened = { ...openTab(ws, input), activeSurface: ws.activeSurface };
+		return openedByAgent(opened, opened.activeTabId!, { view: true, surface: false });
+	});
 }
 
 /**
@@ -178,7 +190,12 @@ export function openAgentDocumentTab(threadId: string, input: OpenArtifactInput)
 export function openBrowserPane(threadId: string, agentOpened = false, browserThreadId = threadId): void {
 	const foreground = !agentOpened || !revealedBrowsers.has(threadId);
 	if (agentOpened) revealedBrowsers.add(threadId);
-	mutate(threadId, (ws) => openBrowserTab(ws, { threadId: browserThreadId }, newInstanceId, foreground));
+	mutate(threadId, (ws) => {
+		const opened = openBrowserTab(ws, { threadId: browserThreadId }, newInstanceId, foreground);
+		if (!agentOpened) return openedByPerson(ws, opened);
+		const tab = opened.tabs.find((entry) => entry.kind === 'browser' && entry.threadId === browserThreadId)!;
+		return openedByAgent(opened, tab.instanceId, { view: foreground, surface: foreground });
+	});
 }
 
 /**
@@ -195,7 +212,7 @@ export function setBrowserPaneLabel(threadId: string, title: string): void {
 
 /** Opens a canonical child conversation beside its still-mounted parent. */
 export function openSubagentConversationTab(threadId: string, input: OpenSubagentInput): void {
-	mutate(threadId, (ws) => openSubagentTab(ws, input));
+	mutateByPerson(threadId, (ws) => openSubagentTab(ws, input));
 }
 
 /**
@@ -203,12 +220,12 @@ export function openSubagentConversationTab(threadId: string, input: OpenSubagen
  * decision: pressing its row again focuses the tab already open.
  */
 export function openDecisionTab(threadId: string, input: OpenDecisionInput): void {
-	mutate(threadId, (ws) => openAuxiliaryDecisionTab(ws, input, newInstanceId));
+	mutateByPerson(threadId, (ws) => openAuxiliaryDecisionTab(ws, input, newInstanceId));
 }
 
 /** Preserves read-only access to a pre-existing plan discussion artifact. */
 export function openLegacyDiscussionArchiveTab(threadId: string, input: OpenLegacyDiscussionInput): void {
-	mutate(threadId, (ws) => openLegacyDiscussionTab(ws, input));
+	mutateByPerson(threadId, (ws) => openLegacyDiscussionTab(ws, input));
 }
 
 export function closeArtifactTab(threadId: string, instanceId: string): void {
@@ -216,7 +233,7 @@ export function closeArtifactTab(threadId: string, instanceId: string): void {
 }
 
 export function setActiveTab(threadId: string, instanceId: string): void {
-	mutate(threadId, (ws) => {
+	mutateByPerson(threadId, (ws) => {
 		if (ws.activeTabId === instanceId || !ws.tabs.some((t) => t.instanceId === instanceId)) return null;
 		return { ...ws, activeTabId: instanceId, activeSurface: 'artifact' };
 	});

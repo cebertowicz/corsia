@@ -1,5 +1,6 @@
 import { onDestroy, untrack } from 'svelte';
 import { fromStore, get } from 'svelte/store';
+import { endActivityVisit, startActivityVisit } from '$lib/activityVisit';
 import { watchShownChat } from '$lib/artifactRevisionWatch';
 import { sendCommentsOnLeaving } from '$lib/artifactTabClose';
 import type { ArtifactTab, OpenArtifactInput } from '$lib/artifactTabs';
@@ -22,8 +23,8 @@ interface ItemTabPort {
 
 /**
  * The open item's own tab, among the tabs of the chat it came from. It opens through the calls the chat's own rows
- * use, and nothing is closed when the person moves on: the tabs are the chat's. The comments waiting on the item's own
- * document go then, since the person is done with it here.
+ * use, in a visit: when the person moves on, what they opened here closes and the chat is as it was. If the document was
+ * a tab of the chat already, it stays, and only the comments waiting on it go.
  */
 export function createItemTab(port: ItemTabPort) {
 	const { thread, browserThread, landing } = port;
@@ -36,6 +37,7 @@ export function createItemTab(port: ItemTabPort) {
 	let ownTab = $state<string | null>(null);
 	let seen = $state(false);
 	let opened: OpenArtifactInput | null = null;
+	let visit: string | null = null;
 
 	const isOwn = (tab: ArtifactTab) => (browserThread
 		? tab.kind === 'browser' && tab.threadId === browserThread
@@ -50,6 +52,7 @@ export function createItemTab(port: ItemTabPort) {
 	const leafShown = $derived(browserShown || (!browserThread && lookup?.status === 'found'));
 
 	function openDocument(chat: string, input: OpenArtifactInput) {
+		visit ??= startActivityVisit(chat);
 		openArtifactTab(chat, input);
 		ownTab = get(threadWorkspaces)[chat]?.activeTabId ?? null;
 		opened = { artifactId: input.artifactId, path: input.path, title: input.title };
@@ -58,8 +61,10 @@ export function createItemTab(port: ItemTabPort) {
 	/** Bring the item's own tab back in front. */
 	function show() {
 		if (!thread) return;
-		if (browserThread) openBrowserPane(thread, false, browserThread);
-		else if (opened) openDocument(thread, opened);
+		if (browserThread) {
+			visit ??= startActivityVisit(thread);
+			openBrowserPane(thread, false, browserThread);
+		} else if (opened) openDocument(thread, opened);
 	}
 
 	$effect(() => { if (port.shown()) seen = true; });
@@ -94,7 +99,8 @@ export function createItemTab(port: ItemTabPort) {
 
 	onDestroy(() => {
 		const own = thread && ownTab ? get(threadWorkspaces)[thread]?.tabs.find((tab) => tab.instanceId === ownTab) : undefined;
-		if (own) void sendCommentsOnLeaving(own);
+		if (own && !own.visitId) void sendCommentsOnLeaving(own);
+		if (visit) endActivityVisit(visit);
 	});
 
 	return {

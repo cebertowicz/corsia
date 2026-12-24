@@ -7,7 +7,8 @@
 	import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 	import { emailTabTitle } from '$lib/emailDraft';
 	import { activityOpenRequest } from '$lib/stores/activityOpen';
-	import { threadWorkspaces, emptyWorkspace, getActiveTab, hasChangedTab, setActiveSurface, setActiveTab } from '$lib/stores/artifactWorkspace';
+	import { threadWorkspaces, emptyWorkspace, getActiveTab, hasChangedTab, mutateWorkspace, setActiveTab } from '$lib/stores/artifactWorkspace';
+	import { landOnChat } from '$lib/artifactVisitTabs';
 	import ArtifactTabSheet from '$lib/components/ArtifactTabSheet.svelte';
 	import { requestArtifactTabClose } from '$lib/artifactTabClose';
 	import { emitProductEvent } from '$lib/product_events';
@@ -257,7 +258,7 @@
 	}
 
 	function openChat(threadId: string) {
-		setActiveSurface(threadId, 'chat');
+		mutateWorkspace(threadId, landOnChat);
 		void onSelectThread(threadId);
 	}
 
