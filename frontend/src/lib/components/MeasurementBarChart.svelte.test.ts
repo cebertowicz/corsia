@@ -202,11 +202,11 @@ describe('MeasurementBarChart', () => {
 	it('names the average in the legend and the screen-reader table, with none where the server served none', () => {
 		const chart = render([point(0, 30, 100, null), point(1, 31, 100, 30.5), point(2, null, 0, null)]);
 		expect(chart.querySelector('.lg')?.textContent).toContain('4-week moving average');
-		const rows = [...chart.querySelectorAll('table.sr-only tr')].map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.textContent));
+		const rows = [...chart.querySelectorAll('.sr-only > table tr')].map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.textContent));
 		expect(rows[0]).toEqual(['Week starting', 'Hours of work per hour you spend', 'n', '4-week moving average']);
 		expect(rows.slice(1).map((cells) => cells[3])).toEqual(['none', '31', 'none']);
 		const none = render([point(0, 30), point(1, 31)]);
-		expect(none.querySelector('table.sr-only thead')?.textContent).not.toContain('moving average');
+		expect(none.querySelector('.sr-only > table thead')?.textContent).not.toContain('moving average');
 	});
 
 	it('starts at the first recorded period and shows an unknown period with n 0 as no bar and no label, never a zero bar', () => {
@@ -233,7 +233,7 @@ describe('MeasurementBarChart', () => {
 		host = document.createElement('div');
 		document.body.appendChild(host);
 		component = mount(MeasurementBarChart, { target: host, props: { ...props([point(0, 429.7701192, 50), point(1, null, 3), point(2, 0.855, 10)]), valueFormat: (v: number) => v.toFixed(1) } });
-		const rows = [...host.querySelectorAll('table.sr-only tbody tr')].map((tr) => [...tr.children].map((cell) => cell.textContent));
+		const rows = [...host.querySelectorAll('.sr-only > table tbody tr')].map((tr) => [...tr.children].map((cell) => cell.textContent));
 		expect(rows).toEqual([['2026-08-10', '429.8', '50'], ['2026-08-17', 'no value', '3'], ['2026-08-24', '0.9, fewer than 20 outcomes', '10']]);
 		expect(host.textContent).not.toContain('429.77');
 	});

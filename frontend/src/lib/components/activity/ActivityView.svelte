@@ -298,7 +298,7 @@
 {#if asideItem}<ActivityHeadAside item={asideItem} today={placing.today} onChoose={(item, choice) => void placing.choose(item, choice)} />{/if}
 <div class="activity" class:phone={$isMobile} class:phone-item={$isMobile && phoneOpen && openItem} class:phone-artifact={$isMobile && phoneOpen && !!$activityPhoneItem?.artifact}>
 	<section class="list-col" aria-label="Activity">
-		<div class="list-scroll" bind:this={listScroll}>
+		<div class="list-scroll" data-notice-scroll bind:this={listScroll}>
 			<ActivityList
 				bind:this={list}
 				{tab}
@@ -327,7 +327,7 @@
 		</div>
 		<p class="nothere">Not gathered here: email you receive, and questions and replies inside chats. Open the chat to see them.</p>
 	</section>
-	<section class="pane-col" bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
+	<section class="pane-col" data-notice-clear={$isMobile ? undefined : ''} bind:offsetWidth={paneWidth} aria-label={openItem ? openItem.title : 'Nothing open'}>
 		{#if openItem}
 			{#key paneInstance}
 				{@const mountedInstance = paneInstance}
@@ -352,7 +352,7 @@
 		display: flex; flex-direction: column; flex: none; width: clamp(320px, 36%, 455px); min-height: 0;
 		border-right: 1px solid var(--border-subtle);
 		/* The app's header names Activity in the band above the list. */
-		padding-top: var(--header-bottom); box-sizing: border-box;
+		padding-top: calc(var(--header-bottom) + var(--status-reading-height, 0px)); box-sizing: border-box;
 	}
 	.list-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; }
 	/* One footer position on every tab: under the list, outside its scroll. */
@@ -368,6 +368,6 @@
 	.phone .pane-col { display: none; }
 	.phone.phone-item .list-col { display: none; }
 	/* Ordinary items start below the app bar; an artifact leaf provides its own header clearance. */
-	.phone.phone-item .pane-col { display: flex; margin-top: var(--header-bottom); }
+	.phone.phone-item .pane-col { display: flex; margin-top: calc(var(--header-bottom) + var(--status-reading-height, 0px)); }
 	.phone.phone-item.phone-artifact .pane-col { margin-top: 0; }
 </style>
