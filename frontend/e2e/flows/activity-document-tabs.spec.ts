@@ -192,6 +192,8 @@ test('the open file keeps its name among many tabs', async ({ page, request }, i
 		expect.soft(amongMany, `at ${viewport}, the open file's name is as readable as by itself, or readable enough`).toBeGreaterThanOrEqual(Math.min(byItself, strip.readable) - 4);
 		if (strip.width >= strip.readable + strip.peek) {
 			expect.soft(strip.beside, `at ${viewport}, part of the next tab shows beside it`).toBeGreaterThanOrEqual(strip.peek - 4);
+		} else {
+			expect.soft(strip.beside, `at ${viewport}, no slice of the next tab too thin to show more than its close`).toBeLessThanOrEqual(4);
 		}
 	}
 

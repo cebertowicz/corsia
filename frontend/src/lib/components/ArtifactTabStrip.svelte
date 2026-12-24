@@ -296,10 +296,11 @@
 		 * close inside the row: a tab drawn past the row's clip is painted but not clickable, and no inset gives that back. */
 		.tab-wrap { flex-shrink: 1; min-width: 6rem; }
 		/* The open document's own name stays readable: the other tabs give their room first, then scroll. Beside others it
-		 * leaves 3rem of the row, so part of the next tab still shows, down to the 7.5rem a readable name needs. It may fill
-		 * a shorter row, so the edges fade only over a tab's own side padding, never its icon or its close. */
+		 * leaves 3rem of the row, so part of the next tab still shows. A row under 10.5rem can't hold that and the 7.5rem a
+		 * readable name needs, so the open tab may fill it: a thinner slice of the next tab would be only its close. The
+		 * edges fade only over a tab's own side padding, never its icon or its close. */
 		.tab-wrap.active { flex-shrink: 0; }
-		.tab-wrap.active:not(:only-child) { --tab-room: min(100%, max(7.5rem, 100% - 3rem)); }
+		.tab-wrap.active:not(:only-child) { --tab-room: min(100%, max(100% - 3rem, (10.5rem - 100%) * 999)); }
 		.tabs { --edge: var(--space-2); scroll-padding-inline: 0; }
 	}
 	.collapse-btn {
