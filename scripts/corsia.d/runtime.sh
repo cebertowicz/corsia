@@ -377,22 +377,6 @@ if (
 print(detail)' 2>/dev/null
 }
 
-acquire_restart_operation() {
-    local operation_id="$1" reason="$2" acquired
-    acquired="$("$PYTHON" -c '
-import sys
-sys.path.insert(0, sys.argv[1])
-from automation import self_restart
-operation_id = self_restart.try_acquire(
-    None, None, None, None, sys.argv[3], operation_id=sys.argv[2],
-)
-if operation_id is None:
-    raise SystemExit(1)
-print(operation_id)
-' "$BACKEND_DIR" "$operation_id" "$reason" 2>/dev/null)" || return 1
-    [ "$acquired" = "$operation_id" ]
-}
-
 begin_legacy_settings_drain() {
     local drain_url="$1" status operation_id response
     status="$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null)" || return 1
@@ -478,16 +462,14 @@ drain_and_wait() {
             || { warn "Could not create an exact drain operation id"; return 1; }
         requested_id="$operation_id"
         reason="$reason [corsia-operation:$requested_id]"
-        if ! acquire_restart_operation "$requested_id" "$reason"; then
-            warn "Could not acquire this restart operation"
-            return 1
-        fi
+        # The running server makes the claim. It knows its own data; these files may be newer than it.
         if ! start_output=$(loopback_curl -sS --max-time 5 \
             --write-out $'\n%{http_code}' \
             -X POST "$drain_url" \
             -H "Content-Type: application/json" \
-            -d "{\"reason\":\"$reason\",\"operation_id\":\"$requested_id\"}" 2>/dev/null); then
-            warn "Could not set drain mode"
+            -d "{\"reason\":\"$reason\",\"operation_id\":\"$requested_id\"}" 2>&1); then
+            start_refusal="$(printf '%s\n' "$start_output" | sed -n 's/^curl: //p')"
+            warn "Could not set drain mode${start_refusal:+: $start_refusal}"
             cancel_drain_if_confirmed "$drain_url" "$requested_id" || :
             return 1
         fi
