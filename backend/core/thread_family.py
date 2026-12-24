@@ -60,6 +60,7 @@ def _delete_one_thread_rows(
     entry index derived from it, the continuity store, and the chat-comment
     answer index and read stamps, through the same helpers retention uses (#2291).
     """
+    from core.correction_erase import erase_chat_corrections
     from core.native_last_send import forget_last_send
     from infra import saved_login_scope
     from infra.chat_comment_answers import delete_thread_chat_comment_index_rows
@@ -112,6 +113,7 @@ def _delete_one_thread_rows(
     )
     runtime_boundary.bump_history_epoch(db, thread_id)
     delete_thread_history(db, thread_id)
+    erase_chat_corrections(db, thread_id)
     append_agent_roster_transition(
         db,
         before=thread,

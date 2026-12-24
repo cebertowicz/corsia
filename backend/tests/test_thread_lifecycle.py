@@ -30,12 +30,13 @@ from infra.schema import (
     STRUCTURED_PLAN_SCHEMA_SQL,
 )
 from infra.chat_comment_schema import CHAT_COMMENT_SCHEMA_SQL
-from infra.doc_feedback_schema import PAGE_CLAIMS_SCHEMA_SQL
+from infra.doc_comments_schema import DOCUMENT_SCHEMA_SQL
 from infra.checkpoint_schema import CHECKPOINT_SCHEMA_SQL
 from infra.continuity_schema import CONTINUITY_SCHEMA_SQL
 from infra.continuity_staging import STAGING_SCHEMA_SQL
 from infra.held_replies_schema import HELD_REPLIES_SCHEMA_SQL
 from infra.keep_schema import KEEP_SCHEMA_SQL
+from infra.outcome_events_schema import OUTCOME_EVENTS_SCHEMA_SQL
 from infra.presence_schema import PRESENCE_SCHEMA_SQL
 from infra.project_policy_schema import PROJECT_REPO_POLICY_TABLE_SQL
 from infra.thread_updates_schema import THREAD_UPDATES_SCHEMA_SQL
@@ -201,8 +202,9 @@ def _db(path: Path | None = None) -> sqlite3.Connection:
     # cannot answer and nothing is removed.
     conn.executescript(KEEP_SCHEMA_SQL)
     conn.executescript(PROJECT_REPO_POLICY_TABLE_SQL)
-    # Archive drops the thread's page news.
-    conn.executescript(PAGE_CLAIMS_SCHEMA_SQL)
+    # Archive drops the thread's page news; purge and the trims erase what was recorded about corrections.
+    conn.executescript(DOCUMENT_SCHEMA_SQL)
+    conn.executescript(OUTCOME_EVENTS_SCHEMA_SQL)
     return conn
 
 
