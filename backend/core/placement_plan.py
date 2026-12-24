@@ -7,6 +7,7 @@ commits it and ends the entry, so the write and the answer-time loadability chec
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from core.placement_decide import (
     append_to_skill,
     over_cap,
     says,
+    squash,
     words,
 )
 from core import placement_room
@@ -44,6 +46,23 @@ def relative_path(path: Path) -> str:
         return str(path)
 
 
+#: What ``append_lesson``, ``append_to_skill`` and ``append_to_reference`` put before a lesson.
+_LESSON_PREFIX = re.compile(r"^- (?:\d{4}-\d\d-\d\d: )?")
+
+
+def _already_says(current: str | None, decision: Decision) -> bool:
+    """Whether the file says the lesson: the line quoted as its duplicate, or the lesson on its own line.
+
+    Its own line is also how a save that landed but never settled is recognized when the lesson is
+    selected again. The whole line must match, since a longer one can say the opposite."""
+    if current is None:
+        return False
+    if decision.duplicate_of and says(current, decision.duplicate_of):
+        return True
+    lesson = squash(decision.text)
+    return any(squash(_LESSON_PREFIX.sub("", row)) == lesson for row in current.split("\n"))
+
+
 def room_request(
     place: ThreadPlace, decision: Decision, destination: Destination
 ) -> tuple[str, str] | None:
@@ -52,7 +71,7 @@ def room_request(
     if path is None or destination.kind not in ("context", "skill") or not path.exists():
         return None
     current = path.read_text()
-    if decision.duplicate_of and says(current, decision.duplicate_of):
+    if _already_says(current, decision):
         return None
     if _over_cap(destination.kind, current, decision) is None:
         return None
@@ -91,7 +110,7 @@ def commit_plan(
     assert path is not None
     raw = read_regular(path)  # the expectation of the text read below, taken before it
     current = path.read_text() if path.exists() else None
-    if decision.duplicate_of and current is not None and says(current, decision.duplicate_of):
+    if _already_says(current, decision):
         return ALREADY
     over = _over_cap(destination.kind, current, decision)
     if over is None:
