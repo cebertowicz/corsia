@@ -5,7 +5,8 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Mapping
 
-from host_access.browser_cdp import PasswordProbe, Rect
+from host_access.browser_cdp import PasswordProbe
+from host_access.browser_cdp_box import Rect
 from host_access.browser_screencast import PaneScreencast
 
 # Each guarded visit's known password nodes; the probe applies those of the visit the page is on.

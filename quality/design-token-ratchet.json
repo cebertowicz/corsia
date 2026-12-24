@@ -1649,7 +1649,7 @@
       "raw_shadows": 0,
       "row_menu_buttons": 0
     },
-    "frontend/src/lib/components/StatusBanners.svelte": {
+    "frontend/src/lib/components/StatusNotices.svelte": {
       "raw_colors": 10,
       "raw_px": 14,
       "heavy_borders": 0,

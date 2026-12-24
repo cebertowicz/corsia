@@ -21,7 +21,11 @@ const guidance = (ownerId: string, workspace: string) => {
 test('save after deletion keeps typed text and explains the refusal', async ({ page, request }, info) => {
 	const doc = await openSuggestionDocument(page, request, original, [], { placeAt: guidance });
 	fs.unlinkSync(doc.docPath);
-	await typeAtDocumentEnd(page, '\nUnsaved writing.');
+	// A touch opening is Reading; press Edit before the first keystroke.
+	await enterDocumentEdit(page);
+	await doc.editor.click();
+	await page.keyboard.press('ControlOrMeta+End');
+	await page.keyboard.type('\nUnsaved writing.');
 	await expect(doc.editor).toContainText('Unsaved writing.');
 	const status = page.locator('.save-error[role="alert"]');
 	await expect(status).toHaveText('Couldn’t save because this document was deleted. Your text stays here until you close it, so copy it to keep it.');
