@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from infra.workspace_paths import resolve_registered_path
+from registry.shared_principals import acting_owner
 from tools.filesystem_gate import join_and_resolve
 
 
@@ -26,19 +29,47 @@ def tool_path(path: str, workspace: Path) -> str:
     return str(join_and_resolve(path, workspace))
 
 
-def other_project_refusal(thread_id: str, *paths: str | None, db) -> str | None:
+def artifact_file(row: Mapping[str, Any]) -> str | None:
+    """The local file a registry row stands for, also when the row holds only the file's identity."""
+    external_id = row["external_id"]
+    try:
+        path = resolve_registered_path(external_id, row["path"])
+    except ValueError:  # another workspace's identity: the recorded path is all there is
+        path = row["path"]
+    return path or (external_id if str(external_id).startswith("/") else None)
+
+
+def other_project_refusal(
+    thread_id: str, *paths: str | None, db, names: Mapping[str | None, str] | None = None,
+) -> str | None:
     """Why this agent may not name one of these files, or None.
 
     The file tools' own project check, for the artifact and document tools that take a file by
     path or by its registry row. A row with no local file (a URL, or no path) names nothing to check.
+    ``names`` gives what the caller typed for a path it didn't type, such as the artifact's id.
     """
     from tools.project_fence import fence_for_thread
 
-    local = [Path(path) for path in paths if path and "://" not in path]
+    local = [path for path in paths if path and "://" not in path]
     if not local:
         return None
     fence = fence_for_thread(thread_id, db=db)
-    return next(filter(None, (fence.refusal(path, leasable=False) for path in local)), None)
+    return next(filter(None, (
+        fence.refusal(Path(path), leasable=False, named=(names or {}).get(path)) for path in local)), None)
+
+
+def handover_refusal(
+    thread_id: str, row: Mapping[str, Any], owner: str | None, *, named: str, db,
+) -> str | None:
+    """Why this agent may not hand over or release this artifact, or None.
+
+    Its current owner always may, wherever that agent works now: refusing would leave the
+    document with an owner that can neither use it nor give it away.
+    """
+    if owner is not None and owner in (thread_id, acting_owner(thread_id, False, db=db)):
+        return None
+    path = artifact_file(row)
+    return other_project_refusal(thread_id, path, db=db, names={path: named})
 
 
 def to_json(data: dict[str, Any]) -> str:

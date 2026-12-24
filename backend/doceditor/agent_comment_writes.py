@@ -42,14 +42,27 @@ def _is_agree(fields: dict[str, Any]) -> bool:
     return fields == {"acked": True}
 
 
-def _target(comment_id: str, user_id: str, check=None) -> tuple[str, str] | None:
-    """The thread root and document of a comment the user may reach, after the write's own checks."""
+def _refuse_other_project(
+    db, artifact: dict, comment: dict, thread_id: str | None, *, whole_document: bool = False,
+) -> None:
+    """Raise when the comment's document is in a project this agent is outside of."""
+    from tools.document_comment_target import comment_refusal
+
+    if (refusal := comment_refusal(db, artifact, comment, thread_id, whole_document=whole_document)) is not None:
+        raise CommentActionError("other_project", refusal)
+
+
+def _target(
+    comment_id: str, user_id: str, thread_id: str | None, check=None, whole_document: bool = False,
+) -> tuple[str, str] | None:
+    """The thread root and document of a comment the agent may reach, after the write's own checks."""
     db = get_db()
     try:
         comment = store.get_comment(comment_id, db=db)
         artifact = registry_models.get_artifact(comment["artifact_id"], db=db) if comment else None
         if comment is None or artifact is None or not may_access_artifact(artifact["parent_thread_id"], user_id, db=db):
             return None
+        _refuse_other_project(db, artifact, comment, thread_id, whole_document=whole_document)
         if check is not None:
             check(db, comment, artifact)
         return str(comment.get("parent_id") or comment["id"]), str(comment["artifact_id"])
@@ -187,7 +200,7 @@ async def reply(request: CommentInput, client_id: str | None):
         if request.replacement is not None and not request.review:
             return await _suggest(request, client_id)
         return await _create(request, client_id)
-    target = await run_in_db(_target, request.parent_id, request.user_id)
+    target = await run_in_db(_target, request.parent_id, request.user_id, request.author_thread_id)
     if target is None:
         return await _create(request, client_id)
     op = {"kind": "reply", "input": dataclasses.asdict(request), "client_id": client_id}
@@ -218,7 +231,7 @@ async def _decide_now(comment_id: str, decision: str, *, thread_id: str, user_id
 async def decide(comment_id: str, decision: str, *, thread_id: str, user_id: str, decided_by: str,
                  reason: str | None = None):
     """Accept or reject one suggestion as an agent, or save the decision in line."""
-    target = await run_in_db(_target, comment_id, user_id, _decidable(user_id, thread_id, decision))
+    target = await run_in_db(_target, comment_id, user_id, thread_id, _decidable(user_id, thread_id, decision))
     run = lambda: _decide_now(comment_id, decision, thread_id=thread_id, user_id=user_id,  # noqa: E731
                               decided_by=decided_by, reason=reason)
     if target is None:
@@ -231,6 +244,8 @@ async def decide(comment_id: str, decision: str, *, thread_id: str, user_id: str
 async def decide_all(comment_id: str, decision: str, *, thread_id: str, user_id: str, decided_by: str,
                      reason: str | None = None) -> dict[str, Any]:
     """Decide every open suggestion by an author; those on threads someone else holds are saved in line and listed."""
+    # Reaches every thread this author has on the document, so being in the named one isn't enough.
+    await run_in_db(_target, comment_id, user_id, thread_id, None, True)
     queued: list[dict[str, Any]] = []
     held: list[str] = []
 
@@ -277,6 +292,7 @@ def _update_in_db(comment_id: str, fields: dict[str, Any], thread_id: str, user_
         art = registry_models.get_artifact(comment["artifact_id"], db=db)
         if art is None or not may_access_artifact(art["parent_thread_id"], user_id, db=db):
             return None
+        _refuse_other_project(db, art, comment, thread_id)
         check_agent_update(comment, fields, actor_thread_id=thread_id, owner_thread_id=art["parent_thread_id"], db=db)
         moved = doc_images.region_patch(
             db, comment, dict(fields), doc_path=art["path"], owner_thread_id=art["parent_thread_id"]) if regions else fields
@@ -298,7 +314,7 @@ async def update(comment_id: str, fields: dict[str, Any], *, thread_id: str, use
     run = lambda: run_in_db(_update_in_db, comment_id, fields, thread_id, user_id, regions)  # noqa: E731
     if _is_agree(fields):
         return await run()
-    target = await run_in_db(_target, comment_id, user_id, _updatable(fields, thread_id))
+    target = await run_in_db(_target, comment_id, user_id, thread_id, _updatable(fields, thread_id))
     if target is None:
         return await run()
     op = {"kind": "update", "comment_id": comment_id, "fields": fields, "regions": regions}
@@ -331,7 +347,7 @@ async def post_as_is(comment_id: str, *, thread_id: str, user_id: str) -> dict[s
     The saved row is read and settled in the admitting transaction, so a second call finds nothing.
     A write that fails, for any reason, is reported with its saved text and the rest are still tried.
     """
-    target = await run_in_db(_target, comment_id, user_id)
+    target = await run_in_db(_target, comment_id, user_id, thread_id)
     if target is None:
         raise CommentActionError("not_found", "Comment not found")
     root_id = target[0]

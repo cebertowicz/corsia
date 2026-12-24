@@ -20,7 +20,7 @@ from registry.ownership_authority import (
 )
 from registry.removal_events import broadcast_artifact_removal_event
 from tools.artifact_person_handover import handover_to_person
-from tools.artifact_tool_helpers import causal_turn_id, to_json
+from tools.artifact_tool_helpers import causal_turn_id, handover_refusal, to_json
 from tools.base import Tool
 from tools.delegation import _require_context, _tool_schema
 
@@ -108,6 +108,10 @@ class ArtifactRehomeTool(Tool):
                     if owner is None and routing.get("identity") is None:
                         return "not_found", None
                     current_owner = owner["parent_thread_id"] if owner else None
+                    if routing["identity"] and (refusal := handover_refusal(
+                        actor_thread_id, routing["identity"], current_owner, named=external_id, db=db
+                    )):
+                        return "person_error", refusal
                     if new_owner_thread_id == "user":
                         return handover_to_person(
                             db, routing, actor_thread_id, reason=reason, causal_event_id=causal_event_id,
@@ -209,6 +213,10 @@ class ArtifactReleaseTool(Tool):
                     if owner is None:
                         return "not_found", None
                     current_owner = owner["parent_thread_id"]
+                    if refusal := handover_refusal(
+                        actor_thread_id, routing["identity"], current_owner, named=external_id, db=db
+                    ):
+                        return "refused", refusal
                     source_thread_row = get_thread_for_user(current_owner, actor["user_id"], db=db)
                     actor_thread_row = get_thread_for_user(actor_thread_id, actor["user_id"], db=db)
                     triage_thread_row = (
@@ -265,6 +273,8 @@ class ArtifactReleaseTool(Tool):
             return "Error: Artifact or thread not found"
         if status == "forbidden":
             return f"Error: Release authority denied: {result}"
+        if status == "refused":
+            return f"Error: {result}"
         if status == "error":
             return f"Error releasing artifact: {result}"
         result.pop("removed_artifact")

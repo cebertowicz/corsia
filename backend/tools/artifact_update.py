@@ -12,6 +12,7 @@ from infra.workspace_paths import resolve_registered_path
 from registry import models, pinning
 from registry.doc_freshness import mark_verified as mark_document_verified
 from registry.removal_events import emit_artifact_removal_event
+from tools.artifact_tool_helpers import artifact_file, other_project_refusal
 from tools.reviewed_drafts import draft_record_at
 
 #: Shown when hiding a document does not remove the ask its open email draft makes in Activity.
@@ -77,6 +78,9 @@ def apply_artifact_update(
             art["parent_thread_id"], user_id, db=db
         ):
             return None
+        file = artifact_file(art)
+        if refusal := other_project_refusal(actor_thread_id, file, db=db, names={file: artifact_id}):
+            raise PermissionError(refusal)
         row = art
         if kwargs.get("mark_verified") is True:
             row = mark_document_verified(artifact_id, actor_thread_id, db=db)

@@ -20,7 +20,7 @@ from doceditor.review_lifecycle import pending_request
 from infra.auth import may_access_artifact
 from registry import models as registry_models
 from registry import service as registry_service
-from registry.shared_principals import is_shared_document_path
+from tools.artifact_tool_helpers import artifact_file
 
 
 def json_result(data: dict[str, Any]) -> str:
@@ -35,36 +35,60 @@ def _asked_of_agent(db, artifact_id: str, agent_id: str, *, own_feedback: bool) 
     )
 
 
-def _check_project(
+def document_refusal(
     art: dict[str, Any] | None, path: str | None, actor_thread_id: str | None, db,
-    *, comment_id: str | None, own_feedback: bool,
-) -> None:
-    """Refuse a file in a project this agent is outside of, unless it is one of these registered documents.
+    *, named: str | None = None, comment_id: str | None = None, own_feedback: bool = False,
+) -> str | None:
+    """Why this agent may not use a file in a project it is outside of, or None.
+
+    A project's shared documents are inside its wall like its other files. These registered
+    documents stay open:
 
     - One it has an open request to review, which the person can make from any project.
     - One it still has unsent or undelivered feedback on, for the call that sends that feedback
       (``own_feedback``): a review can end before its feedback reaches the owner.
-    - Outside a Local only project, one its project shares, or the one comment thread
-      (named by any of its comments, ``comment_id``) this agent started or was tagged on.
+    - Outside a Local only project, the one comment thread (named by any of its comments,
+      ``comment_id``) this agent started or was tagged on.
+
+    ``named`` is what the caller gave when it wasn't the path.
     """
-    from infra.config import WORKSPACE
     from tools.project_fence import fence_for_thread
 
     if actor_thread_id is None or not path or "://" in path:
-        return
+        return None
     fence = fence_for_thread(actor_thread_id, db=db)
     root = fence.matching_root(Path(path))
     if root is None:
-        return
+        return None
     if art is not None:
         if _asked_of_agent(db, art["id"], actor_thread_id, own_feedback=own_feedback):
-            return
-        if not root.local_only and (
-            (comment_id and started_or_tagged_on_thread(db, art["id"], comment_id, actor_thread_id))
-            or is_shared_document_path(path, workspace=WORKSPACE, db=db)
+            return None
+        if not root.local_only and comment_id and started_or_tagged_on_thread(
+            db, art["id"], comment_id, actor_thread_id
         ):
-            return
-    raise PermissionError(fence.refusal(Path(path), leasable=False))
+            return None
+    return fence.refusal(Path(path), leasable=False, named=named)
+
+
+def comment_refusal(
+    db, art: dict[str, Any], comment: dict[str, Any], actor_thread_id: str | None, *, whole_document: bool = False,
+) -> str | None:
+    """Why this agent may not reply to or change this comment, or None.
+
+    The document's own rule, except in a thread this agent was sent: it can always answer that.
+    ``whole_document`` is for a call that also reaches other threads, so being in this one isn't enough.
+    """
+    comment_id = str(comment["id"])
+    if actor_thread_id is None or (not whole_document and was_sent_thread(db, comment, actor_thread_id)):
+        return None
+    return document_refusal(
+        art, artifact_file(art), actor_thread_id, db, named=comment_id,
+        comment_id=None if whole_document else comment_id)
+
+
+def _refuse(refusal: str | None) -> None:
+    if refusal is not None:
+        raise PermissionError(refusal)
 
 
 def resolve_doc_target(
@@ -81,7 +105,7 @@ def resolve_doc_target(
     """Return a target's artifact id, path and registration; ``actor_thread_id`` is None for the person.
 
     ``comment_id`` names the one comment thread a call reads, and ``own_feedback`` marks the call that
-    only sends what this agent already wrote: ``_check_project`` lets each through where it is due.
+    only sends what this agent already wrote: ``document_refusal`` lets each through where it is due.
     """
     if artifact_id:
         art = registry_models.get_artifact(artifact_id, db=db)
@@ -89,7 +113,9 @@ def resolve_doc_target(
             raise ValueError(not_active_message(artifact_id))
         if not may_access_artifact(art["parent_thread_id"], user_id, db=db):
             raise PermissionError("Artifact not found")
-        _check_project(art, art["path"], actor_thread_id, db, comment_id=comment_id, own_feedback=own_feedback)
+        _refuse(document_refusal(
+            art, artifact_file(art), actor_thread_id, db, named=artifact_id, comment_id=comment_id,
+            own_feedback=own_feedback))
         return art["id"], art["path"], None
 
     normalized = registry_service.normalize_file_path(doc_path, db=db)
@@ -97,7 +123,8 @@ def resolve_doc_target(
         raise ValueError(f"doc_path is outside the registrable roots: {doc_path}")
     canonical, _zone, _tmp = normalized
     art = registry_service.resolve_file_identity(canonical, db=db)
-    _check_project(art, canonical, actor_thread_id, db, comment_id=comment_id, own_feedback=own_feedback)
+    _refuse(document_refusal(
+        art, canonical, actor_thread_id, db, comment_id=comment_id, own_feedback=own_feedback))
     if art is not None:
         if not may_access_artifact(art["parent_thread_id"], user_id, db=db):
             raise PermissionError("Artifact not found")
@@ -122,8 +149,7 @@ def validate_comment_request(body, parent_id, review, quote, replacement, doc_pa
 def resolve_comment_target(db, actor_thread_id, actor, parent_id, kwargs):
     """Authorize the target without reading loop-owned anchor state.
 
-    A reply passes the same project check as a new comment, except in a thread this agent was sent:
-    it can always answer that.
+    A reply passes the same project check as a new comment, except in a thread this agent was sent.
     """
     register_spec = doc_path = None
     if parent_id:
@@ -133,8 +159,7 @@ def resolve_comment_target(db, actor_thread_id, actor, parent_id, kwargs):
             art["parent_thread_id"], actor["user_id"], db=db
         ):
             raise PermissionError("parent_id does not reference an accessible comment")
-        if not was_sent_thread(db, parent, actor_thread_id):
-            _check_project(art, art["path"], actor_thread_id, db, comment_id=parent_id, own_feedback=False)
+        _refuse(comment_refusal(db, art, parent, actor_thread_id))
         artifact_id = parent["artifact_id"]
     else:
         artifact_id, doc_path, register_spec = resolve_doc_target(
