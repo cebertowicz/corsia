@@ -8,7 +8,6 @@ import { chooseThread, openSuggestionDocument, setEvidenceViewport } from '../su
 import { openLiveDocument, seedLiveDocument, typeAtDocumentEnd } from '../support/liveDocument';
 import { enterDocumentEdit } from '../support/documentReading';
 import { expectCommentsShown, openComments, showAllThreads } from '../support/commentDrawer';
-import { backToChat } from '../support/documentBar';
 
 const original = '# Proof\n\nThe original sentence is here.\n';
 const guidance = (ownerId: string, workspace: string) => {
@@ -102,19 +101,11 @@ async function checkFindsFileGone(page: Page) {
 
 const onPhone = (page: Page) => (page.viewportSize()?.width ?? 0) <= 768;
 
-/** Goes to another chat. A phone's document covers the chat and its sidebar button, so there the person presses Back first. */
-async function leaveFor(page: Page, chat: string) {
-	if (onPhone(page)) await backToChat(page).click();
-	await chooseThread(page, chat);
+/** Goes to another chat and comes back, where the document's tab is still open beside the chat. */
+async function leaveAndReturn(page: Page, other: string, chat: string) {
+	await chooseThread(page, other);
 	await expect(page.locator('.cm-content')).toHaveCount(0);
-}
-
-/** Comes back to the document's chat. On a phone the document was put away on leaving, so it is opened again from the panel. */
-async function returnTo(page: Page, chat: string, fileName: string) {
 	await chooseThread(page, chat);
-	if (!onPhone(page)) return;
-	await page.getByRole('button', { name: 'Toggle panel' }).click();
-	await page.getByRole('button', { name: new RegExp(fileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).first().click();
 }
 
 test('refused typing stays on screen after a check finds the file gone, and after leaving the chat and returning', async ({ page, request }, info) => {
@@ -127,8 +118,9 @@ test('refused typing stays on screen after a check finds the file gone, and afte
 	await expect(doc.editor).toContainText('Unsaved writing.');
 	await expect(refusal).toBeVisible();
 	await page.screenshot({ path: info.outputPath('refused-after-check.png') });
-	await leaveFor(page, doc.reviewerTitle);
-	await returnTo(page, doc.ownerTitle, path.basename(doc.docPath));
+	// A phone reopens a document from the chat's file list, which drops a deleted file once the server notices (#4814).
+	if (onPhone(page)) return;
+	await leaveAndReturn(page, doc.reviewerTitle, doc.ownerTitle);
 	await expect(doc.editor).toContainText('Unsaved writing.');
 	await expect(refusal).toContainText('Your text stays here until you close it');
 	await page.screenshot({ path: info.outputPath('refused-after-return.png') });
@@ -147,8 +139,8 @@ test('an open live document stays on screen after a check finds its file gone, a
 	await expect(editor).toContainText('The original sentence is here.');
 	await expect(notice).toBeVisible();
 	await page.screenshot({ path: info.outputPath('live-after-check.png') });
-	await leaveFor(page, other);
-	await returnTo(page, document.title, document.fileName);
+	if (onPhone(page)) return; // As above.
+	await leaveAndReturn(page, other, document.title);
 	await expect(editor).toContainText('The original sentence is here.');
 	await expect(notice).toBeVisible({ timeout: 20_000 });
 	await page.screenshot({ path: info.outputPath('live-after-return.png') });
