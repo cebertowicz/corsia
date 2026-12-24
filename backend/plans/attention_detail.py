@@ -154,11 +154,12 @@ def _bodies(identities: dict, items: list[dict]) -> tuple[dict, set[str]]:
     return bodies, thread_ids
 
 
-def annotate(items: list[dict], *, db) -> list[dict]:
+def annotate(items: list[dict], *, db, later_asks: bool = False) -> list[dict]:
     """Attach renderer + detail to already-authorized raised attention rows.
 
     Callers authorize first; this module never widens access. A row gains a
-    renderer ONLY when its payload could be built.
+    renderer ONLY when its payload could be built. ``later_asks``: Activity's
+    list, where an agent's Later doesn't defer the ask (``ask_deferred_sql``).
     """
     identities = _identity_rows(db, items)
     bodies, thread_ids = _bodies(identities, items)
@@ -168,7 +169,7 @@ def annotate(items: list[dict], *, db) -> list[dict]:
         for key, body in bodies.items()
     })
     deferred = artifact_links.deferred_attention_artifact_ids(
-        [row["artifact_id"] for row in identities.values()], db=db,
+        [row["artifact_id"] for row in identities.values()], db=db, later_asks=later_asks,
     )
 
     annotated = []

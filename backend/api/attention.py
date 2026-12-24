@@ -110,11 +110,11 @@ def _summarize(item: dict) -> dict:
     }
 
 
-def _authorized_raised(thread_id: str | None, user_id: str, *, db) -> list[dict]:
+def _authorized_raised(thread_id: str | None, user_id: str, *, db, later_asks: bool = False) -> list[dict]:
     """Raised rows this caller may act on — the single authorization pass."""
     return [
         item
-        for item in attention.list_raised(thread_id=thread_id, db=db)
+        for item in attention.list_raised(thread_id=thread_id, db=db, later_asks=later_asks)
         # Reject ownerless (None) items — may_access_artifact(None) is True by
         # the sentinel convention and would expose them to any caller.
         if item.get("owner_thread") is not None
@@ -212,7 +212,8 @@ def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str
 
     if project_id:
         public.check_operator_project(project_id, public.PlanActor(None, user_id, None, kind='user'), db=db)
-    annotated = public.annotate_attention(_authorized_raised(None, user_id, db=db), db=db)
+    later = view == 'activity'  # its list has the Later section an agent's set-aside ask waits in
+    annotated = public.annotate_attention(_authorized_raised(None, user_id, db=db, later_asks=later), db=db, later_asks=later)
     rows = [shape(row) for row in _queue_for(user_id, db=db, raw=True, annotated=annotated)]
     notifications: list[dict] = []
     if view == 'activity':
