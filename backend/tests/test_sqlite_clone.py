@@ -542,3 +542,28 @@ def test_deleting_a_linked_backup_leaves_what_the_link_points_to(tmp_path, monke
     sqlite_clone.delete_backup(backup)
     assert not backup.is_symlink()
     assert kept.read_bytes() == b"x" * 4096
+
+
+def test_a_slow_upgrade_logs_where_its_write_hold_went(tmp_path, ladder, caplog, monkeypatch):
+    """The upgrade is one write hold, so without named parts a slow start cannot be traced to one of them."""
+    if not _supports_clone(tmp_path):
+        pytest.skip("this file system cannot clone")
+    import infra.database as database
+
+    source = tmp_path / "live.db"
+    writer = _wal_database(source, 7)
+    ladder[7] = lambda conn: conn.execute("CREATE INDEX t_label ON t (label)")
+    ladder[8] = lambda conn: conn.execute("CREATE INDEX t_label_id ON t (label, id)")
+    monkeypatch.setattr(database, "WRITE_TRANSACTION_SLOW_SECONDS", 0.0)
+    try:
+        with caplog.at_level(logging.WARNING):
+            assert migrate_to_current(writer, 9).migrated
+    finally:
+        writer.close()
+
+    held = [r.getMessage() for r in caplog.records if "scope=migrate_schema" in r.getMessage()]
+    assert len(held) == 1
+    parts = held[0].split("spans=")[1].split(" ")[0]
+    assert [part.split(":")[0] for part in parts.split(",")] == [
+        "backup_clone", "backup_fold", "backup_sync", "commit", "step_7", "step_8", "validate",
+    ]
