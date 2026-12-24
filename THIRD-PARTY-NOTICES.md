@@ -21287,12 +21287,12 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### httpcore2 2.18.1 (Python)
+### httpcore2 2.18.2 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/omlx-packages/httpcore2-2.18.1.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/httpcore2-2.18.2.dist-info/METADATA
 
-#### Resources/python/omlx-packages/httpcore2-2.18.1.dist-info/licenses/LICENSE.md
+#### Resources/python/omlx-packages/httpcore2-2.18.2.dist-info/licenses/LICENSE.md
 
 ```
 Copyright © 2026 to present Pydantic Services Inc. and individual contributors.
@@ -21482,12 +21482,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### httpx2 2.18.1 (Python)
+### httpx2 2.18.2 (Python)
 
 - Declared licence: BSD-3-Clause
-- Declaration source: Resources/python/omlx-packages/httpx2-2.18.1.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/httpx2-2.18.2.dist-info/METADATA
 
-#### Resources/python/omlx-packages/httpx2-2.18.1.dist-info/licenses/LICENSE.md
+#### Resources/python/omlx-packages/httpx2-2.18.2.dist-info/licenses/LICENSE.md
 
 ```
 Copyright © 2026 to present Pydantic Services Inc. and individual contributors.
@@ -51402,12 +51402,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### regex 2026.12.19 (Python)
+### regex 2026.12.23 (Python)
 
 - Declared licence: Apache-2.0 AND CNRI-Python
-- Declaration source: Resources/python/omlx-packages/regex-2026.12.19.dist-info/METADATA
+- Declaration source: Resources/python/omlx-packages/regex-2026.12.23.dist-info/METADATA
 
-#### Resources/python/omlx-packages/regex-2026.12.19.dist-info/licenses/LICENSE.txt
+#### Resources/python/omlx-packages/regex-2026.12.23.dist-info/licenses/LICENSE.txt
 
 ```
 This work was derived from the 're' module of CPython 2.6 and CPython 3.1,
