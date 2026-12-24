@@ -477,7 +477,7 @@ async def test_a_follow_up_while_the_process_is_alive_reuses_it_and_starts_no_se
     assert not (await _follow_up(child)).startswith("Error")
     # Each answer also wakes the owner. Ending while an input is still being written would kill the
     # process mid-write, so wait until both chats are done.
-    assert await _wait(lambda: _answers(child) == 2 and _all_done(), tries=1500), "the follow-up never finished"
+    assert await _wait(lambda: _answers(child) == 2 and _all_done()), "the follow-up never finished"
     assert _LIVE.get(child) is live
 
 
