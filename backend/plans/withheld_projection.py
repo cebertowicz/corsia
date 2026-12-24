@@ -61,10 +61,21 @@ def project(value: Any, key: str = "") -> Any:
     return value
 
 
-def fences_thread(db, recipient: str | None, owner: str | None, *, fenced=None) -> bool:
+def withheld_projects(recipient: str | None, *, db) -> frozenset[str]:
+    """The Local only projects whose text is withheld from recipient."""
+    local_only = frozenset(cloud_off_project_ids(db=db))
+    if not local_only:
+        return local_only
+    fenced = fenced_project_ids(read_caller(recipient, db=db), db=db)
+    return local_only if fenced is ALL else local_only & fenced
+
+
+def fences_thread(
+    db, recipient: str | None, owner: str | None, *, withheld: frozenset[str] | None = None,
+) -> bool:
     """Whether the text's current project is Local only and fenced from recipient.
 
-    A caller checking many owners for one recipient passes its ``fenced`` set. A
+    A caller checking many owners for one recipient passes its ``withheld_projects``. A
     thread's own plan text is never across its fence, so that case reads nothing.
     """
     if owner is None or owner == recipient:
@@ -72,12 +83,9 @@ def fences_thread(db, recipient: str | None, owner: str | None, *, fenced=None) 
     row = db.execute("SELECT project_id FROM threads WHERE id=?", (owner,)).fetchone()
     if row is None or row["project_id"] is None:
         return False
-    project_id = str(row["project_id"])
-    if project_id not in cloud_off_project_ids(db=db):
-        return False
-    if fenced is None:
-        fenced = fenced_project_ids(read_caller(recipient, db=db), db=db)
-    return fenced is ALL or (isinstance(fenced, frozenset) and project_id in fenced)
+    if withheld is None:
+        withheld = withheld_projects(recipient, db=db)
+    return str(row["project_id"]) in withheld
 
 
 def for_thread(value: Any, *, recipient: str | None, owner: str | None, db) -> Any:
@@ -85,17 +93,35 @@ def for_thread(value: Any, *, recipient: str | None, owner: str | None, db) -> A
     return project(value) if fences_thread(db, recipient, owner) else value
 
 
+def for_activity(rows: list[dict], *, recipient: str | None, db) -> list[dict]:
+    """Activity rows as recipient may read them, in the same order.
+
+    A fenced row keeps its key, kind, age and position, so its reader can still order it.
+    """
+    withheld = withheld_projects(recipient, db=db)
+    if not withheld:
+        return rows
+    return [_withheld_row(row) if (row["source"]["project_id"] in withheld
+                                   and row["source"]["thread_id"] != recipient) else row
+            for row in rows]
+
+
+def _withheld_row(row: dict) -> dict:
+    rank = row["rank"] and {**row["rank"], "reason": project(row["rank"]["reason"])}
+    return {**row, "title": project(row["title"]), "source": project(row["source"]), "rank": rank}
+
+
 def dependencies(facts: dict, *, recipient: str | None, plan_owner: str | None, db) -> None:
     """Withhold foreign prerequisite text inside an otherwise visible plan."""
-    fenced = fenced_project_ids(read_caller(recipient, db=db), db=db)
-    if fences_thread(db, recipient, plan_owner, fenced=fenced):
+    withheld = withheld_projects(recipient, db=db)
+    if fences_thread(db, recipient, plan_owner, withheld=withheld):
         return  # The complete plan is projected at the read boundary.
     for node in facts["nodes"]:
         for cause in node.get("execution", {}).get("causes", []):
             if cause.get("reason_key") not in {"dependency", "dependency_failed"}:
                 continue
             reason = cause.get("reason")
-            if reason and fences_thread(db, recipient, cause.get("owner_id"), fenced=fenced):
+            if reason and fences_thread(db, recipient, cause.get("owner_id"), withheld=withheld):
                 cause["reason"] = project(reason)
                 if node.get("status_reason") == reason:
                     node["status_reason"] = project(reason)
