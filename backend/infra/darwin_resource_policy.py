@@ -43,12 +43,19 @@ _TASK_ROLE_NAMES = {
 _INTEGER_T_MASK = 0xFFFFFFFF  # <mach/vm_types.h>: integer_t is a signed 32-bit int, printed unsigned
 
 
+def _disk_policy_reader(libc: ctypes.CDLL):
+    # int getiopolicy_np(int type, int scope), <sys/resource.h>.
+    get_io = libc.getiopolicy_np
+    get_io.argtypes = [ctypes.c_int, ctypes.c_int]
+    get_io.restype = ctypes.c_int
+    return get_io
+
+
 @cache
-def _disk_policy_libc() -> ctypes.CDLL:
+def _thread_disk_policy_libc() -> ctypes.CDLL:
     libc = ctypes.CDLL(None, use_errno=True)
-    # <sys/resource.h>: both calls return int and take a type and scope.
-    libc.getiopolicy_np.argtypes = [ctypes.c_int, ctypes.c_int]
-    libc.getiopolicy_np.restype = ctypes.c_int
+    _disk_policy_reader(libc)
+    # int setiopolicy_np(int type, int scope, int policy), <sys/resource.h>.
     libc.setiopolicy_np.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
     libc.setiopolicy_np.restype = ctypes.c_int
     return libc
@@ -63,7 +70,7 @@ def background_disk_io() -> Iterator[None]:
 
     changed = False
     try:
-        libc = _disk_policy_libc()
+        libc = _thread_disk_policy_libc()
         previous = libc.getiopolicy_np(_IOPOL_TYPE_DISK, _IOPOL_SCOPE_THREAD)
         if previous < 0:
             raise OSError(ctypes.get_errno(), "getiopolicy_np failed")
@@ -72,7 +79,7 @@ def background_disk_io() -> Iterator[None]:
                 raise OSError(ctypes.get_errno(), "setiopolicy_np failed")
             changed = True
     except (AttributeError, OSError) as error:
-        logger.warning("background disk priority unavailable: {}", error)
+        logger.warning("background disk priority unavailable: {}", type(error).__name__)
 
     try:
         yield
@@ -87,8 +94,8 @@ def log_darwin_resource_policy(logger) -> None:
     if sys.platform != "darwin":
         return
     try:
-        libc = _disk_policy_libc()
-        get_io = libc.getiopolicy_np
+        libc = ctypes.CDLL(None, use_errno=True)
+        get_io = _disk_policy_reader(libc)
         policies = []
         for scope in (_IOPOL_SCOPE_PROCESS, _IOPOL_SCOPE_THREAD):
             value = get_io(_IOPOL_TYPE_DISK, scope)
