@@ -84,7 +84,7 @@ async function openPlan(page: Page, request: APIRequestContext, width: number, t
 	const entry = withPlanContract({
 		plan: { id: `plan-${threadId}`, owner_kind: 'thread', owner_id: threadId, state: 'active', revision: 1, updated_at: ago(0) },
 		owner: { label: 'Conversation', project_id: null, thread_id: threadId },
-		progress: { done: 4, total: NODES.length, open: NODES.length - 4, liveness: 'advancing' },
+		progress: { done: 4, total: NODES.length, open: NODES.length - 4, open_above: NODES.length - 4, liveness: 'advancing' },
 		current_node_ids: ['check'], next_node_ids: [], nodes: NODES,
 	} as never);
 	await page.route(`**/api/plans/operator/threads/${threadId}**`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({

@@ -101,7 +101,7 @@ async def _settle_process_exit(
     async with live.event_lock:
         if live.corsia_turn != identity or live.pending_process_exit != pending:
             return TurnTerminalResult.CONFLICTING_TERMINAL, False, False
-        await persist_completed_terminal_results(
+        saved = await persist_completed_terminal_results(
             identity.turn_id, pending.stderr, db=db,
         )
         await settle_missing_tool_results(
@@ -112,7 +112,7 @@ async def _settle_process_exit(
         stopped = live.checkpoint_wait_scope.stop_requested
         if verdict is not _UNCHECKED and not stopped and login_race_answered(detail, verdict):
             error = ClaudeLoginRaceEnd(str(error))
-        elif not stopped and is_corsia_fault(pending.stderr):  # ours: the one re-run answers (#1853)
+        elif not stopped and is_corsia_fault(pending.stderr, saved):  # ours: the one re-run answers (#1853)
             error = CorsiaFaultEnd(str(error))
         terminal = await claim_terminal(live, "error", error, db=db, identity=identity, defer_drive=defer_drive)
         result = terminal.result if isinstance(terminal, TerminalSettlement) else terminal
