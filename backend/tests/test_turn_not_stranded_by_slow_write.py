@@ -14,6 +14,7 @@ import pytest
 from cc_runtime_fixtures import StubCCInvocation, _seed_parent, cc_target, child_db  # noqa: F401
 from test_cc_tool_failure_fence import _live_with_result_step
 from test_cc_tool_result_echo_binding import _seed_thread
+from test_discarded_turn_driver import _suspend
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
 
@@ -133,7 +134,7 @@ async def test_exit_settles_when_the_tool_was_saving_its_result(isolated_db, mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step", ["admission", "publication", "idle_start", "eval"])
+@pytest.mark.parametrize("step", ["admission", "publication", "claimed_rows", "idle_start", "announcement", "eval"])
 async def test_cancelled_starter_ends_the_turn_it_claimed(isolated_db, monkeypatch, step):
     """Whatever step the cancellation lands on, the committed Turn is ended."""
     from eval.endpoint import run_eval_turn
@@ -152,11 +153,12 @@ async def test_cancelled_starter_ends_the_turn_it_claimed(isolated_db, monkeypat
     def slow(write):
         return _held_after_commit(write, committed, release)
 
-    async def slow_publication(_thread_id):
-        committed.set()
-        await asyncio.sleep(20)
+    async def slow_publication(_thread_or_batch):
+        if not committed.is_set():  # the rows are published again once the Turn has ended
+            committed.set()
+            await asyncio.sleep(20)
 
-    if step == "idle_start":
+    if step in ("idle_start", "announcement"):
         from infra.input_admission import accept_thread_input
 
         accept_thread_input(
@@ -164,7 +166,10 @@ async def test_cancelled_starter_ends_the_turn_it_claimed(isolated_db, monkeypat
             message_id="input-1", created_at="t", db=db,
         )
         db.commit()
-        monkeypatch.setattr(thread_inputs, "start_idle_turn", slow(thread_inputs.start_idle_turn))
+        if step == "idle_start":
+            monkeypatch.setattr(thread_inputs, "start_idle_turn", slow(thread_inputs.start_idle_turn))
+        else:
+            monkeypatch.setattr(thread_execution, "announce_successor_turn", slow_publication)
         starting = thread_execution.drive_idle_thread("target")
     elif step == "eval":
         monkeypatch.setattr(thread_driver, "admit_input", slow(thread_driver.admit_input))
@@ -174,6 +179,8 @@ async def test_cancelled_starter_ends_the_turn_it_claimed(isolated_db, monkeypat
     else:
         if step == "admission":
             monkeypatch.setattr(input_preparation, "admit_input", slow(input_preparation.admit_input))
+        elif step == "claimed_rows":
+            monkeypatch.setattr(thread_execution, "_broadcast_batch", slow_publication)
         else:
             monkeypatch.setattr(send_service, "broadcast_newest_error", slow_publication)
         starting = send_service.send_thread_input(
@@ -196,29 +203,30 @@ async def test_cancelled_starter_ends_the_turn_it_claimed(isolated_db, monkeypat
         db.close()
 
 
+class _ChildSession(StubCCInvocation):
+    returncode = None
+
+    def __init__(self, **kwargs):
+        self.mcp_config = kwargs["mcp_config"]
+
+    async def start(self):
+        return None
+
+    async def terminate(self):
+        self.returncode = 0
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("lost_at", "status"), [("admission", "cancelled"), ("marker", "error")])
 async def test_failed_child_start_ends_the_turn_it_claimed(child_db, monkeypatch, lost_at, status):  # noqa: F811
     """A child's first Turn is committed before its process owns it: a start lost there ends it."""
     from subagents import cc_runtime, cc_spawn
 
-    class Session(StubCCInvocation):
-        returncode = None
-
-        def __init__(self, **kwargs):
-            self.mcp_config = kwargs["mcp_config"]
-
-        async def start(self):
-            return None
-
-        async def terminate(self):
-            self.returncode = 0
-
     def locked(*_args, **_kwargs):
         raise sqlite3.OperationalError("database is locked")
 
     committed, release = threading.Event(), threading.Event()
-    monkeypatch.setattr(cc_spawn, "CCStreamSession", Session)
+    monkeypatch.setattr(cc_spawn, "CCStreamSession", _ChildSession)
     monkeypatch.setattr(cc_spawn, "_validate_working_dir", lambda *_args: None)
     if lost_at == "admission":
         monkeypatch.setattr(cc_spawn, "admit_input", _held_after_commit(cc_spawn.admit_input, committed, release))
@@ -242,4 +250,44 @@ async def test_failed_child_start_ends_the_turn_it_claimed(child_db, monkeypatch
     finally:
         release.set()
         await asyncio.gather(start, return_exceptions=True)
+        cc_runtime._LIVE.reset()
+
+
+@pytest.mark.asyncio
+async def test_a_discarded_child_start_submits_no_database_job(child_db, monkeypatch):  # noqa: F811
+    """A start nobody will resume can't finish an await (#4429): startup recovery ends its Turn."""
+    from infra import db_async
+    from subagents import cc_runtime, cc_spawn
+
+    parked, jobs = asyncio.Event(), []
+    run_in_db = cc_spawn.run_in_db
+
+    async def park_at_marker(write, *args, **kwargs):
+        if write is not cc_spawn.persist_subagent_marker:
+            return await run_in_db(write, *args, **kwargs)
+        parked.set()
+        await asyncio.get_running_loop().create_future()
+
+    async def no_cleanup(*_args):
+        return None
+
+    monkeypatch.setattr(cc_spawn, "CCStreamSession", _ChildSession)
+    monkeypatch.setattr(cc_spawn, "_validate_working_dir", lambda *_args: None)
+    monkeypatch.setattr(cc_spawn, "run_in_db", park_at_marker)
+    monkeypatch.setattr(cc_spawn, "_cleanup_failed_start", no_cleanup)
+    _seed_parent(child_db)
+    start = cc_runtime.spawn(
+        "parent", "task", binary="claude", target=cc_target("sonnet"), broadcast=lambda *_args: None,
+    )
+    try:
+        await _suspend(start, parked)
+        submit = db_async._pool.submit
+        monkeypatch.setattr(db_async._pool, "submit", lambda fn, *a, **k: jobs.append(fn) or submit(fn, *a, **k))
+
+        start.close()
+
+        assert jobs == []
+        turn = child_db.execute("SELECT id FROM active_turns WHERE thread_id != 'parent'").fetchone()
+        assert _status(child_db, turn["id"]) == "running"
+    finally:
         cc_runtime._LIVE.reset()

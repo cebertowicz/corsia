@@ -155,6 +155,8 @@ async def _start_process(prepared: PreparedCCSpawn) -> None:
                 prepared.name,
                 None,
             )
+        except GeneratorExit:  # discarded, so no await can finish: startup recovery ends the Turn
+            raise
         except BaseException as error:  # the process does not own the Turn yet: end it here
             if isinstance(admission.batch, ClaimedBatch):
                 from infra.failed_child_admission import settle_failed_batch

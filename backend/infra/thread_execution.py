@@ -188,11 +188,11 @@ async def execute_claimed_batch(
     after_manifest_before_dispatch=None, announce_claim: bool = False,
 ) -> SendResult | InboxQueuedInput:
     """Prepare and hand one claimed FIFO batch; ``announce_claim``: no sender shows it working."""
-    await _broadcast_batch(batch)
-    if announce_claim:
-        await announce_successor_turn(batch)
     evidence = ProviderWriteEvidence()
     try:
+        await _broadcast_batch(batch)
+        if announce_claim:
+            await announce_successor_turn(batch)
         return await _execute_claimed_batch(
             batch,
             evidence=evidence,
