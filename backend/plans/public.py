@@ -312,6 +312,7 @@ from plans.delegation_child_lifecycle import (
     notify_silent_children, notify_stopped_open, notify_turn_error,
     on_child_thread_archived, on_child_thread_ended, silent_children,
 )
+from plans.delegation_lost_ask import notify_ask_not_run
 from plans.delegation_turn_end import on_worker_turn_end
 from plans.delegation_reply import plan_is_empty as plan_is_empty
 from plans.delegation_needs import answer as answer_worker_needs
