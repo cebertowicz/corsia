@@ -29,7 +29,7 @@
 	{#if notice}{@render notice()}{/if}
 	<div class="canvas" class:pinned>
 		<div class="box">
-			<div class="scroll">
+			<div class="scroll" data-notice-scroll>
 				<div class="content" class:pinned>{@render body()}</div>
 			</div>
 			{#if band}{@render band()}{/if}
@@ -40,7 +40,7 @@
 <style>
 	.panel {
 		position: relative; height: 100%; display: flex; flex-direction: column; min-width: 0; min-height: 0;
-		box-sizing: border-box; padding-top: var(--header-bottom); background: var(--bg-primary);
+		box-sizing: border-box; padding-top: calc(var(--header-bottom) + var(--panel-notice-room, var(--status-reading-height, 0px))); background: var(--bg-primary);
 	}
 	/* The tab row sits in the header band, as the document pane's does. */
 	.panel-strip {
