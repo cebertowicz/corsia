@@ -94,14 +94,20 @@ class _LaunchedTransport(BaseSubprocessTransport):
     def __init__(self, loop, protocol, argv, stdin, stdout, stderr, *, waiter, child: _Child, popen) -> None:
         self._child = child
         super().__init__(loop, protocol, argv, False, stdin, stdout, stderr, 0, waiter=waiter, popen=popen)
-        child.exited.add_done_callback(lambda exited: self._process_exited(exited.result()))
+        child.exited.add_done_callback(lambda _exited: self._record_exit())
 
     def _start(self, *, popen: subprocess.Popen, **_options: Any) -> None:
         self._proc = popen
 
+    def _record_exit(self) -> None:
+        if self._returncode is None:
+            self._process_exited(self._child.exited.result())
+
     async def _wait(self) -> int:
         # Python 3.11 answers only once the pipes are closed too, which a grandchild can delay.
-        return await asyncio.shield(self._child.exited)
+        code = await asyncio.shield(self._child.exited)
+        self._record_exit()  # a caller can wake before the callback above has run
+        return code
 
 
 async def _subprocess_exec(

@@ -107,6 +107,24 @@ def test_a_child_talks_and_reports_its_exit_as_before():
     _on_server_loop(main)
 
 
+def test_the_exit_code_is_there_as_soon_as_wait_answers(monkeypatch):
+    async def main() -> None:
+        exiting, reap = asyncio.Event(), child_launch._Child._reap
+
+        def reap_with_a_caller_already_waking(self, popen):
+            exiting.set()  # queues the caller below ahead of whatever the exit itself queues
+            reap(self, popen)
+
+        monkeypatch.setattr(child_launch._Child, "_reap", reap_with_a_caller_already_waking)
+        child = await asyncio.create_subprocess_exec("sh", "-c", "read line; exit 7", stdin=PIPE)
+        child.stdin.write(b"\n")
+        await exiting.wait()
+        assert await child.wait() == 7
+        assert child.returncode == 7
+
+    _on_server_loop(main)
+
+
 def test_a_stopped_child_is_not_taken_for_a_finished_one():
     async def main() -> None:
         child = await asyncio.create_subprocess_exec("cat", stdin=PIPE, stdout=PIPE)
