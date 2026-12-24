@@ -32,6 +32,7 @@ def model_catalog():
         "experimental_supported_tools": ["clock", "request_user_input_async", "send_message_to_user_async"],
         "tool_mode": "code_mode_only", "multi_agent_version": "v2",
         "supports_search_tool": True, "use_responses_lite": True,
+        "defer_environment_context": True,
     }]}
 
 
@@ -142,6 +143,8 @@ async def test_pinned_binary_full_tools_cold_start_and_process_resume(tmp_path, 
             await client.complete_turn(provider_id)
 
     assert endpoint.unexpected == []  # Includes auth URLs and external proxy attempts.
+    # Codex 0.180.0 asks for vendor-set feature switches unless the launch turns them off.
+    assert not [path for path in endpoint.local_services if "statsig" in path]
     assert endpoint.chatgpt_requests == len(endpoint.requests) == 2
     assert endpoint.account_checks >= 2  # Real ChatGPT workspace routing, once per process.
     for request in endpoint.requests:

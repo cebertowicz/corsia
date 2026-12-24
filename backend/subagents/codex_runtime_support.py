@@ -323,7 +323,9 @@ async def retire_stale_login_session(thread_id: str) -> None:
     session = _APP_SESSIONS.get(thread_id)
     if session is None or not await run_in_db(session_login_stale, session, db=None):
         return
-    await terminate_app_session(thread_id)
+    # Stop can abandon the caller's lock during the check, and a newer turn store its own session.
+    if _APP_SESSIONS.get(thread_id) is session:
+        await terminate_app_session(thread_id)
 
 
 def _stable_hash(value: object) -> str:
