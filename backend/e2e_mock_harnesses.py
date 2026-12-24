@@ -40,7 +40,7 @@ def connect_fixture_harnesses(db, binaries: dict[str, str | None], rows, now: st
                    VALUES (?, 'cli', ?, ?, 'available', 'global', ?, ?)""",
                 (f"mock-{harness}", harness, json.dumps(config), now, now),
             )
-            _sign_in_default(harness, [row for row in rows if row[1] == harness], db=connection)
+            sign_in_default(harness, [row for row in rows if row[1] == harness], db=connection)
             if harness == "codex" and codex_version is not None:
                 # The envelope is the clock the stale check reads, so it carries this sweep's moment
                 # rather than the fixed date the seeded catalog rows carry: an old date reads as stale
@@ -65,7 +65,7 @@ def _probed_version(binary: str) -> str:
         return reader.submit(asyncio.run, binary_version(binary)).result()
 
 
-def _sign_in_default(harness: str, rows, *, db) -> None:
+def sign_in_default(harness: str, rows, *, db) -> None:
     """A signed-in Default whose ready discovery lists the fixture models.
 
     The catalog reads a harness model's availability and window from discovery alone, so each
@@ -74,17 +74,32 @@ def _sign_in_default(harness: str, rows, *, db) -> None:
     so the Codex Default carries one listing the fixture slugs.
     Idempotent, so a crash-restart over the same state keeps the account its threads are bound to.
     """
-    from connections.account_evidence import mark_discovery
-    from connections.account_receipts import capture_receipt
-    from connections.vendor_accounts import add_account, default_on_first_signin, resolve_account_id, set_account_state
+    from connections.vendor_accounts import default_on_first_signin, resolve_account_id
 
     if resolve_account_id(harness, db=db) is not None:
         return
-    account = add_account(harness, "Default", db=db)
+    account = signed_in_account(harness, "Default", db=db)
+    default_on_first_signin(account, db=db)
+    publish_discovery(account, rows, db=db)
+    logger.info("Fixture {} account signed in: {}", harness, account["id"])
+
+
+def signed_in_account(harness: str, name: str, *, db) -> dict:
+    """A new signed-in account; a Codex one holds the auth file its launch needs."""
+    from connections.vendor_accounts import add_account, set_account_state
+
+    account = add_account(harness, name, db=db)
     if harness == "codex":
         (Path(account["source_home"]) / "auth.json").write_text(json.dumps(_CODEX_AUTH))
-    account = set_account_state(account["id"], "signed_in", expected_revision=account["revision"], db=db)
-    default_on_first_signin(account, db=db)
+    return set_account_state(account["id"], "signed_in", expected_revision=account["revision"], db=db)
+
+
+def publish_discovery(account: dict, rows, *, db) -> None:
+    """Mark the account's discovery ready with the fixture rows, and for Codex publish its model cache."""
+    from connections.account_evidence import mark_discovery
+    from connections.account_receipts import capture_receipt
+
+    harness = account["provider"]
     receipt = capture_receipt(harness, account_id=account["id"], db=db)
     models = {model_id: {"available": True, "context_window": window, "display_name": display_name,
                          "resolved_identity": slug}
@@ -94,7 +109,6 @@ def _sign_in_default(harness: str, rows, *, db) -> None:
     if not mark_discovery(account["id"], receipt=receipt, status="ready", models=models,
                           cache_receipt=cache, db=db):
         raise RuntimeError(f"fixture {harness} account discovery was not published")
-    logger.info("Fixture {} account signed in: {}", harness, account["id"])
 
 
 def _codex_model_cache(runtime_home: Path, slugs) -> dict:
