@@ -16,7 +16,7 @@ from core.turn_core import (
     TurnTerminalResult,
     commit_turn_terminal,
 )
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.plan_limit_continue import rerun_queued
 from infra.queries import insert_message
 from infra.send_broadcast import broadcast_message_rows, broadcast_stored_message
@@ -308,7 +308,7 @@ async def _on_thread_started(ctx, ev: dict) -> None:
             ctx.live.session, rollout_path, ev.get("_corsia_checkpoint_generation_id")),
     )
     if artifact:
-        notify_changed(artifact)
+        await run_read(notify_changed, artifact)
 
 
 async def _on_text_delta(ctx, ev: dict) -> None:
