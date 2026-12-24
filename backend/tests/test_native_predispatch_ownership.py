@@ -170,7 +170,12 @@ async def test_native_warm_wait_has_one_turn_owner(
             from subagents import cc_runtime, codex_runtime
             from thread import runtime_boundary
 
-            monkeypatch.setattr(runtime_boundary, '_DESTRUCTIVE_QUIESCE_TIMEOUT_S', 0.05)
+            # No shortened stop limit here. This case asks that the boundary
+            # quiesce the pre-dispatch turn, and a healthy stop returns the
+            # moment it ends, so the production limit is what a real failure
+            # waits out -- 10 s, still far inside the runner's per-test bound.
+            # A limit cut to 50 ms instead failed on a busy machine while the
+            # product stopped in single-digit milliseconds (#4584).
             monkeypatch.setattr(cc_runtime, 'stop', AsyncMock(return_value=False))
             monkeypatch.setattr(codex_runtime, 'stop', AsyncMock(return_value=False))
             effects = await runtime_boundary.quiesce_exact_turn_owner(
