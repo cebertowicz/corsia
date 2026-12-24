@@ -207,8 +207,8 @@ class FrameWatch:
             self._answered(self._asked.pop(ident), None)
         for ident in [ident for ident, step in self._steps.items() if step.session == session]:
             self._unseen(self._steps.pop(ident))
-        for ident in [ident for ident, frame in self._frames.items() if frame.session == session]:
-            del self._frames[ident]
+        for shown in [shown for shown, frame in self._frames.items() if frame.session == session]:
+            del self._frames[shown]
 
     def _unseen(self, step: _Step) -> None:
         self._missed(self._domains if step.domain is None else self._domains & {step.domain})
