@@ -283,14 +283,12 @@ def endpoint_failure_of(error: BaseException) -> str | None:
 def http_status_of(error: BaseException) -> int | None:
     """The first HTTP status on ``error``'s :func:`exception_chain`, else None.
 
-    Reads the client libraries from ``sys.modules`` and never imports one: an
-    exception of a library's class can exist only once that library is loaded,
-    and a cold import here runs on the event loop (a provider-error path), which
-    froze it for seconds the first time a fresh process hit a provider error.
+    Never imports a client library: this runs on the event loop (a provider-error
+    path), and a cold import there froze it for seconds the first time a fresh
+    process hit a provider error.
     """
-    modules = {name: sys.modules.get(name) for name in ("httpx", "openai", "anthropic", "litellm")}
     for current in exception_chain(error):
-        status = _http_status(current, **modules)
+        status = _http_status(current)
         if status is not None:
             return status
     return None
@@ -313,15 +311,22 @@ def exception_chain(error: BaseException) -> Iterator[BaseException]:
         )
 
 
-def _http_status(error, httpx, openai, anthropic, litellm) -> int | None:
-    # Each library is None when it is not loaded; no exception can be its class then.
+def _loaded_class(library: str, name: str) -> Any:
+    """``library``'s class ``name``, or ``()``, which nothing is an instance of.
+
+    An exception can be of that class only once it exists, so a library that is
+    not loaded, or that another thread is still importing, has none to match.
+    """
+    return getattr(sys.modules.get(library), name, ())
+
+
+def _http_status(error: Any) -> int | None:
     # litellm's catch-all APIConnectionError carries a synthetic 500.
-    if litellm is not None and isinstance(error, litellm.APIConnectionError):
+    if isinstance(error, _loaded_class("litellm", "APIConnectionError")):
         return None
-    for client in (openai, anthropic):
-        if client is not None and isinstance(error, client.APIStatusError):
-            return error.status_code
-    if httpx is not None and isinstance(error, httpx.HTTPStatusError):
+    if isinstance(error, (_loaded_class("openai", "APIStatusError"), _loaded_class("anthropic", "APIStatusError"))):
+        return error.status_code
+    if isinstance(error, _loaded_class("httpx", "HTTPStatusError")):
         return error.response.status_code
     return None
 

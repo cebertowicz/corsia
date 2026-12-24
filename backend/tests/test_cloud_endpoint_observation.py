@@ -287,6 +287,24 @@ def test_reading_a_status_never_imports_a_client_library(monkeypatch) -> None:
     assert not {"anthropic", "openai", "litellm"} & set(sys.modules)
 
 
+def test_a_status_is_read_while_another_thread_is_still_importing_a_library(monkeypatch) -> None:
+    # A half-imported module is already in sys.modules, without its classes.
+    import sys
+    import types
+
+    from llm.server_observation import http_status_of
+
+    for name in ("anthropic", "openai", "litellm"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+
+    request = httpx.Request("POST", f"{_CLOUD_BASE}/chat/completions")
+    refused = httpx.HTTPStatusError(
+        "refused", request=request, response=httpx.Response(403, request=request),
+    )
+    assert http_status_of(RuntimeError("boom")) is None
+    assert http_status_of(refused) == 403
+
+
 @pytest.mark.asyncio
 async def test_an_auth_offline_endpoint_recovers_by_rediscovery_restoring_only_listed_rows(
     isolated_db, listing, monkeypatch,
