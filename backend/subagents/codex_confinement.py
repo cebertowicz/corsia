@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import tomllib
 from pathlib import Path
 
 from infra.database import get_db
@@ -40,6 +41,12 @@ CONFIG = (
     "features.tool_search=false",
     "notify=[]",
 )
+# Codex's config/read reply leaves these launch settings out, so a start can't compare them.
+# The capture test covers what they turn off, and fails if a version starts reporting them.
+UNREPORTED_SETTINGS = frozenset({
+    "tools.experimental_request_user_input.enabled",
+    "tools.update_plan.enabled",
+})
 
 
 def confined_dirs(thread_id: str | None):
@@ -122,11 +129,25 @@ async def verify_version(binary: str | None = None) -> None:
         )
 
 
-def features_off() -> frozenset[str]:
-    """Every Codex feature a confined launch turns off, read from its own switches."""
+def _launch_args() -> list[str]:
     from subagents.managed_launch import codex_app_server_governance_args
 
-    args = [*codex_app_server_governance_args(), *config_args()]
+    return [*codex_app_server_governance_args(), *config_args()]
+
+
+def launch_settings() -> dict[str, object]:
+    """Every setting other than a feature that a confined launch fixes, with its value."""
+    args = _launch_args()
+    pairs = [value.partition("=") for flag, value in zip(args, args[1:]) if flag == "-c"]
+    return {
+        name: tomllib.loads(f"value={raw}")["value"]
+        for name, _, raw in pairs if not name.startswith("features.")
+    }
+
+
+def features_off() -> frozenset[str]:
+    """Every Codex feature a confined launch turns off, read from its own switches."""
+    args = _launch_args()
     disabled = {name for flag, name in zip(args, args[1:]) if flag == "--disable"}
     return frozenset(disabled | {
         value.removeprefix("features.").removesuffix("=false")
@@ -135,18 +156,17 @@ def features_off() -> frozenset[str]:
 
 
 async def assert_captured_launch(session) -> None:
-    """Refuse a confined start unless Codex runs with the features and settings the capture checked.
+    """Refuse a confined start unless Codex reports the features and settings the capture ran with.
 
     Asks Codex what it resolved, not what CORSIA passed. A partial or unreadable
-    reply refuses too.
+    reply refuses too, and so does no reply or Codex exiting. UNREPORTED_SETTINGS
+    are the launch settings this can't see.
     """
-    from subagents.codex_app_server_errors import CodexAppServerError
-
     if not session.confined:
         return
     try:
         changed = await _changed_features(session) or await _changed_settings(session)
-    except (CodexAppServerError, AttributeError, KeyError, TypeError, ValueError) as exc:
+    except (RuntimeError, OSError, AttributeError, KeyError, TypeError, ValueError) as exc:
         # The error can quote the settings themselves, so only its kind is kept.
         log.warning("Read-only Codex agent refused: Codex settings unreadable: %s", type(exc).__name__)
         raise ConfinementRefused(_NOT_LIMITED_TO_READING) from None
@@ -178,12 +198,23 @@ async def _changed_settings(session) -> set[str]:
 
     home = Path(session.codex_home) if session.codex_home else None
     captured = {
+        **launch_settings(),
         "mcp_servers": {},
-        "notify": [],
         "model_catalog_json": str(governed_codex_model_catalog_path(home, confined=True)),
     }
     reply = await session._request("config/read", {"includeLayers": False, "cwd": session.working_dir})
-    return {name for name, value in captured.items() if reply["config"][name] != value}
+    return {
+        name for name, value in captured.items()
+        if name not in UNREPORTED_SETTINGS and _reported(reply["config"], name) != value
+    }
+
+
+def _reported(config: dict, name: str) -> object:
+    """The value at a dotted setting name; one that is missing raises."""
+    value: object = config
+    for part in name.split("."):
+        value = value[part]  # type: ignore[index]
+    return value
 
 
 def tool_surface(working_dir: str, session, confined: bool = False):

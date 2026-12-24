@@ -36,6 +36,10 @@ for line in sys.stdin:
                "thread/start": {{"result": {{"thread": {{"id": "provider-thread"}}}}}},
                "thread/resume": {{"result": {{"thread": {{"id": "provider-thread"}}}}}}}}
     reply = replies.get(message["method"], {{"result": {{}}}})
+    if reply == "exits":
+        raise SystemExit
+    if reply == "never answers":
+        continue
     print(json.dumps({{"id": message["id"], **reply}}), flush=True)
 """
 
@@ -55,7 +59,9 @@ def rows(cursor=None, **changed):
 def settings(tmp_path, **changed):
     """Codex's reply on a launch nobody else changed; None leaves a setting out."""
     own_list = tmp_path.resolve() / "home" / "corsia-confined-model-catalog.json"
-    read = {"model_provider": "openai", "mcp_servers": {}, "notify": [], "model_catalog_json": str(own_list), **changed}
+    read = {"model_provider": "openai", "mcp_servers": {}, "notify": [], "model_catalog_json": str(own_list),
+            "project_doc_max_bytes": 0, "web_search": "disabled", "orchestrator": {"skills": {"enabled": False}},
+            "skills": {"include_instructions": False, "bundled": {"enabled": False}}, **changed}
     return {"result": {"origins": {}, "config": {name: value for name, value in read.items() if value is not None}}}
 
 
@@ -138,10 +144,18 @@ SERVER = {"org": {"command": "/private/ORG-VALUE"}}
     ({"notify": ["/private/ORG-VALUE"]}, "not as checked: notify"),
     ({"model_catalog_json": "/private/ORG-VALUE"}, "not as checked: model_catalog_json"),
     ({"mcp_servers": SERVER, "notify": ["/private/ORG-VALUE"]}, "not as checked: mcp_servers, notify"),
+    ({"project_doc_max_bytes": 32768}, "not as checked: project_doc_max_bytes"),
+    ({"web_search": "live"}, "not as checked: web_search"),
+    ({"orchestrator": {"skills": {"enabled": True}}}, "not as checked: orchestrator.skills.enabled"),
+    ({"skills": {"include_instructions": True, "bundled": {"enabled": True}}},
+     "not as checked: skills.bundled.enabled, skills.include_instructions"),
+    ({"skills": {"include_instructions": False}}, "unreadable: KeyError"),
+    ({"orchestrator": {"skills": None}}, "unreadable: TypeError"),
     ({"mcp_servers": None}, "unreadable: KeyError"),
     ({"notify": None}, "unreadable: KeyError"),
     ({"model_catalog_json": None}, "unreadable: KeyError"),
-], ids=["tool-server", "command", "model-list", "two", "no-servers", "no-command", "no-model-list"])
+], ids=["tool-server", "command", "model-list", "two", "project-docs", "web-search", "orchestrator-skills", "skills",
+        "part-of-skills", "null-skills", "no-servers", "no-command", "no-model-list"])
 @pytest.mark.asyncio
 async def test_refuses_a_setting_that_differs(tmp_path, monkeypatch, caplog, provider_thread, changed, logged):
     with pytest.raises(ConfinementRefused) as error:
@@ -165,6 +179,26 @@ async def test_refuses_when_settings_cannot_be_read(tmp_path, monkeypatch, caplo
     assert "ORG-VALUE" not in caplog.text + "".join(traceback.format_exception(error.value))
 
 
+@pytest.mark.parametrize("asked", ["experimentalFeature/list", "config/read"])
+@pytest.mark.parametrize("happens", ["exits", "never answers"])
+@pytest.mark.asyncio
+async def test_refuses_when_codex_exits_or_never_answers(tmp_path, monkeypatch, provider_thread, asked, happens):
+    real_request = CodexAppServerSession._request
+
+    async def request(self, method, *args, **kwargs):
+        # Only the silent request gets the short wait, so a slow process start can't fail this test.
+        if (method, happens) == (asked, "never answers"):
+            monkeypatch.setattr("subagents.codex_app_server.REQUEST_TIMEOUT", 0.5)
+        return await real_request(self, method, *args, **kwargs)
+
+    monkeypatch.setattr(CodexAppServerSession, "_request", request)
+    features, read = (happens, None) if asked == "experimentalFeature/list" else (rows(), happens)
+    with pytest.raises(ConfinementRefused) as error:
+        await start(tmp_path, monkeypatch, features, provider_thread, config_read=read)
+    assert str(error.value) == REFUSED
+    assert sent(tmp_path)[-1] == asked
+
+
 @pytest.mark.asyncio
 async def test_an_ordinary_agent_is_not_asked(tmp_path, monkeypatch, provider_thread):
     await start(tmp_path, monkeypatch, rows(shell_tool=True), provider_thread, confined=False)
@@ -172,10 +206,22 @@ async def test_an_ordinary_agent_is_not_asked(tmp_path, monkeypatch, provider_th
     assert sent(tmp_path) == ["initialize", "initialized", opened]
 
 
-def test_every_switch_a_confined_launch_turns_off_is_checked():
+def confined_cmd():
     session = CodexAppServerSession(binary="fake", task="review", dynamic_tools=definitions(), control_only=True)
     session.confined = True
-    cmd = session.build_cmd()
+    return session.build_cmd()
+
+
+def test_every_setting_a_confined_launch_fixes_is_checked():
+    cmd = confined_cmd()
+    fixed = {cmd[at + 1].split("=")[0] for at, part in enumerate(cmd) if part == "-c"}
+    fixed = {name for name in fixed if not name.startswith("features.")}
+    assert confinement.launch_settings().keys() == fixed
+    assert confinement.UNREPORTED_SETTINGS < fixed
+
+
+def test_every_switch_a_confined_launch_turns_off_is_checked():
+    cmd = confined_cmd()
     named = {cmd[at + 1] for at, part in enumerate(cmd) if part == "--disable"}
     named |= {part.split("=")[0].removeprefix("features.") for part in cmd if part.startswith("features.")}
     assert confinement.features_off() == named

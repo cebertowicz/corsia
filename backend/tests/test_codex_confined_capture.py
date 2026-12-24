@@ -136,6 +136,10 @@ async def test_pinned_binary_full_tools_cold_start_and_process_resume(tmp_path, 
         async with AppServerClient(cold) as client:
             effective_config = await client.rpc("config/read", {"includeLayers": False})
             assert "hostile" not in json.dumps(effective_config)
+            # A setting Codex starts to report must join the start check.
+            for name in confinement.UNREPORTED_SETTINGS:
+                with pytest.raises((KeyError, TypeError)):
+                    confinement._reported(effective_config["config"], name)
             account = await client.rpc("account/read", {"refreshToken": False})
             assert account["account"]["type"] == "chatgpt"
             # The start check must pass on the setup this capture proves.
