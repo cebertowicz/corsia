@@ -142,6 +142,11 @@ class CodexAppServerSession:
         """Expose the exact provider Turn currently owned by this session."""
         return self._active_turn_id
 
+    @property
+    def closing(self) -> bool:
+        """Whether a stop has begun; the process can still be exiting, but takes no new turn."""
+        return self._closing
+
     def build_cmd(self) -> list[str]:
         from subagents.codex_launch_policy import build_cmd
 
@@ -165,10 +170,7 @@ class CodexAppServerSession:
 
     def retain_completed_tool_failure(self, error: BaseException) -> None:
         """Latch ordered completed results for the existing transport-exit owner."""
-        from tools.recorded_call import (
-            CompletedToolFailure,
-            combine_completed_failures,
-        )
+        from tools.recorded_call import CompletedToolFailure, combine_completed_failures
 
         if not isinstance(error, CompletedToolFailure):
             raise TypeError("terminal tool failure must retain completed results")
@@ -595,9 +597,7 @@ class CodexAppServerSession:
             try:
                 await asyncio.wait_for(asyncio.shield(waiter), timeout=timeout)
             except asyncio.TimeoutError:
-                log.warning(
-                    "codex_app_server: interrupt did not complete in %ss", timeout
-                )
+                log.warning("codex_app_server: interrupt did not complete in %ss", timeout)
                 return False
         self._active_turn_id = None
         return True
