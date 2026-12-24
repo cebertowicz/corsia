@@ -230,7 +230,7 @@ async def _record_frame(profile: str | None, domain: str, form: page.SignInForm)
         key = (await form.session.call("Storage.getStorageKeyForFrame", frameId=form.frame_id)).get("storageKey")
         if browser_grant_frames.key_domain(key) != domain:
             raise ValueError("storage key of another site")
-        await asyncio.to_thread(browser_grant_records.observe_frame, profile, key)
+        await asyncio.to_thread(browser_grant_records.observe_frames, profile, [key])
     except Exception as exc:  # noqa: BLE001 - reduced to its type; the clear then says its record is partial
         log.warning("could not record the sign-in frame for %s (%s)", domain, type(exc).__name__)
         await asyncio.to_thread(browser_grant_records.frame_missed, profile, domain)

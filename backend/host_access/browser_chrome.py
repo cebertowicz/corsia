@@ -19,6 +19,7 @@ import psutil
 from host_access import browser_launch, browser_ports
 
 if TYPE_CHECKING:
+    from host_access.browser_frame_watch import FrameWatch
     from host_access.browser_ua_hints import HintKeeper
 
 LISTENER_UNVERIFIED = "managed browser listener ownership could not be verified"
@@ -79,12 +80,16 @@ class ChromeProcess:
     temporary_profile: Path | None
     endpoint: str = ""
     closed: bool = False
-    hints: HintKeeper | None = None  # Headless only: fills the version details a site can ask for (#3897).
+    hints: HintKeeper | None = None  # Connected to every page; headless, it fills their version details (#3897).
+    frames: FrameWatch | None = None  # Records the frames of sites recorded on the session's saved profile.
 
     @classmethod
     async def launch(cls, executable: str, *, profile: str | None, headless: bool, ua: str | None,
-                     record: tuple[Path, str]) -> ChromeProcess:
-        """Start Chrome and write its record to ``record`` (socket directory, session) before any wait."""
+                     record: tuple[Path, str], site_profile: str | None = None) -> ChromeProcess:
+        """Start Chrome and write its record to ``record`` (socket directory, session) before any wait.
+
+        ``site_profile`` is the profile its sites are recorded on; a throwaway browser has one and no ``profile``.
+        """
         cdp, stream = browser_ports.reserve_pair()
         temporary = None
         child = None
@@ -141,9 +146,7 @@ class ChromeProcess:
                 try:
                     await asyncio.to_thread(require_listener, child.pid, cdp_port)
                     owned.endpoint = await asyncio.to_thread(browser_endpoint, cdp_port)
-                    if headless and ua:  # Before any agent connects, so its first page is filled too.
-                        from host_access.browser_ua_hints import HintKeeper
-                        owned.hints = await HintKeeper.start(owned.endpoint, ua)
+                    await owned._watch(ua if headless else None, site_profile)
                     return owned
                 except (OSError, ValueError, RuntimeError, psutil.Error):
                     await asyncio.sleep(0.1)
@@ -161,6 +164,16 @@ class ChromeProcess:
         finally:
             if copy_lock is not None:
                 os.close(copy_lock)
+
+    async def _watch(self, ua: str | None, site_profile: str | None) -> None:
+        """Connect to every page before any agent does, so the first one is covered too."""
+        if site_profile and self.frames is None:
+            from host_access.browser_frame_watch import FrameWatch
+            self.frames = FrameWatch(site_profile)
+            await self.frames.start()
+        if ua or self.frames is not None:
+            from host_access.browser_ua_hints import HintKeeper
+            self.hints = await HintKeeper.start(self.endpoint, ua, self.frames)
 
     @property
     def exited(self) -> bool:
@@ -180,6 +193,9 @@ class ChromeProcess:
         if self.hints is not None:
             await self.hints.stop()
             self.hints = None
+        if self.frames is not None:
+            await self.frames.stop()
+            self.frames = None
         if self.endpoint and self.process.returncode is None:
             from host_access.browser_cdp import CdpClient
             with contextlib.suppress(Exception):

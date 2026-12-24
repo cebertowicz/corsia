@@ -208,8 +208,19 @@ async def clear_running(owner: Any, profile: str, domain: str, cause: str) -> No
                 records.release(profile, domain)
 
 
+async def _frames_written(runtime: Any, domain: str) -> bool:
+    """Wait until the frames this browser showed are in the record; whether it was watched and none is unanswered.
+
+    Only a browser CORSIA launched is watched (_endpoint says where it launches one).
+    """
+    frames = runtime.chrome and runtime.chrome.frames
+    return bool(frames and await frames.written(domain))
+
+
 async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> bool:
     """Clear every running holder; keep the record unless all were cleared. False keeps the fence."""
+    for runtime in await _holders(owner, profile):
+        await _frames_written(runtime, domain)
     entry = (await asyncio.to_thread(records.pending, profile)).get(domain)
     if entry is None:
         return True  # A newer clear or a launch already cleared it.
@@ -223,8 +234,8 @@ async def _clear_running(owner: Any, profile: str, domain: str, cause: str) -> b
         try:
             cleared = await _clear_runtime(owner, runtime, sites, origins, keys)
             holder_cleared |= cleared and runtime.record.profile == profile
-            # Only a browser CORSIA launched has its frames watched (_endpoint says where it launches one).
-            watched = watched and not (cleared and runtime.chrome is None)
+            if cleared:  # A frame seen while it was cleared is recorded before complete, which then keeps the record.
+                watched = await _frames_written(runtime, domain) and watched
         except Exception as exc:
             log.warning("site clear failed for %s (%s)", domain, type(exc).__name__)
             await _emit("clear_failed", cause)

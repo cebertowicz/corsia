@@ -177,12 +177,12 @@ def synthetic_browser(monkeypatch):
     # The server starts this fixture's Chrome on every platform, so a failed close can confirm it gone.
     monkeypatch.setattr(browser_session_reap, 'SERVER_STARTS_CHROME', True)
 
-    async def chrome_launch(executable, *, profile, headless, ua, record):
+    async def chrome_launch(executable, *, profile, headless, ua, record, site_profile):
         target = Path(profile) if profile else root / f'ephemeral-{len(fake.chrome_calls)}'
         argv = browser_chrome.chrome_argv(executable, 39400, target, headless=headless, ua=ua)
         fake.chrome_calls.append(argv)
         return SimpleNamespace(cdp_port=39400, endpoint='ws://127.0.0.1:39400/devtools/browser/fixture',
-                               stream_port=39401, release_stream=lambda: None, close=AsyncMock(), exited=False)
+                               stream_port=39401, release_stream=lambda: None, close=AsyncMock(), exited=False, frames=None)
 
     monkeypatch.setattr(browser_chrome.ChromeProcess, 'launch', chrome_launch)
     monkeypatch.setattr(browser_session_launch, 'sys', SimpleNamespace(platform='darwin'))

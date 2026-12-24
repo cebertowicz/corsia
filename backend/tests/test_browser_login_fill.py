@@ -189,7 +189,7 @@ async def test_a_frames_storage_key_is_recorded_before_typing_and_never_stops_th
         world, tmp_path, caplog, answer, recorded):
     profile = str(tmp_path / "profile")
     world.owner.runtime.record.site_profile = profile
-    for rows in (records._states, records._grants, records._generation, records._fences):
+    for rows in (records._states, records._grants, records._generation, records._fences, records._watched):
         rows.clear()
     records.arm(profile, SITE)
 

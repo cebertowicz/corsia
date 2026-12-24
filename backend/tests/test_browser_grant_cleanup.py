@@ -34,7 +34,7 @@ def runtime(profile):
     return SimpleNamespace(record=SimpleNamespace(profile=profile, site_profile=profile, copy_of=None, thread_id="thread",
                                                   binding=None),
                            action_lock=asyncio.Lock(), command_lock=asyncio.Lock(), attempt=None, leftover=False,
-                           chrome=SimpleNamespace(endpoint="ws://test", closed=False))
+                           chrome=SimpleNamespace(endpoint="ws://test", closed=False, frames=None))
 
 
 def owner(item):
@@ -464,7 +464,7 @@ def _copy_and_holder(tmp_path, monkeypatch, calls, cleared=None):
     copy = runtime(profile)
     copy.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="thread", thread_id="copy",
                                   session="s-copy", terminal_state="resetting")
-    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False)
+    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False, frames=None)
     parent = owner(holder)
     parent._sessions["copy"] = copy
 
@@ -554,7 +554,7 @@ async def test_a_copy_sign_in_never_replaces_one_the_holder_made_after_the_copy_
     copy = runtime(profile)
     copy.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="thread", thread_id="copy",
                                   session="s-copy", terminal_state="resetting")
-    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False)
+    copy.chrome = SimpleNamespace(endpoint="ws://copy", closed=False, frames=None)
     parent = owner(holder)
     parent._sessions["copy"] = copy
     started = tmp_path / "copy.json"
@@ -615,7 +615,7 @@ async def test_the_fence_stays_while_anything_still_needs_it(tmp_path, monkeypat
                                        terminal_state="running")
         parent._sessions["other"] = other
     elif case == "launched":
-        item.chrome = SimpleNamespace(endpoint="ws://test", closed=False)
+        item.chrome = SimpleNamespace(endpoint="ws://test", closed=False, frames=None)
     elif case == "copy":
         item.record = SimpleNamespace(profile=None, site_profile=profile, copy_of="other", thread_id="thread")
     elif case == "not_pending":
