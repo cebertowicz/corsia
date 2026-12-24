@@ -263,7 +263,7 @@ async def test_result_is_captured_before_install_and_then_wakes_thread(
 async def test_checkpoint_persists_one_per_call_usage_shape_for_all_harnesses_and_modes(
     isolated_db, monkeypatch, harness, mode, provider_usage, expected_usage,
 ):
-    """A durable checkpoint never exposes a flat session-total usage map."""
+    """A durable checkpoint never exposes a flat thread-total usage map."""
     from core import checkpoint_runtime as runtime
 
     _seed("thread-1")

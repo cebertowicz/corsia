@@ -64,7 +64,7 @@ Inputs (env vars, all optional unless noted):
       unset for every other caller.
 
 With none of the CORSIA_SEED_* vars set, only empty settings scaffolding
-plus the minimal smoke project/session rows are seeded.
+plus the minimal smoke project/thread rows are seeded.
 """
 
 import json
@@ -609,24 +609,24 @@ def main():
         )
         print(f"Created test project: {project_id[:8]}")
 
-    session_id = str(uuid.uuid4())
-    existing_session = wt.execute(
+    thread_id = str(uuid.uuid4())
+    existing_thread = wt.execute(
         "SELECT id FROM threads WHERE title = 'Smoke Test'"
     ).fetchone()
 
-    if existing_session:
-        session_id = existing_session["id"]
-        print(f"Test session already exists: {session_id[:8]}")
+    if existing_thread:
+        thread_id = existing_thread["id"]
+        print(f"Test thread already exists: {thread_id[:8]}")
     else:
         wt.execute(
             "INSERT INTO threads (id, user_id, title, model, project_id, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (session_id, owner, "Smoke Test", None, project_id, ts, ts),
+            (thread_id, owner, "Smoke Test", None, project_id, ts, ts),
         )
-        print(f"Created test session: {session_id[:8]}")
+        print(f"Created test thread: {thread_id[:8]}")
 
     if os.environ.get("CORSIA_SEED_MEASUREMENT_FIXTURE") == "1":
-        _seed_measurement_fixture(wt, session_id)
+        _seed_measurement_fixture(wt, thread_id)
 
     wt.commit()
     wt.close()
