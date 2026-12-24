@@ -11,6 +11,7 @@ import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -131,6 +132,8 @@ async def test_pinned_binary_full_tools_cold_start_and_process_resume(tmp_path, 
             assert "hostile" not in json.dumps(effective_config)
             account = await client.rpc("account/read", {"refreshToken": False})
             assert account["account"]["type"] == "chatgpt"
+            # The start check must pass on the setup this capture proves.
+            await confinement.assert_captured_features(SimpleNamespace(confined=True, _request=client.rpc))
             started = await client.rpc("thread/start", {
                 **params, "environments": [], "dynamicTools": to_dynamic_tool_specs(definitions()),
             })
@@ -139,6 +142,7 @@ async def test_pinned_binary_full_tools_cold_start_and_process_resume(tmp_path, 
         # Entire process is gone. Resume must restore persisted definitions only;
         # do not send dynamicTools, and keep native environment tools unavailable.
         async with AppServerClient(session(provider_id)) as client:
+            await confinement.assert_captured_features(SimpleNamespace(confined=True, _request=client.rpc))
             await client.rpc("thread/resume", {**params, "threadId": provider_id, "excludeTurns": True})
             await client.complete_turn(provider_id)
 

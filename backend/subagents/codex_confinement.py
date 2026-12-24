@@ -8,12 +8,19 @@ The harness process itself is not OS-sandboxed; paths are enforced by CORSIA.
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from infra.database import get_db
 from infra.thread_confinement import ConfinementRecordDamaged, read_dirs
 from subagents.cc_confinement import ConfinementRefused
 from subagents.codex_versions import CAPTURED_CODEX_VERSIONS, captured_versions
 from tools.confined_reads import UNTRUSTED_READ_TOOLS
+
+log = logging.getLogger(__name__)
+
+_NOT_LIMITED_TO_READING = (
+    "Couldn’t start this read-only agent on Codex: it couldn’t be limited to reading files. Choose another model."
+)
 
 # Each listed version passed the full-array capture on start and resume.
 # CONFIG keys appear in core/config.schema.json for every listed version;
@@ -62,14 +69,10 @@ def assert_tools(definitions) -> None:
     for definition in definitions:
         tool = definition.get("function", definition)
         if definition.get("type") != "function" or tool.get("name") not in UNTRUSTED_READ_TOOLS:
-            raise ConfinementRefused(
-                "Couldn’t start this read-only agent on Codex: it couldn’t be limited to reading files. Choose another model."
-            )
+            raise ConfinementRefused(_NOT_LIMITED_TO_READING)
         names.append(tool["name"])
     if len(names) != len(UNTRUSTED_READ_TOOLS) or set(names) != UNTRUSTED_READ_TOOLS:
-        raise ConfinementRefused(
-            "Couldn’t start this read-only agent on Codex: it couldn’t be limited to reading files. Choose another model."
-        )
+        raise ConfinementRefused(_NOT_LIMITED_TO_READING)
 
 
 def prepare_launch(session) -> None:
@@ -115,6 +118,49 @@ async def verify_version(binary: str | None = None) -> None:
             f"read-only agents work only on Codex {supported}. "
             "Switch Codex to one of those, or choose another model."
         )
+
+
+def features_off() -> frozenset[str]:
+    """Every Codex feature a confined launch turns off, read from its own switches."""
+    from subagents.managed_launch import codex_app_server_governance_args
+
+    args = [*codex_app_server_governance_args(), *config_args()]
+    disabled = {name for flag, name in zip(args, args[1:]) if flag == "--disable"}
+    return frozenset(disabled | {
+        value.removeprefix("features.").removesuffix("=false")
+        for value in args if value.startswith("features.") and value.endswith("=false")
+    })
+
+
+async def assert_captured_features(session) -> None:
+    """Refuse a confined start unless Codex runs with the features the capture checked.
+
+    That is each version's own defaults, minus everything CORSIA turns off. Asks
+    Codex what it resolved, not what CORSIA passed. Turning a default feature off
+    is fine. A switched-off feature missing from the reply, or a reply that is
+    partial or unreadable, refuses too.
+    """
+    from subagents.codex_app_server_errors import CodexAppServerError
+
+    if not session.confined:
+        return
+    try:
+        # Above the number of features any listed version has, so one page holds all.
+        reply = await session._request("experimentalFeature/list", {"limit": 1000})
+        rows = {row["name"]: (row["enabled"], row["defaultEnabled"]) for row in reply["data"]}
+        if reply.get("nextCursor"):
+            raise ValueError("the list is longer than one page")
+    except (CodexAppServerError, KeyError, TypeError, ValueError) as exc:
+        log.warning("Read-only Codex agent refused: feature settings unreadable: %s", exc)
+        raise ConfinementRefused(_NOT_LIMITED_TO_READING) from exc
+    off = features_off()
+    uncaptured = (off - rows.keys()) | {
+        name for name, (on, default) in rows.items()
+        if on is not False and (name in off or default is not True)
+    }
+    if uncaptured:
+        log.warning("Read-only Codex agent refused: features not as checked: %s", ", ".join(sorted(uncaptured)))
+        raise ConfinementRefused(_NOT_LIMITED_TO_READING)
 
 
 def tool_surface(working_dir: str, session, confined: bool = False):

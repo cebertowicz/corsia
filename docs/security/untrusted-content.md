@@ -48,7 +48,7 @@ The worker:
 - can't write, run commands, use the web, send anything, or use a lease; if confinement cannot be established, the start is refused
 - hands back only its final answer, labelled as an isolated result; its errors reach the parent only as fixed CORSIA text (`backend/infra/thread_confinement.py`)
 
-**Limits:** the worker's answer goes back to the parent agent, which reads it and decides what to do. An injection that convinces the worker to write a misleading summary can still mislead the parent. The Codex worker process itself isn't OS-sandboxed; CORSIA enforces its paths, and only Codex versions CORSIA has checked will start. Nothing forces an agent to use an isolated worker; the instructions agents receive tell them to.
+**Limits:** the worker's answer goes back to the parent agent, which reads it and decides what to do. An injection that convinces the worker to write a misleading summary can still mislead the parent. The Codex worker process itself isn't OS-sandboxed; CORSIA enforces its paths, and it starts only on Codex versions CORSIA has checked, with no Codex feature on that wasn't part of that check. Nothing forces an agent to use an isolated worker; the instructions agents receive tell them to.
 
 ## What limits the damage when an injection works
 
