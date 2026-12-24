@@ -8,12 +8,21 @@ The harness process itself is not OS-sandboxed; paths are enforced by CORSIA.
 from __future__ import annotations
 
 import asyncio
+import logging
+import tomllib
+from pathlib import Path
 
 from infra.database import get_db
 from infra.thread_confinement import ConfinementRecordDamaged, read_dirs
 from subagents.cc_confinement import ConfinementRefused
 from subagents.codex_versions import CAPTURED_CODEX_VERSIONS, captured_versions
 from tools.confined_reads import UNTRUSTED_READ_TOOLS
+
+log = logging.getLogger(__name__)
+
+_NOT_LIMITED_TO_READING = (
+    "Couldn’t start this read-only agent on Codex: it couldn’t be limited to reading files. Choose another model."
+)
 
 # Each listed version passed the full-array capture on start and resume.
 # CONFIG keys appear in core/config.schema.json for every listed version;
@@ -30,7 +39,14 @@ CONFIG = (
     "features.send_message_to_user_async=false",
     "features.tool_suggest=false",
     "features.tool_search=false",
+    "notify=[]",
 )
+# Codex's config/read reply leaves these launch settings out, so a start can't compare them.
+# The capture test covers what they turn off, and fails if a version starts reporting them.
+UNREPORTED_SETTINGS = frozenset({
+    "tools.experimental_request_user_input.enabled",
+    "tools.update_plan.enabled",
+})
 
 
 def confined_dirs(thread_id: str | None):
@@ -62,14 +78,10 @@ def assert_tools(definitions) -> None:
     for definition in definitions:
         tool = definition.get("function", definition)
         if definition.get("type") != "function" or tool.get("name") not in UNTRUSTED_READ_TOOLS:
-            raise ConfinementRefused(
-                "Couldn’t start this read-only agent on Codex: it couldn’t be limited to reading files. Choose another model."
-            )
+            raise ConfinementRefused(_NOT_LIMITED_TO_READING)
         names.append(tool["name"])
     if len(names) != len(UNTRUSTED_READ_TOOLS) or set(names) != UNTRUSTED_READ_TOOLS:
-        raise ConfinementRefused(
-            "Couldn’t start this read-only agent on Codex: it couldn’t be limited to reading files. Choose another model."
-        )
+        raise ConfinementRefused(_NOT_LIMITED_TO_READING)
 
 
 def prepare_launch(session) -> None:
@@ -115,6 +127,94 @@ async def verify_version(binary: str | None = None) -> None:
             f"read-only agents work only on Codex {supported}. "
             "Switch Codex to one of those, or choose another model."
         )
+
+
+def _launch_args() -> list[str]:
+    from subagents.managed_launch import codex_app_server_governance_args
+
+    return [*codex_app_server_governance_args(), *config_args()]
+
+
+def launch_settings() -> dict[str, object]:
+    """Every setting other than a feature that a confined launch fixes, with its value."""
+    args = _launch_args()
+    pairs = [value.partition("=") for flag, value in zip(args, args[1:]) if flag == "-c"]
+    return {
+        name: tomllib.loads(f"value={raw}")["value"]
+        for name, _, raw in pairs if not name.startswith("features.")
+    }
+
+
+def features_off() -> frozenset[str]:
+    """Every Codex feature a confined launch turns off, read from its own switches."""
+    args = _launch_args()
+    disabled = {name for flag, name in zip(args, args[1:]) if flag == "--disable"}
+    return frozenset(disabled | {
+        value.removeprefix("features.").removesuffix("=false")
+        for value in args if value.startswith("features.") and value.endswith("=false")
+    })
+
+
+async def assert_captured_launch(session) -> None:
+    """Refuse a confined start unless Codex reports the features and settings the capture ran with.
+
+    Asks Codex what it resolved, not what CORSIA passed. A partial or unreadable
+    reply refuses too, and so does no reply or Codex exiting. UNREPORTED_SETTINGS
+    are the launch settings this can't see.
+    """
+    if not session.confined:
+        return
+    try:
+        changed = await _changed_features(session) or await _changed_settings(session)
+    except (RuntimeError, OSError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        # The error can quote the settings themselves, so only its kind is kept.
+        log.warning("Read-only Codex agent refused: Codex settings unreadable: %s", type(exc).__name__)
+        raise ConfinementRefused(_NOT_LIMITED_TO_READING) from None
+    if changed:
+        log.warning("Read-only Codex agent refused: not as checked: %s", ", ".join(sorted(changed)))
+        raise ConfinementRefused(_NOT_LIMITED_TO_READING)
+
+
+async def _changed_features(session) -> set[str]:
+    """Features that differ from the version's own defaults minus what CORSIA turns off.
+
+    Turning a default feature off is fine. A switched-off feature missing from the reply is not.
+    """
+    # Above the number of features any listed version has, so one page holds all.
+    reply = await session._request("experimentalFeature/list", {"limit": 1000})
+    rows = {row["name"]: (row["enabled"], row["defaultEnabled"]) for row in reply["data"]}
+    if reply.get("nextCursor"):
+        raise ValueError("the list is longer than one page")
+    off = features_off()
+    return (off - rows.keys()) | {
+        name for name, (on, default) in rows.items()
+        if on is not False and (name in off or default is not True)
+    }
+
+
+async def _changed_settings(session) -> set[str]:
+    """Settings whose resolved value differs from the one the capture ran with."""
+    from subagents.codex_env import governed_codex_model_catalog_path
+
+    home = Path(session.codex_home) if session.codex_home else None
+    captured = {
+        **launch_settings(),
+        "mcp_servers": {},
+        "model_catalog_json": str(governed_codex_model_catalog_path(home, confined=True)),
+    }
+    reply = await session._request("config/read", {"includeLayers": False, "cwd": session.working_dir})
+    return {
+        name for name, value in captured.items()
+        if name not in UNREPORTED_SETTINGS and _reported(reply["config"], name) != value
+    }
+
+
+def _reported(config: dict, name: str) -> object:
+    """The value at a dotted setting name; one that is missing raises."""
+    value: object = config
+    for part in name.split("."):
+        value = value[part]  # type: ignore[index]
+    return value
 
 
 def tool_surface(working_dir: str, session, confined: bool = False):
