@@ -157,7 +157,8 @@ async def test_a_name_no_workflow_uses_lists_every_one(own):
     assert _line(saved) == (
         'Nothing uses this name yet: none of your workflows is named "shipp", so no agent is handed '
         f"this file. Your workflows: {_workflows(agent)}. "
-        "If you meant one of those, add your line to that workflow's standard."
+        "If you meant one of those, that workflow's standard may already hold lines: "
+        "read it before you write to it."
     )
     assert "ship, tidy." in _line(saved)
 
@@ -192,7 +193,8 @@ async def test_a_workflow_list_that_cannot_be_read_says_so(own, monkeypatch):
 
     assert _line(saved) == (
         'CORSIA could not check whether a workflow uses the name "ship", '
-        "so it can't tell whether agents are handed this file."
+        "so it can't tell whether agents are handed this file. "
+        "A standard under another name may already hold lines: read it before you write to it."
     )
     assert path.read_text() == "Be careful.\n"
 
@@ -211,7 +213,8 @@ async def test_an_owner_that_cannot_be_recorded_says_so(own, monkeypatch):
     assert saved.startswith("Successfully wrote "), saved
     assert _line(saved) == (
         'CORSIA could not check whether a workflow uses the name "ship", '
-        "so it can't tell whether agents are handed this file."
+        "so it can't tell whether agents are handed this file. "
+        "A standard under another name may already hold lines: read it before you write to it."
     )
     assert path.read_text() == "Be careful.\n"
 
@@ -341,7 +344,8 @@ async def test_a_projects_file_uses_the_projects_words(world):
     assert json.loads(unmatched)["standards_check"] == (
         "Nothing uses this name yet: no workflow this project uses is named \"client-letters\", so no "
         f"agent is handed this file. Workflows this project uses: {_workflows('cond')}. "
-        "If you meant one of those, add your line to that workflow's standard."
+        "If you meant one of those, that workflow's standard may already hold lines: "
+        "read it before you write to it."
     )
 
 
@@ -364,5 +368,6 @@ async def test_a_project_with_no_lead_cannot_be_checked(world):
 
     assert line == (
         'CORSIA could not check whether a workflow uses the name "ship", '
-        "so it can't tell whether agents are handed this file."
+        "so it can't tell whether agents are handed this file. "
+        "A standard under another name may already hold lines: read it before you write to it."
     )

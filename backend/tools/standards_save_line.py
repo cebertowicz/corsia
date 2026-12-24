@@ -1,4 +1,4 @@
-"""The one line added to the reply when an agent saves a standards file. The build takes this function word for word."""
+"""The one line added to the reply when an agent saves a standards file."""
 from __future__ import annotations
 
 # Per place the file sits in: (the workflow's owner in form A and B, "no workflow here" in form C, the list's label).
@@ -18,7 +18,8 @@ def standards_save_line(
     owner, owner_first, none_here, label = WORDS[scope]
     if names is None:
         return (f'CORSIA could not check whether a workflow uses the name "{name}", '
-                "so it can't tell whether agents are handed this file.")
+                "so it can't tell whether agents are handed this file. "
+                "A standard under another name may already hold lines: read it before you write to it.")
     if name in names:
         if owner_ok:
             return f'This file is a standard of {owner} "{name}".'
@@ -28,5 +29,6 @@ def standards_save_line(
     if names:
         line += f" {label}: {', '.join(sorted(names))}."
         if not local_only:
-            line += " If you meant one of those, add your line to that workflow's standard."
+            line += (" If you meant one of those, that workflow's standard may already hold lines: "
+                     "read it before you write to it.")
     return line
