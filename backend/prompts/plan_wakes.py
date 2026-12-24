@@ -278,6 +278,7 @@ WAKE_CHIPS = {
     "plan.side_run_progress": "A side run commented on or changed a page related to current work",
     "plan.prerequisite_settled": "A task you depend on settled",
     "plan.later_review": "Your Later tasks are due for review",
+    "plan.activity_review": "Activity is due for review",
     "plan.conductor_task_settled": "A task you added settled",
     "plan.child_returned_nothing": "Delegated worker returned nothing",
     "plan.child_round_returned": "Delegated worker stopped and is waiting on you",

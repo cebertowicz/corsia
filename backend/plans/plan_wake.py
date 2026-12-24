@@ -54,6 +54,8 @@ PREREQUISITE_SETTLED = "prerequisite_settled"
 CONDUCTOR_TASK_SETTLED = "conductor_task_settled"
 #: The weekly review of this thread's plan's Later pile (``plans.later_review``).
 LATER_REVIEW = "later_review"
+#: The review of the person's Activity this thread leads (``plans.ask_review``); its subject is the scope.
+ACTIVITY_REVIEW = "activity_review"
 
 def wake_id(kind: str, subject_id: str, revision: int | str, about: str | None = None) -> str:
     """The durable identity of one wake, so a reader can ask whether it was sent."""

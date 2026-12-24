@@ -52,23 +52,24 @@ def agent_priorities_files(thread_id: str, *, workspace: Path, db) -> list[Path]
     return files
 
 
-def priorities_written_after(thread_id: str, moment: datetime, *, workspace: Path, db) -> bool:
-    """Whether a priorities file ranking this agent's work was written after ``moment``.
+def priorities_written_after(thread_id: str, moment: datetime, *, workspace: Path, db) -> list[Path]:
+    """The priorities files ranking this agent's work that were written after ``moment``.
 
     A missing file has not changed. One that can't be read counts as unchanged and is logged:
     each review that asks this also runs weekly, whatever the answer.
     """
+    written = []
     for path in agent_priorities_files(thread_id, workspace=workspace, db=db):
         try:
             if path.stat().st_mtime > moment.timestamp():
-                return True
+                written.append(path)
         except OSError as error:
             if error.errno not in ABSENT_ERRNOS:
                 logger.warning(
                     "priorities file %s could not be read (%s); counted as unchanged, "
                     "the weekly review stays armed", path, type(error).__name__,
                 )
-    return False
+    return written
 
 
 def register_new_person_owner(identity, existing, metadata, title, description, retention, *, db) -> None:

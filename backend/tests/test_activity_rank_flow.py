@@ -240,12 +240,12 @@ def test_one_failed_scope_does_not_skip_the_next(db, monkeypatch):
         ('user-1', 'bad', 'first'), ('user-1', 'good', 'second'),
     ])
     visited = []
-    def enqueue(read_db, db, user_id, project_id, thread_id, now):
+    def sweep(read_db, db, user_id, project_id, thread_id, now):
         visited.append(project_id)
         if project_id == 'bad':
             raise RuntimeError('scope failed')
-        return True
-    monkeypatch.setattr(activity_ranking, '_enqueue_if_due', enqueue)
+        return None
+    monkeypatch.setattr(activity_ranking, '_sweep_scope', sweep)
     assert activity_ranking.ActivityRankingSource().prepare('2026-01-01T00:00:00+00:00', db=db) == []
     assert visited == ['bad', 'good']
 
@@ -273,11 +273,11 @@ def test_a_scope_that_keeps_failing_logs_once_until_it_changes(db, monkeypatch):
     monkeypatch.setattr(activity_ranking.logger, 'exception', lambda *a, **k: errors.append(a))
     monkeypatch.setattr(activity_ranking.logger, 'info', lambda *a, **k: infos.append(a))
     failure = {'text': 'scope failed'}
-    def enqueue(*_args):
+    def sweep(*_args):
         if failure['text']:
             raise RuntimeError(failure['text'])
-        return False
-    monkeypatch.setattr(activity_ranking, '_enqueue_if_due', enqueue)
+        return None
+    monkeypatch.setattr(activity_ranking, '_sweep_scope', sweep)
     source = activity_ranking.ActivityRankingSource()
     for _ in range(3):
         source.prepare('2026-01-01T00:00:00+00:00', db=db)

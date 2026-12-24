@@ -180,9 +180,9 @@ def _changed_since_review(db, plan_id: str) -> bool:
         return True
     from registry.priorities_ownership import priorities_written_after
 
-    return priorities_written_after(
+    return bool(priorities_written_after(
         str(plan["owner_id"]), _moment(str(reviewed)), workspace=Path(config.WORKSPACE), db=db,
-    )
+    ))
 
 
 def due(db, now: str) -> list:
