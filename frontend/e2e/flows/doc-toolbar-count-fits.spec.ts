@@ -688,7 +688,7 @@ for (const { split, atMin, scheme, name, width = 1440, wide = false } of TAB_CLO
 				stripWidth: strip.getBoundingClientRect().width,
 				row: { left: row.getBoundingClientRect().left, right: row.getBoundingClientRect().right, clientWidth: row.clientWidth },
 				pill: { left: pill.getBoundingClientRect().left, right: pill.getBoundingClientRect().right, width: pill.getBoundingClientRect().width },
-				name: { text: label.textContent ?? '', scrollWidth: label.scrollWidth, clientWidth: label.clientWidth },
+				name: { text: label.textContent ?? '', shown: label.querySelector<HTMLElement>('[data-testid="middle-name-shown"]')?.textContent ?? (label.textContent ?? ''), scrollWidth: label.scrollWidth, clientWidth: label.clientWidth },
 				close: { left: box.left, right: box.right, top: box.top, bottom: box.bottom },
 				closeCentre: reaches(at(box.left + box.width / 2, box.top + box.height / 2), '.tab-close'),
 				closeEdge: reaches(at(box.right - 1, box.top + box.height / 2), '.tab-close'),
@@ -742,10 +742,14 @@ for (const { split, atMin, scheme, name, width = 1440, wide = false } of TAB_CLO
 		}
 		// The pill's floor is its close plus a few characters of name, never less.
 		expect(geometry.pill.width, `the pill keeps its floor: ${JSON.stringify(geometry.pill)}`).toBeGreaterThanOrEqual(96);
-		const wholeName = geometry.name.scrollWidth <= geometry.name.clientWidth + 0.5;
+		// The name draws shortened by fitting itself (MiddleName), so whole means the text drawn is the whole name
+		// AND the label is not cut by its own box — a typical name clipped at the box edge would otherwise count whole.
+		const wholeName = geometry.name.shown === name && geometry.name.scrollWidth <= geometry.name.clientWidth + 0.5;
 		if (longName) {
 			// A name past the pill's cap is shortened, and the close stays whole inside the row (asserted above).
 			expect(wholeName, `a name past the pill's cap is shortened: ${JSON.stringify(geometry.name)}`).toBe(false);
+			// A long name drawn whole and clipped by its box is not shortened: the text drawn must carry the cut.
+			expect(geometry.name.shown, `a name past the pill's cap draws with its middle cut: ${JSON.stringify(geometry.name)}`).toContain('…');
 		}
 		// The bar's form follows the strip's own room, whatever the width: words only where the strip can hold them.
 		expect(geometry.reloadCompact, `File changed goes compact only where the strip is short: ${JSON.stringify([geometry.stripWidth, geometry.reloadCompact])}`).toBe(geometry.stripWidth <= 544);

@@ -19,6 +19,7 @@ from tools.delegation import _require_context, _tool_schema
 from tools.artifact_tool_helpers import (
     causal_turn_id,
     default_workspace,
+    other_project_refusal,
     to_json,
     tool_path,
 )
@@ -133,6 +134,7 @@ class ArtifactRegisterTool(Tool):
             parent_thread_id,
             actor["user_id"],
             kwargs,
+            actor_thread_id=actor_thread_id,
             workspace=self._workspace,
             origin=origin,
         )
@@ -290,14 +292,17 @@ class ArtifactRelocateTool(Tool):
                     art["parent_thread_id"], actor["user_id"], db=db
                 ):
                     return "not_found", None
+                target = tool_path(target_path, self._workspace)
+                if refusal := other_project_refusal(actor_thread_id, art["path"], target, db=db):
+                    return "bad_request", refusal
                 try:
                     if not move:
                         return "ok", checked_source_path(
-                            artifact_id, tool_path(target_path, self._workspace),
+                            artifact_id, target,
                             actor_thread_id=actor_thread_id, db=db,
                         )
                     artifact = relocate_artifact(
-                        artifact_id, tool_path(target_path, self._workspace),
+                        artifact_id, target,
                         actor_thread_id=actor_thread_id, db=db, held_path=held,
                     )
                 except RelocationError as exc:

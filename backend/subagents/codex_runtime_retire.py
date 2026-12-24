@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from infra.db_async import run_in_db, run_in_db_unless_owned
 from infra.database import write_transaction
@@ -10,7 +11,7 @@ from core.turn_core import TurnTerminalResult
 from subagents.codex_shutdown_error import record_and_broadcast_shutdown_marker
 from subagents.codex_runtime_state import _APP_SESSIONS, _CODEX_THREADS, _DEAD, _LIVE, _LiveCodex
 from subagents.codex_runtime_support import (
-    async_method as _async_method, terminate_app_session as _terminate_app_session,
+    _SET_ASIDE_SESSIONS, async_method as _async_method, terminate_app_session as _terminate_app_session,
 )
 from subagents.codex_runtime_broadcast import _default_broadcast
 from subagents.codex_turn_settlement import (
@@ -19,6 +20,8 @@ from subagents.codex_turn_settlement import (
 from subagents.codex_live_fence import (
     _finish_fenced_live, _quiesce_tool_turn, _terminate_exact_live,
 )
+
+log = logging.getLogger(__name__)
 
 
 def _retire_registered_thread_artifacts(
@@ -64,6 +67,15 @@ def _drop_provider_thread(thread_id: str, retiring: str | None, held_lock: async
     return False
 
 
+async def _stop_stored_session(thread_id: str, owned: object | None, held_lock: asyncio.Lock) -> bool:
+    """Stop the stored idle session; once Stop abandons the lock, only the one this retirement owned."""
+    def newer_turns() -> bool:
+        return _APP_SESSIONS.get(thread_id) is not owned and not _LIVE.holds(thread_id, held_lock)
+
+    # Asked again afterwards: a newer turn can store its session while the owned one is stopping.
+    return newer_turns() or await _terminate_app_session(thread_id) or newer_turns()
+
+
 async def _retire_locked(
     thread_id: str,
     *,
@@ -76,6 +88,8 @@ async def _retire_locked(
     _LIVE.require_held(thread_id, held_lock)
     changed = False
     live = _LIVE.get(thread_id)
+    live_session = getattr(live, "session", None)
+    owned = _APP_SESSIONS.get(thread_id) if live is None else live_session
     retiring = _retiring_provider_thread(thread_id, live)
     bcast = broadcast or _default_broadcast
     drain_result = (
@@ -106,12 +120,11 @@ async def _retire_locked(
                 create_marker=False,
             )
         live.provider_context_untrusted = True
-    live_session = getattr(live, "session", None) if live is not None else None
     app_session = _APP_SESSIONS.get(thread_id)
     if app_session is not None:
         changed = True
         if app_session is not live_session:
-            if not await _terminate_app_session(thread_id):
+            if not await _stop_stored_session(thread_id, owned, held_lock):
                 return False
     if live is not None:
         changed = True
@@ -285,3 +298,21 @@ async def _shutdown_idle_app_owner(thread_id: str) -> None:
         _CODEX_THREADS.pop(thread_id, None)
         return
     raise RuntimeError(f"{thread_id}: idle app-server session survived shutdown")
+
+
+async def _shutdown_set_aside_sessions(
+    failures: list[str], pending_cancel: asyncio.CancelledError | None,
+) -> asyncio.CancelledError | None:
+    """Stop each set-aside app-server again; add the survivors to failures and return the first cancel."""
+    for key, (thread_id, session) in list(_SET_ASIDE_SESSIONS.items()):
+        try:
+            await session.terminate()
+        except asyncio.CancelledError as exc:
+            pending_cancel = pending_cancel or exc
+            log.warning("codex_runtime: stopping a replaced app-server of %s was cancelled; still tracked", thread_id)
+        except Exception as exc:  # noqa: BLE001 — an unconfirmed exit stays tracked and is reported
+            log.error("codex_runtime: a replaced app-server of %s survived shutdown: %s", thread_id, exc)
+            failures.append(f"{thread_id}: a replaced app-server survived shutdown: {exc}")
+        else:
+            _SET_ASIDE_SESSIONS.pop(key, None)
+    return pending_cancel

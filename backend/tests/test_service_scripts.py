@@ -27,7 +27,6 @@ ok() { :; }
 BACKEND_PORT=9999
 CORSIA_TOKEN=test-token
 source scripts/corsia.d/runtime.sh
-acquire_restart_operation() { return 0; }
 """
 
 
@@ -234,100 +233,96 @@ drain_and_wait restart 9999
     assert result.stderr == "WARN: Could not set drain mode\n"
 
 
-def test_drain_uses_preacquired_exact_operation_with_legacy_backend(
+def test_drain_starts_when_these_files_cannot_write_the_running_servers_data(
     tmp_path: Path,
 ) -> None:
+    """A newer checkout can't claim in an older server's database, so the server claims."""
+    unusable = tmp_path / "python"
+    unusable.write_text(
+        "#!/bin/bash\n"
+        "echo 'sqlite3.OperationalError: table self_restart_requests has no column named kind' >&2\n"
+        "exit 1\n"
+    )
+    unusable.chmod(unusable.stat().st_mode | stat.S_IXUSR)
     trace = tmp_path / "curl.log"
-    operation = tmp_path / "operation"
     result = _run_bash(
         _RUNTIME_PREAMBLE
         + """
-acquire_restart_operation() {
-    printf '%s' "$1" > "$OPERATION"
-}
+warn() { printf 'WARN: %s\\n' "$*" >&2; }
+PYTHON="$UNUSABLE_PYTHON"
 curl() {
     printf '%s\\n' "$*" >> "$CURL_TRACE"
-    current="$(cat "$OPERATION")"
     case " $* " in
         *" -X POST "*"/api/system/drain/ready?"*)
-            printf '{"ok":true,"operation_id":"%s"}\n200' "$current"
+            printf '{"ok":true,"operation_id":"%s"}\n200' "$operation_id"
             ;;
         *" -X POST "*"/api/system/drain?"*)
-            printf '{"ok":true,"active":true,"activeProcesses":0,"operation_id":"%s","reason":"%s"}\n200' "$current" "$reason"
+            printf '{"ok":true,"active":true,"activeProcesses":0,"operation_id":"%s"}\n200' "$requested_id"
             ;;
         *)
-            printf '{"active":true,"activeProcesses":0,"operation_id":"%s"}' "$current"
+            printf '{"active":true,"activeProcesses":0,"operation_id":"%s"}' "$operation_id"
             ;;
     esac
 }
 drain_and_wait restart 9999 || exit
-printf '%s' "$CORSIA_RESTART_OPERATION_ID" > "$OPERATION"
+printf '%s' "$CORSIA_RESTART_OPERATION_ID"
 """,
-        env={"CURL_TRACE": str(trace), "OPERATION": str(operation)},
+        env={"CURL_TRACE": str(trace), "UNUSABLE_PYTHON": str(unusable)},
     )
 
     assert result.returncode == 0, result.stderr
-    assert re.fullmatch(r"[0-9a-f]{32}", operation.read_text())
-    assert "corsia-operation:" in trace.read_text()
+    assert result.stderr == ""
+    operation_id = result.stdout[-32:]
+    assert re.fullmatch(r"[0-9a-f]{32}", operation_id)
+    assert f"corsia-operation:{operation_id}" in trace.read_text()
 
 
-def test_acquire_restart_operation_calls_the_canonical_owner(tmp_path: Path) -> None:
-    fake_python = tmp_path / "python"
-    trace = tmp_path / "owner-args"
-    operation_id = "d" * 32
-    fake_python.write_text(
-        "#!/bin/bash\n"
-        "printf '%s\\n' \"$3\" \"$4\" \"$5\" > \"$OWNER_TRACE\"\n"
-        "printf '%s' \"$4\"\n"
-    )
-    fake_python.chmod(fake_python.stat().st_mode | stat.S_IXUSR)
-
-    result = _run_bash(
-        """
-BACKEND_DIR=/owned/backend
-PYTHON="$FAKE_PYTHON"
-source scripts/corsia.d/runtime.sh
-acquire_restart_operation "$OPERATION_ID" "cli restart marker"
-""",
-        env={
-            "FAKE_PYTHON": str(fake_python),
-            "OPERATION_ID": operation_id,
-            "OWNER_TRACE": str(trace),
-        },
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert trace.read_text().splitlines() == [
-        "/owned/backend",
-        operation_id,
-        "cli restart marker",
-    ]
-
-
-def test_drain_refuses_before_post_when_exact_acquisition_loses(
-    tmp_path: Path,
-) -> None:
-    trace = tmp_path / "curl.log"
+def test_drain_says_why_the_server_could_not_be_asked() -> None:
     result = _run_bash(
         _RUNTIME_PREAMBLE
         + """
-acquire_restart_operation() { return 1; }
+warn() { printf 'WARN: %s\\n' "$*" >&2; }
 curl() {
-    printf '%s\\n' "$*" >> "$CURL_TRACE"
+    printf 'curl: (28) Operation timed out after 5001 milliseconds with 0 bytes received\\n' >&2
+    printf '\\n000'
+    return 28
+}
+drain_and_wait restart 9999
+""",
+    )
+
+    assert result.returncode != 0
+    assert result.stderr == (
+        "curl: (28) Operation timed out after 5001 milliseconds with 0 bytes received\n"
+        "WARN: Could not set drain mode\n"
+    )
+
+
+def test_drain_accepts_a_good_reply_that_came_with_a_stray_warning() -> None:
+    result = _run_bash(
+        _RUNTIME_PREAMBLE
+        + """
+warn() { printf 'WARN: %s\\n' "$*" >&2; }
+curl() {
     case " $* " in
-        *" -X POST "*"/api/system/drain?"*)
-            printf '{"ok":true,"active":true,"activeProcesses":0,"operation_id":"01234567-89a","reason":"%s"}\n200' "$reason"
+        *" -X POST "*"/api/system/drain/ready?"*)
+            printf '{"ok":true,"operation_id":"%s"}\n200' "$operation_id"
             ;;
-        *) return 22 ;;
+        *" -X POST "*"/api/system/drain?"*)
+            printf 'a stray warning\\n' >&2
+            printf '{"ok":true,"active":true,"activeProcesses":0,"operation_id":"%s"}\n200' "$requested_id"
+            ;;
+        *)
+            printf '{"active":true,"activeProcesses":0,"operation_id":"%s"}' "$operation_id"
+            ;;
     esac
 }
 drain_and_wait restart 9999
 """,
-        env={"CURL_TRACE": str(trace)},
     )
 
-    assert result.returncode != 0
-    assert not trace.exists()
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == "a stray warning\n"
 
 
 def test_prepared_update_adopts_its_legacy_settings_operation(tmp_path: Path) -> None:
@@ -868,7 +863,6 @@ ok() { :; }
 BACKEND_PORT=9999
 CORSIA_TOKEN=test-token
 source scripts/corsia.d/runtime.sh
-acquire_restart_operation() { return 0; }
 curl() {
     case " $* " in
         *" -X POST "*"/api/system/drain?"*)

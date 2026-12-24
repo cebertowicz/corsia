@@ -7,6 +7,7 @@ own; only the page (browser_login_page), the browser session and the settle are 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import uuid
 from types import SimpleNamespace
@@ -603,6 +604,24 @@ async def test_a_field_in_a_frame_whose_element_doesnt_show_is_refused():
     assert "hidden_frame" in fill.REFUSED
 
 
+def _settle_by_its_own_sleeps(monkeypatch) -> None:
+    """Fast timings on a clock that only _settled's own sleeps move, so how fast the machine runs decides nothing.
+
+    A probe gets no time limit here; test_a_settle_probe_that_never_answers_ends_at_the_settle_limit covers that one.
+    """
+    now = [0.0]
+
+    async def sleep(delay):
+        now[0] += delay
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(browser_step_lifecycle, "REPROBE_AFTER_INPUT", 0.01)
+    monkeypatch.setattr(browser_step_lifecycle, "REPROBE_EVERY", 0.03)
+    monkeypatch.setattr(fill, "SETTLE_LIMIT", 0.3)
+    monkeypatch.setattr(fill, "asyncio", SimpleNamespace(sleep=sleep, timeout=lambda _delay: contextlib.nullcontext(),
+                                                       get_running_loop=lambda: SimpleNamespace(time=lambda: now[0])))
+
+
 # _settled: the password step's settle, with the page's probes and requests faked.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("probes", "requests_seen", "expected", "sites"), [
@@ -617,9 +636,7 @@ async def test_a_field_in_a_frame_whose_element_doesnt_show_is_refused():
 ])
 async def test_the_result_waits_for_the_page_to_settle_as_the_password_step_does(monkeypatch, probes, requests_seen, expected,
                                                                                  sites):
-    monkeypatch.setattr(browser_step_lifecycle, "REPROBE_AFTER_INPUT", 0.01)
-    monkeypatch.setattr(browser_step_lifecycle, "REPROBE_EVERY", 0.03)
-    monkeypatch.setattr(fill, "SETTLE_LIMIT", 0.3)
+    _settle_by_its_own_sleeps(monkeypatch)
     pending = list(probes)
 
     async def probe(_endpoint, _known):
@@ -627,17 +644,7 @@ async def test_the_result_waits_for_the_page_to_settle_as_the_password_step_does
         return browser_cdp.PasswordProbe(visit, host, frozenset({1}) if shown else frozenset(), "T1",
                                          present_nodes=frozenset(), shown_nodes=frozenset({1}) if shown else frozenset())
 
-    # A clock that moves only by the settle's own sleeps, so a loaded machine can't stretch a 0.01 s sleep
-    # past REPROBE_EVERY and settle on the page before it changed.
-    now = [0.0]
-
-    async def sleep(delay):
-        now[0] += delay
-        await asyncio.sleep(0)
-
     monkeypatch.setattr(browser_cdp, "page_password_probe", probe)
-    monkeypatch.setattr(fill, "asyncio", SimpleNamespace(sleep=sleep, timeout=asyncio.timeout,
-                                                       get_running_loop=lambda: SimpleNamespace(time=lambda: now[0])))
     tracker = page.Requests("example.com")
     tracker.seen = requests_seen
     assert await fill._settled(ENDPOINT, "example.com", tracker, frozenset(sites)) == expected
@@ -759,9 +766,7 @@ async def test_a_finished_post_to_the_saved_site_with_the_field_still_showing_is
 
 async def _settle(monkeypatch, tracker: page.Requests, probes, on_probe=None) -> str:
     """_settled with fast timings; `on_probe(count, tracker, now)` runs before each probe answers."""
-    monkeypatch.setattr(browser_step_lifecycle, "REPROBE_AFTER_INPUT", 0.01)
-    monkeypatch.setattr(browser_step_lifecycle, "REPROBE_EVERY", 0.03)
-    monkeypatch.setattr(fill, "SETTLE_LIMIT", 0.3)
+    _settle_by_its_own_sleeps(monkeypatch)
     pending, count = list(probes), [0]
 
     async def probe(_endpoint, _known):

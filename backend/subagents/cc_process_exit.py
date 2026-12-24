@@ -21,7 +21,7 @@ from subagents.turn_account_error import claude_login_verdict, login_answered, l
 from subagents.cc_event_context_usage import consume_and_attach_terminal_context_usage
 from subagents.cc_event_tool_settlement import settle_missing_tool_results
 from subagents.cc_runtime_helpers import _default_broadcast
-from subagents.cc_runtime_quiescence import quiesce_live_tools
+from subagents.cc_runtime_quiescence import quiesce_live_tools, settle_exit_after_tools
 from subagents.cc_runtime_state import (
     Broadcast,
     PendingProcessExit,
@@ -106,7 +106,7 @@ async def _settle_process_exit(
         )
         await settle_missing_tool_results(
             live=live, child_id=child_thread_id,
-            identity=identity, bcast=broadcast, db=db,
+            identity=identity, bcast=broadcast, db=db, ends_turn=True,
         )
         error = retained_error(pending.stderr, detail)
         stopped = live.checkpoint_wait_scope.stop_requested
@@ -250,11 +250,11 @@ async def _retire_idle_exit(
 
 async def _settle_active_exit(
     child_thread_id: str, live: _Live, identity: TurnIdentity | None,
-    code: int | None, stderr: str, broadcast: Broadcast, db, finish_callback,
+    code: int | None, stderr: str | BaseException, broadcast: Broadcast, db, finish_callback,
 ) -> tuple[bool, TerminalSettlement | None]:
-    terminal = await finish_callback(
-        child_thread_id, live, code, stderr, broadcast, db, defer_drive=db is None,
-    )
+    if (pending := live.pending_process_exit) is not None:  # a tool's failure may have joined it since
+        code, stderr = pending.code, pending.stderr
+    terminal = await finish_callback(child_thread_id, live, code, stderr, broadcast, db, defer_drive=db is None)
     result = terminal.result if isinstance(terminal, TerminalSettlement) else terminal
     if identity is not None and live.pending_process_exit is not None:
         raise RuntimeError(f"Claude Code process exit was not durably settled: {child_thread_id}")
@@ -288,6 +288,7 @@ async def handle_process_exit(
         child_thread_id, live, identity, timeout_s=_CLOSE_LIVE_TIMEOUT_S
     )
     if not quiesced:
+        settle_exit_after_tools(child_thread_id, live, identity)
         raise RuntimeError(f"Claude Code process exit did not quiesce: {child_thread_id}")
     if needs_terminal and identity is None:
         log.error("cc_runtime: %s process exit has no exact identity", child_thread_id)

@@ -56,13 +56,18 @@ def create_request(actor: reviews.ReviewActor, *, reviewer: str, note: str | Non
         raise ValueError(TARGET_REFUSAL)
     db = get_db()
     try:
+        # Resolved before the write lock, because the project check reads folders on disk;
+        # request_review checks the thread and the document again under the lock.
+        if get_thread_for_user(actor.thread_id, actor.user_id, db=db) is None:
+            raise PermissionError(reviews.THREAD_REFUSAL)
+        aid, _path, _spec = _resolve_doc_target(
+            doc_path=doc_path, artifact_id=artifact_id,
+            # The person asks from any chat, whichever project the document is in.
+            actor_thread_id=actor.thread_id if actor.kind == "agent" else None,
+            user_id=actor.user_id, db=db, allow_register=False)
+        if aid is None:
+            raise ValueError(UNREGISTERED_REFUSAL)
         with write_transaction(db, scope="create_review_adapter") as connection:
-            if get_thread_for_user(actor.thread_id, actor.user_id, db=connection) is None:
-                raise PermissionError(reviews.THREAD_REFUSAL)
-            aid, _path, _spec = _resolve_doc_target(doc_path=doc_path, artifact_id=artifact_id,
-                actor_thread_id=actor.thread_id, user_id=actor.user_id, db=connection, allow_register=False)
-            if aid is None:
-                raise ValueError(UNREGISTERED_REFUSAL)
             # The requester's current task is the server Turn's live node, as artifact registration binds it.
             live = resolve_rebind(connection, actor.thread_id, origin)[0].plan_node_id
             woken: list[str] = []

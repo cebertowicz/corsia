@@ -26,6 +26,8 @@ from tests.vendor_account_fixtures import signed_in_default as _signed_in_defaul
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
 DISCOVERED_MODELS = {"claude-code": (cc_target().catalog_id,), "codex": ("codex/gpt-5-codex",)}
+# Only a hang reaches this. The first case in a process loads the whole toolset inside its wait.
+_HANG_GUARD_SECONDS = 30
 
 
 class _Pipe:
@@ -61,7 +63,7 @@ _AFTER_STOP = {"owned": "cancelled", "independent": "running"}
 async def _reach_wait(task, waiting):
     waiter = asyncio.create_task(waiting.wait())
     try:
-        done, _ = await asyncio.wait((task, waiter), timeout=5,
+        done, _ = await asyncio.wait((task, waiter), timeout=_HANG_GUARD_SECONDS,
             return_when=asyncio.FIRST_COMPLETED)
         assert done, "foreground boundary reached neither a wait nor an exit"
         if task in done:
@@ -225,15 +227,15 @@ async def test_cc_held_turn_installs_checkpoint_and_resumes_or_stops_independent
         if stop:
             scope.request_stop()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 5)
+                await asyncio.wait_for(task, _HANG_GUARD_SECONDS)
             assert (await runtime._read("new-checkpoint")).status == _AFTER_STOP[stop]
         release.set()
-        record = await asyncio.wait_for(await_original("new-checkpoint"), 5)
+        record = await asyncio.wait_for(await_original("new-checkpoint"), _HANG_GUARD_SECONDS)
         assert record.status == ("cancelled" if stop == "owned" else "installed")
         if stop:
             assert not launches
         else:
-            assert await asyncio.wait_for(task, 5)
+            assert await asyncio.wait_for(task, _HANG_GUARD_SECONDS)
             live = _LIVE.get("held-thread")
             assert live is not old and live.corsia_turn == identity
             assert live.checkpoint_wait_scope is scope
@@ -371,15 +373,15 @@ async def test_codex_held_turn_installs_checkpoint_and_resumes_or_stops_independ
         if stop:
             scope.request_stop()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 5)
+                await asyncio.wait_for(task, _HANG_GUARD_SECONDS)
             assert (await runtime._read("new-checkpoint")).status == _AFTER_STOP[stop]
         release.set()
-        record = await asyncio.wait_for(await_original("new-checkpoint"), 5)
+        record = await asyncio.wait_for(await_original("new-checkpoint"), _HANG_GUARD_SECONDS)
         assert record.status == ("cancelled" if stop == "owned" else "installed")
         if stop:
             assert not launches
         else:
-            assert await asyncio.wait_for(task, 5)
+            assert await asyncio.wait_for(task, _HANG_GUARD_SECONDS)
             live = _LIVE.get("held-thread")
             assert live is not old and live.corsia_turn == identity
             assert live.checkpoint_wait_scope is scope

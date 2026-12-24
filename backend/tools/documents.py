@@ -86,6 +86,7 @@ class DocCommentsListTool(Tool):
                     user_id=actor["user_id"],
                     db=db,
                     allow_register=False,
+                    comment_id=comment_id,
                 )
                 if aid is None:
                     return {"found": False, "comments": [], "closed_count": 0}
@@ -100,8 +101,8 @@ class DocCommentsListTool(Tool):
 
         try:
             return _json(await run_in_db(_list))
-        except PermissionError:
-            return "Error: Artifact not found"
+        except PermissionError as e:
+            return f"Error: {e}"
         except Exception as e:
             return f"Error listing document comments: {e}"
 
