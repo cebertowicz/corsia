@@ -32,19 +32,21 @@ async def observe_settled_tool_result(
     origin: RegistrationOrigin | None = None,
     db=None,
 ) -> None:
-    """Observe one committed tool result and notify from the caller's event loop."""
+    """Observe one committed tool result and tell open tabs, both on the DB worker."""
     from infra.db_async import run_in_db
     from registry.observer import observe_record
     from registry.service import notify_changed
 
-    try:
-        observation = await run_in_db(
-            lambda: observe_record(
-                thread_id, "tool", content, metadata, db=db, origin=origin
-            )
+    def observe() -> ObservationResult | None:
+        observed = observe_record(
+            thread_id, "tool", content, metadata, db=db, origin=origin
         )
-        if observation and observation.artifact:
-            notify_changed(observation.artifact)
+        if observed and observed.artifact:
+            notify_changed(observed.artifact)
+        return observed
+
+    try:
+        observation = await run_in_db(observe)
         if observation and observation.activity:
             publish_document_activity(observation.activity)
     except Exception as error:
