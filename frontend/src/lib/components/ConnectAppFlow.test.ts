@@ -153,6 +153,44 @@ describe('ConnectAppFlow', () => {
 		await vi.waitFor(() => expect(document.body.querySelector('input[aria-label="What it runs"]')).toBe(document.activeElement));
 	});
 
+	it('removes the app a failed try left saved before trying again, so its name is free', async () => {
+		const app = { name: 'Files', revision: 1, reach: { mode: 'all', project_ids: [], outside_projects: false } };
+		const saved = new Set<string>();
+		let tries = 0;
+		// As the service does: a failed app stays saved, and its name is refused until it is removed.
+		vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+			if (init?.method === 'DELETE') {
+				saved.delete(url.split('/').pop()!.split('?')[0]);
+				return { ok: true, json: async () => ({}) };
+			}
+			if (saved.size) {
+				const refusal = { ok: false, status: 422, json: async () => ({ detail: 'That name is taken.' }) };
+				return { ...refusal, clone: () => refusal };
+			}
+			tries += 1;
+			saved.add(`try-${tries}`);
+			const outcome = tries < 3 ? { state: 'failed', failure_class: 'cannot_start' } : { state: 'working', tool_count: 2 };
+			return { ok: true, json: async () => ({ ...app, id: `try-${tries}`, ...outcome }) };
+		}));
+		const { onConnected } = render();
+		press('Continue');
+		type('Name', 'Files');
+		type('What it runs', 'npx -y @example/wrong');
+		press('Continue');
+		press('Connect');
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t connect: app didn't start"));
+		press('Retry');
+		await vi.waitFor(() => expect(tries).toBe(2));
+		await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn’t connect: app didn't start"));
+		press('Back');
+		await vi.waitFor(() => expect(document.body.querySelector('input[aria-label="What it runs"]')).not.toBeNull());
+		type('What it runs', 'npx -y @example/app');
+		press('Continue');
+		press('Connect');
+		await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith(expect.objectContaining({ id: 'try-3', state: 'working' })));
+		expect([...saved]).toEqual(['try-3']);
+	});
+
 	it('shows the runtime-download recovery without pointing to What it runs', async () => {
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ id: 'files', name: 'Files', state: 'failed', failure_class: 'runtime_download_failed', revision: 1, reach: { mode: 'all', project_ids: [], outside_projects: true } }) })));
 		render();

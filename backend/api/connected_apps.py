@@ -180,7 +180,10 @@ def _db():
 
 @connected_apps_router.post("/servers", status_code=201)
 async def create_server(body: dict[str, Any], user: dict = Depends(require_user)) -> dict[str, object]:
-    """Create an approved human config or an inert agent proposal."""
+    """Create an approved human config or an inert agent proposal.
+
+    A person gets the app's whole row, as the list shows it, because Settings draws the new row from it.
+    """
     name = body.get("name")
     config = _config(body)
     human = is_person_session(user)
@@ -223,9 +226,23 @@ async def create_server(body: dict[str, Any], user: dict = Depends(require_user)
         result = await run_in_db(create)
     except Exception as exc:
         raise _app_error(exc) from None
-    runtime = await _run_app_runtime("connect", result["id"]) if human else {}
     notice = _local_app_notice(config)
-    return {**result, **runtime, **({"notice": notice} if notice else {})}
+    noticed = {"notice": notice} if notice else {}
+    if not human:
+        return {**result, **noticed}
+    runtime = await _run_app_runtime("connect", result["id"])
+
+    def created_row() -> dict[str, object]:
+        from connections.app_reach import get_app
+
+        db = _db()
+        return server_row(get_app(result["id"], db=db), on_here=True, full=True, db=db, person=True)
+
+    try:
+        row = await run_in_db(created_row)
+    except Exception as exc:  # removed while it was connecting
+        raise _app_error(exc) from None
+    return {**row, **runtime, **noticed}
 
 
 @connected_apps_router.patch("/servers/{app_id}")

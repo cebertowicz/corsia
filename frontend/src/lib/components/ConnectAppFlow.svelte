@@ -3,7 +3,7 @@
 	import { tick } from 'svelte';
 	import { loadProjects, projects } from '$lib/stores/projects';
 	import { Button, Modal } from '$lib/components/ui';
-	import { ALL_PROJECTS_REACH, ConnectAppError, connectedAppStateLine, createConnectedApp, needsTokenBody, type ConnectedApp } from '$lib/api/connectedApps';
+	import { ALL_PROJECTS_REACH, ConnectAppError, connectedAppStateLine, createConnectedApp, needsTokenBody, removeConnectedApp, type ConnectedApp } from '$lib/api/connectedApps';
 	import { SIGN_IN_LEDE } from '$lib/appSignIn';
 	import { requestCorsiaMessage } from '$lib/corsiaRequest';
 	import { requestAppKey } from '$lib/stores/settingsNavigation';
@@ -24,6 +24,8 @@
 	let recovery = $state('');
 	let setupInput = $state<HTMLInputElement | undefined>(undefined);
 	let result = $state<ConnectedApp | null>(null);
+	/** The app a failed try left saved. Its name stays taken, so the next try removes it first. */
+	let failedTry: string | null = null;
 
 	void loadProjects();
 
@@ -125,12 +127,17 @@
 		submitting = true;
 		error = '';
 		try {
+			if (failedTry) {
+				await removeConnectedApp(failedTry);
+				failedTry = null;
+			}
 			const created = await createConnectedApp({
 				name: name.trim(),
 				config: kind === 'local' ? { command: command.trim() } : { url: address.trim() },
 				reach,
 			});
 			if (created.state === 'failed') {
+				failedTry = created.id;
 				const failure = connectFailure(created.failure_class ?? '');
 				error = failure.line;
 				recovery = failure.recovery;
