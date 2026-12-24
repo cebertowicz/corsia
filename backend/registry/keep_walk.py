@@ -21,6 +21,68 @@ def _entry_time(entry: os.stat_result) -> float:
     return max(times)
 
 
+#: Opens one directory by handle, never through a link at that name.
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def item_signature(info: os.stat_result) -> tuple:
+    """What identifies one walked item exactly: its kind, inode, size and change times."""
+    return (stat.S_IFMT(info.st_mode), info.st_dev, info.st_ino, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def open_directory(name: str, dir_fd: int, expected: os.stat_result) -> int:
+    """Open ``name`` under ``dir_fd`` as the very directory ``expected`` describes.
+
+    Raises ``OSError`` for a link, a non-directory or a different directory.
+    """
+    fd = os.open(name, DIRECTORY_FLAGS, dir_fd=dir_fd)
+    opened = os.fstat(fd)
+    if (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
+        os.close(fd)
+        raise OSError("a folder changed while it was opened")
+    return fd
+
+
+def walk_at(dir_fd: int, name: str) -> dict[tuple[str, ...], os.stat_result]:
+    """Every item of entry ``name`` in the directory open as ``dir_fd``, by its parts below the entry.
+
+    The entry itself is under ``()``. Walks by handle, never through a link, with
+    handles open only along the current path. An I/O error propagates.
+    """
+    found: dict[tuple[str, ...], os.stat_result] = {(): os.stat(name, dir_fd=dir_fd, follow_symlinks=False)}
+
+    def walk(parent_fd: int, item: str, parts: tuple[str, ...]) -> None:
+        if not stat.S_ISDIR(found[parts].st_mode):
+            return
+        fd = open_directory(item, parent_fd, found[parts])
+        try:
+            for child in os.listdir(fd):
+                found[(*parts, child)] = os.stat(child, dir_fd=fd, follow_symlinks=False)
+                walk(fd, child, (*parts, child))
+        finally:
+            os.close(fd)
+
+    try:
+        walk(dir_fd, name, ())
+    except RecursionError as error:
+        raise OSError("an entry is too deep to walk") from error
+    return found
+
+
+def walked_facts(name: str, found: dict[tuple[str, ...], os.stat_result]) -> tuple[float, float | None]:
+    """``entry_facts`` read from ``walk_at``'s answer for entry ``name``.
+
+    A keep marker counts in any capitals: a volume that ignores case takes
+    ``.CORSIA-KEEP`` for the marker, and on another it only keeps more.
+    """
+    times = {parts: _entry_time(info) for parts, info in found.items()}
+    markers = [times[parts] for parts, info in found.items()
+               if (parts[-1] if parts else name).casefold() == _MARKER
+               and (not parts or not stat.S_ISDIR(info.st_mode))]
+    return max(times.values()), max(markers, default=None)
+
+
 def entry_facts(entry: Path) -> tuple[float, float | None]:
     """Return newest addition/change and the newest keep marker's time.
 

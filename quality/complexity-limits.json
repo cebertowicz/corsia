@@ -583,7 +583,7 @@
     "backend/registry/durable_writes.py::_validated_intent_paths": 26,
     "backend/registry/keep_facts.py::refresh_for_thread": 35,
     "backend/registry/keep_pane.py::pane_keep_fields": 27,
-    "backend/registry/keep_state.py::collect_marks": 24,
+    "backend/registry/keep_state.py::collect_marks": 21,
     "backend/registry/keep_state.py::keep_state": 16,
     "backend/registry/notifications.py::notify_changed": 15,
     "backend/registry/observer.py::observe_tool_result": 29,

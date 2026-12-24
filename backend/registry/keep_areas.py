@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 import logging
 import os
@@ -12,6 +13,7 @@ from core.workspace_layout import uploads_root_for_path
 from infra import config
 from infra.path_resolve import resolve_with_memo
 from infra.project_repo_policy import RepoPolicyQueryError, list_registered_repo_policies
+from registry.holding import has_holding_prefix
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
 from registry.shared_principals import UI_PRINCIPAL
 
@@ -147,14 +149,19 @@ class WorkAreas:
         return None
 
     def entries_for(self, paths: list[str | Path], *, resolved: dict[str, Path] | None = None,
-                    protected: set[str] | None = None) -> dict[str, tuple[Path, Path]]:
+                    protected: set[str] | None = None,
+                    respell: Callable[[Path], Path] | None = None) -> dict[str, tuple[Path, Path]]:
         """Resolve rows once and check person-owned paths in batches of entries.
 
         A path left out of the answer is one cleanup cannot reach, which is not the
         same as one nothing holds. ``protected``, when given, receives ``str(path)``,
         the key the answer itself uses, for each path left out because cleanup must
         never remove it: a registered repository overlaps it or its entry, the person owns
-        something at or under it, or it is an uploads folder holding a file.
+        something at or under it, it is an uploads folder holding a file, or it is or is
+        in a holding folder, which only the removal that made it may touch.
+
+        ``respell`` rewrites an owned path in an entry's own spelling
+        (``registry.path_spelling``); without it, paths are compared as written.
         """
         if not self.valid:
             return {}
@@ -168,12 +175,12 @@ class WorkAreas:
             if result is None:
                 if protected is not None:
                     self._no_entry(str(path), candidate, never, unreached)
-            elif self._meets_repository(result[1]):
+            elif has_holding_prefix(result[1].name) or self._meets_repository(result[1]):
                 never.add(str(path))
             else:
                 locations[str(path)] = result
         asked = {**locations, **unreached}
-        owned = self._person_owned(list(dict.fromkeys(asked.values())), memo)
+        owned = self._person_owned(list(dict.fromkeys(asked.values())), memo, respell)
         if owned is None:
             return {}
         never.update(path for path, location in asked.items() if location[1] in owned)
@@ -198,7 +205,8 @@ class WorkAreas:
         if location is not None:
             unreached[key] = location
 
-    def _person_owned(self, unique: list[tuple[Path, Path]], memo: dict[Path, Path]) -> set[Path] | None:
+    def _person_owned(self, unique: list[tuple[Path, Path]], memo: dict[Path, Path],
+                      respell: Callable[[Path], Path] | None = None) -> set[Path] | None:
         """The entries holding something the person owns; None when that cannot be read."""
         owned_entries: set[Path] = set()
         if not unique:
@@ -220,7 +228,7 @@ class WorkAreas:
         # Set lookups in place of a test of every owned path against every entry:
         # that test took 20.8 s for 600 entries against 2,000 owned paths, where the
         # whole ask now takes 0.4 s (measured for cebertowicz/corsia#4264).
-        owned_paths = {resolve_with_memo(row[0], memo) for row in rows}
+        owned_paths = _spelled_paths([row[0] for row in rows], memo, respell)
         entries = {entry for _root, entry in unique}
         for owned in owned_paths:  # The entry is what is owned, or holds it.
             owned_entries.update(path for path in (owned, *owned.parents) if path in entries)
@@ -248,6 +256,16 @@ class WorkAreas:
 
     def entry_for(self, path: str | Path) -> tuple[Path, Path] | None:
         return self.entries_for([path]).get(str(path))
+
+
+def _spelled_paths(paths: list[str], memo: dict[Path, Path],
+                   respell: Callable[[Path], Path] | None) -> set[Path]:
+    """Where registered paths lead, in an entry's own spelling when ``respell`` is given."""
+    resolved = {resolve_with_memo(path, memo) for path in paths}
+    if respell is None:
+        return resolved
+    # As registered too: a link that is itself the entry resolves away.
+    return {respell(path) for path in (*resolved, *map(Path, paths))}
 
 
 def is_in_work_area(path: str | Path, db, *, areas: WorkAreas | None = None) -> bool:

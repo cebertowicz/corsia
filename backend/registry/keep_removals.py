@@ -3,39 +3,93 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
+import os
 from pathlib import Path
 
 from infra.database import write_transaction
 from registry import models
+from registry.path_spelling import Respelling
 from registry.view import _pane_visible_where
 
 
+def _names_nothing(path: str) -> bool:
+    """Whether the volume says no file has this path, in any spelling."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _taken(connection, path: Path, *, is_folder: bool, held: Path) -> list[tuple[str, bool, bool]]:
+    """The active identities of an entry moved from ``path`` into the folder ``held``.
+
+    Each is ``(id, names the entry itself, still names a file)``. The move is what
+    makes this readable from the volume: the entry's names are compared where it
+    sits now, and a path that still names a file belongs to one made since.
+    """
+    respell = Respelling([path], held=held)
+    taken = []
+    for artifact_id, text in connection.execute(
+            "SELECT id, path FROM artifact_identities WHERE state='active' AND path IS NOT NULL "
+            "AND path != '' AND instr(path, '://')=0 ORDER BY id"):
+        named = respell(Path(text))
+        if named == path or (is_folder and path in named.parents):
+            taken.append((artifact_id, named == path, not _names_nothing(text)))
+    return taken
+
+
+def _identities(connection, canonical: str, *, is_folder: bool,
+                held: Path | None) -> tuple[list, str, tuple[str, ...]]:
+    """The identities this removal retires, and the SQL and values matching every one it showed."""
+    if held is not None:
+        taken = _taken(connection, Path(canonical), is_folder=is_folder, held=held)
+        return ([(row[0], canonical if row[1] else None) for row in taken if not row[2]],
+                "i.id IN (SELECT value FROM json_each(?))", (json.dumps([row[0] for row in taken]),))
+    # A removed folder takes every identity at or under its canonical path:
+    # its own row plus anything below it. The range's upper bound is the
+    # separator's next character, so a sibling that merely shares the
+    # folder's prefix text ('a' vs 'ab') never matches; the same idiom
+    # keep_facts.invalidate uses for a changed path.
+    if is_folder:
+        match = "(i.path=? OR (i.path>=? AND i.path<?))"
+        parameters: tuple[str, ...] = (canonical, canonical + "/", canonical + "0")
+    else:
+        match = "i.path=?"
+        parameters = (canonical,)
+    rows = connection.execute(
+        f"SELECT i.id, i.path FROM artifact_identities i WHERE i.state='active' AND {match} ORDER BY i.id",
+        parameters,
+    ).fetchall()
+    return rows, match, parameters
+
+
+def is_recorded(db, path: Path, at: datetime) -> bool:
+    """Whether the removal of ``path`` at exactly ``at`` has its Deleted record."""
+    return db.execute("SELECT 1 FROM file_removals WHERE path=? AND removed_at=?",
+                      (str(path), at.isoformat())).fetchone() is not None
+
+
 def record_removal(path: str | Path, *, owner_thread_id: str | None, is_folder: bool,
-                   db, now: datetime | None = None) -> int:
-    """Record one removed entry and retire its identities in the same transaction."""
+                   db, now: datetime | None = None, held: Path | None = None) -> int:
+    """Record one removed entry and retire its identities in the same transaction.
+
+    With ``held``, the holding folder the entry was moved into, ``path`` is its
+    canonical path and is used as given. Every list that showed the entry gets the
+    record, but an identity whose path names a file again belongs to that new file
+    and stays active.
+    """
     now = now or datetime.now(timezone.utc)
-    canonical = str(Path(path).expanduser().resolve(strict=False))
+    canonical = str(path) if held is not None else str(Path(path).expanduser().resolve(strict=False))
     with write_transaction(db, scope="record_cleanup_removal") as connection:
         from registry.keep_facts import invalidate
 
         invalidate(connection, canonical)
-        # A removed folder takes every identity at or under its canonical path:
-        # its own row plus anything below it. The range's upper bound is the
-        # separator's next character, so a sibling that merely shares the
-        # folder's prefix text ('a' vs 'ab') never matches; the same idiom
-        # keep_facts.invalidate uses for a changed path.
-        if is_folder:
-            identity_match = "(path=? OR (path>=? AND path<?))"
-            pane_match = "(i.path=? OR (i.path>=? AND i.path<?))"
-            match_parameters: tuple[str, ...] = (canonical, canonical + "/", canonical + "0")
-        else:
-            identity_match = "path=?"
-            pane_match = "i.path=?"
-            match_parameters = (canonical,)
-        identities = connection.execute(
-            f"SELECT id, path FROM artifact_identities WHERE state='active' AND {identity_match} ORDER BY id",
-            match_parameters,
-        ).fetchall()
+        identities, pane_match, match_parameters = _identities(
+            connection, canonical, is_folder=is_folder, held=held)
         ids = [row[0] for row in identities]
         where, parameters = _pane_visible_where()
         # Bind the thread slot to each registration's own thread to apply the

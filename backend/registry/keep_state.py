@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -27,22 +28,46 @@ def _dated(marks: list[tuple[datetime | None, str]], now: datetime) -> list[tupl
     return [(at or now, source) for at, source in marks]
 
 
-def collect_marks(db, locations: list[tuple[Path, Path]], *,
-                  areas: WorkAreas) -> dict[Path, list[tuple[datetime | None, str]]]:
-    """Read marks, durable registrations and waiting drafts once per bounded batch of entries."""
-    unique = list(dict.fromkeys(locations))
-    result: dict[Path, list[tuple[datetime | None, str]]] = {entry: [] for _, entry in unique}
-    if not unique:
-        return result
+def _keep_rows(db, unique: list[tuple[Path, Path]], *, every: bool) -> list:
+    """The Keep marks at, above or under these entries, or ``every`` mark there is."""
+    if every:
+        return db.execute('SELECT path,kept_at,source FROM file_keeps').fetchall()
     ancestors = sorted(frozenset().union(*(entry_ancestors(root, entry) for root, entry in unique)))
     ancestor_json = json.dumps(ancestors)
     entry_json = json.dumps([str(entry) for _, entry in unique])
-    keep_rows = db.execute(
+    return db.execute(
         '''SELECT path,kept_at,source FROM file_keeps WHERE path IN (SELECT value FROM json_each(?))
            OR path IN (SELECT k.path FROM json_each(?) e JOIN file_keeps k
                        ON k.path>=e.value||'/' AND k.path<e.value||'0')''',
         (ancestor_json, entry_json),
     ).fetchall()
+
+
+def _spelled_marks(records: list[tuple], memo: dict[Path, Path],
+                   respell: Callable[[Path], Path] | None) -> list[tuple[Path, str | None, str]]:
+    """Each mark with the path to look it up by: a registration's is where it leads."""
+    if respell is None:
+        return [(resolve_with_memo(path, memo) if source == 'registration' else Path(path), at, source)
+                for path, at, source in records]
+    # A registration as registered too: a link that is itself the entry resolves away.
+    return [(respell(Path(path)), at, source) for path, at, source in records] + [
+        (respell(resolve_with_memo(path, memo)), at, source)
+        for path, at, source in records if source == 'registration']
+
+
+def collect_marks(db, locations: list[tuple[Path, Path]], *, areas: WorkAreas,
+                  respell: Callable[[Path], Path] | None = None,
+                  ) -> dict[Path, list[tuple[datetime | None, str]]]:
+    """Read marks, durable registrations and waiting drafts once per bounded batch of entries.
+
+    ``respell`` rewrites a mark's path in an entry's own spelling
+    (``registry.path_spelling``); without it, paths are compared as written.
+    """
+    unique = list(dict.fromkeys(locations))
+    result: dict[Path, list[tuple[datetime | None, str]]] = {entry: [] for _, entry in unique}
+    if not unique:
+        return result
+    keep_rows = _keep_rows(db, unique, every=respell is not None)
     states = ','.join('?' for _ in OWNER_REGISTRATION_STATES)
     registration_rows = db.execute(
         f"""SELECT i.path,r.created_at FROM artifact_identities i
@@ -70,8 +95,7 @@ def collect_marks(db, locations: list[tuple[Path, Path]], *,
             above.setdefault(ancestor, []).append(pair)
             if ancestor == root:
                 break
-    for path, at, source in records:
-        mark = resolve_with_memo(path, memo) if source == 'registration' else Path(path)
+    for mark, at, source in _spelled_marks(records, memo, respell):
         matched: dict[tuple[Path, Path], None] = {}
         for candidate in (mark, *mark.parents):
             for pair in by_entry.get(candidate, ()):

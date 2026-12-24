@@ -60,7 +60,7 @@ _WORKING = "working"
 
 
 def keep_verdicts(db, workspace: Path, now: datetime,
-                  paths: list[Path]) -> dict[Path, str]:
+                  paths: list[Path], *, facts: dict | None = None) -> dict[Path, str]:
     """Answer KEPT, NOT_KEPT, PROTECTED or UNKNOWN for each path, reading the reader once.
 
     One ``WorkAreas`` for the batch, one ``entries_for``, one ``collect_marks`` and
@@ -70,6 +70,9 @@ def keep_verdicts(db, workspace: Path, now: datetime,
     The reader keys its answers by the text of each path it is given. ``given`` is
     the one map from that text back to the deleter's own path, used for every
     answer, so a path is answered under exactly the spelling the deleter holds.
+
+    ``facts`` gives ``registry.keep_walk.entry_facts`` for entries the caller has
+    already walked; an entry it leaves out is walked here.
     """
     if not paths:
         return {}
@@ -95,7 +98,7 @@ def keep_verdicts(db, workspace: Path, now: datetime,
         entry = given[key]
         try:
             state = reader.keep_state(
-                key, db, now, areas=areas, location=location, marks=marks,
+                key, db, now, areas=areas, location=location, marks=marks, facts=facts,
             )
             if state is None:  # The reader refuses the entry: not one of its own.
                 continue
