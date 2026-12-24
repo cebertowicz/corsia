@@ -3,7 +3,7 @@
 The status computation (ready / available / unavailable across native oMLX,
 external, cloud-API, and CC/Codex harness backends) lives here so there is ONE
 place that decides it (IP36). ``api/models.py::list_models`` returns
-:func:`get_model_status_rows` verbatim (plus the active-session count) — the
+:func:`get_model_status_rows` verbatim (plus the active-thread count) — the
 switcher/catalog surface.
 """
 

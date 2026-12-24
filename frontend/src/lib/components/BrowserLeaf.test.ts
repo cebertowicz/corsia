@@ -43,8 +43,8 @@ let host: HTMLDivElement;
 let component: ReturnType<typeof mount> | null = null;
 let drawing: string[] = [];
 
-function pointer(type: string, x: number, y: number, pointerType = 'mouse') {
-	return new TestPointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, pointerType });
+function pointer(type: string, x: number, y: number, pointerType = 'mouse', pointerId = 1) {
+	return new TestPointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId, pointerType });
 }
 
 function render() {
@@ -166,6 +166,21 @@ describe('BrowserLeaf touch typing', () => {
 		expect(host.querySelector('[data-pane-field]')).toBeNull();
 		const presses = socket.sent.filter(message => message.type === 'input_mouse' && message.eventType !== 'mouseMoved');
 		expect(presses.slice(-2).map(({ eventType, x, y }) => [eventType, x, y])).toEqual([['mousePressed', 90, 40], ['mouseReleased', 90, 40]]);
+	});
+	it('presses a page button after a paste even when the long press that opened the Paste menu never ended', async () => {
+		const { canvas, socket } = render();
+		await vi.waitFor(() => expect(drawing).toContain('draw 0,25,100,50'));
+		socket.receive({ type: 'text_fields', fields: [{ x: 10, y: 5, width: 40, height: 20, kind: 'password' }] });
+		canvas.dispatchEvent(pointer('pointerdown', 20, 35, 'touch'));
+		canvas.dispatchEvent(pointer('pointerup', 20, 35, 'touch'));
+		const input = host.querySelector<HTMLInputElement>('[data-pane-field]')!;
+		input.dispatchEvent(pointer('pointerdown', 20, 35, 'touch', 2));
+		input.value = 'yz';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		canvas.dispatchEvent(pointer('pointerdown', 90, 65, 'touch', 3));
+		canvas.dispatchEvent(pointer('pointerup', 90, 65, 'touch', 3));
+		const sent = socket.sent.filter(message => message.type === 'clipboard_paste' || message.type === 'input_mouse' && message.eventType !== 'mouseMoved');
+		expect(sent.slice(-3).map(({ type, eventType, x, y }) => [type, eventType, x, y])).toEqual([['clipboard_paste', undefined, undefined, undefined], ['input_mouse', 'mousePressed', 90, 40], ['input_mouse', 'mouseReleased', 90, 40]]);
 	});
 	it('raises a tapped field once the phone keyboard opens after the tap, as a real phone opens it', async () => {
 		vi.stubGlobal('innerHeight', 852);

@@ -275,7 +275,7 @@ def _parse_usage(u: Any) -> dict[str, int | None]:
     measured = provider_usage.from_anthropic({
         field: getattr(u, field, None) for field in (
             "input_tokens", "output_tokens", "cache_creation_input_tokens",
-            "cache_read_input_tokens",
+            "cache_read_input_tokens", "cache_creation",
         )
     })
     return measured.ledger_row() if measured is not None else provider_usage.unmeasured_ledger_row()

@@ -27,7 +27,7 @@ from tools.plan_schemas import (
 
 
 def _require_context(kwargs: dict[str, Any]):
-    """Reuse the established task-local session resolver only when executing."""
+    """Reuse the established task-local thread resolver only when executing."""
     from tools.delegation import _require_context as require_context
 
     return require_context(kwargs)

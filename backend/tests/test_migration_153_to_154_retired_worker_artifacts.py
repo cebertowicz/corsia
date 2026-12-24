@@ -129,5 +129,5 @@ def test_upgrade_from_153_gives_a_retired_workers_shared_document_to_the_corsia_
 
 
 def test_registered():
-    assert SCHEMA_VERSION == 230
+    assert SCHEMA_VERSION == 231
     assert MIGRATIONS[153] is migrate_153_to_154

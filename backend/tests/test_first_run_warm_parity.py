@@ -127,7 +127,7 @@ async def _warm(conductor_id: str, wire, monkeypatch) -> dict:
     async def _auth_stub(_token):
         return {"id": "newcomer"}
     monkeypatch.setattr(api_runtime, "authenticate_async", _auth_stub)
-    response = await api_runtime.warm_session_cache(conductor_id, token="test-token", model=MODEL)
+    response = await api_runtime.warm_thread_cache(conductor_id, token="test-token", model=MODEL)
     assert response["ok"] is True, response
     await state._active_warm_tasks[conductor_id]
     return wire["warm"][-1]

@@ -17,6 +17,7 @@ import {
 	newSocketLog,
 } from '../support/documentOpen';
 import { holdDocumentSaves } from '../support/documentOpenHolds';
+import { enterDocumentEdit } from '../support/documentReading';
 
 // An edited document is the case where replacing the view would cost the user
 // most. Saves are held at the network, so each request provably arrives while
@@ -52,6 +53,8 @@ for (const [width, label, project] of [[1440, 'desktop', 'chromium-desktop'], [3
 			}
 			await expect(editor).toContainText(a.body);
 			await expectCapability(log, threadId, { canShow: false, visibleArtifactId: a.artifactId });
+			// A touch opening is Reading; press Edit before the first keystroke.
+			await enterDocumentEdit(page);
 			await typeAtEnd(page, ' edited A');
 			await expect(editor).toContainText(' edited A');
 			await saves.waitForHeldSave();

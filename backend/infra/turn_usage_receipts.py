@@ -14,6 +14,7 @@ from infra.database import get_db, write_transaction
 from infra.llm_usage_events import emit_llm_usage_recorded
 
 
+from infra.cache_write_split import split_columns, split_from_columns
 from infra.usage_row import MEASURED_FIELDS, PLAN_FIELDS, write_usage_row
 
 # One pass can recover a full maximum-length Native Turn (200 provider calls)
@@ -43,8 +44,16 @@ class UsageProjection:
 
 
 def _normalized_measurement(measured: Mapping[str, Any]) -> dict[str, Any]:
-    """Keep canonical nullable provider fields without inventing zeros."""
-    return {field: measured.get(field) for field in MEASURED_FIELDS}
+    """Keep canonical nullable provider fields without inventing zeros.
+
+    The cache-write split rides along when the caller reported it and is
+    absent otherwise: a receipt stored before the split existed must still
+    match the same call re-measured with the split.
+    """
+    return {
+        **{field: measured.get(field) for field in MEASURED_FIELDS},
+        **split_columns(split_from_columns(measured)),
+    }
 
 
 def _receipt_id(turn_id: str, usage_key: str) -> str:
@@ -86,10 +95,17 @@ def _receipt_payload(
 
 
 def _same_receipt_truth(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
-    """Compare paid account truth and measurements, excluding observation time."""
+    """Compare paid account truth and measurements, excluding observation time.
+
+    ``measured`` is compared over ``MEASURED_FIELDS`` only: the cache-write
+    split is a breakdown a receipt may not have reported, so its absence in a
+    stored receipt is not a different measurement.
+    """
     fields = ("thread_id", "turn_id", "usage_key", "model", "ttft_ms", "source", "vendor_account_id")
-    return all(left.get(field) == right.get(field) for field in fields) and (
-        left.get("measured") == right.get("measured")
+    left_measured = left.get("measured") or {}
+    right_measured = right.get("measured") or {}
+    return all(left.get(field) == right.get(field) for field in fields) and all(
+        left_measured.get(field) == right_measured.get(field) for field in MEASURED_FIELDS
     )
 
 
@@ -264,12 +280,16 @@ def attribute_unbound_turn_usage(
 
     Called once, right after a mid-Turn binding is written (selection or review
     verification), so the bound attempt carries the whole Turn's cost.
+
+    It runs while the write lock is held, so it must read one Turn's calls. The
+    ``+`` keeps SQLite off the ``thread_id`` index, which it otherwise prefers
+    and which reads every call the thread ever made.
     """
     db.execute(
         """UPDATE llm_usage
            SET plan_id=?,plan_node_id=?,plan_attempt_id=?,
                plan_commitment_id=?,plan_usage_role=?
-           WHERE turn_id=? AND thread_id=? AND plan_id IS NULL""",
+           WHERE turn_id=? AND +thread_id=? AND plan_id IS NULL""",
         (*(binding[field] for field in PLAN_FIELDS), turn_id, thread_id),
     )
     row = db.execute(

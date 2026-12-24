@@ -565,7 +565,7 @@ class CodexAppServerSession:
         Returning True on an unconfirmed interrupt let callers start a new
         turn beside a still-streaming one (the 2026-07-09 concurrent-turn
         cascades). On timeout the turn stays active and the caller must
-        hard-preempt (kill the process) instead.
+        not start another turn beside it.
         """
         if not self.thread_id:
             return False
@@ -575,7 +575,7 @@ class CodexAppServerSession:
             # be emitting (the active id clears at the START of the completion
             # handler; waiters resolve at the END). True here must mean "no
             # live turn AND its terminal is fully committed", otherwise the
-            # caller hard-preempts a healthy session and writes a bogus
+            # caller terminates a healthy session and writes a bogus
             # interrupted marker beside the real terminal.
             pending = [f for f in self._completed_turns.values() if not f.done()]
             if pending:
