@@ -36,12 +36,22 @@ def _seed_live(thread_id: str, *, turn=None):
 
 @pytest.fixture
 def artifacts(monkeypatch):
-    from subagents import codex_runtime
     from subagents import codex_runtime_retire
 
     retired = MagicMock(return_value=False)
     monkeypatch.setattr(codex_runtime_retire, "_retire_registered_thread_artifacts", retired)
     return retired
+
+
+def _retire_under_lock(thread_id: str, **kwargs) -> bool:
+    from subagents import codex_runtime
+
+    async def retire():
+        lock = codex_runtime._LIVE.lock(thread_id)
+        async with lock:
+            return await codex_runtime._retire_locked(thread_id, held_lock=lock, **kwargs)
+
+    return _run(retire())
 
 
 # --- _retire_locked refusals -------------------------------------------------
@@ -58,7 +68,7 @@ def test_retire_refused_by_tool_drain_changes_nothing(monkeypatch, artifacts):
     fenced = AsyncMock(return_value=True)
     monkeypatch.setattr(codex_runtime_retire, "_finish_fenced_live", fenced)
 
-    result = _run(codex_runtime._retire_locked("rt-drain-refused"))
+    result = _retire_under_lock("rt-drain-refused")
 
     assert result is False
     assert codex_runtime._LIVE.get("rt-drain-refused") is live
@@ -80,7 +90,7 @@ def test_retire_refused_when_proven_drain_cannot_fence_the_live(monkeypatch, art
     fenced = AsyncMock(return_value=False)
     monkeypatch.setattr(codex_runtime_retire, "_finish_fenced_live", fenced)
 
-    result = _run(codex_runtime._retire_locked("rt-fence-refused"))
+    result = _retire_under_lock("rt-fence-refused")
 
     assert result is False
     assert fenced.await_args.args[:3] == ("rt-fence-refused", live, "retire_requested")
@@ -95,7 +105,6 @@ def test_retire_without_tool_surface_interrupts_active_turn_and_marks_context_un
     monkeypatch, artifacts
 ):
     from core.turn_core import TurnIdentity
-    from subagents import codex_runtime
     from subagents import codex_runtime_retire
     import subagents.lifecycle as lifecycle
 
@@ -108,7 +117,7 @@ def test_retire_without_tool_surface_interrupts_active_turn_and_marks_context_un
     monkeypatch.setattr(lifecycle, "terminate_and_pop", AsyncMock(return_value=True))
     assert live.provider_context_untrusted is False
 
-    result = _run(codex_runtime._retire_locked("rt-no-surface"))
+    result = _retire_under_lock("rt-no-surface")
 
     assert result is True
     interrupted.assert_awaited_once()
@@ -121,7 +130,6 @@ def test_retire_without_tool_surface_interrupts_active_turn_and_marks_context_un
 def test_retire_without_tool_surface_and_no_active_turn_skips_interrupt(
     monkeypatch, artifacts
 ):
-    from subagents import codex_runtime
     from subagents import codex_runtime_retire
     import subagents.lifecycle as lifecycle
 
@@ -133,7 +141,7 @@ def test_retire_without_tool_surface_and_no_active_turn_skips_interrupt(
     monkeypatch.setattr(codex_runtime_retire, "_finish_interrupted_turn", interrupted)
     monkeypatch.setattr(lifecycle, "terminate_and_pop", AsyncMock(return_value=True))
 
-    assert _run(codex_runtime._retire_locked("rt-idle-live")) is True
+    assert _retire_under_lock("rt-idle-live") is True
 
     interrupted.assert_not_called()
     assert live.provider_context_untrusted is True
@@ -151,7 +159,7 @@ def test_retire_refused_when_foreign_app_session_will_not_terminate(
     terminate = AsyncMock(return_value=False)
     monkeypatch.setattr(codex_runtime_retire, "_terminate_app_session", terminate)
 
-    result = _run(codex_runtime._retire_locked("rt-stuck-idle"))
+    result = _retire_under_lock("rt-stuck-idle")
 
     assert result is False
     terminate.assert_awaited_once_with("rt-stuck-idle")
@@ -176,7 +184,7 @@ def test_retire_refused_by_idle_app_session_leaves_live_registered(
         codex_runtime_retire, "_terminate_app_session", AsyncMock(return_value=False)
     )
 
-    assert _run(codex_runtime._retire_locked("rt-stuck-with-live")) is False
+    assert _retire_under_lock("rt-stuck-with-live") is False
 
     assert codex_runtime._LIVE.get("rt-stuck-with-live") is live
     assert codex_runtime._APP_SESSIONS["rt-stuck-with-live"] is other
@@ -188,14 +196,12 @@ def test_retire_refused_by_idle_app_session_leaves_live_registered(
 
 
 def test_retire_of_unknown_thread_reports_nothing_changed(artifacts):
-    from subagents import codex_runtime
 
-    assert _run(codex_runtime._retire_locked("rt-unknown")) is False
+    assert _retire_under_lock("rt-unknown") is False
     artifacts.assert_called_once()
 
 
 def test_retire_reports_change_when_only_persisted_artifacts_were_retired(monkeypatch):
-    from subagents import codex_runtime
     from subagents import codex_runtime_retire
 
     monkeypatch.setattr(
@@ -204,7 +210,7 @@ def test_retire_reports_change_when_only_persisted_artifacts_were_retired(monkey
         MagicMock(return_value=True),
     )
 
-    assert _run(codex_runtime._retire_locked("rt-artifacts-only")) is True
+    assert _retire_under_lock("rt-artifacts-only") is True
 
 
 def test_retire_terminates_the_live_and_removes_its_provider_handle_and_idle_session(
@@ -218,7 +224,7 @@ def test_retire_terminates_the_live_and_removes_its_provider_handle_and_idle_ses
         codex_runtime_retire, "_quiesce_tool_turn", AsyncMock(return_value=None)
     )
 
-    assert _run(codex_runtime._retire_locked("rt-terminate")) is True
+    assert _retire_under_lock("rt-terminate") is True
 
     session.terminate.assert_awaited_once()
     assert "rt-terminate" not in codex_runtime._LIVE
@@ -238,11 +244,7 @@ def test_retire_with_keep_resume_handle_keeps_provider_thread_registration_while
     )
 
     assert (
-        _run(
-            codex_runtime._retire_locked(
-                "rt-keep-resume", keep_resume_handle=True
-            )
-        )
+        _retire_under_lock("rt-keep-resume", keep_resume_handle=True)
         is True
     )
 
