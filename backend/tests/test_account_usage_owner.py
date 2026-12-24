@@ -717,17 +717,38 @@ def test_the_first_reply_after_a_reset_reopens_a_tier_whose_stored_window_was_sp
     assert stopped == []
 
 
-def test_a_stored_tier_window_follows_later_model_scoped_readings(isolated_db, no_stops):
-    """Otherwise the percentage read at the reset would stay on screen while the tier fills up."""
+@pytest.mark.parametrize("reading", [
+    lambda percent: {"seven_day_opus": {"utilization": percent, "resets_at": _FAR_RESET}},
+    lambda percent: {"model_scoped": [{"display_name": "Opus", "utilization": percent, "resets_at": _FAR_RESET}]},
+], ids=["own window", "model_scoped"])
+def test_a_stored_tier_window_follows_every_later_reading(isolated_db, no_stops, reading):
+    """Both ways the reply can name a tier end alike: current on screen, limited once spent, open after a reset."""
     receipt = _tier_limited()
     _OPUS_SPENT["event"](receipt)
-    for percent in (0, 55):
-        claude_usage.apply_usage_response(
-            _reset_reply(model_scoped=[{"display_name": "Opus", "utilization": percent}]), receipt=receipt)
+    for percent in (0, 95, 100, 100, 3):
+        claude_usage.apply_usage_response(_reset_reply(**reading(percent)), receipt=receipt)
 
         usage = harness_usage.stored_usage(provider="claude-code", account_id=default_id("claude-code"))
         opus = [w for w in usage["windows"].values() if w["kind"] == "seven_day_opus"]
         assert [w["used_percent"] for w in opus] == [percent]
+        assert _usable("claude-code/opus") is (percent < 100)
+        assert _usable("claude-code/sonnet") and not _usable("claude-code/fable")
+
+
+@pytest.mark.parametrize("rows", [
+    [{"display_name": "Opus", "utilization": None}],
+    [{"display_name": "Opus", "utilization": 4, "status": "rejected"}],
+    [{"display_name": "Opus", "utilization": 4}, {"display_name": "Opus", "utilization": "4"}],
+])
+def test_a_reading_that_cannot_be_trusted_leaves_the_stored_window_alone(isolated_db, no_stops, rows):
+    receipt = _tier_limited()
+    _OPUS_SPENT["event"](receipt)
+
+    claude_usage.apply_usage_response(_reset_reply(model_scoped=rows), receipt=receipt)
+
+    usage = harness_usage.stored_usage(provider="claude-code", account_id=default_id("claude-code"))
+    assert [w["used_percent"] for w in usage["windows"].values() if w["kind"] == "seven_day_opus"] == [100]
+    assert not _usable("claude-code/opus")
 
 
 def test_a_model_scoped_reading_adds_no_window_the_account_did_not_have(isolated_db, no_stops):

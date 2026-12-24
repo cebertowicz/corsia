@@ -135,46 +135,38 @@ def usage_verdict(response: object) -> dict[str, Any]:
     }
 
 
-def _tier_readings(limits: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+def _tier_readings(limits: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Each model tier's own weekly reading: a ``seven_day_<tier>`` window or a ``model_scoped`` row.
 
     A row carries the vendor's label ("Fable"), the word its refusal names the tier by. A missing
-    list means the vendor said nothing about those tiers.
+    list means the vendor said nothing about those tiers. The fullest of several readings speaks
+    for the tier; one refused or unreadable reading leaves the tier out.
     """
     readings = [(claude_tier(kind), raw) for kind, raw in limits.items() if isinstance(raw, dict)]
     rows = limits.get("model_scoped")
     for row in rows if isinstance(rows, list) else ():
         if isinstance(row, dict):
             readings.append((scope_key(row.get("display_name")), row))
-    return [(tier, raw) for tier, raw in readings if tier not in (None, ACCOUNT_SCOPE)]
-
-
-def _open_tiers(limits: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Each tier this reply shows with room left, with its fullest reading.
-
-    One spent, refused or unreadable window keeps a tier out.
-    """
     fullest: dict[str, dict[str, Any]] = {}
-    shut = set()
-    for tier, raw in _tier_readings(limits):
+    unknown = set()
+    for tier, raw in readings:
+        if tier is None or tier == ACCOUNT_SCOPE:
+            continue
         percent = raw.get("utilization")
-        if (
-            not isinstance(percent, (int, float)) or isinstance(percent, bool) or percent >= 100
-            or raw.get("status") == "rejected"
-        ):
-            shut.add(tier)
+        if not isinstance(percent, (int, float)) or isinstance(percent, bool) or raw.get("status") == "rejected":
+            unknown.add(tier)
         elif tier not in fullest or percent > fullest[tier]["utilization"]:
             fullest[tier] = raw
-    return {tier: raw for tier, raw in fullest.items() if tier not in shut}
+    return {tier: raw for tier, raw in fullest.items() if tier not in unknown}
 
 
 def _refreshed_windows(
     stored: dict[str, Any], windows: list[dict[str, Any]], tiers: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """New readings for the stored windows of open tiers the reply names only in ``model_scoped``.
+    """New readings, spent or not, for the stored windows of tiers named only in ``model_scoped``.
 
     An event stores a tier's window under its kind; without this its old percentage would outlive
-    the reset. A tier with no stored window gets none.
+    the reset, and later miss that the tier is spent. A tier with no stored window gets none.
     """
     reported = {window["kind"] for window in windows}
     return [
@@ -188,19 +180,19 @@ def _refreshed_windows(
 def _reopen_tiers(
     limits: dict[str, Any], windows: list[dict[str, Any]], *, receipt: ReceiptFence | None, db,
 ) -> list[dict[str, Any]]:
-    """Allow each limited tier the vendor now shows with room; return every window to store.
+    """Allow each limited tier the vendor now shows below 100%; return every window to store.
 
     The account's verdict never speaks for a tier, so without this a tier stays limited
     until the reset time its refusal named. A tier's new reading is stored with its verdict:
     the spent window it replaces would limit the tier again.
     """
-    tiers = _open_tiers(limits)
+    tiers = _tier_readings(limits)
     if receipt is None or not tiers:
         return windows
     stored = harness_usage.stored_usage(provider=PROVIDER, account_id=receipt.account_id, db=db) or {}
     windows = windows + _refreshed_windows(stored, windows, tiers)
     for tier, verdict in verdicts(stored).items():
-        if tier in tiers and verdict.get("state") == "limited":
+        if tier in tiers and tiers[tier]["utilization"] < 100 and verdict.get("state") == "limited":
             own = [window for window in windows if claude_tier(window["kind"]) == tier]
             harness_usage.record_usage(provider=PROVIDER, windows=own, verdict={
                 "state": "allowed", "source": "discovery", "scope_model": tier,
