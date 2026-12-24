@@ -93,8 +93,11 @@ describe('settleHeight', () => {
 		expect(animate).not.toHaveBeenCalled();
 	});
 
-	it('cuts when disabled, as under reduced motion or a drag', () => {
+	it('cuts when disabled, as under reduced motion or a drag, and fades nothing in the panel', () => {
 		const node = panel();
+		const body = document.createElement('section');
+		body.animate = animate as unknown as typeof body.animate;
+		node.append(body);
 		const action = settleHeight(node, { enabled: true });
 		action.update({ enabled: false });
 		height = 200;
@@ -155,24 +158,5 @@ describe('settleHeight', () => {
 		height = 200;
 		notify();
 		expect(animate).toHaveBeenCalledTimes(1);
-	});
-
-	it('under reduced motion cuts the size and fades the new content in instead', () => {
-		const node = panel();
-		const chrome = document.createElement('div');
-		chrome.className = 'drawer-chrome';
-		const body = document.createElement('section');
-		const bodyAnimate = vi.fn();
-		const chromeAnimate = vi.fn();
-		body.animate = bodyAnimate as unknown as typeof body.animate;
-		chrome.animate = chromeAnimate as unknown as typeof chrome.animate;
-		node.append(chrome, body);
-		settleHeight(node, { enabled: true, reduced: true });
-		height = 200;
-		notify();
-		expect(animate).not.toHaveBeenCalled();
-		expect(chromeAnimate).not.toHaveBeenCalled();
-		expect(bodyAnimate).toHaveBeenCalledTimes(1);
-		expect((bodyAnimate.mock.calls[0][0] as Array<{ opacity: number }>).map((frame) => frame.opacity)).toEqual([0, 1]);
 	});
 });
