@@ -88,17 +88,18 @@ class Fence:
         ]
         return next((root for root in matches if root.local_only), matches[0] if matches else None)
 
-    def refusal(self, path: Path, *, leasable: bool = True) -> str | None:
+    def refusal(self, path: Path, *, leasable: bool = True, named: str | None = None) -> str | None:
         """The approved refusal naming a fenced project path, or None.
 
         ``leasable=False`` is for a tool no host-access lease covers: the wording then says so
-        instead of offering a lease that would leave the call refused.
+        instead of offering a lease that would leave the call refused. ``named`` is what the caller
+        gave when it wasn't the path: a file's name often says what is in it.
         """
         root = self.matching_root(path)
         if root is None:
             return None
         _event("refused", self.caller, local_only=root.local_only)
-        return refusal_copy(str(path), root.project, root.local_only, root.conductor, leasable=leasable)
+        return refusal_copy(named or str(path), root.project, root.local_only, root.conductor, leasable=leasable)
 
 
 def _drop_nested(roots: list[FencedRoot]) -> tuple[FencedRoot, ...]:

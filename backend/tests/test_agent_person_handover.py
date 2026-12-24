@@ -143,8 +143,8 @@ def _with_workers(scope):
     other = make_thread(scope["db"], project_id="project-other", title="Other conductor", prefix="other-conductor")
     scope["db"].execute("UPDATE projects SET conductor_thread_id=? WHERE id='project-other'", (other,))
     scope["db"].execute(
-        "INSERT INTO threads (id,user_id,title,spawned_by,created_at,updated_at) "
-        "SELECT 'conductor-worker',user_id,'Worker',id,'t','t' FROM threads WHERE id=?",
+        "INSERT INTO threads (id,user_id,title,spawned_by,project_id,created_at,updated_at) "
+        "SELECT 'conductor-worker',user_id,'Worker',id,project_id,'t','t' FROM threads WHERE id=?",
         (scope["conductor"],),
     )
     scope["db"].commit()
@@ -161,13 +161,17 @@ async def _assert_refused_for_everyone(scope, artifact_id, path, owner_before, m
     monkeypatch.setattr(product_events, "emit_product_event", lambda *a, **kw: emitted.append((a, kw)))
     body_before, events_before = path.read_text(encoding="utf-8"), _events(scope["db"], artifact_id)
     artifact_before = models.get_artifact(artifact_id, db=scope["db"])
-    for actor in _with_workers(scope):
+    *own_project, outsider = _with_workers(scope)
+    for actor in own_project:
         assert await _handover(artifact_id, actor) == PROJECT_REFUSAL
+    assert emitted == []
+    # Another project's agent meets the project wall first, and the wall counts its refusal.
+    assert "is in project `Alpha`, outside your scope" in await _handover(artifact_id, outsider)
+    assert [args[:2] for args, _ in emitted] == [("project_fence", "refused")]
     assert artifact_owner(artifact_id, db=scope["db"]) == owner_before
     assert models.get_artifact(artifact_id, db=scope["db"]) == artifact_before
     assert path.read_text(encoding="utf-8") == body_before
     assert _events(scope["db"], artifact_id) == events_before
-    assert emitted == []
 
 
 @pytest.mark.asyncio
