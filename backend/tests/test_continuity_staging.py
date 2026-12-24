@@ -164,6 +164,35 @@ def test_live_inspect_field_filters_the_listing(tmp_path, monkeypatch) -> None:
     assert result["entries"]["facts"][0]["statement"] == "a fact"
 
 
+@pytest.mark.parametrize("checkpoint_id", [None, "cp-1"])
+def test_inspect_answers_while_another_save_holds_the_lock(
+    tmp_path, monkeypatch, checkpoint_id
+) -> None:
+    from infra.continuity_store import add_entry
+
+    path = tmp_path / "inspect-during-save.db"
+    db = _db(str(path))
+    _seed_thread(db)
+    add_entry(
+        db, thread_id="thread-1", history_epoch=0, field="facts",
+        body=_statement("saved"),
+    )
+    _running(db)
+    db.commit()
+    continuity = _tool_db(path, monkeypatch)
+
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        listing = json.loads(continuity._run("thread-1", "inspect", {}, checkpoint_id))
+        missing = continuity._run("thread-1", "inspect", {"entry_id": 9}, checkpoint_id)
+    finally:
+        db.rollback()
+        db.close()
+
+    assert listing["entries"]["facts"] == [{"entry_id": 1, **_statement("saved")}]
+    assert missing == "Error: continuity entry 9 does not exist"
+
+
 def test_checkpoint_inspect_is_frozen_and_staged_add_reserves_real_id(
     tmp_path, monkeypatch
 ) -> None:

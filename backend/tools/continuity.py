@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import json
 from functools import partial
 from typing import Any
@@ -140,6 +142,16 @@ def _result_text(result: dict[str, Any], *, staged: bool) -> str:
     return f"Entry {entry_id} {verb}."
 
 
+@contextmanager
+def _read_snapshot(db) -> Iterator[Any]:
+    """Hold one committed state for a read, without the write lock."""
+    db.execute("BEGIN")
+    try:
+        yield db
+    finally:
+        db.execute("ROLLBACK")
+
+
 def _run(
     thread_id: str,
     operation: str,
@@ -173,7 +185,9 @@ def _run(
             from core.placement_keepable import check_keepable
 
             check_keepable(db, thread_id, params, operation=operation)
-        with write_transaction(db, scope="continuity_edit") as connection:
+        # An inspect only reads, so it neither waits for a save nor holds one up.
+        inspecting = operation == "inspect"
+        with _read_snapshot(db) if inspecting else write_transaction(db, scope="continuity_edit") as connection:
             if checkpoint_id:
                 result = stage_edit(
                     connection,
