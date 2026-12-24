@@ -209,7 +209,7 @@ async def test_a_saved_login_stop_is_copied_to_no_log_or_product_event(tool, mon
         logger.remove(sink)
     assert json.loads(result)["message"] == message
     _failed(result)
-    assert [args for args, _kwargs in events] == [("plan_dispatch", "settled")]
+    assert [args for args, _kwargs in events] == [("plan_dispatch", "unrecorded"), ("plan_dispatch", "settled")]
     copied = "\n".join([caplog.text, *lines, repr(events)])
     assert "accounts.saved-site.test" not in copied
     assert username not in copied
