@@ -236,7 +236,8 @@ fi
   --target "$BUNDLE_ROOT/python314t/backend-packages" --requirement "$BUILD_ROOT/backend-requirements.txt"
 "$PYTHON" -m pip install --no-cache-dir --no-deps --ignore-requires-python \
   --target "$BUNDLE_ROOT/python314t/backend-packages" --requirement "$BUILD_ROOT/litellm-requirement.txt"
-"$HELPER_PYTHON" -m pip install --no-cache-dir --target "$BUNDLE_ROOT/python/omlx-packages" "$BUILD_ROOT/downloads/$OMLX_WHEEL"
+"$HELPER_PYTHON" -m pip install --no-cache-dir --target "$BUNDLE_ROOT/python/omlx-packages" \
+  --constraint "$ROOT/backend/llm/omlx_requirements.lock" "$BUILD_ROOT/downloads/$OMLX_WHEEL"
 # The classifier's direct dependencies are pinned by the same lock as the backend.
 grep -E '^(loguru|numpy|onnxruntime|psutil|tokenizers)==' "$ROOT/backend/requirements.lock" > "$BUILD_ROOT/classifier-requirements.txt"
 "$HELPER_PYTHON" -m pip install --no-cache-dir --only-binary :all: --target "$BUNDLE_ROOT/python/classifier-packages" \

@@ -43,9 +43,14 @@ for (const width of [1440, 393]) {
     if (width === 393) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
     await page.getByRole('navigation', { name: 'Global' }).getByRole('button', { name: 'Activity' }).click();
     await page.getByRole('tab', { name: /Notifications/ }).click();
-    await expect(page.locator('[data-activity-row]').filter({ hasText: 'activity-reply.md' })).toBeVisible();
+    // The notification row reads the document's context heading ('Document context'), not the file name.
+    await expect(page.locator('[data-activity-row]').filter({ hasText: 'Document context' })).toBeVisible();
     await expect(page.getByText('Chat question', { exact: false })).toHaveCount(0);
-    await page.locator('[data-activity-row]').filter({ hasText: 'activity-reply.md' }).click();
-    await expect(page.getByText('Document context', { exact: false }).first()).toBeVisible();
+    await page.locator('[data-activity-row]').filter({ hasText: 'Document context' }).click();
+    // The region proves the pane opened (its name is the row's title as soon as a row is picked); the document's
+    // own first heading inside the rendered body proves the document did. The body draws the heading as text in
+    // its 'Document text' region (no heading role in the a11y tree), so the text is read from that region.
+    await expect(page.getByRole('region', { name: 'Document context', exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Document text' })).toContainText('Document context');
   });
 }

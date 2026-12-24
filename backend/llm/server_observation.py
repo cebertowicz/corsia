@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
@@ -280,14 +281,14 @@ def endpoint_failure_of(error: BaseException) -> str | None:
 
 
 def http_status_of(error: BaseException) -> int | None:
-    """The first HTTP status on ``error``'s :func:`exception_chain`, else None."""
-    import anthropic
-    import httpx
-    import litellm
-    import openai
+    """The first HTTP status on ``error``'s :func:`exception_chain`, else None.
 
+    Never imports a client library: this runs on the event loop (a provider-error
+    path), and a cold import there froze it for seconds the first time a fresh
+    process hit a provider error.
+    """
     for current in exception_chain(error):
-        status = _http_status(current, httpx, openai, anthropic, litellm)
+        status = _http_status(current)
         if status is not None:
             return status
     return None
@@ -310,13 +311,22 @@ def exception_chain(error: BaseException) -> Iterator[BaseException]:
         )
 
 
-def _http_status(error, httpx, openai, anthropic, litellm) -> int | None:
+def _loaded_class(library: str, name: str) -> Any:
+    """``library``'s class ``name``, or ``()``, which nothing is an instance of.
+
+    An exception can be of that class only once it exists, so a library that is
+    not loaded, or that another thread is still importing, has none to match.
+    """
+    return getattr(sys.modules.get(library), name, ())
+
+
+def _http_status(error: Any) -> int | None:
     # litellm's catch-all APIConnectionError carries a synthetic 500.
-    if isinstance(error, litellm.APIConnectionError):
+    if isinstance(error, _loaded_class("litellm", "APIConnectionError")):
         return None
-    if isinstance(error, (openai.APIStatusError, anthropic.APIStatusError)):
+    if isinstance(error, (_loaded_class("openai", "APIStatusError"), _loaded_class("anthropic", "APIStatusError"))):
         return error.status_code
-    if isinstance(error, httpx.HTTPStatusError):
+    if isinstance(error, _loaded_class("httpx", "HTTPStatusError")):
         return error.response.status_code
     return None
 

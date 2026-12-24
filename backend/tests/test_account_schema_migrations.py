@@ -498,7 +498,7 @@ def test_the_sign_in_step_starts_from_v041_and_its_changes_roll_back_with_its_ca
 
 
 def test_the_ladder_has_every_step_up_to_current_each_under_its_own_number() -> None:
-    assert SCHEMA_VERSION == 231
+    assert SCHEMA_VERSION == 232
     steps = range(V041_VERSION, SCHEMA_VERSION)
     assert sorted(MIGRATIONS) == list(steps)
     # A step's name says which version it starts from. One was named for what it does instead.

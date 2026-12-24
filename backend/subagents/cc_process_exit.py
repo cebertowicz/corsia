@@ -106,7 +106,7 @@ async def _settle_process_exit(
         )
         await settle_missing_tool_results(
             live=live, child_id=child_thread_id,
-            identity=identity, bcast=broadcast, db=db,
+            identity=identity, bcast=broadcast, db=db, ends_turn=True,
         )
         error = retained_error(pending.stderr, detail)
         stopped = live.checkpoint_wait_scope.stop_requested

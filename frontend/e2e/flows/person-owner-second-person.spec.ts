@@ -3,6 +3,7 @@ import { expect, type Browser, type Page } from '@playwright/test';
 import { test } from '../support/test';
 import { e2eModel, TEST_SESSION_TOKEN } from '../support/corsia';
 import { isolatedDb } from '../support/heldComments';
+import { closeDetails, openDetails } from '../support/documentBar';
 import { ownerItem, rolePicker, seedOwnedDocument } from '../support/documentOwnerSupervisor';
 import { beginComment, submitButton } from '../support/liveCommentProof';
 
@@ -38,6 +39,8 @@ for (const [label, width, height, project] of [
 			await expect(view.getByRole('button', { name: 'Toggle sidebar' })).toBeVisible();
 			if (width < 768) await view.getByRole('button', { name: 'Toggle sidebar' }).click();
 			await view.getByText(`${person} garden`, { exact: true }).first().click();
+			// #3083: owner and supervisor open from Details.
+			await openDetails(view);
 			await expect(ownerItem(view)).toBeVisible();
 			return { view, close: () => context.close() };
 		}
@@ -52,8 +55,11 @@ for (const [label, width, height, project] of [
 			await maya.view.reload();
 			if (width < 768) await maya.view.getByRole('button', { name: 'Toggle sidebar' }).click();
 			await maya.view.getByText('Maya garden', { exact: true }).first().click();
+			await openDetails(maya.view);
 			await expect(ownerItem(maya.view)).toHaveAccessibleName('Owner: Jordan Lee');
 			const body = `Jordan's garden comment ${label}`;
+			// Details drops over the document while open; close it as a person does before commenting on the text.
+			await closeDetails(jordan.view);
 			await beginComment(jordan.view, 'Plan a community garden that neighbours can reach and enjoy throughout the year.', body);
 			await submitButton(jordan.view).click();
 			await expect(jordan.view.getByText(body, { exact: true })).toBeVisible();

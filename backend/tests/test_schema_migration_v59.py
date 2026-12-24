@@ -32,7 +32,7 @@ def _pause(db, node_id: str, actor_id: str, reason: str) -> str:
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 231
+    assert SCHEMA_VERSION == 232
 
 
 @pytest.mark.parametrize("build", [fresh_database, upgraded_v041])

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { ms } from '$lib/popoverMotion';
 	import { createLivingLogo } from '$lib/livingLogo.js';
 
 	interface Props {
@@ -19,7 +20,7 @@
 
 	onMount(() => {
 		// The entry waits out the screen's own fade-rise (--dur-standard) so the first big frame is not under a half-faded scene.
-		const wait = Number.parseFloat(getComputedStyle(host).getPropertyValue('--dur-standard')) || 0;
+		const wait = ms('--dur-standard');
 		logo = createLivingLogo(host, { entry, delay: entry === 'play' ? wait : 0 });
 		return () => { logo?.destroy(); logo = undefined; };
 	});

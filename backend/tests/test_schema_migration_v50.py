@@ -29,7 +29,7 @@ def _last_transition(db, node_id: str) -> tuple:
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 231
+    assert SCHEMA_VERSION == 232
 
 
 def _holding(db, plan_id: str, title: str) -> str:

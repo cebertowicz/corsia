@@ -20,7 +20,7 @@ def test_fresh_schema_is_v73_with_edit_items_and_delivery_outcome():
     with closing(sqlite3.connect(":memory:")) as db:
         initialize_schema(db)
 
-        assert SCHEMA_VERSION == 231
+        assert SCHEMA_VERSION == 232
         assert "delivery_outcome" in _columns(db, "doc_feedback_batches")
         assert {
             "batch_id",
