@@ -316,7 +316,7 @@ if (PARTS.includes('walk')) for (const size of SIZES) {
 			for (const [what, heights] of [['opening', opened], ['closing', closed], ['the error line', said]] as const) expect(heights.length, `${what} was drawn in one jump`).toBeGreaterThan(2);
 		});
 		for (const state of ['ideal', 'long']) await step(`8. The tap areas of neighbouring rows do not overlap: ${state}`, state, async (page, seen) => {
-			for (const id of ['waiting', 'sorted', 'set_aside'] as const) if (await countButton(page, id).count()) await openList(page, id);
+			for (const id of ['waiting', 'sorted', 'set_aside'] as const) if (await countButton(page, id).and(page.locator('[aria-expanded="false"]')).count()) await openList(page, id);
 			await settle(page);
 			const gaps = await section(page).evaluate((el) => {
 				const areas = [...el.querySelectorAll<HTMLElement>('button.link')].map((button) => {

@@ -90,6 +90,17 @@ describe('MeasurementCorrectedMistakes, a list', () => {
 		await vi.waitFor(() => expect(document.activeElement).toBe(count('sorted')));
 	});
 
+	it('goes back to five when most of the rows are below the window', async () => {
+		await shown({ sorted_points: 60, sorted_corrections: 60 }, { sorted: many(60) });
+		await opened('sorted');
+		button('Show all 60')!.click();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(60); });
+		// jsdom lays nothing out, so every row would count as in view.
+		rows().forEach((row, index) => { row.getBoundingClientRect = () => ({ top: index * 100 }) as DOMRect; });
+		button('Show fewer')!.click();
+		await vi.waitFor(() => { flushSync(); expect(rows()).toHaveLength(5); });
+	});
+
 	it('offers no "Show all" for a sixth row alone', async () => {
 		await shown({ sorted_points: 6, sorted_corrections: 6 }, { sorted: many(6) });
 		await opened('sorted');

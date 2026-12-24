@@ -28,23 +28,13 @@
  import Spinner from './ui/Spinner.svelte';
  import { blocked, FAILED, LEFT, openWhereMade, type Failure, type Gone } from './correctedPointOpen';
  import { countLines, keyOf, num } from './correctedPoints';
- import { glide, read, referenceOf, superseded } from './correctedMistakesRead';
+ import { dropReturn, glide, keepReturn, read, referenceOf, superseded, takeReturn, type Flags } from './correctedMistakesRead';
 
- /** This section's own entry, apart from the one the Workflows table keeps. */
- const RETURN = 'corrected-mistakes-return';
  const FIRST = 5;
  /** One more than is shown first: "Show all" is offered only when it would add two rows or more. */
  const OPENING = FIRST + 1;
  const PAGE = 200;
 
- type Flags = Record<ListId, boolean>;
- type Return = { scope: MeasurementScope; opener: string; top: number; open: Flags; full: Flags };
- function takeReturn(): Return | null {
-  const raw = sessionStorage.getItem(RETURN);
-  if (!raw) return null;
-  sessionStorage.removeItem(RETURN);
-  return JSON.parse(raw) as Return;
- }
  const none = (): Flags => ({ waiting: false, sorted: false, set_aside: false });
  // Read before the first render, so what is drawn first is already what was left.
  const saved = takeReturn();
@@ -94,9 +84,12 @@
  /** Set while change() measures: it holds the page by what it finds then, so nothing may still be growing or shrinking. */
  let still = false;
  const unfold = (node: HTMLElement) => still ? { duration: 0 } : clipFade(node);
- /** The rows and counts that close up as they leave. A list can lose a thousand at once, so the rest just go. */
- let leavers: 'all' | Set<Element> | null = null;
- const goes = (node: HTMLElement) => leavers === 'all' || leavers?.has(node) ? clipFade(node) : { duration: 0 };
+ /** Set while rows or counts leave because of a press: they close up, and otherwise just go. All that leave one list in one
+  * change must do the same: Svelte never removes any of them when some go at once and others take time. */
+ let leaving = false;
+ const goes = (node: HTMLElement) => leaving ? clipFade(node) : { duration: 0 };
+ /** A list on its way back to its first rows, cut to those in view. */
+ let cut = $state<{ id: ListId; rows: number } | null>(null);
 
  /**
   * Puts what a read brought on the page without moving what the person is looking at. The heading stays and the lines
@@ -277,18 +270,22 @@
    const over = line.getBoundingClientRect().top - box.getBoundingClientRect().top;
    if (over < 0) await glide(box, box.scrollTop + over);
   }
-  leavers = new Set([...(listOf(id)?.querySelectorAll('li.point') ?? [])].slice(FIRST).filter((row) => row.getBoundingClientRect().top < window.innerHeight));
-  full[id] = false;
+  // A list can lose a thousand rows here. Those below the window go first, unseen; then those in view close up.
+  const above = [...(listOf(id)?.querySelectorAll('li.point') ?? [])].filter((row) => row.getBoundingClientRect().top < window.innerHeight);
+  cut = { id, rows: Math.max(FIRST, above.length) };
   await tick();
-  leavers = null;
+  leaving = true;
+  full[id] = false; cut = null;
+  await tick();
+  leaving = false;
   countOf(id)?.focus({ preventScroll: true });
  }
  /** Reads the counts and lists again, so a row whose chat or document is gone leaves with its count. */
  async function letGo(id: ListId, item: Point, why: Gone): Promise<boolean> {
-  leavers = 'all';
+  leaving = true;
   await load('press');
   await tick();
-  leavers = null;
+  leaving = false;
   if (lines.some((line) => line.id === id) && rows[id]?.items.some((other) => keyOf(other) === keyOf(item))) return false;
   toasts.show(LEFT[why]);
   (countOf(id) ?? heading())?.focus({ preventScroll: true });
@@ -300,7 +297,7 @@
   const pressed = event.currentTarget as HTMLElement;
   const row = `${id}:${keyOf(item)}`;
   const stay = async (why: Failure) => {
-   sessionStorage.removeItem(RETURN);
+   dropReturn();
    opening = null; failure = { row, why };
    await tick();
    pressed.focus({ preventScroll: true });
@@ -312,7 +309,7 @@
   if (why && why !== 'unreachable' && await letGo(id, item, why)) { opening = null; return; }
   if (why) return stay(why);
   const box = scroller();
-  sessionStorage.setItem(RETURN, JSON.stringify({ scope: get(measurementScope), opener: row, top: box ? topOf(box) : 0, open, full } satisfies Return));
+  keepReturn({ scope: get(measurementScope), opener: row, top: box ? topOf(box) : 0, open, full });
   try {
    await openWhereMade(item);
   } catch (problem) {
@@ -345,7 +342,7 @@
       {@const page = rows[line.id]}
       {@const problem = listFailed[line.id]}
       {@const folds = !!page && (page.items.length > OPENING || page.next_offset !== null)}
-      {@const visible = !page ? [] : folds && !full[line.id] ? page.items.slice(0, FIRST) : page.items}
+      {@const visible = !page ? [] : folds && !full[line.id] ? page.items.slice(0, FIRST) : cut?.id === line.id ? page.items.slice(0, cut.rows) : page.items}
       <div class="group" data-list={line.id} out:goes>
        <p class="line"><button class="link count press-tint" type="button" data-opener={line.id} aria-expanded={open[line.id]} aria-controls={`corrected-${line.id}`} aria-busy={busy[line.id] === 'opening'} onclick={() => toggle(line.id)}>{line.count}</button>{line.rest}{#if busy[line.id] === 'opening' && !problem}{' '}<Spinner />{/if}</p>
        <div id={`corrected-${line.id}`} class="under">

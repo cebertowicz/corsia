@@ -1,8 +1,9 @@
-/** The reads behind "Mistakes you corrected", and the scroll it waits for. */
+/** What "Mistakes you corrected" does outside its own markup: its reads, the scroll it waits for, and its place when the person comes back. */
 import { get } from 'svelte/store';
 import { apiFetch } from '$lib/api/request';
 import type { MeasurementScope } from '$lib/stores/measurement';
 import { prefersReducedMotion } from '$lib/stores/viewport';
+import type { ListId } from './correctedPoints';
 
 class ReadFailed extends Error {
 	reference: string | undefined;
@@ -31,4 +32,18 @@ export async function glide(box: HTMLElement, top: number) {
 		still = box.scrollTop === last ? still + 1 : 0;
 		last = box.scrollTop;
 	}
+}
+
+export type Flags = Record<ListId, boolean>;
+type Return = { scope: MeasurementScope; opener: string; top: number; open: Flags; full: Flags };
+/** This section's own entry, apart from the one the Workflows table keeps. */
+const RETURN = 'corrected-mistakes-return';
+/** `opener`: the row that was pressed. `top`: how far down the window it was. */
+export const keepReturn = (left: Return) => sessionStorage.setItem(RETURN, JSON.stringify(left));
+export const dropReturn = () => sessionStorage.removeItem(RETURN);
+export function takeReturn(): Return | null {
+	const raw = sessionStorage.getItem(RETURN);
+	if (!raw) return null;
+	dropReturn();
+	return JSON.parse(raw) as Return;
 }
