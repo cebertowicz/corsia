@@ -35,6 +35,22 @@ def _stamp(path: Path) -> tuple[int, ...] | None:
     return found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
 
 
+_looks: dict[Path, asyncio.Task] = {}  # the look still running at each file
+
+
+async def _look(path: Path) -> tuple[int, ...] | None:
+    """One look at the file, shared by whoever asks while it runs.
+
+    A `stat` can't be called off once its thread has it, so on a disk that stops answering, leaving a
+    document and coming back would take another of the server's worker threads each time.
+    """
+    look = _looks.get(path)
+    if look is None:
+        look = _looks[path] = asyncio.create_task(asyncio.to_thread(_stamp, path))
+        look.add_done_callback(lambda _: _looks.pop(path, None))
+    return await asyncio.shield(look)
+
+
 class OutsideWriteWatch:
     """Looks at one open document's file a few times a second and has the lane take in what changed.
 
@@ -50,7 +66,7 @@ class OutsideWriteWatch:
         missing = False
         try:
             while True:
-                now = await asyncio.to_thread(_stamp, path)
+                now = await _look(path)
                 if lane.closed:
                     return
                 # Some programs save by deleting the file and writing it again, so a missing file counts
