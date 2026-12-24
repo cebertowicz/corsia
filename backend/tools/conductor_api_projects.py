@@ -1,4 +1,4 @@
-"""Hold ``corsia_api``'s document, file, chat and instruction routes to the native tools' project rule.
+"""Hold ``corsia_api``'s document, file, chat, instruction and project set-up routes to the tools' project rule.
 
 These routes also serve the signed-in person, so they don't ask which agent is calling. This asks for
 them, before the route runs: it turns what the call names (an id, a comment, a path, an identity, a
@@ -24,12 +24,20 @@ from infra.thread_confinement import Reader
 from registry import models, service
 from tools.artifact_tool_helpers import artifact_file, handover_refusal, other_project_refusal, record_refusal, tool_path
 from tools.document_comment_target import document_refusal
+from tools.project_fence import setup_refusal
 
 #: Routes that hold the calling agent themselves (``api/delegation_docs``, ``api/doc_reviews``).
 _HOLDS_ITSELF = "/api/delegation/docs/"
 _COMMENT_ROUTE = "/api/comments/{comment_id}"
 #: Routes that open, save or list files by path, as the file tools do.
 _FILE_ROUTES = ("/api/files/", "/api/fs/")
+#: Calls that give a project a folder or take one from it, and so decide whose documents are in it.
+SETUP_CALLS = frozenset({
+    ("POST", "/api/projects"),
+    ("PATCH", "/api/projects/{project_id}"),
+    ("POST", "/api/projects/{project_id}/repos"),
+    ("DELETE", "/api/projects/{project_id}/repos/{name}"),
+})
 #: The two routes a document's current owner may always use, wherever that agent works now.
 _HANDOVER_ROUTES = frozenset({"/api/artifacts/rehome", "/api/artifacts/release"})
 _CHAT = "/api/threads/{thread_id}"
@@ -43,7 +51,7 @@ _CHAT_HISTORY = frozenset({
     ("GET", f"{_CHAT}/context-snapshot/next-turn"),
     ("GET", "/api/doc-feedback/thread/{thread_id}"),
 })
-#: Routes that add to a chat's history or comments.
+#: Routes that add to a chat's history or comments, or change what its agent is for.
 _CHAT_CHANGES = frozenset({
     ("POST", f"{_CHAT}/checkpoints"),
     ("POST", f"{_CHAT}/checkpoints/{{checkpoint_id}}/cancel"),
@@ -51,6 +59,8 @@ _CHAT_CHANGES = frozenset({
     ("POST", f"{_CHAT}/chat-comments"),
     ("POST", f"{_CHAT}/chat-comment-threads"),
     ("POST", f"{_CHAT}/messages/{{message_id}}/comments/{{cid}}/viewed"),
+    ("PATCH", "/api/agents/{thread_id}"),
+    ("DELETE", "/api/agents/{thread_id}"),
 })
 #: Routes that read or change the instruction files and skills of a project or chat.
 _INSTRUCTION_ROUTES = ("/api/context/bootloader", "/api/skills")
@@ -60,9 +70,9 @@ _LEFT_LOCAL_ONLY = (
 
 
 def holds_to_project(method: str, path: str) -> bool:
-    """Whether a registered route reaches documents, files, chats or instructions, by its path template."""
+    """Whether a registered route reaches documents, files, chats, instructions or a project's folders."""
     return path.startswith((*_FILE_ROUTES, *_INSTRUCTION_ROUTES)) or path == _COMMENT_ROUTE or (
-        (method, path) in _CHAT_HISTORY | _CHAT_CHANGES) or (
+        (method, path) in _CHAT_HISTORY | _CHAT_CHANGES | SETUP_CALLS) or (
         "artifact" in path and not path.startswith(_HOLDS_ITSELF))
 
 
@@ -190,6 +200,14 @@ class _Check:
                 return refusal
         return None
 
+    def set_up(self, project_id: str | None, body: dict[str, Any]) -> str | None:
+        """The project whose folders change, and each folder it would be given."""
+        folders = [folder for key in ("path", "repo_path") if (folder := _text(body, key))]
+        if refusal := self.listing(None, project_id):
+            return refusal
+        return setup_refusal(
+            self.actor, *folders, project_name=None if project_id else _text(body, "name"), db=self.db)
+
     def listing(self, thread_id: str | None, project_id: str | None) -> str | None:
         """A whole chat or project."""
         fence = HistoryFence.for_reader(Reader.agent(self.actor), db=self.db)
@@ -211,6 +229,11 @@ def project_route_refusal(actor: str, user_id: str, route, scope: dict, payload:
     db = get_db()
     try:
         check = _Check(actor, user_id, scope["method"], db)
+        if (scope["method"], template) in SETUP_CALLS:
+            _, body = places
+            # A project's name, description and colour aren't its folders.
+            changes_folder = scope["method"] != "PATCH" or _text(body, "path")
+            return check.set_up(params.get("project_id"), body) if changes_folder else None
         if "artifact_id" in params and (refusal := check.artifact(params["artifact_id"])):
             return refusal
         if "comment_id" in params and (refusal := check.comment(params["comment_id"])):

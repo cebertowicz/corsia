@@ -14,6 +14,7 @@ from connections.microsoft.errors import MicrosoftError, REQUEST_REFUSED, SERVIC
 from connections.microsoft.provider import MICROSOFT
 from connections.mail import email_screen
 from events.connectors import mail_poller as poller
+from tests.httpx_stand_in import replace_async_client
 from tools import microsoft_actions as actions
 
 
@@ -44,7 +45,7 @@ async def test_pagination_and_retry_after_are_internal(monkeypatch: pytest.Monke
         Response(200, {"value": [{"id": "first"}], "@odata.nextLink": "next"}),
         Response(200, {"value": [{"id": "second"}]}),
     ]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: FakeHttp())
     async def token(_account: str) -> str: return "token"
     monkeypatch.setattr(client, "access_token", token)
     out = await client.graph_pages("start", account_id="m")
@@ -55,7 +56,7 @@ async def test_pagination_and_retry_after_are_internal(monkeypatch: pytest.Monke
 @pytest.mark.asyncio
 async def test_graph_401_drops_only_the_held_token_and_retries_once(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeHttp.calls, FakeHttp.responses = [], [Response(401, {}), Response(200, {"id": "ok"})]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: FakeHttp())
     tokens = iter(["stale", "fresh"])
     async def token(_account: str) -> str: return next(tokens)
     dropped: list[tuple[object, ...]] = []
@@ -72,7 +73,7 @@ async def test_graph_second_401_is_a_refusal_not_a_sign_in_flip(monkeypatch: pyt
     from connections.microsoft.errors import REQUEST_REFUSED
 
     FakeHttp.calls, FakeHttp.responses = [], [Response(401, {}), Response(401, {})]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: FakeHttp())
     async def token(_account: str) -> str: return "token"
     dropped: list[tuple[object, ...]] = []
     async def db_call(_work: object, *args: object) -> None: dropped.append(args)
@@ -86,7 +87,7 @@ async def test_graph_second_401_is_a_refusal_not_a_sign_in_flip(monkeypatch: pyt
 @pytest.mark.asyncio
 async def test_upload_401_drops_the_held_token_and_retries_once(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeHttp.calls, FakeHttp.responses = [], [Response(401, {}), Response(201, {"id": "file"})]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: FakeHttp())
     tokens = iter(["stale", "fresh"])
     async def token(_account: str) -> str: return next(tokens)
     dropped: list[tuple[object, ...]] = []
@@ -102,7 +103,7 @@ async def test_upload_401_drops_the_held_token_and_retries_once(monkeypatch: pyt
 @pytest.mark.asyncio
 async def test_pagination_stops_after_the_requested_items(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeHttp.calls, FakeHttp.responses = [], [Response(200, {"value": [{"id": "first"}], "@odata.nextLink": "next"})]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: FakeHttp())
     async def token(_account: str) -> str: return "token"
     monkeypatch.setattr(client, "access_token", token)
     assert [row["id"] for row in await client.graph_pages("start", account_id="m", max_items=1)] == ["first"]
@@ -114,7 +115,7 @@ async def test_upload_conflict_is_a_fixed_named_refusal(monkeypatch: pytest.Monk
     from connections.microsoft.errors import FILE_NAME_CONFLICT
 
     FakeHttp.calls, FakeHttp.responses = [], [Response(409, {"error": {"message": "provider-canary"}})]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: FakeHttp())
     async def token(_account: str) -> str: return "token"
     monkeypatch.setattr(client, "access_token", token)
     with pytest.raises(MicrosoftError) as raised:
@@ -130,7 +131,7 @@ async def test_send_mail_accepts_empty_202_without_decoding_json(monkeypatch):
             pytest.fail("Graph sendMail 202 has no JSON body")
 
     FakeHttp.calls, FakeHttp.responses = [], [EmptyAccepted(202, None)]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_: FakeHttp())
 
     async def token(_account):
         return "access"
@@ -145,7 +146,7 @@ async def test_send_mail_accepts_empty_202_without_decoding_json(monkeypatch):
 @pytest.mark.asyncio
 async def test_graph_expired_delta_has_a_specific_recovery_signal(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeHttp.calls, FakeHttp.responses = [], [Response(410, {})]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: FakeHttp())
     async def token(_account: str) -> str: return "token"
     monkeypatch.setattr(client, "access_token", token)
     with pytest.raises(client.DeltaExpired):
@@ -158,7 +159,7 @@ async def test_refresh_uses_recorded_tenant(monkeypatch: pytest.MonkeyPatch) -> 
     async def db(*_args: object, **_kwargs: object) -> object: return stored
     monkeypatch.setattr(client, "run_in_db", db)
     FakeHttp.calls, FakeHttp.responses = [], [Response(200, {"access_token": "access"})]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: FakeHttp())
     assert await client.access_token("m") == "access"
     assert FakeHttp.calls[0]["url"] == client.authority_url("consumers")
 
@@ -166,7 +167,7 @@ async def test_refresh_uses_recorded_tenant(monkeypatch: pytest.MonkeyPatch) -> 
 @pytest.mark.asyncio
 async def test_connected_data_failures_are_retryable_without_starting_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeHttp.calls, FakeHttp.responses = [], [Response(503, {"error": {"message": "provider-canary"}})]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: FakeHttp())
 
     async def token(_account: str) -> str: return "token"
 
@@ -191,7 +192,7 @@ async def test_connected_data_failures_are_retryable_without_starting_sign_in(mo
 
     monkeypatch.setattr(client, "access_token", real_access_token)
     monkeypatch.setattr(client, "run_in_db", db)
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: NetworkFailure())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: NetworkFailure())
     with pytest.raises(MicrosoftError) as refresh_error:
         await client.access_token("m")
     assert refresh_error.value.cause == SERVICE_UNAVAILABLE
@@ -203,7 +204,7 @@ async def test_connected_data_failures_are_retryable_without_starting_sign_in(mo
 async def test_a_refused_graph_request_is_refused_not_deferred(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
     """Microsoft refusing the request itself cannot clear by waiting a minute on a connected row."""
     FakeHttp.calls, FakeHttp.responses = [], [Response(status, {"error": {"message": "provider-canary"}})]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: FakeHttp())
     async def token(_account: str) -> str: return "token"
     monkeypatch.setattr(client, "access_token", token)
     with pytest.raises(MicrosoftError) as raised:
@@ -215,7 +216,7 @@ async def test_a_refused_graph_request_is_refused_not_deferred(monkeypatch: pyte
 @pytest.mark.asyncio
 async def test_graph_timeout_stays_a_retry_on_a_connected_account(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeHttp.calls, FakeHttp.responses = [], [Response(408, {"error": {"message": "provider-canary"}})]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: FakeHttp())
     async def token(_account: str) -> str: return "token"
     monkeypatch.setattr(client, "access_token", token)
     with pytest.raises(MicrosoftError) as raised:
@@ -229,7 +230,7 @@ async def test_a_second_429_stays_a_retry_on_a_connected_account(monkeypatch: py
     FakeHttp.calls, FakeHttp.responses = [], [
         Response(429, {}, {"Retry-After": "0"}), Response(429, {}, {"Retry-After": "0"}),
     ]
-    monkeypatch.setattr(client.httpx, "AsyncClient", lambda **_kwargs: FakeHttp())
+    replace_async_client(monkeypatch, client, lambda **_kwargs: FakeHttp())
     async def token(_account: str) -> str: return "token"
     monkeypatch.setattr(client, "access_token", token)
     with pytest.raises(MicrosoftError) as raised:

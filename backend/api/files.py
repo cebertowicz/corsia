@@ -57,16 +57,17 @@ async def tree(token: str, project_id: str | None = None, nodes: bool = True):
         db = get_db()
         try:
             roots = tree_roots(project_id, db)
-            if not nodes:
-                return {"roots": roots}
-            by_path = artifact_index(db)
-            project = shared_projector(db, user_id=user["id"])
             # An agent's own call (corsia_api) lists no folder its file tools can't open.
             closed = {}
             if user.get("token_kind") == "internal":
                 from tools.project_fence import fence_for_thread
 
                 closed = {"closed": fence_for_thread(user["thread_id"], db=db).matching_root}
+                roots = [root for root in roots if not closed["closed"](Path(root["path"]))]
+            if not nodes:
+                return {"roots": roots}
+            by_path = artifact_index(db)
+            project = shared_projector(db, user_id=user["id"])
             for r in roots:
                 path = Path(r["path"])
                 walked, capped = walk(path, **closed)

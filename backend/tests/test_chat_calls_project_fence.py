@@ -197,6 +197,48 @@ async def test_a_running_turn_shows_that_it_runs_without_its_words(two_projects,
     assert words == ([SAID, SAID, [SAID]] if shown else [None] * 3)
 
 
+# --- a project's agents ----------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller, local_only, shown", [
+    ("alpha-lead", False, False), ("beta-lead", False, True), ("corsia-agent", False, True), ("corsia-agent", True, False),
+])
+async def test_a_project_shows_its_agents_and_chats_without_their_words(two_projects, caller, local_only, shown):  # noqa: F811
+    _corsia_agent()
+    _write("UPDATE threads SET agent_enabled=1, agent_responsibility=?, agent_paths=?, agent_domains=?, agent_notes=?"
+           " WHERE id='beta-agent'", SAID, json.dumps([SAID]), json.dumps([SAID]), SAID)
+    if local_only:
+        _local_only()
+
+    project = json.loads(await _call(caller, "GET", "/api/projects/beta"))["data"]
+    agents = json.loads(await _call(caller, "GET", "/api/agents", query={"project_id": "beta"}))["data"]["agents"]
+
+    chat = next(row for row in project["conversations"] if row["id"] == "beta-agent")
+    assert (chat["title"] is not None) is shown
+    agent = next(row for row in agents if row["thread_id"] == "beta-agent")
+    assert (agent["display_name"] is not None, agent["active"]) == (True, True)
+    words = [agent[key] for key in
+             ("responsibility", "responsibility_paths", "responsibility_domains", "coordination_notes")]
+    assert words == ([SAID, [SAID], [SAID], SAID] if shown else [None] * 4)
+
+
+@pytest.mark.asyncio
+async def test_a_lead_changes_only_its_own_projects_agents(two_projects):  # noqa: F811
+    _write("UPDATE threads SET agent_enabled=1, agent_responsibility='Notes' WHERE id='beta-agent'")
+    agent = "SELECT agent_enabled, agent_responsibility FROM threads WHERE id='beta-agent'"
+    before = _rows(agent)
+
+    for method, body in (("PATCH", {"responsibility": SAID}), ("PATCH", {"agent_enabled": False}), ("DELETE", None)):
+        result = await _call("alpha-lead", method, "/api/agents/beta-agent", body=body)
+        assert result == f"Error: `beta-agent` {REFUSED}", (method, result[:300])
+    assert _rows(agent) == before
+
+    result = json.loads(await _call("beta-lead", "PATCH", "/api/agents/beta-agent", body={"responsibility": SAID}))
+    assert result["status"] == 200, result
+    assert _rows(agent) == [{"agent_enabled": 1, "agent_responsibility": SAID}]
+
+
 # --- instruction files -----------------------------------------------------------------------------
 
 
@@ -265,44 +307,50 @@ async def test_a_lead_keeps_its_own_instructions_and_a_file_already_on_the_list(
 # --- every route -----------------------------------------------------------------------------------
 
 
-#: Open routes that name a chat or project, or take a body whose names can't be read here, and are not
+#: Open calls that name a chat or project, or take a body whose names can't be read here, and are not
 #: asked, by why.
 _NOT_ASKED = {
     "who works where and how a project is set up, which stay visible": {
-        "/api/agents", "/api/agents/{thread_id}", "/api/projects/{project_id}", "/api/projects/{project_id}/cloud-models-off",
-        "/api/projects/{project_id}/provider-policy/use-workspace", "/api/projects/{project_id}/repos",
-        "/api/projects/{project_id}/repos/{name}", "/api/projects/{project_id}/repos/{name}/branches",
-        "/api/projects/{project_id}/transition", "/api/provider-policy", "/api/provider-policy/{provider_key}",
+        "GET /api/agents", "GET /api/projects/{project_id}", "GET /api/projects/{project_id}/cloud-models-off",
+        "GET /api/projects/{project_id}/repos", "GET /api/projects/{project_id}/repos/{name}/branches",
+        "GET /api/provider-policy",
+    },
+    "a project's settings, not its folders": {
+        "PATCH /api/projects/{project_id}/repos/{name}", "POST /api/projects/{project_id}/transition",
+        "PUT /api/projects/{project_id}/cloud-models-off", "PUT /api/projects/{project_id}/provider-policy/use-workspace",
+        "PUT /api/provider-policy/{provider_key}",
     },
     "how a chat runs, not what it says": {
-        "/api/audit/threads/{thread_id}/metrics/{metric}", "/api/delegation/threads/{thread_id}/set-model", "/api/models",
-        "/api/threads/{thread_id}/corsia-agent-account", "/api/threads/{thread_id}/local-only",
-        "/api/threads/{thread_id}/vendor-account", "/api/threads/{thread_id}/warm",
+        "GET /api/audit/threads/{thread_id}/metrics/{metric}", "GET /api/models",
+        "GET /api/threads/{thread_id}/vendor-account", "POST /api/delegation/threads/{thread_id}/set-model",
+        "POST /api/threads/{thread_id}/corsia-agent-account", "POST /api/threads/{thread_id}/warm",
+        "PUT /api/threads/{thread_id}/local-only", "PUT /api/threads/{thread_id}/vendor-account",
     },
-    "leaves out the words itself": {"/api/threads/{thread_id}/active-turn-state"},
-    "asks about the project itself": {"/api/delegation/threads/{thread_id}/status"},
+    "leaves out the words itself": {"GET /api/threads/{thread_id}/active-turn-state"},
+    "asks about the project itself": {"GET /api/delegation/threads/{thread_id}/status"},
     "starts a chat or sends a message": {
-        "/api/delegation/threads", "/api/delegation/threads/{thread_id}/send", "/api/threads",
+        "POST /api/delegation/threads", "POST /api/delegation/threads/{thread_id}/send", "POST /api/threads",
     },
     "a plan or an ask, which have their own rules": {
-        "/api/attention/queue", "/api/attention/raised", "/api/attention/rollup",
-        "/api/plans/activity/scopes/projects/{project_id}", "/api/plans/operator/scopes/projects/{project_id}",
-        "/api/plans/operator/threads/{thread_id}",
+        "GET /api/attention/queue", "GET /api/attention/raised", "GET /api/attention/rollup",
+        "GET /api/plans/activity/scopes/projects/{project_id}", "GET /api/plans/operator/scopes/projects/{project_id}",
+        "GET /api/plans/operator/threads/{thread_id}",
     },
     "a chat's browser, which returns no history": {
-        "/api/browser/{thread_id}/file-chooser/{chooser_id}", "/api/browser/{thread_id}/open",
-        "/api/browser/{thread_id}/stream", "/api/saved-logins/offer",
+        "POST /api/browser/{thread_id}/file-chooser/{chooser_id}", "POST /api/browser/{thread_id}/open",
+        "WS /api/browser/{thread_id}/stream", "GET /api/saved-logins/offer",
     },
-    "takes a file's bytes, not its path": {"/api/upload"},
+    "takes a file's bytes, not its path": {"POST /api/upload"},
     "the install, its devices, models and connected apps": {
-        "/api/devices", "/api/devices/identity", "/api/devices/pair/finish", "/api/devices/pair/start",
-        "/api/mcp/accounts/{account_id}/reach", "/api/mcp/import", "/api/mcp/servers", "/api/mcp/servers/{app_id}",
-        "/api/mcp/servers/{app_id}/reach", "/api/models/{model_id:path}/profile", "/api/providers/local/downloads",
-        "/api/providers/local/setup", "/api/relay/connection", "/api/settings", "/api/settings/models/{model_id:path}",
-        "/api/settings/network-servers/{server_id}/models/{model_id:path}/settings",
-        "/api/settings/network-servers/{server_id}/settings", "/api/system/drain", "/api/system/drain/hard-cap",
-        "/api/system/drain/ready", "/api/system/drain/update", "/api/system/host-resources/check-load",
-        "/api/system/restart-self", "/api/system/update-schedule",
+        "PUT /api/devices", "POST /api/devices/identity", "POST /api/devices/pair/finish", "POST /api/devices/pair/start",
+        "PUT /api/mcp/accounts/{account_id}/reach", "POST /api/mcp/import", "POST /api/mcp/servers",
+        "PATCH /api/mcp/servers/{app_id}", "PUT /api/mcp/servers/{app_id}/reach", "PATCH /api/models/{model_id:path}/profile",
+        "POST /api/providers/local/downloads", "POST /api/providers/local/setup", "PUT /api/relay/connection",
+        "PATCH /api/settings", "PATCH /api/settings/models/{model_id:path}",
+        "PUT /api/settings/network-servers/{server_id}/models/{model_id:path}/settings",
+        "PUT /api/settings/network-servers/{server_id}/settings", "POST /api/system/drain", "POST /api/system/drain/hard-cap",
+        "POST /api/system/drain/ready", "POST /api/system/drain/update", "POST /api/system/host-resources/check-load",
+        "POST /api/system/restart-self", "PUT /api/system/update-schedule",
     },
 }
 
@@ -311,8 +359,8 @@ def _names_a_chat_or_project(field: str) -> bool:
     return field in {"target_id"} or field.endswith(("thread_id", "project_id"))
 
 
-def test_every_route_that_names_a_chat_or_project_is_asked_or_listed_with_a_reason():
-    """A new route that names one is held to the caller's project, or says here why not."""
+def test_every_call_that_names_a_chat_or_project_is_asked_or_listed_with_a_reason():
+    """A new call that names one is held to the caller's project, or says here why not."""
     from main import app
 
     uncovered = {}
@@ -327,11 +375,12 @@ def test_every_route_that_names_a_chat_or_project_is_asked_or_listed_with_a_reas
             names |= set(fields or {})
             plain |= fields is None
         named = sorted(filter(_names_a_chat_or_project, names)) + (["a plain body"] if plain else [])
-        if named and not any(holds_to_project(method, route.path) for method in getattr(route, "methods", ()) or ()):
-            uncovered[route.path] = named
+        for method in getattr(route, "methods", None) or ("WS",):
+            if named and not holds_to_project(method, route.path):
+                uncovered[f"{method} {route.path}"] = named
 
     listed = set().union(*_NOT_ASKED.values())
     assert set(uncovered) == listed, {
-        "new": {path: uncovered[path] for path in sorted(set(uncovered) - listed)},
+        "new": {call: uncovered[call] for call in sorted(set(uncovered) - listed)},
         "gone": sorted(listed - set(uncovered)),
     }

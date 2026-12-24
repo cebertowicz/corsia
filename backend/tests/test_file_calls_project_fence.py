@@ -27,7 +27,7 @@ from tests.test_artifact_tools_project_fence import (  # noqa: F401 - setup help
 )
 from tests.test_document_calls_project_fence import _call, _corsia_agent, _document, _records
 from tools.artifacts import ArtifactRegisterTool, ArtifactResolveTool
-from tools.conductor_api_projects import holds_to_project
+from tools.conductor_api_projects import SETUP_CALLS, holds_to_project
 from tools.conductor_api_policy import registered_routes, route_class
 from tools.document_reviews import create_request
 
@@ -256,10 +256,6 @@ async def test_a_refusal_keeps_its_reason_whatever_the_project_is_called(two_pro
 # --- every route -----------------------------------------------------------------------------------
 
 
-#: Routes that name a folder to set up a project with, and ask about it themselves.
-_PROJECT_SETUP = {"/api/projects", "/api/projects/{project_id}", "/api/projects/{project_id}/repos"}
-
-
 def _names_a_file(field: str) -> bool:
     return field in {"path", "external_id", "comment_id"} or field.endswith(("_path", "artifact_id"))
 
@@ -281,4 +277,12 @@ def test_every_route_that_takes_a_file_document_or_comment_asks_the_project_ques
         if named and not (held or route.path.startswith("/api/delegation/docs/")):
             uncovered[route.path] = named
 
-    assert set(uncovered) == _PROJECT_SETUP, uncovered
+    assert not uncovered, uncovered
+
+
+def test_every_call_that_changes_a_projects_folders_is_registered():
+    from main import app
+
+    registered = {(method, route.path) for route in registered_routes(app)
+                  for method in getattr(route, "methods", None) or ()}
+    assert registered >= SETUP_CALLS
