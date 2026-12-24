@@ -53,7 +53,7 @@ async def test_any_other_agent_is_refused_and_nothing_moves(world, chat, project
     refused = await _set_project(chat, project, _thread_id=CALLER_ALPHA)
 
     assert refused.startswith(ONLY)
-    assert "with Move to project in the chat's sidebar menu" in refused
+    assert "(on a phone, pressing and holding it) and choosing Move to project" in refused
     assert "for a standing agent's chat, by asking the CORSIA agent" in refused
     assert reported_failure(refused) is True
     assert _project_of(chat) == before
@@ -96,7 +96,7 @@ async def test_the_corsia_agent_is_refused_into_and_out_of_a_local_models_only_p
     refused = await _set_project(chat, project, _thread_id=CORSIA_AGENT)
 
     assert LOCAL_ONLY in refused
-    assert "with Move to project in the chat's sidebar menu" in refused
+    assert "(on a phone, pressing and holding it) and choosing Move to project" in refused
     assert "A standing agent's chat doesn't have that; you can move it once" in refused
     assert reported_failure(refused) is True
     assert _project_of(chat) == before

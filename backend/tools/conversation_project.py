@@ -11,8 +11,10 @@ from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 # A standing agent's chat has no Move to project in its menu, so each text names that chat's route too.
-_MENU_ROUTE = "with Move to project in the chat's sidebar menu"
-_PERSON_MOVES = f"{_MENU_ROUTE} or, for a standing agent's chat, by asking the CORSIA agent"
+_MENU_ROUTE = (
+    "by right-clicking the chat in the sidebar (on a phone, pressing and holding it) and choosing Move to project"
+)
+_PERSON_MOVES = f"{_MENU_ROUTE}, or, for a standing agent's chat, by asking the CORSIA agent"
 
 
 def _move_refusal(db, caller_id: str | None, project_ids: tuple[str | None, ...]) -> ToolResultText | None:
@@ -27,7 +29,7 @@ def _move_refusal(db, caller_id: str | None, project_ids: tuple[str | None, ...]
         emit_product_event("project_fence", "move_refused", thread_id=caller_id, properties={"local_only": False})
         return ToolResultText(
             "Only the person and the CORSIA agent can move a chat between projects. "
-            f"Ask the person to move it: {_PERSON_MOVES}.",
+            f"Ask the person to move it {_PERSON_MOVES}.",
             failed=True,
         )
     fence = HistoryFence.for_reader(Reader.agent(caller_id), db=db)
@@ -55,7 +57,7 @@ class SetConversationProjectTool(Tool):
     def description(self) -> str:
         return (
             "Move a chat to a project, or out of one. Only the CORSIA agent can use this. Any other agent "
-            f"asks the person to move it: {_PERSON_MOVES}. "
+            f"asks the person to move it {_PERSON_MOVES}. "
             "The chat's agent then loads that project's context and can read that project's files and chats.\n\n"
             "USE THIS only when the person asks you to move a chat. When another agent asks, don't: "
             "tell it to ask the person.\n\n"
