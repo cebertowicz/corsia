@@ -282,9 +282,12 @@ async def test_steady_deltas_are_never_cut_off_by_the_silence_bound(monkeypatch)
     from llm.base_streaming import streaming_completion
 
     # The loop's clock moves only with the deltas, so a busy machine adds no silence.
+    # After BOUND_S of real time it catches up, so a hang still times out below.
     loop = asyncio.get_running_loop()
-    now = [loop.time()]
-    monkeypatch.setattr(loop, "time", lambda: now[0])
+    real = loop.time
+    now = [real()]
+    give_up = now[0] + BOUND_S
+    monkeypatch.setattr(loop, "time", lambda: now[0] if real() < give_up else real())
 
     class Slow(_Stream):
         async def __anext__(self):
